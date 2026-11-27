@@ -3,7 +3,7 @@ title: Connectors run through Executor inside the Garden Worker
 description: How Garden installs external integrations, gates their tools, and exposes them to agents through scoped Executor MCP sessions and the direct Decide path.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-11-28
+last_reviewed: 2026-11-27
 ---
 
 Garden has one application Worker. Executor v1.5.40 (`@executor-js/sdk` and its plugins in `apps/web/package.json`) runs inside that Worker. Executor handles the connector catalog, installation, OAuth, connections, execution, and hibernating MCP sessions. Garden API routes call the Executor SDK directly. The Worker also exports Executor's MCP session and execution-owner Durable Objects, bound as `EXECUTOR_MCP_SESSION` and `EXECUTOR_MCP_EXECUTION_OWNER` in `apps/web/wrangler.jsonc`.
@@ -34,13 +34,15 @@ Executor stores integration and connection state in the `EXECUTOR_DB` D1 databas
 
 ## Every tool has a risk class and a trust level
 
-`packages/connectors/src/sdk.ts` defines four risk classes: `read`, `write`, `send_external`, and `destructive`. An agent's trust level for a tool is `auto`, `allow`, or `ask`. `packages/connectors/src/capabilities.ts` maps a risk class to its default trust and resolves the effective trust for a connection. Team agent policy can also require approval for a risk class, and it is checked before any rule that skips approval.
+`packages/connectors/src/sdk.ts` defines four risk classes: `read`, `write`, `send_external`, and `destructive`. An agent's trust level for a tool is `auto`, `allow`, or `ask`. `packages/connectors/src/capabilities.ts` maps a risk class to its default trust and resolves the effective trust for a connection.
 
-Capability sync refuses to store a tool it cannot classify, a tool with no risk class defaults to `ask`, and unclassified native or hosted GitHub tools are not exposed. The runtime approval check only gates tools that have a capability row, so an Executor tool added after the last sync, or one from a source Garden does not register, runs without a Garden approval. Executor receives tenant and member identity from Garden, and it never replaces Garden's workspace authorization checks.
+Unknown tools fail closed. A tool with no risk class defaults to `ask`. Unclassified native or hosted GitHub tools are not exposed at all. Executor receives tenant and member identity from Garden, and it never replaces Garden's workspace authorization checks.
 
 ## GitHub tool calls are gated on install identity
 
-Every repo-scoped GitHub tool takes `owner` and `repo` as free-hand strings from the model, so a guessed or re-cased org name used to reach `api.github.com` and fail as a bare 404 (#332). Before any GitHub request is built, `resolveGithubToolOwner` (`packages/connectors/src/github/identity.ts`) compares the call's `owner` against the installation account login (`github_app_installation.account_login`, written from GitHub's install API) and corrects a case variant to the canonical casing on every call. Only writes are account-scoped: `write`, `send_external`, and `destructive` tools reject a different owner with the connected account named, while reads accept any owner because public repositories are useful context and a read cannot change GitHub state. A wrong-owner read therefore falls through to GitHub's 404 and its retry hint. A call with no canonical login available proceeds untouched. The gate runs on both GitHub surfaces — native `github.*` and hosted `github-mcp.*` — next to the assignee gate in `RuntimeMcpController`, and on the work-product connector writeback path (always a write). Tool risk classes come from the connector registry, so hosted tools follow the same read/write split. A GitHub 404 on a repository path returns `ConnectorNotFoundError` with a hint to retry against `list_repositories`. Schema descriptions on `owner`/`repo` and the foundation prompt point the model at inventory-derived logins so the gate rarely has to reject.
+A signed `installation_target.renamed` webhook refreshes the saved login from GitHub's installation API for workspaces whose link to that installation ID is connected or degraded. Disconnected links keep their saved login. If a write names a different owner than the saved login, Garden checks that same installation API once before deciding. A failed lookup blocks the write. The write keeps the server-selected installation ID. The tool input never selects an installation.
+
+Every repo-scoped GitHub tool takes `owner` and `repo` as free-hand strings from the model, so a guessed or re-cased org name used to reach `api.github.com` and fail as a bare 404 (#332). Before any GitHub request is built, `resolveGithubToolOwner` (`packages/connectors/src/github/identity.ts`) compares the call's `owner` against the installation account login (`github_app_installation.account_login`, written from GitHub's install API) and corrects a case variant to the canonical casing on every call. Only writes are account-scoped: `write`, `send_external`, and `destructive` tools reject a different owner with the connected account named, while reads accept any owner because public repositories are useful context and a read cannot change GitHub state. A fork checks its optional destination `organization`, not its source `owner`. Reads with no canonical login proceed untouched. Writes require a confirmed owner. The gate runs on both GitHub surfaces, native `github.*` and hosted `github-mcp.*`, next to the assignee gate in `RuntimeMcpController`, and on the work-product connector writeback path (always a write). Tool risk classes come from the connector registry, so hosted tools follow the same read/write split. A 404 on a bare repository path returns `ConnectorNotFoundError` with a `list_repositories` hint; a missing sub-resource does not. Schema descriptions on `owner`/`repo` and the foundation prompt point the model at inventory-derived logins so the gate rarely has to reject.
 
 ## Each runtime gets its own Executor MCP session
 
@@ -53,10 +55,6 @@ executor:<workspaceId>:<userId>:<agentId>:<threadId>:<issueId or "chat">:<runId 
 ```
 
 Two runtimes with different identities therefore never share an Executor session. If a facet wakes with an older registration under a different name, the controller removes it and adds the scoped one. The name is an address, not an access check. Garden still enforces permissions at its API and tool boundaries. The [scoped Executor MCP sessions decision](../../decisions/2026-10-scoped-executor-mcp-sessions.md) records why.
-
-![Connector call path](../../diagrams/connectors.drawio.svg)
-
-An agent's connector call passes Garden's trust check, then runs in the agent's own Executor session, which uses the stored credential to call the outside service.
 
 ## Whose GitHub access a run uses
 
