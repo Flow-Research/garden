@@ -65,6 +65,7 @@ export interface WorkProductCardProps {
     /** Carries `pr_target` when the work product can be applied as a PR. */
     payload?: Record<string, unknown> | null
     previous_versions_count: number
+    created_at: string
     updated_at: string
   }
   /** When set, shows an Apply button + connector icon. */
@@ -450,16 +451,23 @@ const documentTypes: ReadonlySet<string> = new Set([
   'checklist',
 ])
 
+type LatestCandidate = {
+  id: string
+  type: string
+  status: string
+  created_at: string
+}
+
 /**
  * The issue's newest document work product. Agents often create a new work
  * product instead of revising, and nothing marks the older ones superseded,
  * so only this one offers Save to Files.
  */
 export function latestDocumentWorkProductId(
-  workProducts: readonly IssueWorkProduct[],
+  workProducts: readonly LatestCandidate[],
 ): string | null {
   return (
-    workProducts.reduce<IssueWorkProduct | null>(
+    workProducts.reduce<LatestCandidate | null>(
       (latest, wp) =>
         documentTypes.has(wp.type) &&
         wp.status !== 'superseded' &&
