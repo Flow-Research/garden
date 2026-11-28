@@ -31,7 +31,7 @@ const workProductLogger = createGardenLogger({
   component: 'work-products',
 })
 
-/** Document work products; approving one saves it to Files & Folders. */
+/** Document work products, which a reviewer can save to Files & Folders. */
 const documentWorkProductTypes: ReadonlySet<string> = new Set([
   'brief',
   'plan',
@@ -62,7 +62,7 @@ export const workProductReviewBodySchema = z.discriminatedUnion('action', [
     .strict(),
   z.object({ action: z.literal('apply') }).strict(),
   z.object({ action: z.literal('apply_pr') }).strict(),
-  z.object({ action: z.literal('retry_files') }).strict(),
+  z.object({ action: z.literal('save_to_files') }).strict(),
 ])
 
 export type WorkProductReviewInput = z.infer<typeof workProductReviewBodySchema>
@@ -123,8 +123,8 @@ type ConnectorToolCallOutcome =
   | ({ kind: 'success' } & ConnectorToolResponse)
 
 /**
- * What approval did in Files & Folders. `failed` is a value, not an error:
- * the approval stands, and the client shows the message.
+ * What a review action did in Files & Folders. `failed` is a value, not an
+ * error: the approval stands, and the client shows the message.
  */
 export type WorkProductFilesSave =
   | {
@@ -141,7 +141,7 @@ export type WorkProductFilesSave =
 
 export type WorkProductReviewOutcome =
   | {
-      action: 'approve' | 'retry_files'
+      action: 'approve' | 'save_to_files'
       files: WorkProductFilesSave
       workProductId: string
     }
@@ -675,6 +675,7 @@ async function approveWorkProduct(args: {
     actorUserId: args.actorUserId,
     body: (editedBody ?? workProduct.body ?? '').trim(),
     env: args.env,
+    mode: 'update_existing',
     runId,
     teamId: issue.teamId,
     waitUntil: args.waitUntil,
@@ -1471,15 +1472,23 @@ async function approvedFileId(args: {
 }
 
 /**
- * Saves an approved document work product as Markdown in its Team's folder
- * through `saveBrainFileUpload`, the same stage, index, and audit path as
- * `POST /api/brain/files`. A later approval of a revised version overwrites
- * the file recorded in `payload.saved_file`; a deleted file is saved anew.
+ * How a review action may write to Files. Saving files also indexes them into
+ * the Org Brain, so only an explicit `save` creates a file. `update_existing`
+ * runs on approval and only refreshes a file someone already chose to save; a
+ * file the user deleted from Files stays deleted.
+ */
+type FilesSaveMode = 'save' | 'update_existing'
+
+/**
+ * Saves an approved document work product as Markdown in the shared workspace
+ * folder through `saveBrainFileUpload`, the same stage, index, and audit path
+ * as `POST /api/brain/files`. An existing saved file is overwritten in place.
  */
 async function saveApprovedWorkProductToFiles(args: {
   actorUserId: string
   body: string
   env: AppEnv
+  mode: FilesSaveMode
   runId: string
   teamId: string | null
   waitUntil?: (promise: Promise<unknown>) => void
@@ -1487,7 +1496,7 @@ async function saveApprovedWorkProductToFiles(args: {
   workspaceId: string
 }): Promise<
   ResultValue<
-    Extract<WorkProductFilesSave, { status: 'saved' }>,
+    Extract<WorkProductFilesSave, { status: 'saved' | 'skipped' }>,
     WorkProductReviewError
   >
 > {
@@ -1495,8 +1504,11 @@ async function saveApprovedWorkProductToFiles(args: {
     return Result.err(saveFailed('The approved work product is empty'))
   }
   return Result.gen(async function* () {
-    const folder = yield* Result.await(resolveDestinationFolder(args))
     const previous = yield* Result.await(approvedFileId(args))
+    if (args.mode === 'update_existing' && !previous) {
+      return Result.ok({ status: 'skipped' } as const)
+    }
+    const folder = yield* Result.await(resolveDestinationFolder(args))
     const overwritten = previous
       ? yield* Result.await(
           overwriteBrainFile({
@@ -1511,6 +1523,9 @@ async function saveApprovedWorkProductToFiles(args: {
           ),
         )
       : null
+    if (args.mode === 'update_existing' && overwritten === null) {
+      return Result.ok({ status: 'skipped' } as const)
+    }
     const saved =
       overwritten ??
       (yield* Result.await(
@@ -1643,7 +1658,7 @@ async function insertRunEvent(
 }
 
 /**
- * Runs the Files save after an approval commits. A failed save keeps the
+ * Runs a Files save after an approval commits. A failed save keeps the
  * approval: it comes back as `{ status: 'failed' }` on the approve response,
  * which the client shows, and as an `issue_run:work_product_save_failed`
  * error event on the run, so it stays visible after the toast is gone.
@@ -1652,6 +1667,7 @@ async function saveApprovalToFiles(args: {
   actorUserId: string
   body: string
   env: AppEnv
+  mode: FilesSaveMode
   runId: string
   teamId: string | null
   waitUntil?: (promise: Promise<unknown>) => void
@@ -1676,7 +1692,7 @@ async function saveApprovalToFiles(args: {
         workProduct: args.workProduct,
         eventType: 'issue_run:work_product_save_failed',
         level: 'error',
-        message: `Approved, but saving to Files failed: ${message}`,
+        message: `Saving to Files failed: ${message}`,
         payload: { error: message, work_product_id: args.workProduct.id },
       }),
     ),
@@ -1712,7 +1728,7 @@ export async function reviewWorkProduct(args: {
         workProductId: args.workProductId,
         workspaceId: args.workspaceId,
       })
-    case 'retry_files': {
+    case 'save_to_files': {
       const context = await loadWorkProductContext(args)
       if (context.isErr()) return Result.err(context.error)
       const { issue, workProduct } = context.value
@@ -1733,12 +1749,13 @@ export async function reviewWorkProduct(args: {
       const files = await saveApprovalToFiles({
         ...args,
         body: (workProduct.body ?? '').trim(),
+        mode: 'save',
         runId: workProduct.runId,
         teamId: issue.teamId,
         workProduct,
       })
       return Result.ok({
-        action: 'retry_files',
+        action: 'save_to_files',
         workProductId: workProduct.id,
         files,
       })
