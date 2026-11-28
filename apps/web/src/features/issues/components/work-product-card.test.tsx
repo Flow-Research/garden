@@ -89,23 +89,21 @@ describe('WorkProductCard', () => {
   })
 
   it.each(['approved', 'applied'] as const)(
-    'offers a retry on an unsaved %s workspace document',
+    'offers Save to Files on an unsaved %s workspace document',
     (status) => {
       const retry = vi.fn()
       render(
         <WorkProductCard
           workProduct={workProduct({ type: 'brief', status })}
-          onRetryFiles={retry}
+          onSaveFiles={retry}
         />,
       )
-      fireEvent.click(
-        screen.getByRole('button', { name: 'Retry saving to Files' }),
-      )
+      fireEvent.click(screen.getByRole('button', { name: 'Save to Files' }))
       expect(retry).toHaveBeenCalledOnce()
     },
   )
 
-  it('keeps recovery available when an older revision already has a file', () => {
+  it('offers Update in Files when a revision already has a saved file', () => {
     const retry = vi.fn()
     render(
       <WorkProductCard
@@ -122,15 +120,13 @@ describe('WorkProductCard', () => {
             },
           },
         })}
-        onRetryFiles={retry}
+        onSaveFiles={retry}
         onApprove={vi.fn()}
         onRequestChanges={vi.fn()}
       />,
     )
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Retry saving to Files' }),
-    )
+    fireEvent.click(screen.getByRole('button', { name: 'Update in Files' }))
     expect(retry).toHaveBeenCalledOnce()
     expect(
       screen.getByRole('link', { name: /research-brief\.md/ }),

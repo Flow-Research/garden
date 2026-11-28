@@ -305,7 +305,7 @@ function WorkProductInboxAction({
   return (
     <WorkProductCard
       workProduct={workProduct}
-      onRetryFiles={canSaveFiles ? () => review('retry_files') : undefined}
+      onSaveFiles={canSaveFiles ? () => review('save_to_files') : undefined}
       connectorId={connectorId}
       pendingAction={pending}
       onApprove={() => review('approve')}
@@ -464,9 +464,9 @@ export function InboxControlPlane({ item }: { item: InboxItem }) {
           </h3>
           <WorkProductList
             workProducts={remainingWorkProducts}
-            onRetryFiles={
+            onSaveFiles={
               issue?.team_id === null
-                ? (id) => reviewMutation.mutate({ id, action: 'retry_files' })
+                ? (id) => reviewMutation.mutate({ id, action: 'save_to_files' })
                 : undefined
             }
             connectorId={connectorId}

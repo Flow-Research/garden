@@ -86,7 +86,8 @@ export interface WorkProductCardProps {
   onApply?: () => Promise<unknown>
   /** Opens a PR writing the body to `payload.pr_target`; confirmed first. */
   onApplyPr?: () => Promise<unknown>
-  onRetryFiles?: () => void
+  /** Saves an approved workspace document to Files; approval alone does not. */
+  onSaveFiles?: () => void
   onShowDiff?: () => void
 }
 
@@ -165,7 +166,7 @@ export function WorkProductCard({
   onRequestChanges,
   onApply,
   onApplyPr,
-  onRetryFiles,
+  onSaveFiles,
   onShowDiff,
 }: WorkProductCardProps) {
   const [expanded, setExpanded] = useState(false)
@@ -370,7 +371,7 @@ export function WorkProductCard({
         </div>
       )}
 
-      {onRetryFiles &&
+      {onSaveFiles &&
         (workProduct.status === 'approved' ||
           workProduct.status === 'applied') &&
         workProduct.review_state === 'approved' &&
@@ -379,9 +380,9 @@ export function WorkProductCard({
             size="sm"
             variant="outline"
             disabled={busy}
-            onClick={onRetryFiles}
+            onClick={onSaveFiles}
           >
-            Retry saving to Files
+            {savedFile ? 'Update in Files' : 'Save to Files'}
           </Button>
         )}
       {savedFile && (
@@ -436,7 +437,7 @@ interface WorkProductListProps {
   onApproveAndClose?: (id: string) => void
   onRequestChanges?: (id: string) => void
   onApply?: (id: string) => Promise<unknown>
-  onRetryFiles?: (id: string) => void
+  onSaveFiles?: (id: string) => void
   onApplyPr?: (id: string) => Promise<unknown>
 }
 
@@ -450,7 +451,7 @@ export function WorkProductList({
   onRequestChanges,
   onApply,
   onApplyPr,
-  onRetryFiles,
+  onSaveFiles,
 }: WorkProductListProps) {
   if (workProducts.length === 0) return null
 
@@ -463,7 +464,7 @@ export function WorkProductList({
           connectorId={connectorId}
           pulseOnMount={pulseId === wp.id}
           pendingAction={pending?.id === wp.id ? pending.action : null}
-          onRetryFiles={onRetryFiles ? () => onRetryFiles(wp.id) : undefined}
+          onSaveFiles={onSaveFiles ? () => onSaveFiles(wp.id) : undefined}
           onApprove={() => onApprove?.(wp.id)}
           onApproveAndClose={() => onApproveAndClose?.(wp.id)}
           onRequestChanges={() => onRequestChanges?.(wp.id)}
