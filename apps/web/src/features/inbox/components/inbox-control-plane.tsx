@@ -34,6 +34,7 @@ import { QuestionCard } from '@/features/issues/components/question-card'
 import {
   WorkProductCard,
   WorkProductList,
+  latestDocumentWorkProductId,
 } from '@/features/issues/components/work-product-card'
 import { LastRunSummary } from '@/features/issues/components/active-run-panel'
 import { toast } from 'sonner'
@@ -305,7 +306,7 @@ function WorkProductInboxAction({
   return (
     <WorkProductCard
       workProduct={workProduct}
-      onRetryFiles={canSaveFiles ? () => review('retry_files') : undefined}
+      onSaveFiles={canSaveFiles ? () => review('save_to_files') : undefined}
       connectorId={connectorId}
       pendingAction={pending}
       onApprove={() => review('approve')}
@@ -407,6 +408,7 @@ export function InboxControlPlane({ item }: { item: InboxItem }) {
   const selectedWorkProduct = workProductForItem(item, workProducts)
   const connectorId = issue?.source_summary?.connector_id ?? null
   const reviewMutation = useReviewWorkProduct(issueId)
+  const saveFilesWorkProductId = latestDocumentWorkProductId(workProducts)
   const remainingWorkProducts = selectedWorkProduct
     ? workProducts.filter((wp) => wp.id !== selectedWorkProduct.id)
     : workProducts
@@ -424,7 +426,10 @@ export function InboxControlPlane({ item }: { item: InboxItem }) {
       {item.type === 'wp_review' && selectedWorkProduct && (
         <WorkProductInboxAction
           workProduct={selectedWorkProduct}
-          canSaveFiles={issue?.team_id === null}
+          canSaveFiles={
+            issue?.team_id === null &&
+            selectedWorkProduct.id === saveFilesWorkProductId
+          }
           connectorId={connectorId}
           reviewMutation={reviewMutation}
         />
@@ -464,9 +469,10 @@ export function InboxControlPlane({ item }: { item: InboxItem }) {
           </h3>
           <WorkProductList
             workProducts={remainingWorkProducts}
-            onRetryFiles={
+            saveFilesWorkProductId={saveFilesWorkProductId}
+            onSaveFiles={
               issue?.team_id === null
-                ? (id) => reviewMutation.mutate({ id, action: 'retry_files' })
+                ? (id) => reviewMutation.mutate({ id, action: 'save_to_files' })
                 : undefined
             }
             connectorId={connectorId}
