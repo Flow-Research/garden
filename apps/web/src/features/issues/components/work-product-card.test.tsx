@@ -1,6 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { WorkProductCard, type WorkProductCardProps } from './work-product-card'
+import {
+  WorkProductCard,
+  WorkProductList,
+  type WorkProductCardProps,
+} from './work-product-card'
 
 vi.mock('@/features/common/markdown', () => ({
   Markdown: ({ children }: { children: string }) => <p>{children}</p>,
@@ -135,5 +139,32 @@ describe('WorkProductCard', () => {
       'href',
       '/api/brain/files/file-1/docx',
     )
+  })
+})
+
+describe('WorkProductList Save to Files', () => {
+  it('offers Save to Files only on the newest document', () => {
+    render(
+      <WorkProductList
+        workProducts={[
+          workProduct({
+            id: 'new',
+            type: 'brief',
+            title: 'New brief',
+            created_at: '2026-11-28T10:00:00.000Z',
+          }),
+          workProduct({
+            id: 'old',
+            type: 'brief',
+            title: 'Old brief',
+            created_at: '2026-11-27T10:00:00.000Z',
+          }),
+        ]}
+        onSaveFiles={vi.fn()}
+      />,
+    )
+    expect(
+      screen.getAllByRole('button', { name: 'Save to Files' }),
+    ).toHaveLength(1)
   })
 })

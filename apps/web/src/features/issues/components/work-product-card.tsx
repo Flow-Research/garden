@@ -375,7 +375,7 @@ export function WorkProductCard({
         (workProduct.status === 'approved' ||
           workProduct.status === 'applied') &&
         workProduct.review_state === 'approved' &&
-        ['brief', 'report', 'plan', 'checklist'].includes(workProduct.type) && (
+        documentTypes.has(workProduct.type) && (
           <Button
             size="sm"
             variant="outline"
@@ -438,7 +438,37 @@ interface WorkProductListProps {
   onRequestChanges?: (id: string) => void
   onApply?: (id: string) => Promise<unknown>
   onSaveFiles?: (id: string) => void
+  /** The only work product that offers Save to Files. */
+  saveFilesWorkProductId?: string | null
   onApplyPr?: (id: string) => Promise<unknown>
+}
+
+const documentTypes: ReadonlySet<string> = new Set([
+  'brief',
+  'report',
+  'plan',
+  'checklist',
+])
+
+/**
+ * The issue's newest document work product. Agents often create a new work
+ * product instead of revising, and nothing marks the older ones superseded,
+ * so only this one offers Save to Files.
+ */
+export function latestDocumentWorkProductId(
+  workProducts: readonly IssueWorkProduct[],
+): string | null {
+  return (
+    workProducts.reduce<IssueWorkProduct | null>(
+      (latest, wp) =>
+        documentTypes.has(wp.type) &&
+        wp.status !== 'superseded' &&
+        (!latest || wp.created_at > latest.created_at)
+          ? wp
+          : latest,
+      null,
+    )?.id ?? null
+  )
 }
 
 export function WorkProductList({
@@ -452,6 +482,7 @@ export function WorkProductList({
   onApply,
   onApplyPr,
   onSaveFiles,
+  saveFilesWorkProductId = latestDocumentWorkProductId(workProducts),
 }: WorkProductListProps) {
   if (workProducts.length === 0) return null
 
@@ -464,7 +495,11 @@ export function WorkProductList({
           connectorId={connectorId}
           pulseOnMount={pulseId === wp.id}
           pendingAction={pending?.id === wp.id ? pending.action : null}
-          onSaveFiles={onSaveFiles ? () => onSaveFiles(wp.id) : undefined}
+          onSaveFiles={
+            onSaveFiles && wp.id === saveFilesWorkProductId
+              ? () => onSaveFiles(wp.id)
+              : undefined
+          }
           onApprove={() => onApprove?.(wp.id)}
           onApproveAndClose={() => onApproveAndClose?.(wp.id)}
           onRequestChanges={() => onRequestChanges?.(wp.id)}
