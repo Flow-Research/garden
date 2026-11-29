@@ -2232,190 +2232,221 @@ export function createChatSubAgentTools({
       },
     }),
 
-    listDocuments: tool({
-      description:
-        'List the documents available in this chat/workspace. Use this before reading, searching, or editing when the user refers to a document by name.',
-      inputSchema: z.object({}),
-      execute: async () => {
-        const context = documentContext()
-        if (!context) {
-          return { ok: false, error: 'Document tools are not configured.' }
-        }
-        return await listDocuments(context)
-      },
-    }),
+    // Documents live in a chat facet's storage, so only a caller that
+    // hosts the document engine (passes `documentArtifacts`) gets these tools.
+    // Issue runs deliver documents as work products instead.
+    ...(documentArtifacts
+      ? {
+          listDocuments: tool({
+            description:
+              'List the documents available in this chat/workspace. Use this before reading, searching, or editing when the user refers to a document by name.',
+            inputSchema: z.object({}),
+            execute: async () => {
+              const context = documentContext()
+              if (!context) {
+                return {
+                  ok: false,
+                  error: 'Document tools are not configured.',
+                }
+              }
+              return await listDocuments(context)
+            },
+          }),
 
-    // AI SDK 7 `tool` takes <INPUT, OUTPUT, CONTEXT>; omit type args so
-    // inference keeps OUTPUT (a two-arg form would treat OUTPUT as CONTEXT).
-    readDocument: tool({
-      description:
-        "Read the full content of a product attachment/document. Text documents return text. Images are lazily loaded into the model, using the same private image-data tool-result pattern as Think's workspace read tool. Always call this before answering questions about, summarizing, citing, editing, or visually inspecting an uploaded attachment. When text cannot be extracted, the error explains why and how to recover.",
-      inputSchema: z.object({
-        documentId: z
-          .string()
-          .uuid()
-          .describe(
-            'Internal document/attachment handle to read. Never show this value to the user.',
-          ),
-      }),
-      execute: async ({ documentId }) => {
-        const context = documentContext()
-        if (!context) {
-          return { ok: false, error: 'Document tools are not configured.' }
-        }
-        return await readDocument({ context, documentId })
-      },
-      toModelOutput: async ({ input, output }) => {
-        const context = documentContext()
-        if (!context) return jsonModelOutput(output)
-        return await documentReadModelOutput({ context, input, output })
-      },
-    }),
+          // AI SDK 7 `tool` takes <INPUT, OUTPUT, CONTEXT>; omit type args so
+          // inference keeps OUTPUT (a two-arg form would treat OUTPUT as CONTEXT).
+          readDocument: tool({
+            description:
+              "Read the full content of a product attachment/document. Text documents return text. Images are lazily loaded into the model, using the same private image-data tool-result pattern as Think's workspace read tool. Always call this before answering questions about, summarizing, citing, editing, or visually inspecting an uploaded attachment. When text cannot be extracted, the error explains why and how to recover.",
+            inputSchema: z.object({
+              documentId: z
+                .string()
+                .uuid()
+                .describe(
+                  'Internal document/attachment handle to read. Never show this value to the user.',
+                ),
+            }),
+            execute: async ({ documentId }) => {
+              const context = documentContext()
+              if (!context) {
+                return {
+                  ok: false,
+                  error: 'Document tools are not configured.',
+                }
+              }
+              return await readDocument({ context, documentId })
+            },
+            toModelOutput: async ({ input, output }) => {
+              const context = documentContext()
+              if (!context) return jsonModelOutput(output)
+              return await documentReadModelOutput({ context, input, output })
+            },
+          }),
 
-    findInDocument: tool({
-      description:
-        'Search for specific strings inside a document. Matching is case-insensitive and whitespace-tolerant. Use this for targeted lookups instead of reading a whole document.',
-      inputSchema: z.object({
-        documentId: z
-          .string()
-          .uuid()
-          .describe(
-            'Internal document handle to search. Never show this value to the user.',
-          ),
-        query: z.string().min(1),
-        maxResults: z.number().int().positive().max(100).optional(),
-        contextChars: z.number().int().positive().max(1000).optional(),
-      }),
-      execute: async ({ documentId, query, maxResults, contextChars }) => {
-        const context = documentContext()
-        if (!context) {
-          return { ok: false, error: 'Document tools are not configured.' }
-        }
-        return await findInDocument({
-          context,
-          documentId,
-          query,
-          maxResults,
-          contextChars,
-        })
-      },
-    }),
+          findInDocument: tool({
+            description:
+              'Search for specific strings inside a document. Matching is case-insensitive and whitespace-tolerant. Use this for targeted lookups instead of reading a whole document.',
+            inputSchema: z.object({
+              documentId: z
+                .string()
+                .uuid()
+                .describe(
+                  'Internal document handle to search. Never show this value to the user.',
+                ),
+              query: z.string().min(1),
+              maxResults: z.number().int().positive().max(100).optional(),
+              contextChars: z.number().int().positive().max(1000).optional(),
+            }),
+            execute: async ({
+              documentId,
+              query,
+              maxResults,
+              contextChars,
+            }) => {
+              const context = documentContext()
+              if (!context) {
+                return {
+                  ok: false,
+                  error: 'Document tools are not configured.',
+                }
+              }
+              return await findInDocument({
+                context,
+                documentId,
+                query,
+                maxResults,
+                contextChars,
+              })
+            },
+          }),
 
-    generateDocx: tool({
-      description:
-        'Generate a new Word (.docx) document from structured content and initialize its live canonical editor. Use when the user asks to draft, create, write, or produce a new document. Do not use to update an existing document unless the user explicitly asks for a fresh replacement; use editDocument for existing .docx updates. Section content supports **bold** and *italic* inline markdown plus simple "- " or "* " bullet lines. Returns a first-class document artifact.',
-      inputSchema: z.object({
-        title: z
-          .string()
-          .min(1)
-          .describe('Document title, also used for filename.'),
-        landscape: z.boolean().optional(),
-        sections: z
-          .array(
-            z.object({
-              heading: z.string().optional(),
-              level: z.number().int().min(1).max(4).optional(),
-              content: z.string().optional(),
-              pageBreak: z.boolean().optional(),
-              table: z
+          generateDocx: tool({
+            description:
+              'Generate a new Word (.docx) document from structured content and initialize its live canonical editor. Use when the user asks to draft, create, write, or produce a new document. Do not use to update an existing document unless the user explicitly asks for a fresh replacement; use editDocument for existing .docx updates. Section content supports **bold** and *italic* inline markdown plus simple "- " or "* " bullet lines. Returns a first-class document artifact.',
+            inputSchema: z.object({
+              title: z
+                .string()
+                .min(1)
+                .describe('Document title, also used for filename.'),
+              landscape: z.boolean().optional(),
+              sections: z
+                .array(
+                  z.object({
+                    heading: z.string().optional(),
+                    level: z.number().int().min(1).max(4).optional(),
+                    content: z.string().optional(),
+                    pageBreak: z.boolean().optional(),
+                    table: z
+                      .object({
+                        headers: z.array(z.string()),
+                        rows: z.array(z.array(z.string())),
+                      })
+                      .optional(),
+                  }),
+                )
+                .min(1),
+              options: z
                 .object({
-                  headers: z.array(z.string()),
-                  rows: z.array(z.array(z.string())),
+                  pageSize: z
+                    .enum(['letter', 'a4'])
+                    .optional()
+                    .describe(
+                      'Page size. Defaults to "letter"; pass "a4" for European/UK audiences.',
+                    ),
+                  font: z
+                    .string()
+                    .optional()
+                    .describe(
+                      'Font family. Defaults to "Times New Roman". Use "Arial" or "Calibri" for a more modern look.',
+                    ),
+                  header: z
+                    .string()
+                    .optional()
+                    .describe(
+                      'Optional running header text shown on every page.',
+                    ),
+                  footer: z
+                    .string()
+                    .optional()
+                    .describe(
+                      'Optional running footer text shown on every page.',
+                    ),
+                  pageNumbers: z
+                    .boolean()
+                    .optional()
+                    .describe(
+                      'When true, adds "Page N of M" to the right side of the footer.',
+                    ),
                 })
                 .optional(),
             }),
-          )
-          .min(1),
-        options: z
-          .object({
-            pageSize: z
-              .enum(['letter', 'a4'])
-              .optional()
-              .describe(
-                'Page size. Defaults to "letter"; pass "a4" for European/UK audiences.',
-              ),
-            font: z
-              .string()
-              .optional()
-              .describe(
-                'Font family. Defaults to "Times New Roman". Use "Arial" or "Calibri" for a more modern look.',
-              ),
-            header: z
-              .string()
-              .optional()
-              .describe('Optional running header text shown on every page.'),
-            footer: z
-              .string()
-              .optional()
-              .describe('Optional running footer text shown on every page.'),
-            pageNumbers: z
-              .boolean()
-              .optional()
-              .describe(
-                'When true, adds "Page N of M" to the right side of the footer.',
-              ),
-          })
-          .optional(),
-      }),
-      execute: async ({ title, sections, landscape, options }) => {
-        const context = documentContext()
-        if (!context) {
-          return { ok: false, error: 'Document tools are not configured.' }
-        }
-        return await generateDocx({
-          context,
-          title,
-          sections,
-          landscape,
-          options,
-        })
-      },
-    }),
+            execute: async ({ title, sections, landscape, options }) => {
+              const context = documentContext()
+              if (!context) {
+                return {
+                  ok: false,
+                  error: 'Document tools are not configured.',
+                }
+              }
+              return await generateDocx({
+                context,
+                title,
+                sections,
+                landscape,
+                options,
+              })
+            },
+          }),
 
-    editDocument: tool({
-      description:
-        'Update an existing .docx through its live Cloudflare Workspace Docs blocks. Call readDocument first and preserve every unchanged block id/version. Send changed or new blocks as upserts, version-checked removals as deletes, and the complete desired block order. Changes save immediately; there is no accept/reject review step. A Conflict outcome can include a partial commit plus authoritative conflicting blocks, so reread and retry only those blocks without overwriting concurrent user edits.',
-      inputSchema: z.object({
-        documentId: z
-          .string()
-          .uuid()
-          .describe(
-            'Internal document handle to edit. Never show this value to the user.',
-          ),
-        upserts: z.array(
-          z.object({
-            id: z.string().min(1).max(MAX_DOCUMENT_BLOCK_ID_LENGTH),
-            html: z.string().max(MAX_DOCUMENT_BLOCK_HTML_LENGTH),
-            baseVersion: z.number().int().nonnegative(),
+          editDocument: tool({
+            description:
+              'Update an existing .docx through its live Cloudflare Workspace Docs blocks. Call readDocument first and preserve every unchanged block id/version. Send changed or new blocks as upserts, version-checked removals as deletes, and the complete desired block order. Changes save immediately; there is no accept/reject review step. A Conflict outcome can include a partial commit plus authoritative conflicting blocks, so reread and retry only those blocks without overwriting concurrent user edits.',
+            inputSchema: z.object({
+              documentId: z
+                .string()
+                .uuid()
+                .describe(
+                  'Internal document handle to edit. Never show this value to the user.',
+                ),
+              upserts: z.array(
+                z.object({
+                  id: z.string().min(1).max(MAX_DOCUMENT_BLOCK_ID_LENGTH),
+                  html: z.string().max(MAX_DOCUMENT_BLOCK_HTML_LENGTH),
+                  baseVersion: z.number().int().nonnegative(),
+                }),
+              ),
+              deletes: z.array(
+                z.object({
+                  id: z.string().min(1).max(MAX_DOCUMENT_BLOCK_ID_LENGTH),
+                  baseVersion: z.number().int().nonnegative(),
+                }),
+              ),
+              order: z
+                .array(z.string().min(1).max(MAX_DOCUMENT_BLOCK_ID_LENGTH))
+                .describe(
+                  'Complete desired block-id order, including unchanged blocks.',
+                ),
+              title: z.string().max(MAX_DOCUMENT_TITLE_LENGTH).optional(),
+            }),
+            execute: async ({ documentId, upserts, deletes, order, title }) => {
+              const context = documentContext()
+              if (!context) {
+                return {
+                  ok: false,
+                  error: 'Document tools are not configured.',
+                }
+              }
+              return await editDocument({
+                context,
+                documentId,
+                upserts,
+                deletes,
+                order,
+                ...(title === undefined ? {} : { title }),
+              })
+            },
           }),
-        ),
-        deletes: z.array(
-          z.object({
-            id: z.string().min(1).max(MAX_DOCUMENT_BLOCK_ID_LENGTH),
-            baseVersion: z.number().int().nonnegative(),
-          }),
-        ),
-        order: z
-          .array(z.string().min(1).max(MAX_DOCUMENT_BLOCK_ID_LENGTH))
-          .describe(
-            'Complete desired block-id order, including unchanged blocks.',
-          ),
-        title: z.string().max(MAX_DOCUMENT_TITLE_LENGTH).optional(),
-      }),
-      execute: async ({ documentId, upserts, deletes, order, title }) => {
-        const context = documentContext()
-        if (!context) {
-          return { ok: false, error: 'Document tools are not configured.' }
         }
-        return await editDocument({
-          context,
-          documentId,
-          upserts,
-          deletes,
-          order,
-          ...(title === undefined ? {} : { title }),
-        })
-      },
-    }),
+      : {}),
   }
 }
