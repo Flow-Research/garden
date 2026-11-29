@@ -102,4 +102,13 @@ describe('issue run turn stop conditions', () => {
     expect(called).toEqual(['create_work_product'])
     expect(modelCalls).toBe(1)
   })
+
+  it('ends a decompose-only turn when the model stops calling tools', async () => {
+    const { called, modelCalls } = await runTurn([
+      toolCallStep('create_child_issue'),
+    ])
+
+    expect(called).toEqual(['create_child_issue'])
+    expect(modelCalls).toBe(2)
+  })
 })
