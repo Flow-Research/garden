@@ -126,6 +126,7 @@ describe('chat read_issue_attachment tool', () => {
     const output = await execute(input, {
       toolCallId: 'tool-call-1',
       messages: [],
+      context: {},
     })
     if (isAsyncIterable(output))
       throw new Error('Attachment tool streamed its output.')
@@ -181,6 +182,7 @@ describe('chat read_issue_attachment tool', () => {
     const output = await execute(input, {
       toolCallId: 'tool-call-2',
       messages: [],
+      context: {},
     })
     if (isAsyncIterable(output))
       throw new Error('Attachment tool streamed its output.')
@@ -219,6 +221,7 @@ describe('chat read_issue_attachment tool', () => {
     const output = await execute(input, {
       toolCallId: 'tool-call-3',
       messages: [],
+      context: {},
     })
     if (isAsyncIterable(output))
       throw new Error('Attachment tool streamed its output.')
@@ -259,6 +262,7 @@ describe('chat read_issue_attachment tool', () => {
     const output = await execute(input, {
       toolCallId: 'tool-call-4',
       messages: [],
+      context: {},
     })
 
     expect(output).toEqual({
@@ -285,6 +289,7 @@ describe('chat read_issue_attachment tool', () => {
     const output = await execute(input, {
       toolCallId: 'tool-call-4',
       messages: [],
+      context: {},
     })
 
     expect(output).toEqual({
@@ -313,6 +318,7 @@ describe('chat read_issue_attachment tool', () => {
     const output = await execute(input, {
       toolCallId: 'tool-call-5',
       messages: [],
+      context: {},
     })
 
     expect(output).toEqual({
@@ -346,6 +352,7 @@ describe('chat read_issue_attachment tool', () => {
     const output = await execute(input, {
       toolCallId: 'tool-call-6',
       messages: [],
+      context: {},
     })
 
     expect(output).toEqual({
@@ -376,6 +383,7 @@ describe('chat read_issue_attachment tool', () => {
     const output = await execute(input, {
       toolCallId: 'tool-call-7',
       messages: [],
+      context: {},
     })
     const toModelOutput = attachmentTool.toModelOutput
     if (!toModelOutput) throw new Error('Attachment tool has no model output.')
