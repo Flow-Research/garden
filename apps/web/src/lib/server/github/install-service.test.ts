@@ -128,6 +128,8 @@ describe('planGitHubAppInstall', () => {
 
     expect(result.isErr()).toBe(true)
     if (!result.isErr()) return
+    expect(result.error._tag).toBe('GitHubInstallVerifyError')
+    if (result.error._tag !== 'GitHubInstallVerifyError') return
     expect(result.error.status).toBe(502)
     expect(mocks.setGitHubInstallationStatusById).not.toHaveBeenCalled()
   })
