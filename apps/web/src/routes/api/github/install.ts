@@ -32,11 +32,16 @@ function readConnectorFlowId(request: Request) {
   return value || null
 }
 
-function redirectToGitHubPanel(request: Request, flowId?: string | null) {
+function redirectToGitHubPanel(
+  request: Request,
+  workspaceId: string,
+  flowId?: string | null,
+) {
   const url = new URL('/connectors', request.url)
   url.search = connectorCallbackSearchParams({
     connectorId: 'github',
     flowId,
+    workspaceId,
   }).toString()
   return new Response(null, {
     status: 302,
@@ -117,7 +122,7 @@ export const Route = createFileRoute('/api/github/install')({
           })
 
           return event.match({
-            ok: () => redirectToGitHubPanel(request, flowId),
+            ok: () => redirectToGitHubPanel(request, workspaceId, flowId),
             err: (error) =>
               matchError(error, {
                 ConnectorCallbackDatabaseError: (databaseError) =>
