@@ -175,6 +175,13 @@ export interface ComposerProps {
    * `COMPOSER_WIDTH_CLASS_NAME` wrapper.
    */
   queue?: ReactNode
+  /**
+   * Slot rendered directly below the pill, tucked behind its bottom edge the
+   * way `queue` tucks behind its top — the "Connect your apps" tray
+   * (`./composer-connect-apps.tsx`). A slot for the same reason as `queue`:
+   * its data lives in the query cache, not in the composer.
+   */
+  tray?: ReactNode
 }
 
 /**
@@ -317,6 +324,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(
       pendingQuestionsKey,
       onSubmitAnswers,
       queue,
+      tray,
     },
     ref,
   ) {
@@ -1173,6 +1181,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(
               onStop={() => void onStop()}
             />
           </div>
+          {tray}
         </div>
 
         <input
