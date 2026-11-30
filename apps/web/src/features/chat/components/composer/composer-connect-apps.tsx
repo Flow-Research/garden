@@ -1,44 +1,60 @@
-import { useMemo, useState, type ReactElement } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
-import { useWorkspaceId } from '@garden/app-state/hooks'
-import { toast } from 'sonner'
+import { useMemo, useState, type ReactElement } from "react";
+import { Option } from "effect";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { useWorkspaceId } from "@garden/app-state/hooks";
+import { toast } from "sonner";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from '@garden/ui/components/ui/popover'
-import { Spinner } from '@garden/ui/components/ui/spinner'
+} from "@garden/ui/components/ui/popover";
+import { Spinner } from "@garden/ui/components/ui/spinner";
 import {
   Drawer,
   DrawerContent,
   DrawerTitle,
   DrawerTrigger,
-} from '@garden/ui/components/ui/drawer'
-import { useIsMobile } from '@garden/ui/hooks/use-mobile'
-import { cn } from '@garden/ui/lib/utils'
+} from "@garden/ui/components/ui/drawer";
+import { useIsMobile } from "@garden/ui/hooks/use-mobile";
+import { cn } from "@garden/ui/lib/utils";
 import {
   connectIntegration,
   executorOAuthStartUrl,
   searchRegistry,
   type RegistryEntry,
-} from '@/lib/api/executor'
-import { type ExecutorIntegrationItem } from '@/lib/executor-contract'
-import { connectionListOptions, workspaceKeys } from '@/lib/workspace/queries'
-import { executorRegistryKeys } from '@/features/connections/queries'
-import { ProviderIcon } from '@/features/connections/components/provider-icon'
+} from "@/lib/api/executor";
+import { type ExecutorIntegrationItem } from "@/lib/executor-contract";
+import { connectionListOptions, workspaceKeys } from "@/lib/workspace/queries";
+import { executorRegistryKeys } from "@/features/connections/queries";
+import { ProviderIcon } from "@/features/connections/components/provider-icon";
 
-const TRAY_ICON_LIMIT = 4
+const TRAY_ICON_LIMIT = 4;
 
 /** A featured app the person has no live connection to yet. */
 interface UnconnectedApp {
-  entry: RegistryEntry
+  entry: RegistryEntry;
   /** Installed but not connected (setup was started and never finished). */
-  pending: ExecutorIntegrationItem | null
+  pending: ExecutorIntegrationItem | null;
+}
+
+const warmedIcons = new Set<string>();
+
+/** Starts icon downloads before the list opens, so rows paint with logos. */
+function warmIcons(apps: readonly UnconnectedApp[]) {
+  for (const app of apps) {
+    if (Option.isNone(app.entry.icon)) continue;
+    const url = app.entry.icon.value;
+    if (warmedIcons.has(url)) continue;
+    warmedIcons.add(url);
+    new Image().src = url;
+  }
 }
 
 function isLive(integration: ExecutorIntegrationItem): boolean {
-  return integration.status === 'connected' || integration.status === 'degraded'
+  return (
+    integration.status === "connected" || integration.status === "degraded"
+  );
 }
 
 /**
@@ -53,96 +69,98 @@ function isLive(integration: ExecutorIntegrationItem): boolean {
  * that page's drawer through `?connector_id=`.
  */
 export function ComposerConnectApps(): ReactElement | null {
-  const wsId = useWorkspaceId()
-  const queryClient = useQueryClient()
-  const navigate = useNavigate()
-  const [open, setOpen] = useState(false)
-  const isMobile = useIsMobile()
+  const wsId = useWorkspaceId();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const isMobile = useIsMobile();
 
-  const connectionsQuery = useQuery(connectionListOptions(wsId))
+  const connectionsQuery = useQuery(connectionListOptions(wsId));
   const featuredQuery = useQuery({
     queryKey: executorRegistryKeys.featured(),
     queryFn: () => searchRegistry({ featured: true }),
     staleTime: 60 * 60_000,
-  })
+  });
 
   const apps = useMemo<UnconnectedApp[]>(() => {
-    const integrations = connectionsQuery.data?.integrations ?? []
+    const integrations = connectionsQuery.data?.integrations ?? [];
     return (featuredQuery.data?.entries ?? []).flatMap((entry) => {
       const forProvider = integrations.filter(
         (integration) => integration.providerId === entry.providerId,
-      )
-      if (forProvider.some(isLive)) return []
-      return [{ entry, pending: forProvider[0] ?? null }]
-    })
-  }, [connectionsQuery.data?.integrations, featuredQuery.data?.entries])
+      );
+      if (forProvider.some(isLive)) return [];
+      return [{ entry, pending: forProvider[0] ?? null }];
+    });
+  }, [connectionsQuery.data?.integrations, featuredQuery.data?.entries]);
 
   const refreshConnections = () =>
-    queryClient.invalidateQueries({ queryKey: workspaceKeys.connections(wsId) })
+    queryClient.invalidateQueries({
+      queryKey: workspaceKeys.connections(wsId),
+    });
 
   const finishOnConnectionsPage = (slug: string) => {
-    setOpen(false)
-    void navigate({ to: '/connectors', search: { connector_id: slug } })
-  }
+    setOpen(false);
+    void navigate({ to: "/connectors", search: { connector_id: slug } });
+  };
 
   // `/api/oauth/callback` posts `executor-oauth` to `window.opener` and
   // closes the popup. The listener is attached per popup and drops itself on
   // that one reply.
   const authorizeInPopup = (slug: string, name: string) => {
     const popup = window.open(
-      executorOAuthStartUrl(slug, 'user'),
-      'executor-oauth',
-      'popup=yes,width=620,height=760',
-    )
+      executorOAuthStartUrl(slug, "user"),
+      "executor-oauth",
+      "popup=yes,width=620,height=760",
+    );
     if (!popup) {
-      toast.error('Allow popups to finish connecting.')
-      return
+      toast.error("Allow popups to finish connecting.");
+      return;
     }
     const onMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return
+      if (event.origin !== window.location.origin) return;
       if (
-        typeof event.data !== 'object' ||
+        typeof event.data !== "object" ||
         event.data === null ||
-        event.data.type !== 'executor-oauth'
+        event.data.type !== "executor-oauth"
       ) {
-        return
+        return;
       }
-      window.removeEventListener('message', onMessage)
+      window.removeEventListener("message", onMessage);
       if (event.data.ok === true) {
-        toast.success(`${name} connected`)
+        toast.success(`${name} connected`);
       } else {
         toast.error(
-          typeof event.data.error === 'string'
+          typeof event.data.error === "string"
             ? event.data.error
             : `${name} authorization failed`,
-        )
+        );
       }
-      void refreshConnections()
-    }
-    window.addEventListener('message', onMessage)
-  }
+      void refreshConnections();
+    };
+    window.addEventListener("message", onMessage);
+  };
 
   const connectMutation = useMutation({
     mutationFn: (entry: RegistryEntry) =>
-      connectIntegration({ entry, source: entry.sources[0], owner: 'user' }),
+      connectIntegration({ entry, source: entry.sources[0], owner: "user" }),
     onSuccess: async (result, entry) => {
       switch (result.kind) {
-        case 'connected':
-          toast.success(`${entry.name} connected`)
-          break
-        case 'oauth_ready':
-          authorizeInPopup(String(result.slug), entry.name)
-          break
+        case "connected":
+          toast.success(`${entry.name} connected`);
+          break;
+        case "oauth_ready":
+          authorizeInPopup(String(result.slug), entry.name);
+          break;
         // GitHub and Discord install as apps on their own sites; their
         // callbacks land on the Connections page.
-        case 'authorization_redirect':
-          window.location.assign(result.connectUrl)
-          return
-        case 'credentials_required':
-          finishOnConnectionsPage(String(result.slug))
-          break
+        case "authorization_redirect":
+          window.location.assign(result.connectUrl);
+          return;
+        case "credentials_required":
+          finishOnConnectionsPage(String(result.slug));
+          break;
       }
-      await refreshConnections()
+      await refreshConnections();
     },
     onError: (error, entry) =>
       toast.error(
@@ -150,20 +168,20 @@ export function ComposerConnectApps(): ReactElement | null {
           ? error.message
           : `Could not connect ${entry.name}`,
       ),
-  })
+  });
 
-  if (apps.length === 0) return null
+  if (apps.length === 0) return null;
 
   const connect = (app: UnconnectedApp) => {
     if (app.pending) {
-      finishOnConnectionsPage(app.pending.slug)
-      return
+      finishOnConnectionsPage(app.pending.slug);
+      return;
     }
-    connectMutation.mutate(app.entry)
-  }
+    connectMutation.mutate(app.entry);
+  };
 
   const triggerClassName =
-    'flex items-center gap-3 rounded-md px-1.5 py-1 text-sm text-text-secondary transition-colors hover:text-text-default'
+    "flex items-center gap-3 rounded-md px-1.5 py-1 text-sm text-text-secondary transition-colors hover:text-text-default";
   const triggerContent = (
     <>
       Connect your apps
@@ -177,7 +195,7 @@ export function ComposerConnectApps(): ReactElement | null {
         ))}
       </span>
     </>
-  )
+  );
   const list = (
     <AppList
       apps={apps}
@@ -189,11 +207,11 @@ export function ComposerConnectApps(): ReactElement | null {
       }
       onConnect={connect}
       onBrowseAll={() => {
-        setOpen(false)
-        void navigate({ to: '/connectors' })
+        setOpen(false);
+        void navigate({ to: "/connectors" });
       }}
     />
-  )
+  );
 
   /*
     The tray is the pill extended downward, the mirror of the queued-message
@@ -210,7 +228,15 @@ export function ComposerConnectApps(): ReactElement | null {
       {isMobile ? (
         <Drawer open={open} onOpenChange={setOpen} showSwipeHandle>
           <DrawerTrigger
-            render={<button type="button" className={triggerClassName} />}
+            render={
+              <button
+                type="button"
+                className={triggerClassName}
+                onPointerEnter={() => warmIcons(apps)}
+                onPointerDown={() => warmIcons(apps)}
+                onFocus={() => warmIcons(apps)}
+              />
+            }
           >
             {triggerContent}
           </DrawerTrigger>
@@ -224,7 +250,15 @@ export function ComposerConnectApps(): ReactElement | null {
       ) : (
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger
-            render={<button type="button" className={triggerClassName} />}
+            render={
+              <button
+                type="button"
+                className={triggerClassName}
+                onPointerEnter={() => warmIcons(apps)}
+                onPointerDown={() => warmIcons(apps)}
+                onFocus={() => warmIcons(apps)}
+              />
+            }
           >
             {triggerContent}
           </PopoverTrigger>
@@ -242,24 +276,24 @@ export function ComposerConnectApps(): ReactElement | null {
         </Popover>
       )}
     </div>
-  )
+  );
 }
 
 function AppList(props: {
-  apps: UnconnectedApp[]
+  apps: UnconnectedApp[];
   /** Taller rows and padding for touch, used in the phone sheet. */
-  comfortable: boolean
-  busyProviderId: string | null
-  onConnect: (app: UnconnectedApp) => void
-  onBrowseAll: () => void
+  comfortable: boolean;
+  busyProviderId: string | null;
+  onConnect: (app: UnconnectedApp) => void;
+  onBrowseAll: () => void;
 }): ReactElement {
-  const { apps, comfortable, busyProviderId, onConnect, onBrowseAll } = props
+  const { apps, comfortable, busyProviderId, onConnect, onBrowseAll } = props;
   return (
     <>
       <p
         className={cn(
-          'shrink-0 text-xs text-text-secondary',
-          comfortable ? 'px-5 pb-2' : 'px-3 pt-2.5 pb-1',
+          "shrink-0 text-xs text-text-secondary",
+          comfortable ? "px-5 pb-2" : "px-3 pt-2.5 pb-1",
         )}
       >
         Give your agents access to your tools
@@ -267,29 +301,32 @@ function AppList(props: {
       <ul
         aria-label="Apps to connect"
         className={cn(
-          'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain',
-          comfortable ? 'px-2' : 'px-1',
+          // Own compositor layer: the sheet's popup is `will-change-transform`,
+          // and without one rows can drop out of paint mid-scroll.
+          "flex min-h-0 flex-1 transform-gpu flex-col overflow-y-auto overscroll-contain",
+          comfortable ? "px-2" : "px-1",
         )}
       >
         {apps.map((app) => {
-          const busy = busyProviderId === app.entry.providerId
+          const busy = busyProviderId === app.entry.providerId;
           return (
             <li key={app.entry.providerId}>
               <button
                 type="button"
                 disabled={busyProviderId !== null}
-                aria-label={`${app.pending ? 'Finish setting up' : 'Connect'} ${app.entry.name}`}
+                aria-label={`${app.pending ? "Finish setting up" : "Connect"} ${app.entry.name}`}
                 onClick={() => onConnect(app)}
                 className={cn(
-                  'group/app flex w-full items-center rounded-md text-left transition-colors hover:bg-background-main-secondary focus-visible:bg-background-main-secondary focus-visible:outline-none disabled:opacity-60',
-                  comfortable ? 'gap-3 px-3 py-3' : 'gap-2 px-2 py-1.5',
+                  "group/app flex w-full items-center rounded-md text-left transition-colors hover:bg-background-main-secondary focus-visible:bg-background-main-secondary focus-visible:outline-none disabled:opacity-60",
+                  comfortable ? "gap-3 px-3 py-3" : "gap-2 px-2 py-1.5",
                 )}
               >
                 <ProviderIcon
                   icon={app.entry.icon}
+                  loading="eager"
                   className={cn(
-                    'shrink-0 object-contain',
-                    comfortable ? 'size-5' : 'size-4',
+                    "shrink-0 object-contain",
+                    comfortable ? "size-5" : "size-4",
                   )}
                 />
                 <span className="min-w-0 flex-1 truncate text-sm text-text-default">
@@ -299,31 +336,31 @@ function AppList(props: {
                   <Spinner className="size-3 text-text-secondary" />
                 ) : (
                   <span className="shrink-0 text-xs text-text-secondary group-hover/app:text-text-default">
-                    {app.pending ? 'Finish setup' : 'Connect'}
+                    {app.pending ? "Finish setup" : "Connect"}
                   </span>
                 )}
               </button>
             </li>
-          )
+          );
         })}
       </ul>
       <div
         className={cn(
-          'shrink-0 border-t border-border-default',
-          comfortable ? 'px-2 py-2' : 'p-1',
+          "shrink-0 border-t border-border-default",
+          comfortable ? "px-2 py-2" : "p-1",
         )}
       >
         <button
           type="button"
           onClick={onBrowseAll}
           className={cn(
-            'w-full rounded-md text-left text-xs text-text-secondary transition-colors hover:bg-background-main-secondary hover:text-text-default',
-            comfortable ? 'px-3 py-3' : 'px-2 py-1.5',
+            "w-full rounded-md text-left text-xs text-text-secondary transition-colors hover:bg-background-main-secondary hover:text-text-default",
+            comfortable ? "px-3 py-3" : "px-2 py-1.5",
           )}
         >
           Browse all apps
         </button>
       </div>
     </>
-  )
+  );
 }
