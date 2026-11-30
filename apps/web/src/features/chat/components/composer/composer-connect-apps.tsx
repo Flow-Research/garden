@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import { toast } from 'sonner'
-import { Button } from '@garden/ui/components/ui/button'
 import {
   Popover,
   PopoverContent,
@@ -183,45 +182,65 @@ export function ComposerConnectApps(): ReactElement | null {
             ))}
           </span>
         </PopoverTrigger>
-        <PopoverContent side="top" align="end" className="w-80 gap-1 p-1.5">
-          <p className="px-2 pt-1 pb-1.5 text-xs text-text-secondary">
-            Give your agents access to the tools you work in.
+        {/*
+          Capped by Base UI's `--available-height` so it never runs off a
+          short viewport; the list scrolls inside while the header and footer
+          stay put.
+        */}
+        <PopoverContent
+          side="top"
+          align="end"
+          className="max-h-[min(22rem,var(--available-height))] w-[min(18rem,calc(100vw-2rem))] gap-0 overflow-hidden p-1"
+        >
+          <p className="shrink-0 px-2 pt-1.5 pb-1 text-xs text-text-secondary">
+            Give your agents access to your tools
           </p>
-          <ul aria-label="Apps to connect" className="flex flex-col">
+          <ul
+            aria-label="Apps to connect"
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+          >
             {apps.map((app) => {
               const busy =
                 connectMutation.isPending &&
                 connectMutation.variables?.providerId === app.entry.providerId
               return (
-                <li
-                  key={app.entry.providerId}
-                  className="flex items-center gap-2.5 rounded-md px-2 py-1.5"
-                >
-                  <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-background-main-secondary">
-                    <ProviderIcon
-                      icon={app.entry.icon}
-                      className="size-4 object-contain"
-                    />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-sm text-text-default">
-                    {app.entry.name}
-                  </span>
-                  <Button
+                <li key={app.entry.providerId}>
+                  <button
                     type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
                     disabled={connectMutation.isPending}
                     aria-label={`${app.pending ? 'Finish setting up' : 'Connect'} ${app.entry.name}`}
                     onClick={() => connect(app)}
+                    className="group/app flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-background-main-secondary focus-visible:bg-background-main-secondary focus-visible:outline-none disabled:opacity-60"
                   >
-                    {busy ? <Spinner className="size-3" /> : null}
-                    {app.pending ? 'Finish setup' : 'Connect'}
-                  </Button>
+                    <ProviderIcon
+                      icon={app.entry.icon}
+                      className="size-4 shrink-0 object-contain"
+                    />
+                    <span className="min-w-0 flex-1 truncate text-sm text-text-default">
+                      {app.entry.name}
+                    </span>
+                    {busy ? (
+                      <Spinner className="size-3 text-text-secondary" />
+                    ) : (
+                      <span className="shrink-0 text-xs text-text-secondary group-hover/app:text-text-default">
+                        {app.pending ? 'Finish setup' : 'Connect'}
+                      </span>
+                    )}
+                  </button>
                 </li>
               )
             })}
           </ul>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false)
+              void navigate({ to: '/connectors' })
+            }}
+            className="mt-1 shrink-0 rounded-md border-t border-border-default px-2 pt-2 pb-1.5 text-left text-xs text-text-secondary transition-colors hover:text-text-default"
+          >
+            Browse all apps
+          </button>
         </PopoverContent>
       </Popover>
     </div>
