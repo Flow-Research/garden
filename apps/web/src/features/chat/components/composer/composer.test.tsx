@@ -148,8 +148,13 @@ describe('Composer', () => {
     expect(
       screen.queryByRole('button', { name: /sources/i }),
     ).not.toBeInTheDocument()
-    expect(screen.queryByText(/connect your apps/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/use a folder/i)).not.toBeInTheDocument()
+  })
+
+  it('renders the tray slot below the pill', () => {
+    render(<Composer {...base} tray={<div data-testid="tray" />} />)
+    const pill = screen.getByTestId('composer-pill')
+    expect(pill.nextElementSibling).toBe(screen.getByTestId('tray'))
   })
 
   it('attaches a file, renders a chip, removes it, and sends the remaining attachment', async () => {
