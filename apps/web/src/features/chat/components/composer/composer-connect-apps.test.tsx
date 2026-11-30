@@ -93,8 +93,12 @@ describe('ComposerConnectApps', () => {
   it('lists only featured apps without a live connection', () => {
     renderTray([integration('slack.com', 'connected')])
     openPopover()
-    expect(screen.getByRole('button', { name: 'Connect Notion' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Connect Linear' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Connect Notion' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Connect Linear' }),
+    ).toBeInTheDocument()
     expect(screen.queryByText('Slack')).not.toBeInTheDocument()
   })
 
