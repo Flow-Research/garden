@@ -1,4 +1,10 @@
-import { useMemo, useState, type ReactElement } from 'react'
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from 'react'
 import { Option } from 'effect'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
@@ -108,9 +114,25 @@ export function ComposerConnectApps(): ReactElement | null {
   }
 
   // `/api/oauth/callback` posts `executor-oauth` to `window.opener` and
-  // closes the popup. The listener is attached per popup and drops itself on
-  // that one reply.
+  // closes the popup. Only one attempt listens at a time: the reply carries
+  // no integration id, so a listener left over from an abandoned popup would
+  // claim the next attempt's reply under the wrong app name.
+  const disposeOAuthAttempt = useRef<(() => void) | null>(null)
+  const endOAuthAttempt = useCallback(() => {
+    disposeOAuthAttempt.current?.()
+  }, [])
+  // Unmounting ends the attempt too, so a reply to a popup started elsewhere
+  // (the Connections page uses the same message) is not handled here.
+  const trayRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (node === null) return
+      return endOAuthAttempt
+    },
+    [endOAuthAttempt],
+  )
+
   const authorizeInPopup = (slug: string, name: string) => {
+    endOAuthAttempt()
     const popup = window.open(
       executorOAuthStartUrl(slug, 'user'),
       'executor-oauth',
@@ -129,7 +151,7 @@ export function ComposerConnectApps(): ReactElement | null {
       ) {
         return
       }
-      window.removeEventListener('message', onMessage)
+      dispose()
       if (event.data.ok === true) {
         toast.success(`${name} connected`)
       } else {
@@ -141,7 +163,23 @@ export function ComposerConnectApps(): ReactElement | null {
       }
       void refreshConnections()
     }
+    // A window has no close event, so `closed` is polled. The callback posts
+    // its reply and then closes, so one more tick after `closed` is seen lets
+    // a reply still in the queue arrive first.
+    let closedSeen = false
+    const closedPoll = window.setInterval(() => {
+      if (closedSeen) dispose()
+      else closedSeen = popup.closed
+    }, 500)
+    const dispose = () => {
+      window.removeEventListener('message', onMessage)
+      window.clearInterval(closedPoll)
+      if (disposeOAuthAttempt.current === dispose) {
+        disposeOAuthAttempt.current = null
+      }
+    }
     window.addEventListener('message', onMessage)
+    disposeOAuthAttempt.current = dispose
   }
 
   const connectMutation = useMutation({
@@ -228,7 +266,10 @@ export function ComposerConnectApps(): ReactElement | null {
     the tray covers the composer and leaves too little room for the list.
   */
   return (
-    <div className="mx-3 -mt-8 flex justify-end rounded-b-2xl bg-background-main-secondary px-4 pt-10 pb-2.5 md:mx-10 lg:mx-3">
+    <div
+      ref={trayRef}
+      className="mx-3 -mt-8 flex justify-end rounded-b-2xl bg-background-main-secondary px-4 pt-10 pb-2.5 md:mx-10 lg:mx-3"
+    >
       {isMobile ? (
         <Drawer open={open} onOpenChange={setOpen} showSwipeHandle>
           <DrawerTrigger

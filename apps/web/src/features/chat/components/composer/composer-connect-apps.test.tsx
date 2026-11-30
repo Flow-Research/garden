@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Option } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { toast } from 'sonner'
 import { WorkspaceIdProvider } from '@garden/app-state/hooks'
 import { connectIntegration } from '@/lib/api/executor'
 import { workspaceKeys } from '@/lib/workspace/queries'
@@ -144,6 +145,69 @@ describe('ComposerConnectApps', () => {
       ),
     )
     expect(mockNavigate).not.toHaveBeenCalled()
+  })
+
+  function replyFromPopup(ok: boolean) {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        data: { type: 'executor-oauth', ok },
+      }),
+    )
+  }
+
+  async function startOAuth(name: string, slug: string) {
+    vi.mocked(connectIntegration).mockResolvedValueOnce({
+      kind: 'oauth_ready',
+      slug: slug as never,
+      connectUrl: '/unused',
+    })
+    fireEvent.click(screen.getByRole('button', { name: `Connect ${name}` }))
+    await waitFor(() =>
+      expect(window.open).toHaveBeenLastCalledWith(
+        `/api/executor/oauth/start?integration=${slug}&owner=user`,
+        'executor-oauth',
+        expect.any(String),
+      ),
+    )
+  }
+
+  it('credits a reply only to the latest OAuth attempt', async () => {
+    vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window)
+    renderTray([])
+    openPopover()
+    await startOAuth('Notion', 'notion')
+    // Notion's popup is abandoned; Linear's reply must not be read as Notion's.
+    await startOAuth('Linear', 'linear')
+    replyFromPopup(true)
+    expect(toast.success).toHaveBeenCalledTimes(1)
+    expect(toast.success).toHaveBeenCalledWith('Linear connected')
+    replyFromPopup(true)
+    expect(toast.success).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops listening for OAuth replies once the tray unmounts', async () => {
+    vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window)
+    const { unmount } = renderTray([])
+    openPopover()
+    await startOAuth('Linear', 'linear')
+    unmount()
+    replyFromPopup(true)
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it('stops listening once the OAuth popup is closed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const popup = { closed: false }
+    vi.spyOn(window, 'open').mockReturnValue(popup as Window)
+    renderTray([])
+    openPopover()
+    await startOAuth('Linear', 'linear')
+    popup.closed = true
+    vi.advanceTimersByTime(1000)
+    vi.useRealTimers()
+    replyFromPopup(true)
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it('hands credential setup to the Connections page drawer', async () => {
