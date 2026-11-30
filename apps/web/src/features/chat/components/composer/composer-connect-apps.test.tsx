@@ -10,6 +10,11 @@ import { ComposerConnectApps } from './composer-connect-apps'
 
 const WS_ID = 'ws-1'
 const mockNavigate = vi.fn()
+const mobile = vi.hoisted(() => ({ value: false }))
+
+vi.mock('@garden/ui/hooks/use-mobile', () => ({
+  useIsMobile: () => mobile.value,
+}))
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => mockNavigate,
@@ -70,6 +75,19 @@ function openPopover() {
 describe('ComposerConnectApps', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mobile.value = false
+  })
+
+  it('opens the list in a bottom sheet on phones', () => {
+    mobile.value = true
+    renderTray([])
+    openPopover()
+    expect(
+      screen.getByRole('heading', { name: 'Connect your apps' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Connect Notion' }),
+    ).toBeInTheDocument()
   })
 
   it('lists only featured apps without a live connection', () => {

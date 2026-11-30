@@ -60,7 +60,7 @@ The chat timeline renders more than messages. Each of these has its own page:
 
 A tray under the composer pill reads "Connect your apps" and shows the icons of featured catalog integrations that have no live connection yet. It is `composer-connect-apps.tsx`, passed to `Composer` through its `tray` slot. It reads the same cached queries as the Connections page, the featured catalog and the workspace connection snapshot, so it renders nothing until both are cached and disappears once every featured app is connected.
 
-Clicking it opens a popover with one Connect button per app. Connect installs a Personal connection from the catalog's default source, the defaults the Connections page install drawer starts on. What happens next depends on the install response:
+Clicking it opens a popover with one Connect button per app, or a bottom sheet on phones. Connect installs a Personal connection from the catalog's default source, the defaults the Connections page install drawer starts on. What happens next depends on the install response:
 
 - `connected`: done, with a toast.
 - `oauth_ready`: authorization opens in a popup, and chat stays in place. The popup's `executor-oauth` message refreshes the connection list.
