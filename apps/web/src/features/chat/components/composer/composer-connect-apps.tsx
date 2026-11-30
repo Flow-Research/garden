@@ -92,9 +92,13 @@ export function ComposerConnectApps(): ReactElement | null {
     staleTime: 60 * 60_000,
   })
 
+  // A missing snapshot (loading or failed) is not an empty one: treating it
+  // as empty would list apps the person already connected until it arrives.
   const apps = useMemo<UnconnectedApp[]>(() => {
-    const integrations = connectionsQuery.data?.integrations ?? []
-    return (featuredQuery.data?.entries ?? []).flatMap((entry) => {
+    const integrations = connectionsQuery.data?.integrations
+    const featured = featuredQuery.data?.entries
+    if (integrations === undefined || featured === undefined) return []
+    return featured.flatMap((entry) => {
       const forProvider = integrations.filter(
         (integration) => integration.providerId === entry.providerId,
       )

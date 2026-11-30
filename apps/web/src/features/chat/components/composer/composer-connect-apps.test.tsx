@@ -47,7 +47,8 @@ const integration = (
   connections: [],
 })
 
-function renderTray(integrations: unknown[]) {
+/** `null` leaves the connection snapshot loading (it never resolves). */
+function renderTray(integrations: unknown[] | null) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
@@ -59,7 +60,13 @@ function renderTray(integrations: unknown[]) {
     ],
     total: 3,
   })
-  queryClient.setQueryData(workspaceKeys.connections(WS_ID), { integrations })
+  if (integrations === null) {
+    queryClient.setQueryDefaults(workspaceKeys.connections(WS_ID), {
+      queryFn: () => new Promise(() => {}),
+    })
+  } else {
+    queryClient.setQueryData(workspaceKeys.connections(WS_ID), { integrations })
+  }
   return render(
     <QueryClientProvider client={queryClient}>
       <WorkspaceIdProvider wsId={WS_ID}>
@@ -101,6 +108,21 @@ describe('ComposerConnectApps', () => {
       screen.getByRole('button', { name: 'Connect Linear' }),
     ).toBeInTheDocument()
     expect(screen.queryByText('Slack')).not.toBeInTheDocument()
+  })
+
+  it('renders nothing while the connection snapshot is loading', () => {
+    const { container } = renderTray(null)
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('lists every featured app when the snapshot has no integrations', () => {
+    renderTray([])
+    openPopover()
+    for (const name of ['Notion', 'Slack', 'Linear']) {
+      expect(
+        screen.getByRole('button', { name: `Connect ${name}` }),
+      ).toBeInTheDocument()
+    }
   })
 
   it('renders nothing once every featured app is connected', () => {
