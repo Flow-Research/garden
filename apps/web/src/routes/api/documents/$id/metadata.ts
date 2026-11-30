@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { eq } from 'drizzle-orm'
 import { schema } from '@/lib/server/db'
-import { getChatDocumentAccess } from '@/lib/server/document-access'
+import { getChatDocumentAccess } from '@/lib/server/documents/access'
 
 export const Route = createFileRoute('/api/documents/$id/metadata')({
   server: {
