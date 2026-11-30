@@ -6,16 +6,19 @@ owner: '@Umoren'
 last_reviewed: 2026-11-27
 ---
 
-Settings is the authenticated `/settings` page. There is no Settings modal. Every entry point navigates to a section:
+Settings is the authenticated `/settings` page. There is no Settings modal. Every Settings entry point navigates to a section:
 
 | Entry point                                   | Destination                         |
 | --------------------------------------------- | ----------------------------------- |
 | Account menu → **Settings**                   | `/settings` (Profile)               |
 | Workspace menu → **Workspace settings**       | `/settings/general`                 |
 | Workspace menu → **Team members**             | `/settings/user-management/members` |
-| **Invite members** (workspace menu, user card) | `/settings/user-management/members` |
 | Search palette → **Open Settings** (⌘,)       | `/settings`                         |
 | GitHub link notice on Home → **Open settings** | `/settings/profile`                 |
+
+**Invite members** in the workspace menu and the account menu opens the Add a Team Member dialog over the current page instead of navigating to Settings. Only owners and admins see it, because only they can create invitations. If the workspace changes or the inviter loses that role, Garden closes the dialog and discards its unsent rows.
+
+Closing and reopening the invitation dialog starts a new draft. A completed send closes only the dialog opening that started it, so an earlier send cannot close the reopened draft.
 
 ## Page shell
 

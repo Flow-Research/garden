@@ -31,6 +31,7 @@ import {
   memberListOptions,
   skillListOptions,
 } from '@/lib/workspace/queries'
+import { InviteMembersDialog } from '@/features/settings/components/invite-members-dialog'
 import { SearchCommand } from '@/features/search'
 import { ChatRuntimeProvider } from '@/features/chat/chat-runtime-provider'
 import { CreateWorkspaceModal } from '@/features/modals/create-workspace'
@@ -146,6 +147,9 @@ export function AppShell() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [drawerOpen])
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false)
+  const [inviteOpening, setInviteOpening] = useState<{
+    workspaceId: string
+  } | null>(null)
   const [expandedNavIds, setExpandedNavIds] = useState<string[]>(() =>
     pathname.startsWith('/teams/') ? ['teams'] : [],
   )
@@ -166,6 +170,19 @@ export function AppShell() {
         ?.role ?? null,
     [memberListQuery.data, user?.id],
   )
+  const canManageTeams =
+    currentMemberRole === 'owner' || currentMemberRole === 'admin'
+  const inviteOpen =
+    inviteOpening !== null &&
+    inviteOpening.workspaceId === workspaceId &&
+    canManageTeams
+  if (inviteOpening !== null && !inviteOpen) setInviteOpening(null)
+  const openInviteMembers = canManageTeams
+    ? () => {
+        setMobileNavOpen(false)
+        setInviteOpening({ workspaceId })
+      }
+    : undefined
 
   const unreadInboxItems = useMemo(
     () => deduplicateInboxItems(rawInboxItems).filter((item) => !item.read),
@@ -232,8 +249,6 @@ export function AppShell() {
     [tabbedNav, surfaceTabs, tabStep.current, openChatSession, openIssue],
   )
 
-  const canManageTeams =
-    currentMemberRole === 'owner' || currentMemberRole === 'admin'
   const activeTeamChildId = teamNavChildForPathname(pathname)?.id ?? null
 
   const navItems = useMemo(
@@ -350,7 +365,7 @@ export function AppShell() {
                 header={
                   <WorkspaceMenu
                     collapsed={sidebarCollapsed}
-                    onInviteMembers={openMembersSettings}
+                    onInviteMembers={openInviteMembers}
                     onOpenSettings={() => {
                       setMobileNavOpen(false)
                       void navigate({ to: '/settings/general' })
@@ -381,7 +396,7 @@ export function AppShell() {
                       setMobileNavOpen(false)
                       void navigate({ to: '/settings' })
                     }}
-                    onInviteMembers={openMembersSettings}
+                    onInviteMembers={openInviteMembers}
                     onLogout={() => void handleLogout()}
                     onSwitchWorkspace={handleSwitchWorkspace}
                     onCreateWorkspace={() => setCreateWorkspaceOpen(true)}
@@ -425,6 +440,16 @@ export function AppShell() {
               </main>
             </div>
             <SearchCommand />
+            {inviteOpen ? (
+              <InviteMembersDialog
+                workspaceId={inviteOpening.workspaceId}
+                onClose={() =>
+                  setInviteOpening((current) =>
+                    current === inviteOpening ? null : current,
+                  )
+                }
+              />
+            ) : null}
           </ChatRuntimeProvider>
         </>
       ) : (
