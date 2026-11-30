@@ -192,19 +192,24 @@ export function ConnectionsPage({
 
   const startInstalledConnection = useCallback(
     (integration: ExecutorIntegrationItem) => {
+      // Full-page installs cannot send `X-Workspace-ID`; `workspace_id`
+      // keeps them in this workspace if another tab switches the session's.
       if (integration.providerId === 'discord.com') {
-        window.location.assign('/api/discord/install')
+        const url = new URL('/api/discord/install', window.location.origin)
+        url.searchParams.set('workspace_id', wsId)
+        window.location.assign(url.toString())
         return
       }
       if (integration.providerId === 'github.com') {
         const url = new URL('/api/github/install', window.location.origin)
         url.searchParams.set('connector_flow', crypto.randomUUID())
+        url.searchParams.set('workspace_id', wsId)
         window.location.assign(url.toString())
         return
       }
       connectionMutation.mutate({ slug: integration.slug, action: 'connect' })
     },
-    [connectionMutation],
+    [connectionMutation, wsId],
   )
 
   const snapshot = snapshotQuery.data
@@ -582,6 +587,7 @@ export function ConnectionsPage({
               onClose={closeDrawer}
               onConnect={startInstalledConnection}
               onOAuth={openOAuth}
+              workspaceId={wsId}
               onConnected={refreshConnections}
               onManageSource={(slug) =>
                 setManagedProvider({
