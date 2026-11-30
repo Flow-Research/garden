@@ -1,9 +1,12 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
-import { eq } from 'drizzle-orm'
-import { schema } from '@/lib/server/db'
 import { getChatDocumentAccess } from '@/lib/server/documents/access'
+import { getDocumentMetadata } from '@/lib/server/documents/metadata-service'
 
+/**
+ * `/api/documents/$id/metadata`. Auth via document access; metadata DTO from
+ * documents service / queries.
+ */
 export const Route = createFileRoute('/api/documents/$id/metadata')({
   server: {
     handlers: {
@@ -13,40 +16,17 @@ export const Route = createFileRoute('/api/documents/$id/metadata')({
         const access = await getChatDocumentAccess(appContext, routeParams.id)
         if (access instanceof Response) return access
 
-        const [row] = await access.db
-          .select({
-            id: schema.document.id,
-            filename: schema.document.filename,
-            fileType: schema.document.fileType,
-            sizeBytes: schema.document.sizeBytes,
-            pageCount: schema.document.pageCount,
-            structureTree: schema.document.structureTree,
-            status: schema.document.status,
-            updatedAt: schema.document.updatedAt,
-          })
-          .from(schema.document)
-          .where(eq(schema.document.id, routeParams.id))
-          .limit(1)
-
-        if (!row) {
+        const result = await getDocumentMetadata(access.db, routeParams.id)
+        if (result.isErr()) {
           return Response.json(
-            { ok: false, error: 'Not found' },
-            { status: 404 },
+            { ok: false, error: result.error.message },
+            { status: result.error.status },
           )
         }
 
         return Response.json({
           ok: true,
-          metadata: {
-            id: row.id,
-            filename: row.filename,
-            file_type: row.fileType,
-            size_bytes: row.sizeBytes,
-            page_count: row.pageCount,
-            structure_tree: row.structureTree,
-            status: row.status,
-            updated_at: row.updatedAt?.toISOString() ?? null,
-          },
+          metadata: result.value,
         })
       },
     },

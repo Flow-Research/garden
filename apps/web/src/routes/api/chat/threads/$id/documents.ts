@@ -2,22 +2,24 @@ import { Buffer } from 'node:buffer'
 import { Result, TaggedError } from 'better-result'
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
-import { and, desc, eq } from 'drizzle-orm'
 import { uploadChatThreadDocument } from '@/lib/server/chat-agents'
 import { badRequest } from '@/lib/server/control-plane'
+import { listThreadDocumentAttachments } from '@/lib/server/documents/list-thread-service'
 import {
   multipartErrorResponse,
   readMultipartForm,
 } from '@/lib/server/multipart'
 import { MAX_FILE_SIZE } from '@garden/core/constants/upload'
-import { documentDownloadUrl } from '@garden/agent-runtime'
-import { schema } from '@/lib/server/db'
 import { getThreadAccess } from '@/lib/server/chat-threads'
 
 class DocumentUploadError extends TaggedError('DocumentUploadError')<{
   message: string
 }>() {}
 
+/**
+ * `/api/chat/threads/$id/documents` list/upload. Auth via thread access;
+ * list SQL in documents queries/service. Upload stays agent-host RPC.
+ */
 export const Route = createFileRoute('/api/chat/threads/$id/documents')({
   server: {
     handlers: {
@@ -27,47 +29,14 @@ export const Route = createFileRoute('/api/chat/threads/$id/documents')({
         const access = await getThreadAccess(appContext, routeParams.id)
         if (access instanceof Response) return access
 
-        const rows = await access.db
-          .select({
-            id: schema.document.id,
-            filename: schema.document.filename,
-            fileType: schema.document.fileType,
-            status: schema.document.status,
-            sizeBytes: schema.document.sizeBytes,
-            pageCount: schema.document.pageCount,
-            structureTree: schema.document.structureTree,
-            versionId: schema.documentVersion.id,
-            versionNumber: schema.documentVersion.versionNumber,
-            updatedAt: schema.document.updatedAt,
-          })
-          .from(schema.document)
-          .leftJoin(
-            schema.documentVersion,
-            eq(schema.document.currentVersionId, schema.documentVersion.id),
-          )
-          .where(
-            and(
-              eq(schema.document.threadId, access.thread.id),
-              eq(schema.document.workspaceId, access.thread.workspaceId),
-            ),
-          )
-          .orderBy(desc(schema.document.updatedAt))
+        const attachments = await listThreadDocumentAttachments(access.db, {
+          threadId: access.thread.id,
+          workspaceId: access.thread.workspaceId,
+        })
 
         return Response.json({
           ok: true,
-          attachments: rows.map((row) => ({
-            id: row.id,
-            filename: row.filename,
-            file_type: row.fileType,
-            status: row.status,
-            size_bytes: row.sizeBytes,
-            page_count: row.pageCount,
-            structure_tree: row.structureTree,
-            version_id: row.versionId,
-            version_number: row.versionNumber,
-            download_url: documentDownloadUrl(row.id, row.filename),
-            updated_at: row.updatedAt?.toISOString() ?? null,
-          })),
+          attachments,
         })
       },
       POST: async ({ context, request, params }) => {
