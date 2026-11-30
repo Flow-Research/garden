@@ -113,7 +113,7 @@ export async function saveBrainFileUpload(args: {
             new BrainFileUploadError({
               code: 'upload_failed',
               message:
-                'The saved work product file disappeared. Retry saving to Files.',
+                'The saved work product file disappeared. Save it to Files again.',
             }),
           ),
     )
