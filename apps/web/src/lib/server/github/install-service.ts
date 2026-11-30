@@ -6,6 +6,7 @@ import {
   recordConnectorCallbackEvent,
   type ConnectorCallbackDatabaseError,
 } from '@/lib/server/connector-callback-events'
+import { captureApiFailure } from '@/lib/server/api-logging'
 import {
   buildGitHubAppInstallUrl,
   createGitHubSetupState,
@@ -53,6 +54,7 @@ export async function planGitHubAppInstall(input: {
   userId: string
   workspaceId: string
   flowId: string | null
+  request?: Request
 }): Promise<ResultValue<GitHubInstallDecision, GitHubInstallError>> {
   const connected = await getConnectedGitHubInstallation(
     input.db,
@@ -82,6 +84,12 @@ export async function planGitHubAppInstall(input: {
   }
 
   if (connected && verified?.isErr() && verified.error.status !== 404) {
+    await captureApiFailure({
+      request: input.request,
+      event: 'github.installation.verify_failed',
+      error: verified.error,
+      level: 'warn',
+    })
     return Result.err(
       new GitHubInstallVerifyError({
         message: 'Unable to verify the GitHub installation. Try again.',

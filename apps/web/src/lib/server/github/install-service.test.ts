@@ -34,6 +34,10 @@ vi.mock('@/lib/server/github-app', () => ({
   normalizeGitHubAppEnv: mocks.normalizeGitHubAppEnv,
 }))
 
+vi.mock('@/lib/server/api-logging', () => ({
+  captureApiFailure: vi.fn(),
+}))
+
 const env = {
   BETTER_AUTH_SECRET: 'secret',
   GITHUB_CLIENT_ID: 'client',
