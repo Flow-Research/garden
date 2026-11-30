@@ -224,9 +224,9 @@ export function IssueOutputSurface({ issue }: { issue: Issue }) {
     <OutputSection>
       <WorkProductList
         workProducts={workProducts}
-        onRetryFiles={
+        onSaveFiles={
           issue.team_id === null
-            ? (id) => reviewMutation.mutate({ id, action: 'retry_files' })
+            ? (id) => reviewMutation.mutate({ id, action: 'save_to_files' })
             : undefined
         }
         connectorId={issue.source_summary?.connector_id ?? null}
