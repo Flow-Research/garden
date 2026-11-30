@@ -56,6 +56,7 @@ export function GithubIdentityNotice({
       <AlertAction className="flex gap-1">
         <Link
           to="/settings/profile"
+          onClick={onDismiss}
           className={buttonVariants({ size: 'sm', variant: 'ghost' })}
         >
           Open settings
