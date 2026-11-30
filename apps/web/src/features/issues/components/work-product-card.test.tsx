@@ -1,6 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { WorkProductCard, type WorkProductCardProps } from './work-product-card'
+import {
+  WorkProductCard,
+  WorkProductList,
+  type WorkProductCardProps,
+} from './work-product-card'
 
 vi.mock('@/features/common/markdown', () => ({
   Markdown: ({ children }: { children: string }) => <p>{children}</p>,
@@ -19,6 +23,7 @@ function workProduct(
     body: 'Thanks, fixed in the next release.',
     applied_external_url: null,
     previous_versions_count: 0,
+    created_at: '2026-10-20T10:00:00.000Z',
     updated_at: '2026-10-20T10:00:00.000Z',
     ...overrides,
   }
@@ -89,23 +94,21 @@ describe('WorkProductCard', () => {
   })
 
   it.each(['approved', 'applied'] as const)(
-    'offers a retry on an unsaved %s workspace document',
+    'offers Save to Files on an unsaved %s workspace document',
     (status) => {
       const retry = vi.fn()
       render(
         <WorkProductCard
           workProduct={workProduct({ type: 'brief', status })}
-          onRetryFiles={retry}
+          onSaveFiles={retry}
         />,
       )
-      fireEvent.click(
-        screen.getByRole('button', { name: 'Retry saving to Files' }),
-      )
+      fireEvent.click(screen.getByRole('button', { name: 'Save to Files' }))
       expect(retry).toHaveBeenCalledOnce()
     },
   )
 
-  it('keeps recovery available when an older revision already has a file', () => {
+  it('offers Update in Files when a revision already has a saved file', () => {
     const retry = vi.fn()
     render(
       <WorkProductCard
@@ -122,15 +125,13 @@ describe('WorkProductCard', () => {
             },
           },
         })}
-        onRetryFiles={retry}
+        onSaveFiles={retry}
         onApprove={vi.fn()}
         onRequestChanges={vi.fn()}
       />,
     )
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Retry saving to Files' }),
-    )
+    fireEvent.click(screen.getByRole('button', { name: 'Update in Files' }))
     expect(retry).toHaveBeenCalledOnce()
     expect(
       screen.getByRole('link', { name: /research-brief\.md/ }),
@@ -139,5 +140,32 @@ describe('WorkProductCard', () => {
       'href',
       '/api/brain/files/file-1/docx',
     )
+  })
+})
+
+describe('WorkProductList Save to Files', () => {
+  it('offers Save to Files only on the newest document', () => {
+    render(
+      <WorkProductList
+        workProducts={[
+          workProduct({
+            id: 'new',
+            type: 'brief',
+            title: 'New brief',
+            created_at: '2026-11-28T10:00:00.000Z',
+          }),
+          workProduct({
+            id: 'old',
+            type: 'brief',
+            title: 'Old brief',
+            created_at: '2026-11-27T10:00:00.000Z',
+          }),
+        ]}
+        onSaveFiles={vi.fn()}
+      />,
+    )
+    expect(
+      screen.getAllByRole('button', { name: 'Save to Files' }),
+    ).toHaveLength(1)
   })
 })

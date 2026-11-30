@@ -110,13 +110,9 @@ The admin screens follow the November 2026 Teams designs, with "Team" in place o
 - Below 1280px, the Team detail card fills the space under the breadcrumb edge to edge. At 1280px and above, the card sits inside a padded frame. On phones, summary cards stack, the tab pills scroll sideways, and each toolbar wraps below the pills.
 - Below 1280px, issue rows stack the title, labels, and description preview, with dividers between rows. On wider screens, rows use an inline layout and wrap chips when space runs out. The title and preview open the issue. Team and project chips are plain labels.
 
-## Settings opens the Teams page
+## Settings manages Teams
 
-Workspace owners and admins see a **Teams** entry under the workspace section of Settings. It is not a Settings tab. Clicking it closes Settings, then navigates to `/teams`, so the Teams page never mounts under the open modal. Members do not see the entry, and it stays hidden while the member list loads.
-
-The entry exists so admins who look for Team management in Settings find it. Settings does not copy the Teams pages, and there is no Settings-specific Teams API. `TeamsSettingsLink` in `apps/web/src/features/settings/components/settings-page.tsx` implements it.
-
-Settings remembers its selected tab. `useSettingsDialogStore` keeps `activeTab` while the dialog is closed, so reopening Settings returns to the last tab. `openSettings('members')` still deep-links to a tab.
+Workspace owners and admins manage Teams from Settings at `/settings/user-management/teams`, described in [Settings](./settings.md#user-management). It reuses the Teams panel and queries; there is no Settings-specific Teams API.
 
 ## The client caches one Team list shape
 
