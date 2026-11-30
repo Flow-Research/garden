@@ -3,10 +3,7 @@ import { requireAppRequestContext } from '@/lib/server/context'
 import { getChatDocumentAccess } from '@/lib/server/documents/access'
 import { getDocumentMetadata } from '@/lib/server/documents/metadata-service'
 
-/**
- * `/api/documents/$id/metadata`. Auth via document access; metadata DTO from
- * documents service / queries.
- */
+/** GET document metadata after chat-document access. */
 export const Route = createFileRoute('/api/documents/$id/metadata')({
   server: {
     handlers: {
@@ -17,18 +14,16 @@ export const Route = createFileRoute('/api/documents/$id/metadata')({
         if (access instanceof Response) return access
 
         const result = await getDocumentMetadata(access.db, routeParams.id)
-        if (result.isErr()) {
-          return Response.json(
-            { ok: false, error: result.error.message },
-            { status: result.error.status },
-          )
-        }
-
-        return Response.json({
-          ok: true,
-          metadata: result.value,
+        return result.match({
+          ok: (metadata) => Response.json({ ok: true, metadata }),
+          err: (error) =>
+            Response.json(
+              { ok: false, error: error.message },
+              { status: error.status },
+            ),
         })
       },
     },
   },
 })
+

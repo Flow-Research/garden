@@ -16,10 +16,7 @@ class DocumentUploadError extends TaggedError('DocumentUploadError')<{
   message: string
 }>() {}
 
-/**
- * `/api/chat/threads/$id/documents` list/upload. Auth via thread access;
- * list SQL in documents queries/service. Upload stays agent-host RPC.
- */
+/** List or upload chat-thread document attachments. */
 export const Route = createFileRoute('/api/chat/threads/$id/documents')({
   server: {
     handlers: {

@@ -2,6 +2,7 @@ import { Result, TaggedError } from 'better-result'
 import type { AppRequestContext } from '@/lib/server/context'
 import {
   forbidden,
+  json,
   notFound,
   requireSession,
   unauthorized,
@@ -38,7 +39,7 @@ export async function getChatDocumentAccess(
       }),
   })
   if (rowResult.isErr()) {
-    return Response.json({ error: rowResult.error.message }, { status: 500 })
+    return json({ error: rowResult.error.message }, 500)
   }
   if (!rowResult.value) return notFound('Document not found')
 

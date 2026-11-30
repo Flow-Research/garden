@@ -16,10 +16,7 @@ export type ThreadDocumentAttachmentDto = {
   updated_at: string | null
 }
 
-/**
- * Lists attachments for a chat thread the caller already authorized.
- * Mirrors `listWorkspaceAgents`: DTO map only, no failure Result.
- */
+/** Lists attachments for a chat thread the caller already authorized. */
 export async function listThreadDocumentAttachments(
   db: Db,
   input: { threadId: string; workspaceId: string },
