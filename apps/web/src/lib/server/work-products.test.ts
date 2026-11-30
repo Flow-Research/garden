@@ -665,6 +665,15 @@ const approve = (closeIssue: boolean) =>
     workspaceId,
   })
 
+const saveToFiles = () =>
+  reviewWorkProduct({
+    actorUserId,
+    env: {} as never,
+    input: { action: 'save_to_files' },
+    workProductId,
+    workspaceId,
+  })
+
 const inReview = (overrides: Record<string, unknown>) => ({
   ...approvedWorkProduct({}),
   status: 'review',
@@ -672,7 +681,7 @@ const inReview = (overrides: Record<string, unknown>) => ({
   ...overrides,
 })
 
-describe('approve saves the work product to Files', () => {
+describe('saving document work products to Files', () => {
   beforeEach(() => {
     filesState.folders = [
       {
@@ -694,9 +703,9 @@ describe('approve saves the work product to Files', () => {
     ['Approve', false],
     ['Approve and close', true],
   ])(
-    '%s on a brief saves the body as Markdown in the folder named after the workspace',
+    '%s on a never-saved brief does not save it to Files',
     async (_label, closeIssue) => {
-      const { db, inserts, sets } = await makeApplyDb({
+      const { db, inserts } = await makeApplyDb({
         linkedRepos: [],
         issueTeamId: null,
         workProduct: inReview({}),
@@ -705,80 +714,89 @@ describe('approve saves the work product to Files', () => {
 
       const result = await approve(closeIssue)
 
-      const fileUrl = `/api/brain/files/${savedFileId}/content`
       expect(result.isOk() && result.value).toEqual({
         action: 'approve',
         workProductId,
-        files: {
-          status: 'saved',
-          fileId: savedFileId,
-          fileName: 'workstream-task-guide.md',
-          folderId: teamFolderId,
-          folderName: 'Flow Research',
-          url: fileUrl,
-          overwritten: false,
-        },
+        files: { status: 'skipped' },
       })
-      expect(filesState.uploads).toEqual([
-        {
-          name: 'workstream-task-guide.md',
-          text: '# Workstream task guide\n\nApproved text.',
-          ownerUserId: actorUserId,
-          workspaceId,
-        },
-      ])
-      expect(filesState.memberships).toEqual([
-        { folderId: teamFolderId, fileId: savedFileId },
-      ])
-      expect(savedFilePayload(sets)).toMatchObject({
-        file_id: savedFileId,
-        folder_id: teamFolderId,
-        url: fileUrl,
-        saved_by: actorUserId,
-      })
+      expect(filesState.uploads).toEqual([])
+      expect(filesState.overwrites).toEqual([])
+      expect(filesState.memberships).toEqual([])
       expect(
-        inserts.find(
-          (row) => row.eventType === 'issue_run:work_product_saved_to_files',
-        )?.payload,
-      ).toMatchObject({
-        file_id: savedFileId,
-        folder_id: teamFolderId,
-        overwritten: false,
-      })
+        inserts.some((row) =>
+          String(row.eventType).startsWith('issue_run:work_product_save'),
+        ),
+      ).toBe(false)
     },
   )
 
-  it('saves the edited body when the reviewer edits on approve', async () => {
-    const { db } = await makeApplyDb({
+  it('Save to Files saves the approved body as Markdown in the folder named after the workspace', async () => {
+    const { db, inserts, sets } = await makeApplyDb({
       linkedRepos: [],
       issueTeamId: null,
-      workProduct: inReview({}),
+      workProduct: approvedWorkProduct({}),
     })
     state.db = db
 
-    await reviewWorkProduct({
-      actorUserId,
-      env: {} as never,
-      input: { action: 'approve', close_issue: false, edited_body: '# Edited' },
-      workProductId,
-      workspaceId,
-    })
+    const result = await saveToFiles()
 
-    expect(filesState.uploads.map((upload) => upload.text)).toEqual([
-      '# Edited',
+    const fileUrl = `/api/brain/files/${savedFileId}/content`
+    expect(result.isOk() && result.value).toEqual({
+      action: 'save_to_files',
+      workProductId,
+      files: {
+        status: 'saved',
+        fileId: savedFileId,
+        fileName: 'workstream-task-guide.md',
+        folderId: teamFolderId,
+        folderName: 'Flow Research',
+        url: fileUrl,
+        overwritten: false,
+      },
+    })
+    expect(filesState.uploads).toEqual([
+      {
+        name: 'workstream-task-guide.md',
+        text: '# Workstream task guide\n\nApproved text.',
+        ownerUserId: actorUserId,
+        workspaceId,
+      },
     ])
+    expect(filesState.memberships).toEqual([
+      { folderId: teamFolderId, fileId: savedFileId },
+    ])
+    expect(savedFilePayload(sets)).toMatchObject({
+      file_id: savedFileId,
+      folder_id: teamFolderId,
+      url: fileUrl,
+      saved_by: actorUserId,
+    })
+    expect(
+      inserts.find(
+        (row) => row.eventType === 'issue_run:work_product_saved_to_files',
+      )?.payload,
+    ).toMatchObject({
+      file_id: savedFileId,
+      folder_id: teamFolderId,
+      overwritten: false,
+    })
+    expect(
+      inserts.some(
+        (row) => row.eventType === 'issue_run:work_product_approved',
+      ),
+    ).toBe(false)
   })
 
-  it('creates a shared folder named after the workspace when none exists', async () => {
+  it('Save to Files creates a shared folder named after the workspace when none exists', async () => {
     filesState.folders = []
     const { db } = await makeApplyDb({
       linkedRepos: [],
       issueTeamId: null,
-      workProduct: inReview({}),
+      workProduct: approvedWorkProduct({}),
     })
     state.db = db
 
-    const result = await approve(false)
+    const result = await saveToFiles()
 
     expect(filesState.folders).toEqual([
       {
@@ -796,68 +814,24 @@ describe('approve saves the work product to Files', () => {
     })
   })
 
-  it('saves a workspace issue with no Team to the folder named after the workspace', async () => {
-    filesState.folders = []
-    const { db } = await makeApplyDb({
-      linkedRepos: [],
-      issueTeamId: null,
-      workProduct: inReview({}),
-    })
-    state.db = db
-
-    const result = await approve(false)
-
-    expect(filesState.folders.map((folder) => folder.name)).toEqual([
-      'Flow Research',
-    ])
-    expect(result.isOk() && result.value).toMatchObject({
-      files: { status: 'saved', folderName: 'Flow Research' },
-    })
-  })
-
   it('keeps a Team issue document out of workspace Files', async () => {
     const { db } = await makeApplyDb({
       linkedRepos: [],
-      workProduct: inReview({}),
+      workProduct: approvedWorkProduct({}),
       issueTeamId: teamId,
     })
     state.db = db
-    const result = await approve(false)
-    expect(result.isOk() && result.value).toMatchObject({
-      files: { status: 'skipped' },
-    })
+
+    const result = await saveToFiles()
+
+    expect(result.isErr()).toBe(true)
     expect(filesState.uploads).toHaveLength(0)
     expect(filesState.overwrites).toHaveLength(0)
   })
 
-  it('retries a workspace document without writing another approval event', async () => {
-    const { db, inserts } = await makeApplyDb({
-      linkedRepos: [],
-      workProduct: approvedWorkProduct({}),
-      issueTeamId: null,
-    })
-    state.db = db
-    const result = await reviewWorkProduct({
-      actorUserId,
-      env: {} as never,
-      input: { action: 'retry_files' },
-      workProductId,
-      workspaceId,
-    })
-    expect(result.isOk() && result.value).toMatchObject({
-      action: 'retry_files',
-      files: { status: 'saved' },
-    })
-    expect(
-      inserts.some(
-        (row) => row.eventType === 'issue_run:work_product_approved',
-      ),
-    ).toBe(false)
-  })
-
   const previousFileId = '00000000-0000-4000-8000-00000000000b'
 
-  it('retries the latest approved body even when an older revision has a saved file', async () => {
+  it('Save to Files writes the latest approved body over an earlier saved file', async () => {
     filesState.existingFiles = [previousFileId]
     const { db } = await makeApplyDb({
       linkedRepos: [],
@@ -866,13 +840,9 @@ describe('approve saves the work product to Files', () => {
       workProduct: { ...approvedWorkProduct({}), body: 'Revised text' },
     })
     state.db = db
-    const result = await reviewWorkProduct({
-      actorUserId,
-      env: {} as never,
-      input: { action: 'retry_files' },
-      workProductId,
-      workspaceId,
-    })
+
+    const result = await saveToFiles()
+
     expect(result.isOk() && result.value).toMatchObject({
       files: { status: 'saved', fileId: previousFileId, overwritten: true },
     })
@@ -881,50 +851,56 @@ describe('approve saves the work product to Files', () => {
     ])
   })
 
+  it('Save to Files saves anew when the earlier saved file was deleted', async () => {
+    const { db } = await makeApplyDb({
+      linkedRepos: [],
+      savedFileHistoryId: previousFileId,
+      issueTeamId: null,
+      workProduct: approvedWorkProduct({}),
+    })
+    state.db = db
+
+    const result = await saveToFiles()
+
+    expect(result.isOk() && result.value).toMatchObject({
+      files: { status: 'saved', fileId: savedFileId, overwritten: false },
+    })
+    expect(filesState.uploads).toHaveLength(1)
+  })
+
   it('does not authorize overwriting another file from the work product payload', async () => {
     filesState.existingFiles = [previousFileId]
     const { db } = await makeApplyDb({
       linkedRepos: [],
       issueTeamId: null,
-      workProduct: inReview({
-        payload: {
-          saved_file: {
-            file_id: previousFileId,
-            file_name: 'private.md',
-            folder_id: teamFolderId,
-            url: `/api/brain/files/${previousFileId}/content`,
-            saved_by: actorUserId,
-            saved_at: '2026-11-01T00:00:00.000Z',
-          },
+      workProduct: approvedWorkProduct({
+        saved_file: {
+          file_id: previousFileId,
+          file_name: 'private.md',
+          folder_id: teamFolderId,
+          url: `/api/brain/files/${previousFileId}/content`,
+          saved_by: actorUserId,
+          saved_at: '2026-11-01T00:00:00.000Z',
         },
       }),
     })
     state.db = db
-    const result = await approve(false)
+
+    const result = await saveToFiles()
+
     expect(result.isOk() && result.value).toMatchObject({
       files: { status: 'saved', overwritten: false },
     })
     expect(filesState.overwrites).toEqual([])
   })
 
-  it('re-approving a revised work product overwrites the same file', async () => {
+  it('re-approving a revision of a saved document updates the same file', async () => {
     filesState.existingFiles = [previousFileId]
     const { db, inserts } = await makeApplyDb({
       linkedRepos: [],
       savedFileHistoryId: previousFileId,
       issueTeamId: null,
-      workProduct: inReview({
-        payload: {
-          saved_file: {
-            file_id: previousFileId,
-            file_name: 'workstream-task-guide.md',
-            folder_id: teamFolderId,
-            url: `/api/brain/files/${previousFileId}/content`,
-            saved_by: actorUserId,
-            saved_at: '2026-11-01T00:00:00.000Z',
-          },
-        },
-      }),
+      workProduct: inReview({}),
     })
     state.db = db
 
@@ -945,6 +921,51 @@ describe('approve saves the work product to Files', () => {
         (row) => row.eventType === 'issue_run:work_product_saved_to_files',
       )?.payload,
     ).toMatchObject({ file_id: previousFileId, overwritten: true })
+  })
+
+  it('re-approving updates the saved file with the reviewer edit', async () => {
+    filesState.existingFiles = [previousFileId]
+    const { db } = await makeApplyDb({
+      linkedRepos: [],
+      savedFileHistoryId: previousFileId,
+      issueTeamId: null,
+      workProduct: inReview({}),
+    })
+    state.db = db
+
+    await reviewWorkProduct({
+      actorUserId,
+      env: {} as never,
+      input: { action: 'approve', close_issue: false, edited_body: '# Edited' },
+      workProductId,
+      workspaceId,
+    })
+
+    expect(filesState.overwrites).toEqual([
+      { fileId: previousFileId, text: '# Edited' },
+    ])
+  })
+
+  it('re-approving does not bring back a saved file the user deleted', async () => {
+    const { db, inserts } = await makeApplyDb({
+      linkedRepos: [],
+      savedFileHistoryId: previousFileId,
+      issueTeamId: null,
+      workProduct: inReview({}),
+    })
+    state.db = db
+
+    const result = await approve(false)
+
+    expect(result.isOk() && result.value).toMatchObject({
+      files: { status: 'skipped' },
+    })
+    expect(filesState.uploads).toEqual([])
+    expect(
+      inserts.some(
+        (row) => row.eventType === 'issue_run:work_product_saved_to_files',
+      ),
+    ).toBe(false)
   })
 
   it.each(['pull_request', 'connector_reply'])(
@@ -974,44 +995,37 @@ describe('approve saves the work product to Files', () => {
     },
   )
 
-  it('keeps the approval and reports the failure when saving fails', async () => {
+  it('reports the failure when Save to Files fails', async () => {
     filesState.uploadFailure = 'R2 unavailable'
     const { db, inserts } = await makeApplyDb({
       linkedRepos: [],
       issueTeamId: null,
-      workProduct: inReview({}),
+      workProduct: approvedWorkProduct({}),
     })
     state.db = db
 
-    const result = await approve(false)
+    const result = await saveToFiles()
 
     expect(result.isOk() && result.value).toEqual({
-      action: 'approve',
+      action: 'save_to_files',
       workProductId,
       files: { status: 'failed', message: 'R2 unavailable' },
     })
-    expect(
-      inserts.some(
-        (row) => row.eventType === 'issue_run:work_product_approved',
-      ),
-    ).toBe(true)
     const failure = inserts.find(
       (row) => row.eventType === 'issue_run:work_product_save_failed',
     )
     expect(failure).toMatchObject({
       level: 'error',
+      message: 'Saving to Files failed: R2 unavailable',
       payload: { work_product_id: workProductId, error: 'R2 unavailable' },
     })
   })
 })
 
-describe('save_to_files is gone', () => {
-  it('rejects the removed save_to_files review action', () => {
+describe('retry_files is gone', () => {
+  it('rejects the removed retry_files review action', () => {
     expect(
-      workProductReviewBodySchema.safeParse({
-        action: 'save_to_files',
-        folder_id: teamFolderId,
-      }).success,
+      workProductReviewBodySchema.safeParse({ action: 'retry_files' }).success,
     ).toBe(false)
   })
 })
