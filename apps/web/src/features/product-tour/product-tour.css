@@ -70,6 +70,20 @@
   background-color: color-mix(in oklch, var(--primary), transparent 20%);
 }
 
+/* Skip reads as a quiet link so Next stays the primary action. */
+.driver-popover.garden-tour .driver-popover-footer .garden-tour-skip {
+  margin-right: auto;
+  padding: 0 6px;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.driver-popover.garden-tour .driver-popover-footer .garden-tour-skip:hover {
+  background-color: transparent;
+  color: var(--text-neutral-default);
+  text-decoration: underline;
+}
+
 .driver-popover.garden-tour .driver-popover-footer button:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
@@ -83,15 +97,18 @@
   color: var(--text-neutral-default);
 }
 
-.driver-popover.garden-tour .driver-popover-arrow-side-left.driver-popover-arrow {
+.driver-popover.garden-tour
+  .driver-popover-arrow-side-left.driver-popover-arrow {
   border-left-color: var(--popover);
 }
 
-.driver-popover.garden-tour .driver-popover-arrow-side-right.driver-popover-arrow {
+.driver-popover.garden-tour
+  .driver-popover-arrow-side-right.driver-popover-arrow {
   border-right-color: var(--popover);
 }
 
-.driver-popover.garden-tour .driver-popover-arrow-side-top.driver-popover-arrow {
+.driver-popover.garden-tour
+  .driver-popover-arrow-side-top.driver-popover-arrow {
   border-top-color: var(--popover);
 }
 

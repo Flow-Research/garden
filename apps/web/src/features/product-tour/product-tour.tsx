@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { useRouter, type AnyRouter } from '@tanstack/react-router'
 import { Result } from 'better-result'
-import { driver, type DriveStep, type Driver } from 'driver.js'
+import { driver, type DriveStep, type Driver, type PopoverDOM } from 'driver.js'
 import 'driver.js/dist/driver.css'
 import { toast } from 'sonner'
 import { useAuthStore } from '@garden/app-state/auth'
@@ -92,10 +92,13 @@ function startProductTour(router: AnyRouter, onEnded: () => void) {
   const move = (tour: Driver, direction: 1 | -1) => {
     if (moving) return
     moving = true
-    void openStep(tour, (tour.getActiveIndex() ?? 0) + direction, direction)
-      .finally(() => {
-        moving = false
-      })
+    void openStep(
+      tour,
+      (tour.getActiveIndex() ?? 0) + direction,
+      direction,
+    ).finally(() => {
+      moving = false
+    })
   }
 
   const tour = driver({
@@ -124,6 +127,9 @@ function startProductTour(router: AnyRouter, onEnded: () => void) {
     onPrevClick: (_element, _step, { driver: active }) => {
       move(active, -1)
     },
+    onPopoverRender: (popover, { driver: active }) => {
+      renderSkipButton(popover, !active.isLastStep())
+    },
     onDestroyed: (_element, _step, { reason }) => {
       if (reason !== 'api' && reason !== 'replaced') onEnded()
     },
@@ -133,6 +139,24 @@ function startProductTour(router: AnyRouter, onEnded: () => void) {
   return () => {
     if (tour.isActive()) tour.destroy()
   }
+}
+
+/**
+ * Renders a "Skip tour" text button in the popover footer, except on the last
+ * step where Done already ends the tour. It clicks driver.js's own close
+ * button, so skipping ends the tour with the `close` reason and is recorded
+ * like any other dismissal. driver.js can reuse the popover between steps, so
+ * any earlier button is removed first.
+ */
+function renderSkipButton(popover: PopoverDOM, show: boolean) {
+  popover.footerButtons.querySelector('.garden-tour-skip')?.remove()
+  if (!show) return
+  const skip = document.createElement('button')
+  skip.type = 'button'
+  skip.className = 'garden-tour-skip'
+  skip.textContent = 'Skip tour'
+  skip.addEventListener('click', () => popover.closeButton.click())
+  popover.footerButtons.prepend(skip)
 }
 
 function stepSelector(step: TourStep, pointAtSidebar: boolean) {
@@ -175,7 +199,9 @@ function toDriveStep(step: TourStep, pointAtSidebar: boolean): DriveStep {
       description: step.description,
       // Sidebar rows sit on the left edge; page controls let driver.js pick
       // the side with room.
-      ...(onSidebar ? { side: 'right' as const, align: 'center' as const } : {}),
+      ...(onSidebar
+        ? { side: 'right' as const, align: 'center' as const }
+        : {}),
     },
   }
 }

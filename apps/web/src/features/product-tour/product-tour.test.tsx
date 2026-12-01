@@ -85,4 +85,47 @@ describe('ProductTour', () => {
     endTour('api')
     expect(updateMe).not.toHaveBeenCalled()
   })
+
+  it('shows Skip tour, which dismisses through the close button', () => {
+    signIn()
+    render(<ProductTour />)
+    const popover = renderPopover({ lastStep: false })
+    const skip =
+      popover.footerButtons.querySelector<HTMLButtonElement>(
+        '.garden-tour-skip',
+      )
+    expect(skip?.textContent).toBe('Skip tour')
+    skip?.click()
+    expect(popover.closeButton.click).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides Skip tour on the last step', () => {
+    signIn()
+    render(<ProductTour />)
+    const popover = renderPopover({ lastStep: false })
+    tour.config?.onPopoverRender?.(
+      popover as never,
+      hookOpts({ lastStep: true }),
+    )
+    expect(popover.footerButtons.querySelector('.garden-tour-skip')).toBeNull()
+  })
 })
+
+function hookOpts({ lastStep }: { lastStep: boolean }) {
+  return {
+    config: tour.config ?? {},
+    state: {},
+    driver: { isLastStep: () => lastStep } as never,
+    index: 0,
+  }
+}
+
+function renderPopover({ lastStep }: { lastStep: boolean }) {
+  const closeButton = document.createElement('button')
+  closeButton.click = vi.fn()
+  const popover = { footerButtons: document.createElement('div'), closeButton }
+  act(() => {
+    tour.config?.onPopoverRender?.(popover as never, hookOpts({ lastStep }))
+  })
+  return popover
+}

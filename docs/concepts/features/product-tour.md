@@ -14,7 +14,7 @@ A signed-in user who has not seen the product tour gets it the first time the ap
 
 - **Completion lives on the account, not the browser.** `user.product_tour_completed_at` is a Postgres column, so a new device, a private window, or cleared site data does not bring the tour back. A `localStorage` flag was rejected for that reason.
 - **Hide first, then save.** Ending the tour sets the time in the auth store at once, then `PATCH /api/me` stores it. If the write fails, a toast says so and the tour shows again on the next load.
-- **Skipping counts as done.** The close button and Escape end the tour the same way Done does. Showing it again to someone who closed it on purpose would be a nag. Clicking the dimmed page does nothing, so a stray click cannot end it.
+- **Skipping counts as done.** Skip tour, the close button, and Escape end the tour the same way Done does. Skip tour is a quiet text button in every footer except the last, where Done does the same job; it clicks driver.js's close button, so it shares the close path. Showing it again to someone who closed it on purpose would be a nag. Clicking the dimmed page does nothing, so a stray click cannot end it.
 - **One stop per sidebar surface, then its key controls.** `TOUR_STOPS` in `apps/web/src/features/product-tour/steps.ts` lists the stops. Each stop names a sidebar item id, and the route comes from `NAV_ITEMS`, so the tour cannot point at a route the sidebar does not have. A stop's `highlights` name page controls by their `data-tour` attribute. `tourSteps` flattens stops and highlights into the step list.
 - **Page controls are found by `data-tour`.** A highlight is a stable attribute on the control, not a class or text match, so restyling a page does not break the tour. The anchors are:
 
@@ -40,7 +40,7 @@ In scope:
 
 - Auto-start in the app shell for users with no `product_tour_completed_at`.
 - Next and Back navigate between surface routes and their key controls.
-- Done, the close button, and Escape record completion on the account.
+- Done, Skip tour, the close button, and Escape record completion on the account.
 - Desktop and phone layouts, light and dark themes.
 
 Out of scope:
@@ -56,7 +56,7 @@ Out of scope:
 1. After sign-up, or the first sign-in after this feature shipped, the shell opens a centered "Welcome to Garden" popover over a dimmed page.
 2. Next opens Home and points at its sidebar item. Each Next opens the next surface, points at its sidebar item, then at its key controls, with "n of 20" progress.
 3. Back returns to the previous step, opening its page if needed.
-4. The last stop says how to open search. Done, the close button, or Escape ends the tour. It does not return after reload or on another device.
+4. Skip tour, the close button, or Escape ends the tour from any step. The last stop says how to open search, and Done ends it there. It does not return after reload or on another device.
 5. If saving completion fails, a toast says so. The tour stays hidden for this session and shows again on the next load.
 
 ## Where it lives
@@ -75,7 +75,7 @@ The tour reads the signed-in user from the auth store. It writes only that user'
 
 ## How to verify it
 
-See the [product tour verification map](../../../.agents/skills/verify/features/product-tour.md). `steps.test.ts` checks that every sidebar surface appears once in order and that each page control sits on its own surface's route. `product-tour.test.tsx` checks that `product_tour_completed_at` gates the tour and that Done, close, and Escape save completion while an app teardown does not.
+See the [product tour verification map](../../../.agents/skills/verify/features/product-tour.md). `steps.test.ts` checks that every sidebar surface appears once in order and that each page control sits on its own surface's route. `product-tour.test.tsx` checks that `product_tour_completed_at` gates the tour that Done, close, and Escape save completion while an app teardown does not, and that Skip tour shows on every step but the last and dismisses through the close button.
 
 ## Gaps and follow-up
 
