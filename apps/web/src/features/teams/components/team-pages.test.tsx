@@ -71,13 +71,19 @@ vi.mock('@/features/issues/components/list-view', () => ({
 
 vi.mock('@/features/issues/components/board-view', () => ({
   BoardView: ({
+    allIssues,
     issues,
     visibleStatuses,
   }: {
+    allIssues?: Array<{ id: string }>
     issues: Array<{ id: string }>
     visibleStatuses?: string[]
   }) => (
-    <div data-statuses={visibleStatuses?.join(',')} data-testid="team-board">
+    <div
+      data-all-issues={allIssues?.map((issue) => issue.id).join(',')}
+      data-statuses={visibleStatuses?.join(',')}
+      data-testid="team-board"
+    >
       {issues.map((issue) => issue.id).join(',')}
     </div>
   ),
@@ -1302,6 +1308,66 @@ describe('teams UI', () => {
     )
     await waitFor(() => {
       expect(apiMocks.removeTeamMember).toHaveBeenCalledWith('team-1', 'tm-3')
+    })
+  })
+
+  it('counts hidden board columns from searched issues on the Team Issues tab', async () => {
+    apiMocks.getTeam.mockResolvedValue(makeTeam())
+    apiMocks.listTeamMembers.mockResolvedValue({
+      members: [makeMember()],
+      total: 1,
+    })
+    apiMocks.listIssues.mockResolvedValue({
+      issues: [
+        {
+          id: 'issue-1',
+          team_id: 'team-1',
+          status: 'todo',
+          identifier: 'ISS-1',
+          title: 'Fix login',
+          description: null,
+        },
+        {
+          id: 'issue-2',
+          team_id: 'team-1',
+          status: 'todo',
+          identifier: 'ISS-2',
+          title: 'Write docs',
+          description: null,
+        },
+        {
+          id: 'issue-3',
+          team_id: 'team-1',
+          status: 'in_progress',
+          identifier: 'ISS-3',
+          title: 'Login page',
+          description: null,
+        },
+      ],
+      total: 3,
+    })
+    teamIssueViewStore.setState({ viewMode: 'board' })
+    teamIssueViewStore.getState().hideStatus('todo')
+
+    renderWithQuery(
+      <TeamDetail teamId="team-1" tab="issues" onTabChange={() => {}} />,
+    )
+
+    // Hidden Todo issues still reach the hidden-column counter.
+    const board = await screen.findByTestId('team-board')
+    expect(board).toHaveTextContent('issue-3')
+    expect(board).not.toHaveTextContent('issue-1')
+    expect(board).toHaveAttribute('data-all-issues', 'issue-1,issue-2,issue-3')
+
+    // Search still narrows what the counter sees.
+    fireEvent.change(screen.getByLabelText('Search issues'), {
+      target: { value: 'login' },
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('team-board')).toHaveAttribute(
+        'data-all-issues',
+        'issue-1,issue-3',
+      )
     })
   })
 

@@ -62,9 +62,11 @@ export function TeamIssuesPanel({
   const includeNoProject = useViewStore((s) => s.includeNoProject)
   const updateIssueMutation = useUpdateIssue()
 
-  const filteredIssues = useMemo(() => {
+  // Search and every filter except status. The board counts its hidden
+  // columns from this set, so the status filter must not have emptied them.
+  const issuesBeforeStatus = useMemo(() => {
     const visible = filterIssues(issues, {
-      statusFilters,
+      statusFilters: [],
       priorityFilters,
       assigneeFilters,
       includeNoAssignee,
@@ -78,7 +80,6 @@ export function TeamIssuesPanel({
   }, [
     issues,
     deferredSearch,
-    statusFilters,
     priorityFilters,
     assigneeFilters,
     includeNoAssignee,
@@ -86,6 +87,16 @@ export function TeamIssuesPanel({
     projectFilters,
     includeNoProject,
   ])
+
+  const filteredIssues = useMemo(
+    () =>
+      statusFilters.length > 0
+        ? issuesBeforeStatus.filter((issue) =>
+            statusFilters.includes(issue.status),
+          )
+        : issuesBeforeStatus,
+    [issuesBeforeStatus, statusFilters],
+  )
 
   const doneTotal = useMemo(
     () => filteredIssues.filter((issue) => issue.status === 'done').length,
@@ -129,7 +140,7 @@ export function TeamIssuesPanel({
       {viewMode === 'board' ? (
         <div className={TEAM_BOARD_FRAME_CLASS}>
           <BoardView
-            allIssues={filteredIssues}
+            allIssues={issuesBeforeStatus}
             doneTotal={doneTotal}
             hiddenStatuses={hiddenStatuses}
             issues={filteredIssues}
