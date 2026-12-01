@@ -645,7 +645,7 @@ export function BrainFilesPage() {
 
       <div className="mx-auto flex w-full max-w-[80rem] flex-col gap-10 px-6 py-8">
         {/* Top row (design: 520×152 dashed dropzone + recent document cards) */}
-        <section aria-label="Upload" data-tour="files-upload">
+        <section aria-label="Upload">
           <div className="flex flex-wrap items-start gap-4">
             {/* Clicking the dropzone opens the design's source menu (Add
                 files / Use connector) instead of the picker directly; drag &
@@ -656,6 +656,7 @@ export function BrainFilesPage() {
                 render={
                   <button
                     type="button"
+                    data-tour="files-upload"
                     disabled={uploadMutation.isPending}
                     onDragOver={(event) => event.preventDefault()}
                     onDrop={handleDrop}
