@@ -3,8 +3,11 @@ import { Link, Navigate } from '@tanstack/react-router'
 import { useQuery, useSuspenseQueries } from '@tanstack/react-query'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import { useAuthStore } from '@garden/app-state/auth'
-import { ViewStoreProvider } from '@garden/app-state/issues/stores/view-store-context'
-import type { IssueStatus } from '@garden/core/types'
+import {
+  useViewStore,
+  ViewStoreProvider,
+} from '@garden/app-state/issues/stores/view-store-context'
+import type { Issue, IssueStatus } from '@garden/core/types'
 import { BOARD_STATUSES } from '@garden/core/issues/config'
 import {
   Empty,
@@ -15,23 +18,28 @@ import {
 import { Button } from '@garden/ui/components/ui/button'
 import { cn } from '@garden/ui/lib/utils'
 import { Plus } from 'lucide-react'
+import { toast } from 'sonner'
+import { BoardView } from '@/features/issues/components/board-view'
 import { ListView } from '@/features/issues/components/list-view'
 import { StatusIcon } from '@/features/issues/components/status-icon'
 import { PageHeader } from '@/features/layout/page-header'
 import { CreateIssueModal } from '@/features/modals/create-issue'
+import { useUpdateIssue } from '@/lib/issues/mutations'
 import { projectListOptions } from '@/lib/projects/queries'
 import { memberListOptions } from '@/lib/workspace/queries'
 import { allTeamIssuesOptions, teamListOptions } from '../queries'
 import { teamIssueViewStore } from '../view-store'
 import { TeamMembersLoadError } from './team-route-error'
 import { TeamSummaryCard } from './team-summary-card'
+import { ViewModeToggle } from './team-tab-toolbar'
 import { hashColor, teamColor } from './team-tokens'
 
 /**
  * Admin-only cross-team work surface backing the sidebar Teams dropdown
  * (Teams › Issues). The status cards count every Team issue and double as a
  * single-status filter on the grouped list; the Team pills narrow the list to
- * one Team, with All as the default. Garden has no Backlog status, so the
+ * one Team, with All as the default, and the toggle beside them flips between
+ * the grouped list and the board. Garden has no Backlog status, so the
  * design's Backlog card is In Review, as on the Team detail Issues tab.
  */
 export function TeamWorkPage() {
@@ -205,34 +213,38 @@ export function TeamWorkPage() {
             </Empty>
           ) : (
             <ViewStoreProvider store={teamIssueViewStore}>
-              <div className="-mx-4 flex items-center gap-1 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0">
-                <TeamPill
-                  active={!effectiveTeam}
-                  onClick={() => setSelectedTeamId(null)}
-                >
-                  All
-                </TeamPill>
-                {teams.map((team) => {
-                  const active = team.id === effectiveTeam?.id
-                  return (
-                    <TeamPill
-                      active={active}
-                      key={team.id}
-                      onClick={() => setSelectedTeamId(active ? null : team.id)}
-                    >
-                      {team.name}
-                    </TeamPill>
-                  )
-                })}
+              <div className="flex items-center justify-between gap-2">
+                <div className="-mx-4 flex min-w-0 items-center gap-1 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0">
+                  <TeamPill
+                    active={!effectiveTeam}
+                    onClick={() => setSelectedTeamId(null)}
+                  >
+                    All
+                  </TeamPill>
+                  {teams.map((team) => {
+                    const active = team.id === effectiveTeam?.id
+                    return (
+                      <TeamPill
+                        active={active}
+                        key={team.id}
+                        onClick={() =>
+                          setSelectedTeamId(active ? null : team.id)
+                        }
+                      >
+                        {team.name}
+                      </TeamPill>
+                    )
+                  })}
+                </div>
+                <ViewModeToggle />
               </div>
 
-              <ListView
+              <TeamWorkPanel
                 doneTotal={doneTotal}
                 issues={filteredIssues}
                 onCreateIssue={openCreateIssue}
                 projects={projects}
                 teamChips={teamChips}
-                variant="team"
                 visibleStatuses={visibleStatuses}
               />
             </ViewStoreProvider>
@@ -255,6 +267,77 @@ export function TeamWorkPage() {
         />
       ) : null}
     </div>
+  )
+}
+
+/**
+ * List or board for the cross-team Issues page, following the shared
+ * `teamIssueViewStore` viewMode. Split out of `TeamWorkPage` because the view
+ * store is only readable below its `ViewStoreProvider`.
+ */
+function TeamWorkPanel({
+  doneTotal,
+  issues,
+  onCreateIssue,
+  projects,
+  teamChips,
+  visibleStatuses,
+}: {
+  doneTotal: number
+  issues: Issue[]
+  onCreateIssue: (data?: Record<string, unknown> | null) => void
+  projects: Map<string, { title: string; color: string }>
+  teamChips: Map<string, { name: string; color: string }>
+  visibleStatuses: IssueStatus[]
+}) {
+  const viewMode = useViewStore((s) => s.viewMode)
+  const updateIssueMutation = useUpdateIssue()
+
+  const hiddenStatuses = useMemo(
+    () => BOARD_STATUSES.filter((status) => !visibleStatuses.includes(status)),
+    [visibleStatuses],
+  )
+
+  const handleMoveIssue = useCallback(
+    (issueId: string, newStatus: IssueStatus, newPosition?: string) => {
+      const viewState = teamIssueViewStore.getState()
+      if (viewState.sortBy !== 'position') {
+        viewState.setSortBy('position')
+        viewState.setSortDirection('asc')
+      }
+      updateIssueMutation.mutate(
+        {
+          id: issueId,
+          status: newStatus,
+          ...(newPosition !== undefined ? { position: newPosition } : {}),
+        },
+        { onError: () => toast.error('Failed to move issue') },
+      )
+    },
+    [updateIssueMutation],
+  )
+
+  return viewMode === 'board' ? (
+    <BoardView
+      allIssues={issues}
+      doneTotal={doneTotal}
+      hiddenStatuses={hiddenStatuses}
+      issues={issues}
+      onCreateIssue={onCreateIssue}
+      onMoveIssue={handleMoveIssue}
+      teamChips={teamChips}
+      visibleStatuses={visibleStatuses}
+    />
+  ) : (
+    <ListView
+      doneTotal={doneTotal}
+      issues={issues}
+      onCreateIssue={onCreateIssue}
+      projects={projects}
+      teamChips={teamChips}
+      variant="team"
+      visibleStatuses={visibleStatuses}
+    />
   )
 }
 

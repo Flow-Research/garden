@@ -814,8 +814,7 @@ describe('teams UI', () => {
       total: 2,
     })
 
-    // A saved board mode from the member view must not leak onto this page.
-    teamIssueViewStore.setState({ viewMode: 'board' })
+    teamIssueViewStore.setState({ viewMode: 'list' })
     renderWithQuery(<TeamWorkPage />)
 
     expect(
@@ -823,7 +822,6 @@ describe('teams UI', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('Engineering')).toBeInTheDocument()
     expect(screen.getByText('Finance')).toBeInTheDocument()
-    expect(screen.queryByTestId('team-board')).toBeNull()
     expect(apiMocks.listIssues).toHaveBeenCalledWith(
       expect.objectContaining({ has_team: true }),
     )
@@ -845,6 +843,14 @@ describe('teams UI', () => {
     await waitFor(() => {
       expect(screen.getByTestId('team-list')).toHaveTextContent('issue-1')
     })
+
+    // The toggle shows the same issues on the board.
+    fireEvent.click(
+      screen.getByRole('button', { name: /Switch to board view/ }),
+    )
+    expect(await screen.findByTestId('team-board')).toHaveTextContent(
+      'issue-1,issue-2',
+    )
   })
 
   it('counts every Team issue on the status cards and filters by card', async () => {
@@ -1288,9 +1294,16 @@ describe('teams UI', () => {
     expect(screen.getByRole('button', { name: /Filter/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Export Data' })).toBeNull()
     expect(screen.queryByRole('button', { name: /New Issue/ })).toBeNull()
-    expect(
-      screen.queryByRole('button', { name: /Switch to board view/ }),
-    ).toBeNull()
+
+    // The toggle flips the tab between the grouped list and the board.
+    fireEvent.click(
+      screen.getByRole('button', { name: /Switch to board view/ }),
+    )
+    expect(await screen.findByTestId('team-board')).toHaveTextContent(
+      'issue-1,issue-2',
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Switch to list view/ }))
+    expect(await screen.findByTestId('team-list')).toBeInTheDocument()
 
     fireEvent.change(screen.getByLabelText('Search issues'), {
       target: { value: 'login' },

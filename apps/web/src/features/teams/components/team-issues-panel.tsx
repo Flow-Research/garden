@@ -23,25 +23,18 @@ const STATUSES = BOARD_STATUSES
  * Team-filtered issue set. The toolbar owns search, filter, and the list/board
  * toggle (matching the design's single control row); this panel applies the
  * shared `teamIssueViewStore` filters plus the search query and renders the
- * store's current viewMode — the old per-tab `initialView` forcing is gone
- * because there is a single Issues view the user flips in place.
+ * store's current viewMode.
  */
 export function TeamIssuesPanel({
   issues,
   searchQuery,
   teamChips,
   onCreateIssue,
-  listOnly = false,
 }: {
   issues: Issue[]
   searchQuery: string
   teamChips?: Map<string, { name: string; color: string }>
   onCreateIssue: (data?: Record<string, unknown> | null) => void
-  /**
-   * Always render the list. The Team detail page has no view toggle, and the
-   * shared view store may still hold the member view's board mode.
-   */
-  listOnly?: boolean
 }) {
   const wsId = useWorkspaceId()
   const deferredSearch = useDeferredValue(searchQuery.trim())
@@ -133,7 +126,7 @@ export function TeamIssuesPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {viewMode === 'board' && !listOnly ? (
+      {viewMode === 'board' ? (
         <BoardView
           allIssues={filteredIssues}
           doneTotal={doneTotal}

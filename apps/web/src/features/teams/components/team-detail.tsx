@@ -69,6 +69,7 @@ import {
   TEAM_TAB_TRIGGER_CLASS,
   TEAM_TABS_LIST_CLASS,
   TOOLBAR_BUTTON_CLASS,
+  ViewModeToggle,
 } from './team-tab-toolbar'
 import { teamColor } from './team-tokens'
 
@@ -449,6 +450,7 @@ export function TeamDetailCard({
                     value={issueSearch}
                   />
                   <IssueFilterButton issues={issues} />
+                  <ViewModeToggle />
                 </div>
               ) : (
                 <RepositoriesToolbar
@@ -483,7 +485,6 @@ export function TeamDetailCard({
                 <StatusCards issues={issues} />
                 <TeamIssuesPanel
                   issues={issues}
-                  listOnly
                   onCreateIssue={openCreateIssue}
                   searchQuery={issueSearch}
                   teamChips={teamChips}
