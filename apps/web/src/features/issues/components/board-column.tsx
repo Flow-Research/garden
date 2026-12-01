@@ -17,6 +17,7 @@ import type { ChildProgress } from './list-row'
 
 export function BoardColumn({
   status,
+  canHide,
   issueIds,
   issueMap,
   childProgressMap,
@@ -27,6 +28,8 @@ export function BoardColumn({
   teamChips,
 }: {
   status: IssueStatus
+  /** False for the last visible column, which must stay on the board. */
+  canHide: boolean
   issueIds: string[]
   issueMap: Map<string, Issue>
   childProgressMap?: Map<string, ChildProgress>
@@ -79,7 +82,9 @@ export function BoardColumn({
               render={
                 <Button
                   aria-label={`Hide ${cfg.label} column`}
-                  className="text-icon-secondary"
+                  className="text-icon-secondary aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                  disabled={!canHide}
+                  focusableWhenDisabled
                   onClick={() => viewStoreApi.getState().hideStatus(status)}
                   size="icon-sm"
                   variant="ghost"
@@ -88,7 +93,9 @@ export function BoardColumn({
             >
               <EyeOff className="size-4" />
             </TooltipTrigger>
-            <TooltipContent>Hide column</TooltipContent>
+            <TooltipContent>
+              {canHide ? 'Hide column' : 'At least one column stays visible'}
+            </TooltipContent>
           </Tooltip>
           {onCreateIssue ? (
             <Tooltip>

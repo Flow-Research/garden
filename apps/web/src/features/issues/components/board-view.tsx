@@ -342,6 +342,7 @@ export function BoardView({
           <BoardColumn
             key={status}
             status={status}
+            canHide={visibleStatuses.length > 1}
             issueIds={columns[status] ?? []}
             issueMap={issueMapRef.current}
             childProgressMap={childProgressMap}
