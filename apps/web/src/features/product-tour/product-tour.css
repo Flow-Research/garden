@@ -93,8 +93,17 @@
   color: var(--text-secondary);
 }
 
-.driver-popover.garden-tour .driver-popover-close-btn:hover {
+.driver-popover.garden-tour .driver-popover-close-btn:hover,
+.driver-popover.garden-tour .driver-popover-close-btn:focus-visible {
   color: var(--text-neutral-default);
+}
+
+/* driver.js resets the close button with `all: unset`, which drops the
+   browser's focus ring. */
+.driver-popover.garden-tour .driver-popover-close-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-md);
 }
 
 .driver-popover.garden-tour
