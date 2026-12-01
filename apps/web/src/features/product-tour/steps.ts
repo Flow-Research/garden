@@ -61,8 +61,7 @@ export const TOUR_STOPS: TourStop[] = [
       {
         anchor: 'tasks-new',
         title: 'Create a task',
-        description:
-          'Describe the work and assign it to a person or an agent.',
+        description: 'Describe the work and assign it to a person or an agent.',
       },
     ],
   },
