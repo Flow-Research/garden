@@ -4,7 +4,7 @@ import { appEnv } from '@/lib/server/env'
 import type { AppRequestContext } from '@/lib/server/context'
 import { formatIssueIdentifier } from '@garden/core/issues/identifier'
 import type { AgentPermissions } from '@garden/core/agents/permissions'
-import { getAuthSession, toCoreUser } from '@/lib/server/session'
+import { getAuthSession } from '@/lib/server/session'
 import type { MemberRole } from '@garden/core/types'
 
 export function json(data: unknown, status = 200) {
@@ -377,10 +377,4 @@ export function toChatThread(
     createdAt,
     updatedAt,
   }
-}
-
-export function toCoreSessionUser(
-  result: NonNullable<Awaited<ReturnType<typeof getAuthSession>>>,
-) {
-  return toCoreUser(result.user)
 }
