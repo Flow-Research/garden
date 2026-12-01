@@ -1,5 +1,5 @@
 import { act, render } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Config, DestroyReason } from 'driver.js'
 import type { User } from '@garden/core/types'
 import { useAuthStore } from '@garden/app-state/auth'
@@ -8,6 +8,8 @@ import { ProductTour } from './product-tour'
 const tour = vi.hoisted(() => ({
   config: null as Config | null,
   drive: vi.fn(),
+  moveTo: vi.fn(),
+  navigate: vi.fn(),
 }))
 
 const updateMe = vi.hoisted(() => vi.fn())
@@ -22,7 +24,10 @@ vi.mock('driver.js', () => ({
 vi.mock('@/lib/api/auth', () => ({ updateMe }))
 
 vi.mock('@tanstack/react-router', () => ({
-  useRouter: () => ({ state: { location: { pathname: '/home' } } }),
+  useRouter: () => ({
+    state: { location: { pathname: '/home' } },
+    navigate: tour.navigate,
+  }),
 }))
 
 function signIn(completedAt: string | null = null) {
@@ -49,6 +54,8 @@ beforeEach(() => {
   updateMe.mockImplementation(() => new Promise(() => {}))
   tour.config = null
   tour.drive.mockClear()
+  tour.moveTo.mockReset()
+  tour.navigate.mockReset()
   useAuthStore.setState({ user: null })
   vi.stubGlobal('matchMedia', () => ({ matches: false }))
 })
@@ -102,6 +109,66 @@ describe('ProductTour', () => {
     expect(useAuthStore.getState().user).toMatchObject({
       name: 'Renamed',
       product_tour_completed_at: '2026-12-01T00:00:00.000Z',
+    })
+  })
+
+  describe('moving between pages', () => {
+    // Next on the Home step opens Chats, whose sidebar item must exist.
+    let sidebarItem: HTMLElement
+    beforeEach(() => {
+      sidebarItem = document.createElement('div')
+      sidebarItem.dataset.navId = 'chats'
+      document.body.append(sidebarItem)
+    })
+    afterEach(() => sidebarItem.remove())
+
+    let arrive: () => void = () => {}
+    function pressNext() {
+      tour.navigate.mockImplementation(
+        () => new Promise<void>((resolve) => (arrive = resolve)),
+      )
+      act(() => {
+        tour.config?.onNextClick?.(
+          undefined,
+          { popover: {} },
+          {
+            config: tour.config ?? {},
+            state: {},
+            driver: {
+              hasNextStep: () => true,
+              getActiveIndex: () => 1,
+              moveTo: tour.moveTo,
+            } as never,
+            index: 1,
+          },
+        )
+      })
+    }
+
+    it('shows the next step once its page has opened', async () => {
+      signIn()
+      render(<ProductTour />)
+      pressNext()
+      await act(async () => arrive())
+      expect(tour.moveTo).toHaveBeenCalledWith(2)
+    })
+
+    it('does not move after the user dismissed the tour mid-navigation', async () => {
+      signIn()
+      render(<ProductTour />)
+      pressNext()
+      endTour('close')
+      await act(async () => arrive())
+      expect(tour.moveTo).not.toHaveBeenCalled()
+    })
+
+    it('does not move after the app unmounted the tour mid-navigation', async () => {
+      signIn()
+      const { unmount } = render(<ProductTour />)
+      pressNext()
+      unmount()
+      await act(async () => arrive())
+      expect(tour.moveTo).not.toHaveBeenCalled()
     })
   })
 

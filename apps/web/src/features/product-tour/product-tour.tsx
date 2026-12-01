@@ -75,6 +75,10 @@ function startProductTour(router: AnyRouter, onEnded: () => void) {
   const pointAtSidebar = !window.matchMedia(SIDEBAR_DRAWER_QUERY).matches
   const steps = tourSteps()
   let moving = false
+  // Next and Back wait on navigation and on the page's controls. If the tour
+  // ends (Skip, close, Escape, or unmount) during a wait, moving afterwards
+  // would reopen a tour the user has dismissed.
+  let ended = false
 
   // Navigates to the step's page, then shows it. A page control that never
   // renders (such as the Connect your apps tray once every featured app is
@@ -82,14 +86,19 @@ function startProductTour(router: AnyRouter, onEnded: () => void) {
   // of travel.
   const openStep = async (tour: Driver, index: number, direction: 1 | -1) => {
     const step = steps[index]
-    if (!step) return
+    if (!step || ended) return
     if (step.route && router.state.location.pathname !== step.route) {
       await router.navigate({ to: step.route })
+      if (ended) return
     }
     const selector = stepSelector(step, pointAtSidebar)
-    if (selector && !(await waitForElement(selector))) {
-      await openStep(tour, index + direction, direction)
-      return
+    if (selector) {
+      const found = await waitForElement(selector)
+      if (ended) return
+      if (!found) {
+        await openStep(tour, index + direction, direction)
+        return
+      }
     }
     tour.moveTo(index)
   }
@@ -136,12 +145,14 @@ function startProductTour(router: AnyRouter, onEnded: () => void) {
       renderSkipButton(popover, !active.isLastStep())
     },
     onDestroyed: (_element, _step, { reason }) => {
+      ended = true
       if (reason !== 'api' && reason !== 'replaced') onEnded()
     },
   })
 
   tour.drive()
   return () => {
+    ended = true
     if (tour.isActive()) tour.destroy()
   }
 }

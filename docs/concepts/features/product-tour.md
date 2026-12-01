@@ -29,7 +29,7 @@ A signed-in user who has not seen the product tour gets it the first time the ap
   | Connectors | `connectors-search` | Integration search |
   | Teams | `teams-create` | Create a Team button |
 
-- **Navigate, then wait for the control.** Next opens the step's route, then waits up to 1.5 seconds for its element. Page data comes from route loaders or a warm cache, so a control that has not appeared by then is conditional UI. The tour skips it in the direction of travel. The Connect your apps tray hides once every featured app is connected, and Create a Team shows only to owners and admins.
+- **Navigate, then wait for the control.** Next opens the step's route, then waits up to 1.5 seconds for its element. Page data comes from route loaders or a warm cache, so a control that has not appeared by then is conditional UI. The tour skips it in the direction of travel. The Connect your apps tray hides once every featured app is connected, and Create a Team shows only to owners and admins. If the tour ends during the navigation or the wait (Skip tour, close, Escape, or unmount), the pending move is dropped instead of reopening the tour.
 - **Highlighted controls cannot be used during the tour.** Clicking one would move the page out of step with the popover.
 - **Phones get centered popovers for sidebar stops.** Below 768px the sidebar is a closed drawer, so sidebar stops show centered over the page they open. Page controls are visible on phones, so their steps still point at them.
 - **driver.js draws the tour.** Garden themes it with the `garden-tour` popover class and semantic tokens, so it follows light and dark mode.
