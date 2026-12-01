@@ -54,9 +54,14 @@ function markProductTourCompleted() {
     (result) =>
       result.match({
         ok: (updated) => {
-          if (useAuthStore.getState().user?.id === updated.id) {
-            useAuthStore.getState().setUser(updated)
-          }
+          // Take only the stored time: the user may have edited their profile
+          // while the request was in flight, and the response predates that.
+          const latest = useAuthStore.getState()
+          if (latest.user?.id !== updated.id) return
+          latest.setUser({
+            ...latest.user,
+            product_tour_completed_at: updated.product_tour_completed_at,
+          })
         },
         err: () => {
           toast.error('Could not save your tour progress')

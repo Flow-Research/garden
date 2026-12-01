@@ -79,6 +79,32 @@ describe('ProductTour', () => {
     },
   )
 
+  it('keeps profile edits made while the save was in flight', async () => {
+    let respond: (user: User) => void = () => {}
+    updateMe.mockImplementation(
+      () => new Promise<User>((resolve) => (respond = resolve)),
+    )
+    signIn()
+    render(<ProductTour />)
+    endTour('done')
+    act(() => {
+      useAuthStore.setState((state) => ({
+        user: state.user && { ...state.user, name: 'Renamed' },
+      }))
+    })
+    await act(async () => {
+      respond({
+        id: 'user-1',
+        name: 'Stale',
+        product_tour_completed_at: '2026-12-01T00:00:00.000Z',
+      } as User)
+    })
+    expect(useAuthStore.getState().user).toMatchObject({
+      name: 'Renamed',
+      product_tour_completed_at: '2026-12-01T00:00:00.000Z',
+    })
+  })
+
   it('does not record completion when the app tears it down', () => {
     signIn()
     render(<ProductTour />)
