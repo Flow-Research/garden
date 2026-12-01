@@ -8,7 +8,9 @@ import type { User } from '@garden/core/types'
 import { useAuthStore } from '@garden/app-state/auth'
 import { useWorkspaceStore } from '@garden/app-state/workspace'
 import { executorRegistryKeys } from '@/features/connections/queries'
+import { skillListOptions } from '@/lib/workspace/queries'
 import { ProductTour } from './product-tour'
+import { tourSteps } from './steps'
 
 const tour = vi.hoisted(() => ({
   config: null as Config | null,
@@ -281,6 +283,60 @@ describe('ProductTour', () => {
       await vi.advanceTimersByTimeAsync(1500)
       expect(tour.moveTo).toHaveBeenCalledWith(5)
     })
+  })
+
+  it('waits for the skills library before skipping Add a skill', async () => {
+    vi.useFakeTimers()
+    useWorkspaceStore.setState({ workspace: { id: 'ws-1' } as never })
+    tour.navigate.mockResolvedValue(undefined)
+    let finish: () => void = () => {}
+    void Result.tryPromise(() =>
+      queryClient.fetchQuery({
+        queryKey: skillListOptions('ws-1').queryKey,
+        queryFn: () =>
+          new Promise<never[]>((resolve) => {
+            finish = () => resolve([])
+          }),
+      }),
+    )
+    signIn()
+    renderTour()
+    const addSkill = tourSteps().findIndex(
+      (step) =>
+        step.target !== null &&
+        'anchor' in step.target &&
+        step.target.anchor === 'skills-add',
+    )
+    act(() => {
+      tour.config?.onNextClick?.(
+        undefined,
+        { popover: {} },
+        {
+          config: tour.config ?? {},
+          state: {},
+          driver: {
+            hasNextStep: () => true,
+            getActiveIndex: () => addSkill - 1,
+            moveTo: tour.moveTo,
+          } as never,
+          index: addSkill - 1,
+        },
+      )
+    })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(tour.moveTo).not.toHaveBeenCalled()
+
+    finish()
+    const anchor = document.createElement('div')
+    anchor.dataset.tour = 'skills-add'
+    document.body.appendChild(anchor)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(tour.moveTo).toHaveBeenCalledWith(addSkill)
+
+    anchor.remove()
+    queryClient.clear()
+    useWorkspaceStore.setState({ workspace: null })
+    vi.useRealTimers()
   })
 
   it('does not record completion when the app tears it down', () => {

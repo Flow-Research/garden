@@ -1,7 +1,10 @@
 import type { QueryKey } from '@tanstack/react-query'
 import { NAV_ITEMS } from '@/features/navigation/nav-items'
 import { executorRegistryKeys } from '@/features/connections/queries'
-import { connectionListOptions } from '@/lib/workspace/queries'
+import {
+  connectionListOptions,
+  skillListOptions,
+} from '@/lib/workspace/queries'
 
 /** Query keys a page control renders from, for a workspace. */
 type TourQueryKeys = (workspaceId: string) => readonly QueryKey[]
@@ -131,6 +134,10 @@ export const TOUR_STOPS: TourStop[] = [
         anchor: 'skills-add',
         title: 'Add a skill',
         description: 'Browse community skills or write your own.',
+        // The Skills page shows a skeleton until the library loads.
+        awaitsQueries: (workspaceId) => [
+          skillListOptions(workspaceId).queryKey,
+        ],
       },
     ],
   },
