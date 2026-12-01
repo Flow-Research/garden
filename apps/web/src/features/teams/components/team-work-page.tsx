@@ -36,9 +36,8 @@ import { hashColor, teamColor, TEAM_BOARD_FRAME_CLASS } from './team-tokens'
 
 /**
  * Admin-only cross-team work surface backing the sidebar Teams dropdown
- * (Teams › Issues). The status cards count every Team issue and double as a
- * single-status filter on the grouped list; the Team pills narrow the list to
- * one Team, with All as the default, and the toggle beside them flips between
+ * (Teams › Issues). The status cards count every Team issue; the Team pills
+ * narrow the issues to one Team, with All as the default, and the toggle beside them flips between
  * the grouped list and the board. Garden has no Backlog status, so the
  * design's Backlog card is In Review, as on the Team detail Issues tab.
  */
@@ -46,7 +45,6 @@ export function TeamWorkPage() {
   const wsId = useWorkspaceId()
   const currentUserId = useAuthStore((s) => s.user?.id ?? '')
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null)
-  const [selectedStatus, setSelectedStatus] = useState<IssueStatus | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [createData, setCreateData] = useState<Record<string, unknown> | null>(
     null,
@@ -120,11 +118,6 @@ export function TeamWorkPage() {
     return byStatus
   }, [allIssues])
 
-  const visibleStatuses = useMemo(
-    () => (selectedStatus ? [selectedStatus] : BOARD_STATUSES),
-    [selectedStatus],
-  )
-
   const doneTotal = useMemo(
     () => filteredIssues.filter((issue) => issue.status === 'done').length,
     [filteredIssues],
@@ -189,12 +182,6 @@ export function TeamWorkPage() {
                 icon={<StatusIcon status={status} className="size-4.5" />}
                 key={status}
                 label={label}
-                onSelect={() =>
-                  setSelectedStatus((current) =>
-                    current === status ? null : status,
-                  )
-                }
-                selected={selectedStatus === status}
                 value={counts.get(status) ?? 0}
               />
             ))}
@@ -245,7 +232,6 @@ export function TeamWorkPage() {
                 onCreateIssue={openCreateIssue}
                 projects={projects}
                 teamChips={teamChips}
-                visibleStatuses={visibleStatuses}
               />
             </ViewStoreProvider>
           )}
@@ -281,22 +267,15 @@ function TeamWorkPanel({
   onCreateIssue,
   projects,
   teamChips,
-  visibleStatuses,
 }: {
   doneTotal: number
   issues: Issue[]
   onCreateIssue: (data?: Record<string, unknown> | null) => void
   projects: Map<string, { title: string; color: string }>
   teamChips: Map<string, { name: string; color: string }>
-  visibleStatuses: IssueStatus[]
 }) {
   const viewMode = useViewStore((s) => s.viewMode)
   const updateIssueMutation = useUpdateIssue()
-
-  const hiddenStatuses = useMemo(
-    () => BOARD_STATUSES.filter((status) => !visibleStatuses.includes(status)),
-    [visibleStatuses],
-  )
 
   const handleMoveIssue = useCallback(
     (issueId: string, newStatus: IssueStatus, newPosition?: string) => {
@@ -322,12 +301,12 @@ function TeamWorkPanel({
       <BoardView
         allIssues={issues}
         doneTotal={doneTotal}
-        hiddenStatuses={hiddenStatuses}
+        hiddenStatuses={[]}
         issues={issues}
         onCreateIssue={onCreateIssue}
         onMoveIssue={handleMoveIssue}
         teamChips={teamChips}
-        visibleStatuses={visibleStatuses}
+        visibleStatuses={BOARD_STATUSES}
       />
     </div>
   ) : (
@@ -338,7 +317,7 @@ function TeamWorkPanel({
       projects={projects}
       teamChips={teamChips}
       variant="team"
-      visibleStatuses={visibleStatuses}
+      visibleStatuses={BOARD_STATUSES}
     />
   )
 }

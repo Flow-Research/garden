@@ -889,7 +889,7 @@ describe('teams UI', () => {
     )
   })
 
-  it('counts every Team issue on the status cards and filters by card', async () => {
+  it('counts every Team issue on the status cards', async () => {
     apiMocks.listTeams.mockResolvedValue({
       teams: [
         makeTeam({ id: 'team-1', name: 'Engineering' }),
@@ -908,28 +908,18 @@ describe('teams UI', () => {
 
     renderWithQuery(<TeamWorkPage />)
 
-    const todoCard = await screen.findByRole('button', { name: /Todo\s*2/ })
-    expect(
-      screen.getByRole('button', { name: /In Progress\s*0/ }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByRole('button', { name: /In Review\s*1/ }),
-    ).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Done/ })).toBeNull()
+    const card = (label: string) =>
+      screen.getByText(label, { selector: 'span' }).parentElement
+    expect(await screen.findByText('Engineering')).toBeInTheDocument()
+    expect(card('Todo')).toHaveTextContent('Todo2')
+    expect(card('In Progress')).toHaveTextContent('In Progress0')
+    expect(card('In Review')).toHaveTextContent('In Review1')
+    // Cards are read-only: they never filter the list.
+    expect(card('Todo')?.tagName).toBe('DIV')
 
     // Cards count across Teams even while one Team is selected.
     fireEvent.click(screen.getByText('Finance'))
-    expect(screen.getByRole('button', { name: /Todo\s*2/ })).toBeInTheDocument()
-
-    fireEvent.click(todoCard)
-    expect(todoCard).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByTestId('team-list')).toHaveAttribute(
-      'data-statuses',
-      'todo',
-    )
-
-    fireEvent.click(todoCard)
-    expect(todoCard).toHaveAttribute('aria-pressed', 'false')
+    expect(card('Todo')).toHaveTextContent('Todo2')
     expect(screen.getByTestId('team-list')).toHaveAttribute(
       'data-statuses',
       'blocked,todo,in_progress,in_review,done',
