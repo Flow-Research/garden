@@ -70,8 +70,14 @@ vi.mock('@/features/issues/components/list-view', () => ({
 }))
 
 vi.mock('@/features/issues/components/board-view', () => ({
-  BoardView: ({ issues }: { issues: Array<{ id: string }> }) => (
-    <div data-testid="team-board">
+  BoardView: ({
+    issues,
+    visibleStatuses,
+  }: {
+    issues: Array<{ id: string }>
+    visibleStatuses?: string[]
+  }) => (
+    <div data-statuses={visibleStatuses?.join(',')} data-testid="team-board">
       {issues.map((issue) => issue.id).join(',')}
     </div>
   ),
@@ -239,6 +245,7 @@ describe('teams UI', () => {
     // The team issues view store is module-level and persisted; pin the view
     // mode so list/board assertions are deterministic across tests.
     teamIssueViewStore.setState({ viewMode: 'list' })
+    teamIssueViewStore.getState().clearFilters()
   })
 
   it('walks a manager through Team creation and submits the form', async () => {
@@ -921,6 +928,30 @@ describe('teams UI', () => {
     fireEvent.click(screen.getByText('Finance'))
     expect(card('Todo')).toHaveTextContent('Todo2')
     expect(screen.getByTestId('team-list')).toHaveAttribute(
+      'data-statuses',
+      'blocked,todo,in_progress,in_review,done',
+    )
+  })
+
+  it('hides a board column on Teams › Issues and keeps every list status', async () => {
+    apiMocks.listTeams.mockResolvedValue({
+      teams: [makeTeam({ id: 'team-1', name: 'Engineering' })],
+      total: 1,
+    })
+    apiMocks.listIssues.mockResolvedValue({ issues: [], total: 0 })
+    // What the board's Hide column control writes for Todo.
+    teamIssueViewStore.setState({ viewMode: 'board' })
+    teamIssueViewStore.getState().hideStatus('todo')
+
+    renderWithQuery(<TeamWorkPage />)
+
+    expect(await screen.findByTestId('team-board')).toHaveAttribute(
+      'data-statuses',
+      'blocked,in_progress,in_review,done',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Switch to list view/ }))
+    expect(await screen.findByTestId('team-list')).toHaveAttribute(
       'data-statuses',
       'blocked,todo,in_progress,in_review,done',
     )

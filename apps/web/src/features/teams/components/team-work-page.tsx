@@ -277,7 +277,22 @@ function TeamWorkPanel({
   teamChips: Map<string, { name: string; color: string }>
 }) {
   const viewMode = useViewStore((s) => s.viewMode)
+  const statusFilters = useViewStore((s) => s.statusFilters)
   const updateIssueMutation = useUpdateIssue()
+
+  // The board's hide/show column controls write the shared `statusFilters`,
+  // so the board must read them back or hiding a column does nothing here
+  // and only shows up on the Team detail tab. The list keeps every status:
+  // this page has no Filter control to reveal or clear a status filter.
+  const { boardVisible, boardHidden } = useMemo(() => {
+    if (statusFilters.length === 0) {
+      return { boardVisible: BOARD_STATUSES, boardHidden: [] }
+    }
+    return {
+      boardVisible: BOARD_STATUSES.filter((s) => statusFilters.includes(s)),
+      boardHidden: BOARD_STATUSES.filter((s) => !statusFilters.includes(s)),
+    }
+  }, [statusFilters])
 
   const handleMoveIssue = useCallback(
     (issueId: string, newStatus: IssueStatus, newPosition?: string) => {
@@ -303,12 +318,12 @@ function TeamWorkPanel({
       <BoardView
         allIssues={issues}
         doneTotal={doneTotal}
-        hiddenStatuses={[]}
+        hiddenStatuses={boardHidden}
         issues={issues}
         onCreateIssue={onCreateIssue}
         onMoveIssue={handleMoveIssue}
         teamChips={teamChips}
-        visibleStatuses={BOARD_STATUSES}
+        visibleStatuses={boardVisible}
       />
     </div>
   ) : (
