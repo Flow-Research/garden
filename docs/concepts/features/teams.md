@@ -3,7 +3,7 @@ title: Teams group people and agents, and scope who sees which issues
 description: How Teams work in a workspace, who can manage them, how invites add people to Teams, how admins reach them from Settings, how a Team agent policy caps agents, and why Team realtime events carry identifiers only.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-01
 ---
 
 Related issue: [#155](https://github.com/Flow-Research/garden/issues/155)
@@ -106,6 +106,7 @@ The admin screens follow the November 2026 Teams designs, with "Team" in place o
 - The **Members**, **Issues**, and **Repositories** pills sit on the left of the row under the header; the active tab's toolbar sits on the right.
 - The Members tab has **Search members...**, **Filter** by role, and **Export Data**, which downloads the filtered member table as CSV in the browser. The summary cards are **Total members**, **Total Assigned Tasks**, and **Total Activity**, which has no menu because no endpoint lists a Team's activity events yet, only the count. The design's **Total Roles** card has no backing, so **Total Assigned Tasks** keeps its place. Managers get a remove action on every row except the owner's.
 - The Issues tab has **Search issues...** and **Filter** only. Its cards are **Todo**, **In Progress**, **In Review**, and **Done**; Garden has no Backlog status, so the design's Backlog card is **In Review**. Issues render as the collapsible status list, and each group's **+** creates an issue on the Team. The Team page has no board view; the member Teams view keeps its list/board toggle and **New Issue**.
+- **Teams › Issues** (`/teams/issues`) has the **Issues** title with **New Issue** on the right, then **Todo**, **In Progress**, and **In Review** cards (In Review stands in for the design's Backlog). The cards count every Team issue, whichever Team is selected. Clicking a card filters the list to that status, and clicking it again clears the filter. The design's card ⋮ menu is not built: it has no defined actions. Below a divider, the **All** pill and one pill per Team narrow the collapsible status list, and each group's **+** creates an issue on the selected Team, or opens the Team picker under All. The page has no board view.
 - The Repositories tab has **Search repositories...**, **Filter** by import state, and **Export Data**, which downloads the filtered repository list as CSV. Its cards are **Total Repositories**, **Total Issues** (the Team's `issue_count`), and **Total Activity** (`activity_count`).
 - Below 1280px, the Team detail card fills the space under the breadcrumb edge to edge. At 1280px and above, the card sits inside a padded frame. On phones, summary cards stack, the tab pills scroll sideways, and each toolbar wraps below the pills.
 - Below 1280px, issue rows stack the title, labels, and description preview, with dividers between rows. On wider screens, rows use an inline layout and wrap chips when space runs out. The title and preview open the issue. Team and project chips are plain labels.

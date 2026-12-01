@@ -44,14 +44,20 @@ vi.mock('@/features/issues/components/list-view', () => ({
   ListView: ({
     issues,
     variant,
+    visibleStatuses,
     onCreateIssue,
   }: {
     issues: Array<{ id: string }>
     variant?: string
+    visibleStatuses?: string[]
     onCreateIssue?: (data: Record<string, unknown>) => void
   }) => (
     <>
-      <div data-testid="team-list" data-variant={variant ?? 'default'}>
+      <div
+        data-statuses={visibleStatuses?.join(',')}
+        data-testid="team-list"
+        data-variant={variant ?? 'default'}
+      >
         {issues.map((issue) => issue.id).join(',')}
       </div>
       {onCreateIssue ? (
@@ -808,33 +814,84 @@ describe('teams UI', () => {
       total: 2,
     })
 
+    // A saved board mode from the member view must not leak onto this page.
     teamIssueViewStore.setState({ viewMode: 'board' })
     renderWithQuery(<TeamWorkPage />)
 
-    expect(await screen.findByText('Todo')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: 'Issues' }),
+    ).toBeInTheDocument()
     expect(screen.getByText('Engineering')).toBeInTheDocument()
     expect(screen.getByText('Finance')).toBeInTheDocument()
+    expect(screen.queryByTestId('team-board')).toBeNull()
     expect(apiMocks.listIssues).toHaveBeenCalledWith(
       expect.objectContaining({ has_team: true }),
     )
 
     // All view: every team-scoped issue from the filtered API response.
-    const board = await screen.findByTestId('team-board')
-    expect(board).toHaveTextContent('issue-1')
-    expect(board).toHaveTextContent('issue-2')
+    const list = await screen.findByTestId('team-list')
+    expect(list).toHaveTextContent('issue-1')
+    expect(list).toHaveTextContent('issue-2')
 
-    // Filtering to one Team narrows the board.
+    // Filtering to one Team narrows the list.
     fireEvent.click(screen.getByText('Finance'))
     await waitFor(() => {
-      expect(screen.getByTestId('team-board')).toHaveTextContent('issue-2')
+      expect(screen.getByTestId('team-list')).toHaveTextContent('issue-2')
     })
-    expect(screen.getByTestId('team-board')).not.toHaveTextContent('issue-1')
+    expect(screen.getByTestId('team-list')).not.toHaveTextContent('issue-1')
 
     // Clicking the active pill toggles back to All.
     fireEvent.click(screen.getByText('Finance'))
     await waitFor(() => {
-      expect(screen.getByTestId('team-board')).toHaveTextContent('issue-1')
+      expect(screen.getByTestId('team-list')).toHaveTextContent('issue-1')
     })
+  })
+
+  it('counts every Team issue on the status cards and filters by card', async () => {
+    apiMocks.listTeams.mockResolvedValue({
+      teams: [
+        makeTeam({ id: 'team-1', name: 'Engineering' }),
+        makeTeam({ id: 'team-2', name: 'Finance', member_count: 1 }),
+      ],
+      total: 2,
+    })
+    apiMocks.listIssues.mockResolvedValue({
+      issues: [
+        { id: 'issue-1', team_id: 'team-1', status: 'todo' },
+        { id: 'issue-2', team_id: 'team-2', status: 'todo' },
+        { id: 'issue-3', team_id: 'team-2', status: 'in_review' },
+      ],
+      total: 3,
+    })
+
+    renderWithQuery(<TeamWorkPage />)
+
+    const todoCard = await screen.findByRole('button', { name: /Todo\s*2/ })
+    expect(
+      screen.getByRole('button', { name: /In Progress\s*0/ }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /In Review\s*1/ }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Done/ })).toBeNull()
+
+    // Cards count across Teams even while one Team is selected.
+    fireEvent.click(screen.getByText('Finance'))
+    expect(screen.getByRole('button', { name: /Todo\s*2/ })).toBeInTheDocument()
+
+    fireEvent.click(todoCard)
+    expect(todoCard).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('team-list')).toHaveAttribute(
+      'data-statuses',
+      'todo',
+    )
+
+    fireEvent.click(todoCard)
+    expect(todoCard).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByTestId('team-list')).toHaveAttribute(
+      'data-statuses',
+      'blocked,todo,in_progress,in_review,done',
+    )
   })
 
   it('renders the design Team list on Teams › Issues', async () => {
