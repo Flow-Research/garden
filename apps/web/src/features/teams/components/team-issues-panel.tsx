@@ -14,7 +14,7 @@ import {
 import { useUpdateIssue } from '@/lib/issues/mutations'
 import { projectListOptions } from '@/lib/projects/queries'
 import { teamIssueViewStore } from '../view-store'
-import { hashColor } from './team-tokens'
+import { hashColor, TEAM_BOARD_FRAME_CLASS } from './team-tokens'
 
 const STATUSES = BOARD_STATUSES
 
@@ -127,15 +127,17 @@ export function TeamIssuesPanel({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {viewMode === 'board' ? (
-        <BoardView
-          allIssues={filteredIssues}
-          doneTotal={doneTotal}
-          hiddenStatuses={hiddenStatuses}
-          issues={filteredIssues}
-          onCreateIssue={onCreateIssue}
-          onMoveIssue={handleMoveIssue}
-          visibleStatuses={visibleStatuses}
-        />
+        <div className={TEAM_BOARD_FRAME_CLASS}>
+          <BoardView
+            allIssues={filteredIssues}
+            doneTotal={doneTotal}
+            hiddenStatuses={hiddenStatuses}
+            issues={filteredIssues}
+            onCreateIssue={onCreateIssue}
+            onMoveIssue={handleMoveIssue}
+            visibleStatuses={visibleStatuses}
+          />
+        </div>
       ) : (
         <ListView
           doneTotal={doneTotal}

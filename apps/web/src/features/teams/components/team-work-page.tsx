@@ -32,7 +32,7 @@ import { teamIssueViewStore } from '../view-store'
 import { TeamMembersLoadError } from './team-route-error'
 import { TeamSummaryCard } from './team-summary-card'
 import { ViewModeToggle } from './team-tab-toolbar'
-import { hashColor, teamColor } from './team-tokens'
+import { hashColor, teamColor, TEAM_BOARD_FRAME_CLASS } from './team-tokens'
 
 /**
  * Admin-only cross-team work surface backing the sidebar Teams dropdown
@@ -318,16 +318,18 @@ function TeamWorkPanel({
   )
 
   return viewMode === 'board' ? (
-    <BoardView
-      allIssues={issues}
-      doneTotal={doneTotal}
-      hiddenStatuses={hiddenStatuses}
-      issues={issues}
-      onCreateIssue={onCreateIssue}
-      onMoveIssue={handleMoveIssue}
-      teamChips={teamChips}
-      visibleStatuses={visibleStatuses}
-    />
+    <div className={TEAM_BOARD_FRAME_CLASS}>
+      <BoardView
+        allIssues={issues}
+        doneTotal={doneTotal}
+        hiddenStatuses={hiddenStatuses}
+        issues={issues}
+        onCreateIssue={onCreateIssue}
+        onMoveIssue={handleMoveIssue}
+        teamChips={teamChips}
+        visibleStatuses={visibleStatuses}
+      />
+    </div>
   ) : (
     <ListView
       doneTotal={doneTotal}
