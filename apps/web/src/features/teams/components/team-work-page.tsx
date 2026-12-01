@@ -201,7 +201,7 @@ export function TeamWorkPage() {
           ) : (
             <ViewStoreProvider store={teamIssueViewStore}>
               <div className="flex items-center justify-between gap-2">
-                <div className="-mx-4 flex min-w-0 items-center gap-1 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0">
+                <div className="-ml-4 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-4 sm:ml-0 sm:flex-wrap sm:pl-0">
                   <TeamPill
                     active={!effectiveTeam}
                     onClick={() => setSelectedTeamId(null)}
@@ -223,7 +223,9 @@ export function TeamWorkPage() {
                     )
                   })}
                 </div>
-                <ViewModeToggle />
+                <div className="shrink-0">
+                  <ViewModeToggle />
+                </div>
               </div>
 
               <TeamWorkPanel
