@@ -12,6 +12,11 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@garden/ui/components/ui/popover'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@garden/ui/components/ui/tooltip'
 import { cn } from '@garden/ui/lib/utils'
 import {
   IssueFilterTray,
@@ -90,23 +95,30 @@ export function ExportDataButton({ onExport }: { onExport?: () => void }) {
 export function ViewModeToggle() {
   const viewMode = useViewStore((s) => s.viewMode)
   const actions = useViewStoreApi().getState()
+  const label =
+    viewMode === 'board' ? 'Switch to list view' : 'Switch to board view'
   return (
-    <Button
-      aria-label={
-        viewMode === 'board' ? 'Switch to list view' : 'Switch to board view'
-      }
-      className={TOOLBAR_BUTTON_CLASS}
-      onClick={() =>
-        actions.setViewMode(viewMode === 'board' ? 'list' : 'board')
-      }
-      variant="outline"
-    >
-      {viewMode === 'board' ? (
-        <List className="size-4" />
-      ) : (
-        <Columns3 className="size-4" />
-      )}
-    </Button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            aria-label={label}
+            className={TOOLBAR_BUTTON_CLASS}
+            onClick={() =>
+              actions.setViewMode(viewMode === 'board' ? 'list' : 'board')
+            }
+            variant="outline"
+          />
+        }
+      >
+        {viewMode === 'board' ? (
+          <List className="size-4" />
+        ) : (
+          <Columns3 className="size-4" />
+        )}
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   )
 }
 
