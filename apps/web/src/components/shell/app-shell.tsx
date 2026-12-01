@@ -35,6 +35,7 @@ import { InviteMembersDialog } from '@/features/settings/components/invite-membe
 import { SearchCommand } from '@/features/search'
 import { ChatRuntimeProvider } from '@/features/chat/chat-runtime-provider'
 import { CreateWorkspaceModal } from '@/features/modals/create-workspace'
+import { ProductTour } from '@/features/product-tour/product-tour'
 import {
   EMPTY_SURFACE_TABS,
   useSurfaceTabsStore,
@@ -440,6 +441,7 @@ export function AppShell() {
               </main>
             </div>
             <SearchCommand />
+            <ProductTour />
             {inviteOpen ? (
               <InviteMembersDialog
                 workspaceId={inviteOpening.workspaceId}

@@ -153,6 +153,7 @@ export function AppSidebar({
             return (
               <li key={item.id}>
                 <div
+                  data-nav-id={item.id}
                   className={cn(
                     'flex h-10 w-full items-center rounded-sm transition-colors',
                     active

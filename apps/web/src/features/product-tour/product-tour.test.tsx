@@ -1,0 +1,88 @@
+import { act, render } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Config, DestroyReason } from 'driver.js'
+import type { User } from '@garden/core/types'
+import { useAuthStore } from '@garden/app-state/auth'
+import { ProductTour } from './product-tour'
+
+const tour = vi.hoisted(() => ({
+  config: null as Config | null,
+  drive: vi.fn(),
+}))
+
+const updateMe = vi.hoisted(() => vi.fn())
+
+vi.mock('driver.js', () => ({
+  driver: (config: Config) => {
+    tour.config = config
+    return { drive: tour.drive, isActive: () => false, destroy: vi.fn() }
+  },
+}))
+
+vi.mock('@/lib/api/auth', () => ({ updateMe }))
+
+vi.mock('@tanstack/react-router', () => ({
+  useRouter: () => ({ state: { location: { pathname: '/home' } } }),
+}))
+
+function signIn(completedAt: string | null = null) {
+  useAuthStore.setState({
+    user: { id: 'user-1', product_tour_completed_at: completedAt } as User,
+  })
+}
+
+function endTour(reason: DestroyReason) {
+  const step = { popover: {} }
+  act(() => {
+    tour.config?.onDestroyed?.(undefined, step, {
+      config: tour.config,
+      state: {},
+      driver: {} as never,
+      index: 0,
+      reason,
+    })
+  })
+}
+
+beforeEach(() => {
+  updateMe.mockReset()
+  updateMe.mockImplementation(() => new Promise(() => {}))
+  tour.config = null
+  tour.drive.mockClear()
+  useAuthStore.setState({ user: null })
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+})
+
+describe('ProductTour', () => {
+  it('starts for a signed-in user who has not completed it', () => {
+    signIn()
+    render(<ProductTour />)
+    expect(tour.drive).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start once the account has completed it', () => {
+    signIn('2026-12-01T00:00:00.000Z')
+    render(<ProductTour />)
+    expect(tour.drive).not.toHaveBeenCalled()
+  })
+
+  it.each<DestroyReason>(['done', 'close', 'escape'])(
+    'records completion when the user ends it with %s',
+    (reason) => {
+      signIn()
+      render(<ProductTour />)
+      endTour(reason)
+      expect(updateMe).toHaveBeenCalledWith({ product_tour_completed: true })
+      expect(useAuthStore.getState().user?.product_tour_completed_at).toEqual(
+        expect.any(String),
+      )
+    },
+  )
+
+  it('does not record completion when the app tears it down', () => {
+    signIn()
+    render(<ProductTour />)
+    endTour('api')
+    expect(updateMe).not.toHaveBeenCalled()
+  })
+})
