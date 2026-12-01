@@ -6,6 +6,13 @@ import {
   useViewStoreApi,
 } from '@garden/app-state/issues/stores/view-store-context'
 import { Button } from '@garden/ui/components/ui/button'
+import {
+  Drawer,
+  DrawerContent,
+  DrawerTitle,
+  DrawerTrigger,
+} from '@garden/ui/components/ui/drawer'
+import { useIsMobile } from '@garden/ui/hooks/use-mobile'
 import { Input } from '@garden/ui/components/ui/input'
 import {
   Popover,
@@ -123,7 +130,8 @@ export function ViewModeToggle() {
 }
 
 /**
- * Filter popover for the Team issue surfaces. Reads and writes the
+ * Filter popover for the Team issue surfaces, shown as a bottom sheet on
+ * mobile where a popover is cramped. Reads and writes the
  * surrounding `teamIssueViewStore` provider, so the panel below applies the
  * same filters.
  */
@@ -137,6 +145,7 @@ export function IssueFilterButton({ issues }: { issues: Issue[] }) {
   const projectFilters = useViewStore((s) => s.projectFilters)
   const includeNoProject = useViewStore((s) => s.includeNoProject)
   const counts = useMemo(() => countIssues(issues), [issues])
+  const isMobile = useIsMobile()
   const filterCount = numberOfActiveFilters({
     statusFilters,
     priorityFilters,
@@ -147,38 +156,55 @@ export function IssueFilterButton({ issues }: { issues: Issue[] }) {
     includeNoProject,
   })
 
+  const trigger = (
+    <Button className={TOOLBAR_BUTTON_CLASS} variant="outline">
+      <Funnel className="size-4" />
+      Filter
+      {filterCount ? (
+        <span className="flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground">
+          {filterCount}
+        </span>
+      ) : null}
+    </Button>
+  )
+  const tray = (
+    <IssueFilterTray
+      actions={actions}
+      counts={counts}
+      state={{
+        statusFilters,
+        priorityFilters,
+        assigneeFilters,
+        includeNoAssignee,
+        creatorFilters,
+        projectFilters,
+        includeNoProject,
+      }}
+    />
+  )
+
+  if (isMobile) {
+    return (
+      <Drawer showSwipeHandle>
+        <DrawerTrigger render={trigger} />
+        <DrawerContent className="max-h-[80dvh] pb-[env(safe-area-inset-bottom)]">
+          <DrawerTitle className="px-4 pt-2 pb-1 text-base font-medium text-text-default">
+            Filter
+          </DrawerTitle>
+          <div className="min-h-0 overflow-y-auto px-4 pb-4">{tray}</div>
+        </DrawerContent>
+      </Drawer>
+    )
+  }
+
   return (
     <Popover>
-      <PopoverTrigger
-        render={
-          <Button className={TOOLBAR_BUTTON_CLASS} variant="outline">
-            <Funnel className="size-4" />
-            Filter
-            {filterCount ? (
-              <span className="flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground">
-                {filterCount}
-              </span>
-            ) : null}
-          </Button>
-        }
-      />
+      <PopoverTrigger render={trigger} />
       <PopoverContent
         align="end"
         className="max-h-[min(70vh,38rem)] w-[min(34rem,calc(100vw-2rem))] overflow-y-auto p-4"
       >
-        <IssueFilterTray
-          actions={actions}
-          counts={counts}
-          state={{
-            statusFilters,
-            priorityFilters,
-            assigneeFilters,
-            includeNoAssignee,
-            creatorFilters,
-            projectFilters,
-            includeNoProject,
-          }}
-        />
+        {tray}
       </PopoverContent>
     </Popover>
   )
