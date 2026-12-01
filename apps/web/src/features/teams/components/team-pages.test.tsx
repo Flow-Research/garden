@@ -44,14 +44,20 @@ vi.mock('@/features/issues/components/list-view', () => ({
   ListView: ({
     issues,
     variant,
+    visibleStatuses,
     onCreateIssue,
   }: {
     issues: Array<{ id: string }>
     variant?: string
+    visibleStatuses?: string[]
     onCreateIssue?: (data: Record<string, unknown>) => void
   }) => (
     <>
-      <div data-testid="team-list" data-variant={variant ?? 'default'}>
+      <div
+        data-statuses={visibleStatuses?.join(',')}
+        data-testid="team-list"
+        data-variant={variant ?? 'default'}
+      >
         {issues.map((issue) => issue.id).join(',')}
       </div>
       {onCreateIssue ? (
@@ -64,8 +70,20 @@ vi.mock('@/features/issues/components/list-view', () => ({
 }))
 
 vi.mock('@/features/issues/components/board-view', () => ({
-  BoardView: ({ issues }: { issues: Array<{ id: string }> }) => (
-    <div data-testid="team-board">
+  BoardView: ({
+    allIssues,
+    issues,
+    visibleStatuses,
+  }: {
+    allIssues?: Array<{ id: string }>
+    issues: Array<{ id: string }>
+    visibleStatuses?: string[]
+  }) => (
+    <div
+      data-all-issues={allIssues?.map((issue) => issue.id).join(',')}
+      data-statuses={visibleStatuses?.join(',')}
+      data-testid="team-board"
+    >
       {issues.map((issue) => issue.id).join(',')}
     </div>
   ),
@@ -233,6 +251,7 @@ describe('teams UI', () => {
     // The team issues view store is module-level and persisted; pin the view
     // mode so list/board assertions are deterministic across tests.
     teamIssueViewStore.setState({ viewMode: 'list' })
+    teamIssueViewStore.getState().clearFilters()
   })
 
   it('walks a manager through Team creation and submits the form', async () => {
@@ -785,10 +804,46 @@ describe('teams UI', () => {
 
     expect(screen.getByText('Issues')).toBeInTheDocument()
     expect(screen.queryByText('Tasks')).not.toBeInTheDocument()
+    // Only the visible active child is highlighted, not its parent.
+    expect(
+      screen.getByText('Issues').closest('[aria-current]'),
+    ).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByText('Teams').closest('[aria-current]')).toBeNull()
     fireEvent.click(screen.getByText('Issues'))
     expect(onSelect).toHaveBeenCalledWith('teams-issues')
     fireEvent.click(screen.getByRole('button', { name: 'Collapse Teams' }))
     expect(onToggleExpand).toHaveBeenCalledWith('teams')
+  })
+
+  it('keeps Teams highlighted while its active child is hidden', () => {
+    const icon = ({ className }: { className?: string }) => (
+      <span className={className} />
+    )
+    render(
+      <AppSidebar
+        header={<span>Header</span>}
+        items={[
+          {
+            id: 'teams',
+            label: 'Teams',
+            icon,
+            children: [{ id: 'teams-issues', label: 'Issues', icon }],
+          },
+        ]}
+        activeId="teams"
+        activeChildId="teams-issues"
+        expandedIds={[]}
+        onSelect={() => {}}
+        collapsed={false}
+        userCard={<span>User</span>}
+      />,
+    )
+
+    expect(screen.queryByText('Issues')).toBeNull()
+    expect(screen.getByText('Teams').closest('[aria-current]')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
   })
 
   it('shows all teams by default and filters by Team pill', async () => {
@@ -808,10 +863,12 @@ describe('teams UI', () => {
       total: 2,
     })
 
-    teamIssueViewStore.setState({ viewMode: 'board' })
+    teamIssueViewStore.setState({ viewMode: 'list' })
     renderWithQuery(<TeamWorkPage />)
 
-    expect(await screen.findByText('Todo')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: 'Issues' }),
+    ).toBeInTheDocument()
     expect(screen.getByText('Engineering')).toBeInTheDocument()
     expect(screen.getByText('Finance')).toBeInTheDocument()
     expect(apiMocks.listIssues).toHaveBeenCalledWith(
@@ -819,22 +876,91 @@ describe('teams UI', () => {
     )
 
     // All view: every team-scoped issue from the filtered API response.
-    const board = await screen.findByTestId('team-board')
-    expect(board).toHaveTextContent('issue-1')
-    expect(board).toHaveTextContent('issue-2')
+    const list = await screen.findByTestId('team-list')
+    expect(list).toHaveTextContent('issue-1')
+    expect(list).toHaveTextContent('issue-2')
 
-    // Filtering to one Team narrows the board.
+    // Filtering to one Team narrows the list.
     fireEvent.click(screen.getByText('Finance'))
     await waitFor(() => {
-      expect(screen.getByTestId('team-board')).toHaveTextContent('issue-2')
+      expect(screen.getByTestId('team-list')).toHaveTextContent('issue-2')
     })
-    expect(screen.getByTestId('team-board')).not.toHaveTextContent('issue-1')
+    expect(screen.getByTestId('team-list')).not.toHaveTextContent('issue-1')
 
     // Clicking the active pill toggles back to All.
     fireEvent.click(screen.getByText('Finance'))
     await waitFor(() => {
-      expect(screen.getByTestId('team-board')).toHaveTextContent('issue-1')
+      expect(screen.getByTestId('team-list')).toHaveTextContent('issue-1')
     })
+
+    // The toggle shows the same issues on the board.
+    fireEvent.click(
+      screen.getByRole('button', { name: /Switch to board view/ }),
+    )
+    expect(await screen.findByTestId('team-board')).toHaveTextContent(
+      'issue-1,issue-2',
+    )
+  })
+
+  it('counts every Team issue on the status cards', async () => {
+    apiMocks.listTeams.mockResolvedValue({
+      teams: [
+        makeTeam({ id: 'team-1', name: 'Engineering' }),
+        makeTeam({ id: 'team-2', name: 'Finance', member_count: 1 }),
+      ],
+      total: 2,
+    })
+    apiMocks.listIssues.mockResolvedValue({
+      issues: [
+        { id: 'issue-1', team_id: 'team-1', status: 'todo' },
+        { id: 'issue-2', team_id: 'team-2', status: 'todo' },
+        { id: 'issue-3', team_id: 'team-2', status: 'in_review' },
+      ],
+      total: 3,
+    })
+
+    renderWithQuery(<TeamWorkPage />)
+
+    const card = (label: string) =>
+      screen.getByText(label, { selector: 'span' }).parentElement
+    expect(await screen.findByText('Engineering')).toBeInTheDocument()
+    expect(card('Todo')).toHaveTextContent('Todo2')
+    expect(card('In Progress')).toHaveTextContent('In Progress0')
+    expect(card('In Review')).toHaveTextContent('In Review1')
+    // Cards are read-only: they never filter the list.
+    expect(card('Todo')?.tagName).toBe('DIV')
+
+    // Cards count across Teams even while one Team is selected.
+    fireEvent.click(screen.getByText('Finance'))
+    expect(card('Todo')).toHaveTextContent('Todo2')
+    expect(screen.getByTestId('team-list')).toHaveAttribute(
+      'data-statuses',
+      'blocked,todo,in_progress,in_review,done',
+    )
+  })
+
+  it('hides a board column on Teams › Issues and keeps every list status', async () => {
+    apiMocks.listTeams.mockResolvedValue({
+      teams: [makeTeam({ id: 'team-1', name: 'Engineering' })],
+      total: 1,
+    })
+    apiMocks.listIssues.mockResolvedValue({ issues: [], total: 0 })
+    // What the board's Hide column control writes for Todo.
+    teamIssueViewStore.setState({ viewMode: 'board' })
+    teamIssueViewStore.getState().hideStatus('todo')
+
+    renderWithQuery(<TeamWorkPage />)
+
+    expect(await screen.findByTestId('team-board')).toHaveAttribute(
+      'data-statuses',
+      'blocked,in_progress,in_review,done',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Switch to list view/ }))
+    expect(await screen.findByTestId('team-list')).toHaveAttribute(
+      'data-statuses',
+      'blocked,todo,in_progress,in_review,done',
+    )
   })
 
   it('renders the design Team list on Teams › Issues', async () => {
@@ -1185,6 +1311,66 @@ describe('teams UI', () => {
     })
   })
 
+  it('counts hidden board columns from searched issues on the Team Issues tab', async () => {
+    apiMocks.getTeam.mockResolvedValue(makeTeam())
+    apiMocks.listTeamMembers.mockResolvedValue({
+      members: [makeMember()],
+      total: 1,
+    })
+    apiMocks.listIssues.mockResolvedValue({
+      issues: [
+        {
+          id: 'issue-1',
+          team_id: 'team-1',
+          status: 'todo',
+          identifier: 'ISS-1',
+          title: 'Fix login',
+          description: null,
+        },
+        {
+          id: 'issue-2',
+          team_id: 'team-1',
+          status: 'todo',
+          identifier: 'ISS-2',
+          title: 'Write docs',
+          description: null,
+        },
+        {
+          id: 'issue-3',
+          team_id: 'team-1',
+          status: 'in_progress',
+          identifier: 'ISS-3',
+          title: 'Login page',
+          description: null,
+        },
+      ],
+      total: 3,
+    })
+    teamIssueViewStore.setState({ viewMode: 'board' })
+    teamIssueViewStore.getState().hideStatus('todo')
+
+    renderWithQuery(
+      <TeamDetail teamId="team-1" tab="issues" onTabChange={() => {}} />,
+    )
+
+    // Hidden Todo issues still reach the hidden-column counter.
+    const board = await screen.findByTestId('team-board')
+    expect(board).toHaveTextContent('issue-3')
+    expect(board).not.toHaveTextContent('issue-1')
+    expect(board).toHaveAttribute('data-all-issues', 'issue-1,issue-2,issue-3')
+
+    // Search still narrows what the counter sees.
+    fireEvent.change(screen.getByLabelText('Search issues'), {
+      target: { value: 'login' },
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('team-board')).toHaveAttribute(
+        'data-all-issues',
+        'issue-1,issue-3',
+      )
+    })
+  })
+
   it('searches Team issues and shows status summaries from the toolbar', async () => {
     apiMocks.getTeam.mockResolvedValue(makeTeam())
     apiMocks.listTeamMembers.mockResolvedValue({
@@ -1231,9 +1417,16 @@ describe('teams UI', () => {
     expect(screen.getByRole('button', { name: /Filter/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Export Data' })).toBeNull()
     expect(screen.queryByRole('button', { name: /New Issue/ })).toBeNull()
-    expect(
-      screen.queryByRole('button', { name: /Switch to board view/ }),
-    ).toBeNull()
+
+    // The toggle flips the tab between the grouped list and the board.
+    fireEvent.click(
+      screen.getByRole('button', { name: /Switch to board view/ }),
+    )
+    expect(await screen.findByTestId('team-board')).toHaveTextContent(
+      'issue-1,issue-2',
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Switch to list view/ }))
+    expect(await screen.findByTestId('team-list')).toBeInTheDocument()
 
     fireEvent.change(screen.getByLabelText('Search issues'), {
       target: { value: 'login' },
