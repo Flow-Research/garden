@@ -8,8 +8,7 @@ import { invokeRouteHandler } from '@/test/route-handler'
 const mocks = vi.hoisted(() => ({
   getGitHubAppInstallation: vi.fn(),
   createGitHubSetupState: vi.fn(async () => 'signed-state'),
-  requireSession: vi.fn(),
-  resolveWorkspaceId: vi.fn(),
+  requireWorkspaceContext: vi.fn(),
   requireWorkspacePermission: vi.fn(),
   recordConnectorCallbackEvent: vi.fn(),
   requireAppRequestContext: vi.fn((context: unknown) => context),
@@ -48,8 +47,7 @@ vi.mock('@/lib/server/control-plane', async (importOriginal) => {
     await importOriginal<typeof import('@/lib/server/control-plane')>()
   return {
     ...actual,
-    requireSession: mocks.requireSession,
-    resolveWorkspaceId: mocks.resolveWorkspaceId,
+    requireWorkspaceContext: mocks.requireWorkspaceContext,
   }
 })
 
@@ -85,8 +83,10 @@ vi.mock('@/lib/server/github-app', () => ({
 describe('GitHub install recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.requireSession.mockResolvedValue({ user: { id: 'user-id' } })
-    mocks.resolveWorkspaceId.mockResolvedValue('workspace-id')
+    mocks.requireWorkspaceContext.mockResolvedValue({
+      session: { user: { id: 'user-id' } },
+      workspaceId: 'workspace-id',
+    })
     mocks.requireWorkspacePermission.mockResolvedValue(null)
   })
 
@@ -209,7 +209,10 @@ describe('GitHub install recovery', () => {
     // The install URL pinned workspace A; the session's active workspace may
     // have been switched to B in another tab. The return must reopen A, where
     // the callback event is recorded.
-    mocks.resolveWorkspaceId.mockResolvedValue('workspace-a')
+    mocks.requireWorkspaceContext.mockResolvedValue({
+      session: { user: { id: 'user-id' } },
+      workspaceId: 'workspace-a',
+    })
     mocks.getGitHubAppInstallation.mockResolvedValue(Result.ok({}))
     mocks.recordConnectorCallbackEvent.mockResolvedValue(
       Result.ok({ id: 'event-id' }),

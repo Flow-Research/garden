@@ -1,24 +1,18 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { markAllVisibleRead } from '@/lib/server/inbox-dismissal'
-import {
-  requireSession,
-  resolveWorkspaceId,
-  unauthorized,
-} from '@/lib/server/control-plane'
+import { requireWorkspaceContext } from '@/lib/server/control-plane'
 
 export const Route = createFileRoute('/api/inbox/mark-all-read')({
   server: {
     handlers: {
       POST: async ({ context }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) return Response.json({ count: 0 })
+        const workspaceContext = await requireWorkspaceContext(appContext, {
+          missingWorkspaceResponse: () => Response.json({ count: 0 }),
+        })
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
         const count = await markAllVisibleRead({
           workspaceId,
           userId: session.user.id,

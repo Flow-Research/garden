@@ -2,12 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { matchError } from 'better-result'
 import { and, eq } from 'drizzle-orm'
-import {
-  badRequest,
-  requireSession,
-  resolveWorkspaceId,
-  unauthorized,
-} from '@/lib/server/control-plane'
+import { badRequest, requireWorkspaceContext } from '@/lib/server/control-plane'
 import {
   requireWorkspacePermission,
   workspacePermissions,
@@ -77,14 +72,11 @@ export const Route = createFileRoute('/api/github/install')({
     handlers: {
       GET: async ({ context, request }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) return badRequest('Workspace not found')
+        const workspaceContext = await requireWorkspaceContext(appContext, {
+          missingWorkspaceResponse: () => badRequest('Workspace not found'),
+        })
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const permission = await requireWorkspacePermission({
           appContext,
