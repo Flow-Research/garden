@@ -791,10 +791,46 @@ describe('teams UI', () => {
 
     expect(screen.getByText('Issues')).toBeInTheDocument()
     expect(screen.queryByText('Tasks')).not.toBeInTheDocument()
+    // Only the visible active child is highlighted, not its parent.
+    expect(
+      screen.getByText('Issues').closest('[aria-current]'),
+    ).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByText('Teams').closest('[aria-current]')).toBeNull()
     fireEvent.click(screen.getByText('Issues'))
     expect(onSelect).toHaveBeenCalledWith('teams-issues')
     fireEvent.click(screen.getByRole('button', { name: 'Collapse Teams' }))
     expect(onToggleExpand).toHaveBeenCalledWith('teams')
+  })
+
+  it('keeps Teams highlighted while its active child is hidden', () => {
+    const icon = ({ className }: { className?: string }) => (
+      <span className={className} />
+    )
+    render(
+      <AppSidebar
+        header={<span>Header</span>}
+        items={[
+          {
+            id: 'teams',
+            label: 'Teams',
+            icon,
+            children: [{ id: 'teams-issues', label: 'Issues', icon }],
+          },
+        ]}
+        activeId="teams"
+        activeChildId="teams-issues"
+        expandedIds={[]}
+        onSelect={() => {}}
+        collapsed={false}
+        userCard={<span>User</span>}
+      />,
+    )
+
+    expect(screen.queryByText('Issues')).toBeNull()
+    expect(screen.getByText('Teams').closest('[aria-current]')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
   })
 
   it('shows all teams by default and filters by Team pill', async () => {
