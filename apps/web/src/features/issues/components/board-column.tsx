@@ -54,7 +54,9 @@ export function BoardColumn({
   )
 
   return (
-    <div className="flex w-[calc(100vw-2rem)] max-w-full shrink-0 flex-col rounded-lg border-[0.5px] border-border-default bg-background-main-secondary p-3 sm:w-95.25 sm:p-4">
+    // Below sm a column takes 85% of the board so the next one peeks in,
+    // showing that the board scrolls sideways.
+    <div className="flex w-[85%] shrink-0 flex-col rounded-lg border-[0.5px] border-border-default bg-background-main-secondary p-3 sm:w-95.25 sm:p-4">
       <div className="flex items-center justify-between">
         {/* Left: pastel status pill + plain count (design) */}
         <div className="flex items-center gap-2">
