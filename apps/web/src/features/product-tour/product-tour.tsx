@@ -1,10 +1,12 @@
 import { useCallback, useSyncExternalStore } from 'react'
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useRouter, type AnyRouter } from '@tanstack/react-router'
 import { Result } from 'better-result'
 import { driver, type DriveStep, type Driver, type PopoverDOM } from 'driver.js'
 import 'driver.js/dist/driver.css'
 import { toast } from 'sonner'
 import { useAuthStore } from '@garden/app-state/auth'
+import { useWorkspaceStore } from '@garden/app-state/workspace'
 import { updateMe } from '@/lib/api/auth'
 import { tourSteps, type TourStep } from './steps'
 import './product-tour.css'
@@ -31,9 +33,10 @@ export function ProductTour() {
 
 function ProductTourRun() {
   const router = useRouter()
+  const queryClient = useQueryClient()
   const subscribe = useCallback(
-    () => startProductTour(router, markProductTourCompleted),
-    [router],
+    () => startProductTour(router, queryClient, markProductTourCompleted),
+    [router, queryClient],
   )
   useSyncExternalStore(subscribe, noSnapshot, noSnapshot)
   return null
@@ -71,7 +74,11 @@ function markProductTourCompleted() {
 }
 
 /** Starts the tour and returns a teardown that ends it without recording it. */
-function startProductTour(router: AnyRouter, onEnded: () => void) {
+function startProductTour(
+  router: AnyRouter,
+  queryClient: QueryClient,
+  onEnded: () => void,
+) {
   const pointAtSidebar = !window.matchMedia(SIDEBAR_DRAWER_QUERY).matches
   const steps = tourSteps()
   let moving = false
@@ -93,7 +100,7 @@ function startProductTour(router: AnyRouter, onEnded: () => void) {
     }
     const selector = stepSelector(step, pointAtSidebar)
     if (selector) {
-      const found = await waitForElement(selector)
+      const found = await waitForElement(selector, queryGate(queryClient, step))
       if (ended) return
       if (!found) {
         await openStep(tour, index + direction, direction)
@@ -184,23 +191,68 @@ function stepSelector(step: TourStep, pointAtSidebar: boolean) {
 // How long Next waits for a page control after navigating. Page data comes
 // from route loaders or one warm-cache request, so a control that has not
 // rendered by then is conditional UI rather than slow; waiting longer would
-// leave the user staring at a frozen popover.
+// leave the user staring at a frozen popover. A control that renders from
+// queries still in flight gets this bound again once they land.
 const ELEMENT_WAIT_MS = 1500
 
-/** Resolves true once `selector` is in the DOM, false after the wait bound. */
-function waitForElement(selector: string): Promise<boolean> {
+/** Whether the queries a control renders from are still loading. */
+type QueryGate = {
+  isLoading: () => boolean
+  subscribe: (onChange: () => void) => () => void
+}
+
+function queryGate(
+  queryClient: QueryClient,
+  step: TourStep,
+): QueryGate | undefined {
+  const workspaceId = useWorkspaceStore.getState().workspace?.id
+  if (!step.awaitsQueries || !workspaceId) return undefined
+  const keys = step.awaitsQueries(workspaceId)
+  return {
+    isLoading: () =>
+      keys.some(
+        (queryKey) => queryClient.isFetching({ queryKey, exact: true }) > 0,
+      ),
+    subscribe: (onChange) => queryClient.getQueryCache().subscribe(onChange),
+  }
+}
+
+/**
+ * Resolves true once `selector` is in the DOM. Resolves false when it is still
+ * missing after the wait bound and `gate` reports nothing left loading.
+ */
+function waitForElement(selector: string, gate?: QueryGate): Promise<boolean> {
   if (document.querySelector(selector)) return Promise.resolve(true)
   return new Promise((resolve) => {
+    let timer = 0
+    let waitingOnData = false
+    const arm = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(expire, ELEMENT_WAIT_MS)
+    }
+    const expire = () => {
+      if (gate?.isLoading()) {
+        waitingOnData = true
+        return
+      }
+      finish(false)
+    }
     const observer = new MutationObserver(() => {
       if (!document.querySelector(selector)) return
       finish(true)
     })
-    const timer = window.setTimeout(() => finish(false), ELEMENT_WAIT_MS)
+    const unsubscribe = gate?.subscribe(() => {
+      if (!waitingOnData || gate.isLoading()) return
+      waitingOnData = false
+      arm()
+    })
     const finish = (found: boolean) => {
       observer.disconnect()
+      unsubscribe?.()
       window.clearTimeout(timer)
       resolve(found)
     }
+    arm()
     observer.observe(document.body, { childList: true, subtree: true })
   })
 }

@@ -1,10 +1,22 @@
+import type { QueryKey } from '@tanstack/react-query'
 import { NAV_ITEMS } from '@/features/navigation/nav-items'
+import { executorRegistryKeys } from '@/features/connections/queries'
+import { connectionListOptions } from '@/lib/workspace/queries'
+
+/** Query keys a page control renders from, for a workspace. */
+type TourQueryKeys = (workspaceId: string) => readonly QueryKey[]
 
 /** A control on a surface page, found by its `data-tour` attribute. */
 export type TourHighlight = {
   anchor: string
   title: string
   description: string
+  /**
+   * Queries the control renders from. While one is fetching, the tour keeps
+   * waiting for the control instead of treating its absence as "nothing to
+   * show".
+   */
+  awaitsQueries?: TourQueryKeys
 }
 
 /**
@@ -49,6 +61,11 @@ export const TOUR_STOPS: TourStop[] = [
         title: 'Connect your apps',
         description:
           'Connect the apps you work in so the agent can read and act in them, without leaving chat.',
+        // ComposerConnectApps renders nothing until both of these arrive.
+        awaitsQueries: (workspaceId) => [
+          connectionListOptions(workspaceId).queryKey,
+          executorRegistryKeys.featured(),
+        ],
       },
     ],
   },
@@ -159,6 +176,7 @@ export type TourStep = {
   target: { navId: string } | { anchor: string } | null
   title: string
   description: string
+  awaitsQueries?: TourQueryKeys
 }
 
 /** Flattens the stops into the step sequence driver.js walks. */
@@ -179,6 +197,7 @@ export function tourSteps(stops: TourStop[] = TOUR_STOPS): TourStep[] {
         target: { anchor: highlight.anchor },
         title: highlight.title,
         description: highlight.description,
+        awaitsQueries: highlight.awaitsQueries,
       }),
     )
     return [main, ...highlights]

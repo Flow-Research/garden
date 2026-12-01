@@ -1,8 +1,13 @@
+import type { ReactNode } from 'react'
 import { act, render } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Result } from 'better-result'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Config, DestroyReason } from 'driver.js'
 import type { User } from '@garden/core/types'
 import { useAuthStore } from '@garden/app-state/auth'
+import { useWorkspaceStore } from '@garden/app-state/workspace'
+import { executorRegistryKeys } from '@/features/connections/queries'
 import { ProductTour } from './product-tour'
 
 const tour = vi.hoisted(() => ({
@@ -30,6 +35,18 @@ vi.mock('@tanstack/react-router', () => ({
   }),
 }))
 
+let queryClient = new QueryClient()
+
+function Providers({ children }: { children: ReactNode }) {
+  return (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  )
+}
+
+function renderTour() {
+  return render(<ProductTour />, { wrapper: Providers })
+}
+
 function signIn(completedAt: string | null = null) {
   useAuthStore.setState({
     user: { id: 'user-1', product_tour_completed_at: completedAt } as User,
@@ -50,6 +67,7 @@ function endTour(reason: DestroyReason) {
 }
 
 beforeEach(() => {
+  queryClient = new QueryClient()
   updateMe.mockReset()
   updateMe.mockImplementation(() => new Promise(() => {}))
   tour.config = null
@@ -63,13 +81,13 @@ beforeEach(() => {
 describe('ProductTour', () => {
   it('starts for a signed-in user who has not completed it', () => {
     signIn()
-    render(<ProductTour />)
+    renderTour()
     expect(tour.drive).toHaveBeenCalledTimes(1)
   })
 
   it('does not start once the account has completed it', () => {
     signIn('2026-12-01T00:00:00.000Z')
-    render(<ProductTour />)
+    renderTour()
     expect(tour.drive).not.toHaveBeenCalled()
   })
 
@@ -77,7 +95,7 @@ describe('ProductTour', () => {
     'records completion when the user ends it with %s',
     (reason) => {
       signIn()
-      render(<ProductTour />)
+      renderTour()
       endTour(reason)
       expect(updateMe).toHaveBeenCalledWith({ product_tour_completed: true })
       expect(useAuthStore.getState().user?.product_tour_completed_at).toEqual(
@@ -92,7 +110,7 @@ describe('ProductTour', () => {
       () => new Promise<User>((resolve) => (respond = resolve)),
     )
     signIn()
-    render(<ProductTour />)
+    renderTour()
     endTour('done')
     act(() => {
       useAuthStore.setState((state) => ({
@@ -123,7 +141,7 @@ describe('ProductTour', () => {
     afterEach(() => sidebarItem.remove())
 
     let arrive: () => void = () => {}
-    function pressNext() {
+    function pressNext(activeIndex = 1) {
       tour.navigate.mockImplementation(
         () => new Promise<void>((resolve) => (arrive = resolve)),
       )
@@ -136,10 +154,10 @@ describe('ProductTour', () => {
             state: {},
             driver: {
               hasNextStep: () => true,
-              getActiveIndex: () => 1,
+              getActiveIndex: () => activeIndex,
               moveTo: tour.moveTo,
             } as never,
-            index: 1,
+            index: activeIndex,
           },
         )
       })
@@ -147,7 +165,7 @@ describe('ProductTour', () => {
 
     it('shows the next step once its page has opened', async () => {
       signIn()
-      render(<ProductTour />)
+      renderTour()
       pressNext()
       await act(async () => arrive())
       expect(tour.moveTo).toHaveBeenCalledWith(2)
@@ -155,7 +173,7 @@ describe('ProductTour', () => {
 
     it('does not move after the user dismissed the tour mid-navigation', async () => {
       signIn()
-      render(<ProductTour />)
+      renderTour()
       pressNext()
       endTour('close')
       await act(async () => arrive())
@@ -164,7 +182,7 @@ describe('ProductTour', () => {
 
     it('does not move after the app unmounted the tour mid-navigation', async () => {
       signIn()
-      const { unmount } = render(<ProductTour />)
+      const { unmount } = renderTour()
       pressNext()
       unmount()
       await act(async () => arrive())
@@ -172,16 +190,109 @@ describe('ProductTour', () => {
     })
   })
 
+  describe('the Connect your apps step', () => {
+    // Next from the composer step (index 3) opens the tray step (4). A
+    // skipped tray lands on the Tasks sidebar step (5).
+    let tasksItem: HTMLElement
+    beforeEach(() => {
+      vi.useFakeTimers()
+      tasksItem = document.createElement('div')
+      tasksItem.dataset.navId = 'tasks'
+      document.body.appendChild(tasksItem)
+      useWorkspaceStore.setState({ workspace: { id: 'ws-1' } as never })
+      tour.navigate.mockResolvedValue(undefined)
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+      tasksItem.remove()
+      document.querySelector('[data-tour="chat-connect-apps"]')?.remove()
+      useWorkspaceStore.setState({ workspace: null })
+      queryClient.clear()
+    })
+
+    function pressNextFromComposer() {
+      act(() => {
+        tour.config?.onNextClick?.(
+          undefined,
+          { popover: {} },
+          {
+            config: tour.config ?? {},
+            state: {},
+            driver: {
+              hasNextStep: () => true,
+              getActiveIndex: () => 3,
+              moveTo: tour.moveTo,
+            } as never,
+            index: 3,
+          },
+        )
+      })
+    }
+
+    // Holds the featured-apps query in flight, as on a slow connection.
+    function startFeaturedLoad() {
+      let finish: () => void = () => {}
+      // Cleanup cancels a load that never finished; keep that rejection quiet.
+      void Result.tryPromise(() =>
+        queryClient.fetchQuery({
+          queryKey: executorRegistryKeys.featured(),
+          queryFn: () =>
+            new Promise((resolve) => {
+              finish = () => resolve({ entries: [] })
+            }),
+        }),
+      )
+      return () => finish()
+    }
+
+    it('skips the tray once the wait passes with nothing loading', async () => {
+      signIn()
+      renderTour()
+      pressNextFromComposer()
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(tour.moveTo).toHaveBeenCalledWith(5)
+    })
+
+    it('keeps waiting while its queries load, then shows the tray', async () => {
+      signIn()
+      renderTour()
+      startFeaturedLoad()
+      pressNextFromComposer()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(tour.moveTo).not.toHaveBeenCalled()
+
+      const tray = document.createElement('div')
+      tray.dataset.tour = 'chat-connect-apps'
+      document.body.appendChild(tray)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(tour.moveTo).toHaveBeenCalledWith(4)
+    })
+
+    it('skips the tray once its queries settle without one', async () => {
+      signIn()
+      renderTour()
+      const finishLoad = startFeaturedLoad()
+      pressNextFromComposer()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(tour.moveTo).not.toHaveBeenCalled()
+
+      finishLoad()
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(tour.moveTo).toHaveBeenCalledWith(5)
+    })
+  })
+
   it('does not record completion when the app tears it down', () => {
     signIn()
-    render(<ProductTour />)
+    renderTour()
     endTour('api')
     expect(updateMe).not.toHaveBeenCalled()
   })
 
   it('shows Skip tour, which dismisses through the close button', () => {
     signIn()
-    render(<ProductTour />)
+    renderTour()
     const popover = renderPopover({ lastStep: false })
     const skip =
       popover.footerButtons.querySelector<HTMLButtonElement>(
@@ -194,7 +305,7 @@ describe('ProductTour', () => {
 
   it('hides Skip tour on the last step', () => {
     signIn()
-    render(<ProductTour />)
+    renderTour()
     const popover = renderPopover({ lastStep: false })
     tour.config?.onPopoverRender?.(
       popover as never,
