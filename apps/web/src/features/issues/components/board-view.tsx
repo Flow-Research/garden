@@ -433,8 +433,9 @@ function HiddenColumnsPanel({
                       </Button>
                     }
                   />
-                  <DropdownMenuContent align="end">
+                  <DropdownMenuContent align="end" className="w-auto">
                     <DropdownMenuItem
+                      className="whitespace-nowrap"
                       onClick={() => viewStoreApi.getState().showStatus(status)}
                     >
                       <Eye className="size-3.5" />
