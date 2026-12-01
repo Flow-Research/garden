@@ -285,58 +285,65 @@ describe('ProductTour', () => {
     })
   })
 
-  it('waits for the skills library before skipping Add a skill', async () => {
-    vi.useFakeTimers()
-    useWorkspaceStore.setState({ workspace: { id: 'ws-1' } as never })
-    tour.navigate.mockResolvedValue(undefined)
-    let finish: () => void = () => {}
-    void Result.tryPromise(() =>
-      queryClient.fetchQuery({
-        queryKey: skillListOptions('ws-1').queryKey,
-        queryFn: () =>
-          new Promise<never[]>((resolve) => {
-            finish = () => resolve([])
-          }),
-      }),
-    )
-    signIn()
-    renderTour()
-    const addSkill = tourSteps().findIndex(
-      (step) =>
-        step.target !== null &&
-        'anchor' in step.target &&
-        step.target.anchor === 'skills-add',
-    )
-    act(() => {
-      tour.config?.onNextClick?.(
-        undefined,
-        { popover: {} },
-        {
-          config: tour.config ?? {},
-          state: {},
-          driver: {
-            hasNextStep: () => true,
-            getActiveIndex: () => addSkill - 1,
-            moveTo: tour.moveTo,
-          } as never,
-          index: addSkill - 1,
-        },
-      )
+  describe('the Add a skill step', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      useWorkspaceStore.setState({ workspace: { id: 'ws-1' } as never })
+      tour.navigate.mockResolvedValue(undefined)
     })
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(tour.moveTo).not.toHaveBeenCalled()
+    afterEach(() => {
+      vi.useRealTimers()
+      document.querySelector('[data-tour="skills-add"]')?.remove()
+      useWorkspaceStore.setState({ workspace: null })
+      queryClient.clear()
+    })
 
-    finish()
-    const anchor = document.createElement('div')
-    anchor.dataset.tour = 'skills-add'
-    document.body.appendChild(anchor)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(tour.moveTo).toHaveBeenCalledWith(addSkill)
+    it('waits for the skills library before skipping it', async () => {
+      let finish: () => void = () => {}
+      // Cleanup cancels a load that never finished; keep that rejection quiet.
+      void Result.tryPromise(() =>
+        queryClient.fetchQuery({
+          queryKey: skillListOptions('ws-1').queryKey,
+          queryFn: () =>
+            new Promise<never[]>((resolve) => {
+              finish = () => resolve([])
+            }),
+        }),
+      )
+      signIn()
+      renderTour()
+      const addSkill = tourSteps().findIndex(
+        (step) =>
+          step.target !== null &&
+          'anchor' in step.target &&
+          step.target.anchor === 'skills-add',
+      )
+      act(() => {
+        tour.config?.onNextClick?.(
+          undefined,
+          { popover: {} },
+          {
+            config: tour.config ?? {},
+            state: {},
+            driver: {
+              hasNextStep: () => true,
+              getActiveIndex: () => addSkill - 1,
+              moveTo: tour.moveTo,
+            } as never,
+            index: addSkill - 1,
+          },
+        )
+      })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(tour.moveTo).not.toHaveBeenCalled()
 
-    anchor.remove()
-    queryClient.clear()
-    useWorkspaceStore.setState({ workspace: null })
-    vi.useRealTimers()
+      finish()
+      const anchor = document.createElement('div')
+      anchor.dataset.tour = 'skills-add'
+      document.body.appendChild(anchor)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(tour.moveTo).toHaveBeenCalledWith(addSkill)
+    })
   })
 
   it('does not record completion when the app tears it down', () => {
