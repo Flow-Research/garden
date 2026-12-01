@@ -6,7 +6,7 @@ import 'driver.js/dist/driver.css'
 import { toast } from 'sonner'
 import { useAuthStore } from '@garden/app-state/auth'
 import { updateMe } from '@/lib/api/auth'
-import { TOUR_STOPS, tourStopRoute, type TourStop } from './steps'
+import { tourSteps, type TourStep } from './steps'
 import './product-tour.css'
 
 // Matches `useIsMobile`: below this width the sidebar is a hidden drawer, so
@@ -39,71 +39,6 @@ function ProductTourRun() {
   return null
 }
 
-/** Starts the tour and returns a teardown that ends it without recording it. */
-function startProductTour(router: AnyRouter, onEnded: () => void) {
-  const pointAtSidebar = !window.matchMedia(SIDEBAR_DRAWER_QUERY).matches
-
-  const openStop = async (tour: Driver, index: number) => {
-    const stop = TOUR_STOPS[index]
-    const route = stop ? tourStopRoute(stop) : null
-    if (route && router.state.location.pathname !== route) {
-      await router.navigate({ to: route })
-    }
-    tour.moveTo(index)
-  }
-
-  const tour = driver({
-    steps: TOUR_STOPS.map((stop) => toDriveStep(stop, pointAtSidebar)),
-    popoverClass: 'garden-tour',
-    showProgress: true,
-    progressText: '{{current}} of {{total}}',
-    nextBtnText: 'Next',
-    prevBtnText: 'Back',
-    doneBtnText: 'Done',
-    stagePadding: 4,
-    stageRadius: 4,
-    // A stray click on the dimmed page should not end a tour the user
-    // cannot get back.
-    overlayClickBehavior: 'none',
-    // The highlighted sidebar item is a link; following it mid-tour would
-    // put the page out of step with the popover.
-    disableActiveInteraction: true,
-    onNextClick: (_element, _step, { driver: active }) => {
-      if (!active.hasNextStep()) {
-        active.moveNext()
-        return
-      }
-      void openStop(active, (active.getActiveIndex() ?? 0) + 1)
-    },
-    onPrevClick: (_element, _step, { driver: active }) => {
-      void openStop(active, (active.getActiveIndex() ?? 0) - 1)
-    },
-    onDestroyed: (_element, _step, { reason }) => {
-      if (reason !== 'api' && reason !== 'replaced') onEnded()
-    },
-  })
-
-  tour.drive()
-  return () => {
-    if (tour.isActive()) tour.destroy()
-  }
-}
-
-function toDriveStep(stop: TourStop, pointAtSidebar: boolean): DriveStep {
-  return {
-    element:
-      stop.navId && pointAtSidebar
-        ? `[data-nav-id="${stop.navId}"]`
-        : undefined,
-    popover: {
-      title: stop.title,
-      description: stop.description,
-      side: 'right',
-      align: 'center',
-    },
-  }
-}
-
 /**
  * Hides the tour immediately, then stores completion on the account. A failed
  * write leaves the tour to show again on the next load.
@@ -128,4 +63,119 @@ function markProductTourCompleted() {
         },
       }),
   )
+}
+
+/** Starts the tour and returns a teardown that ends it without recording it. */
+function startProductTour(router: AnyRouter, onEnded: () => void) {
+  const pointAtSidebar = !window.matchMedia(SIDEBAR_DRAWER_QUERY).matches
+  const steps = tourSteps()
+  let moving = false
+
+  // Navigates to the step's page, then shows it. A page control that never
+  // renders (such as the Connect your apps tray once every featured app is
+  // connected, or Create a Team for members) is skipped in the direction
+  // of travel.
+  const openStep = async (tour: Driver, index: number, direction: 1 | -1) => {
+    const step = steps[index]
+    if (!step) return
+    if (step.route && router.state.location.pathname !== step.route) {
+      await router.navigate({ to: step.route })
+    }
+    const selector = stepSelector(step, pointAtSidebar)
+    if (selector && !(await waitForElement(selector))) {
+      await openStep(tour, index + direction, direction)
+      return
+    }
+    tour.moveTo(index)
+  }
+
+  const move = (tour: Driver, direction: 1 | -1) => {
+    if (moving) return
+    moving = true
+    void openStep(tour, (tour.getActiveIndex() ?? 0) + direction, direction)
+      .finally(() => {
+        moving = false
+      })
+  }
+
+  const tour = driver({
+    steps: steps.map((step) => toDriveStep(step, pointAtSidebar)),
+    popoverClass: 'garden-tour',
+    showProgress: true,
+    progressText: '{{current}} of {{total}}',
+    nextBtnText: 'Next',
+    prevBtnText: 'Back',
+    doneBtnText: 'Done',
+    stagePadding: 4,
+    stageRadius: 6,
+    // A stray click on the dimmed page should not end a tour the user
+    // cannot get back.
+    overlayClickBehavior: 'none',
+    // Highlighted controls are live links and buttons; using one mid-tour
+    // would put the page out of step with the popover.
+    disableActiveInteraction: true,
+    onNextClick: (_element, _step, { driver: active }) => {
+      if (!active.hasNextStep()) {
+        active.moveNext()
+        return
+      }
+      move(active, 1)
+    },
+    onPrevClick: (_element, _step, { driver: active }) => {
+      move(active, -1)
+    },
+    onDestroyed: (_element, _step, { reason }) => {
+      if (reason !== 'api' && reason !== 'replaced') onEnded()
+    },
+  })
+
+  tour.drive()
+  return () => {
+    if (tour.isActive()) tour.destroy()
+  }
+}
+
+function stepSelector(step: TourStep, pointAtSidebar: boolean) {
+  if (!step.target) return null
+  if ('anchor' in step.target) return `[data-tour="${step.target.anchor}"]`
+  return pointAtSidebar ? `[data-nav-id="${step.target.navId}"]` : null
+}
+
+// How long Next waits for a page control after navigating. Page data comes
+// from route loaders or one warm-cache request, so a control that has not
+// rendered by then is conditional UI rather than slow; waiting longer would
+// leave the user staring at a frozen popover.
+const ELEMENT_WAIT_MS = 1500
+
+/** Resolves true once `selector` is in the DOM, false after the wait bound. */
+function waitForElement(selector: string): Promise<boolean> {
+  if (document.querySelector(selector)) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector(selector)) return
+      finish(true)
+    })
+    const timer = window.setTimeout(() => finish(false), ELEMENT_WAIT_MS)
+    const finish = (found: boolean) => {
+      observer.disconnect()
+      window.clearTimeout(timer)
+      resolve(found)
+    }
+    observer.observe(document.body, { childList: true, subtree: true })
+  })
+}
+
+function toDriveStep(step: TourStep, pointAtSidebar: boolean): DriveStep {
+  const selector = stepSelector(step, pointAtSidebar)
+  const onSidebar = step.target !== null && 'navId' in step.target
+  return {
+    element: selector ?? undefined,
+    popover: {
+      title: step.title,
+      description: step.description,
+      // Sidebar rows sit on the left edge; page controls let driver.js pick
+      // the side with room.
+      ...(onSidebar ? { side: 'right' as const, align: 'center' as const } : {}),
+    },
+  }
 }

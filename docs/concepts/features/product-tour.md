@@ -8,15 +8,30 @@ last_reviewed: 2026-12-01
 
 ## What the feature does
 
-A signed-in user who has not seen the product tour gets it the first time the app shell opens a workspace. The tour opens each sidebar surface in turn, from Home to Teams, and explains what it is for. Finishing or dismissing it records the time on the user account, so the tour does not show again on any device or browser.
+A signed-in user who has not seen the product tour gets it the first time the app shell opens a workspace. The tour opens each sidebar surface in turn, from Home to Teams, explains what it is for, and points at the controls that matter on that page, such as the chat composer and its Connect your apps tray. Finishing or dismissing it records the time on the user account, so the tour does not show again on any device or browser.
 
 ## Why it works this way
 
 - **Completion lives on the account, not the browser.** `user.product_tour_completed_at` is a Postgres column, so a new device, a private window, or cleared site data does not bring the tour back. A `localStorage` flag was rejected for that reason.
+- **Hide first, then save.** Ending the tour sets the time in the auth store at once, then `PATCH /api/me` stores it. If the write fails, a toast says so and the tour shows again on the next load.
 - **Skipping counts as done.** The close button and Escape end the tour the same way Done does. Showing it again to someone who closed it on purpose would be a nag. Clicking the dimmed page does nothing, so a stray click cannot end it.
-- **One stop per sidebar surface.** `TOUR_STOPS` in `apps/web/src/features/product-tour/steps.ts` lists the stops. Each stop names a sidebar item id, and the route comes from `NAV_ITEMS`, so the tour cannot point at a route the sidebar does not have.
-- **The sidebar item is the anchor.** The sidebar stays mounted while pages change, so each stop's element exists before its page loads. The tour navigates first, then moves to the stop. The highlighted item cannot be clicked during the tour, which keeps the page and the popover in step.
-- **Phones get centered popovers.** Below 768px the sidebar is a closed drawer, so stops show centered over the page they open.
+- **One stop per sidebar surface, then its key controls.** `TOUR_STOPS` in `apps/web/src/features/product-tour/steps.ts` lists the stops. Each stop names a sidebar item id, and the route comes from `NAV_ITEMS`, so the tour cannot point at a route the sidebar does not have. A stop's `highlights` name page controls by their `data-tour` attribute. `tourSteps` flattens stops and highlights into the step list.
+- **Page controls are found by `data-tour`.** A highlight is a stable attribute on the control, not a class or text match, so restyling a page does not break the tour. The anchors are:
+
+  | Page | `data-tour` | Control |
+  | --- | --- | --- |
+  | Chats | `chat-composer` | Composer pill |
+  | Chats | `chat-connect-apps` | Connect your apps tray |
+  | Tasks | `tasks-new` | New issue button |
+  | Files & Folders | `files-upload` | Upload dropzone |
+  | Workflows | `workflows-new` | New automation button |
+  | Skills | `skills-add` | Add skill button |
+  | Connectors | `connectors-search` | Integration search |
+  | Teams | `teams-create` | Create a Team button |
+
+- **Navigate, then wait for the control.** Next opens the step's route, then waits up to 1.5 seconds for its element. Page data comes from route loaders or a warm cache, so a control that has not appeared by then is conditional UI. The tour skips it in the direction of travel. The Connect your apps tray hides once every featured app is connected, and Create a Team shows only to owners and admins.
+- **Highlighted controls cannot be used during the tour.** Clicking one would move the page out of step with the popover.
+- **Phones get centered popovers for sidebar stops.** Below 768px the sidebar is a closed drawer, so sidebar stops show centered over the page they open. Page controls are visible on phones, so their steps still point at them.
 - **driver.js draws the tour.** Garden themes it with the `garden-tour` popover class and semantic tokens, so it follows light and dark mode.
 
 ## Scope
@@ -24,29 +39,30 @@ A signed-in user who has not seen the product tour gets it the first time the ap
 In scope:
 
 - Auto-start in the app shell for users with no `product_tour_completed_at`.
-- Next and Back navigate between surface routes.
-- Done, the close button, and Escape record completion.
+- Next and Back navigate between surface routes and their key controls.
+- Done, the close button, and Escape record completion on the account.
 - Desktop and phone layouts, light and dark themes.
 
 Out of scope:
 
 - Replaying the tour from a menu.
-- Per-surface tours inside a page, such as the Tasks board.
+- Opening dialogs or menus during the tour, such as the New automation dialog.
+- Highlights on Home, Inbox, and Agents, which have no single primary control.
 - Showing the Teams › Issues child, which only admins see.
 - Analytics on where users leave the tour.
 
 ## What the user sees
 
 1. After sign-up, or the first sign-in after this feature shipped, the shell opens a centered "Welcome to Garden" popover over a dimmed page.
-2. Next opens Home and points at its sidebar item. Each Next opens the next surface and points at it, with "n of 12" progress.
-3. Back returns to the previous surface.
+2. Next opens Home and points at its sidebar item. Each Next opens the next surface, points at its sidebar item, then at its key controls, with "n of 20" progress.
+3. Back returns to the previous step, opening its page if needed.
 4. The last stop says how to open search. Done, the close button, or Escape ends the tour. It does not return after reload or on another device.
 5. If saving completion fails, a toast says so. The tour stays hidden for this session and shows again on the next load.
 
 ## Where it lives
 
-- `apps/web/src/features/product-tour/product-tour.tsx`: `ProductTour`, mounted once in `AppShell` (`apps/web/src/components/shell/app-shell.tsx`). It starts driver.js from a `useSyncExternalStore` subscription and tears it down on unmount without recording completion.
-- `apps/web/src/features/product-tour/steps.ts`: `TOUR_STOPS` and `tourStopRoute`.
+- `apps/web/src/features/product-tour/product-tour.tsx`: `ProductTour`, mounted once in `AppShell` (`apps/web/src/components/shell/app-shell.tsx`). It reads `product_tour_completed_at` from the auth store, starts driver.js from a `useSyncExternalStore` subscription, and tears it down on unmount without recording completion.
+- `apps/web/src/features/product-tour/steps.ts`: `TOUR_STOPS` and `tourSteps`.
 - `apps/web/src/features/product-tour/product-tour.css`: the `garden-tour` theme.
 - `packages/ui/components/shell/app-sidebar.tsx`: each item row carries `data-nav-id`, which the tour targets.
 - `apps/web/src/routes/api/me.ts`: `PATCH /api/me` with `{ "product_tour_completed": true }` stamps the time.
@@ -59,9 +75,9 @@ The tour reads the signed-in user from the auth store. It writes only that user'
 
 ## How to verify it
 
-See the [product tour verification map](../../../.agents/skills/verify/features/product-tour.md). `steps.test.ts` checks that every stop resolves to a sidebar route.
+See the [product tour verification map](../../../.agents/skills/verify/features/product-tour.md). `steps.test.ts` checks that every sidebar surface appears once in order and that each page control sits on its own surface's route. `product-tour.test.tsx` checks that `product_tour_completed_at` gates the tour and that Done, close, and Escape save completion while an app teardown does not.
 
 ## Gaps and follow-up
 
-- No replay entry point. To see the tour again, clear `product_tour_completed_at` for the user in the database.
-- Users who existed before this feature see the tour once on their next load.
+- No replay entry point. To see the tour again, set the user's `product_tour_completed_at` back to null.
+- Users who existed before this feature see the tour once.

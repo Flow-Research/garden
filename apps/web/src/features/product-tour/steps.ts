@@ -1,14 +1,22 @@
 import { NAV_ITEMS } from '@/features/navigation/nav-items'
 
+/** A control on a surface page, found by its `data-tour` attribute. */
+export type TourHighlight = {
+  anchor: string
+  title: string
+  description: string
+}
+
 /**
  * One stop of the product tour. A stop with a `navId` opens that sidebar
- * surface and points at its sidebar item; a stop without one is a centered
- * message over the current page.
+ * surface, points at its sidebar item, then at each highlight on the page.
+ * A stop without one is a centered message over the current page.
  */
 export type TourStop = {
   navId?: string
   title: string
   description: string
+  highlights?: TourHighlight[]
 }
 
 /** Ordered product tour: welcome, one stop per sidebar surface, then a close. */
@@ -29,18 +37,48 @@ export const TOUR_STOPS: TourStop[] = [
     title: 'Chats',
     description:
       'Talk with your agents. Ask questions, draft documents, or hand off work.',
+    highlights: [
+      {
+        anchor: 'chat-composer',
+        title: 'Ask an agent',
+        description:
+          'Type a request, attach files, or pick tools. The agent answers here and can act for you.',
+      },
+      {
+        anchor: 'chat-connect-apps',
+        title: 'Connect your apps',
+        description:
+          'Connect the apps you work in so the agent can read and act in them, without leaving chat.',
+      },
+    ],
   },
   {
     navId: 'tasks',
     title: 'Tasks',
     description:
       'Track work and assign it to a person or an agent. Agent runs report back here.',
+    highlights: [
+      {
+        anchor: 'tasks-new',
+        title: 'Create a task',
+        description:
+          'Describe the work and assign it to a person or an agent.',
+      },
+    ],
   },
   {
     navId: 'files',
     title: 'Files & Folders',
     description:
       'Upload files and organize them in folders that your agents can read.',
+    highlights: [
+      {
+        anchor: 'files-upload',
+        title: 'Add files',
+        description:
+          'Click or drop documents here. Agents use them as context for your work.',
+      },
+    ],
   },
   {
     navId: 'inbox',
@@ -53,6 +91,13 @@ export const TOUR_STOPS: TourStop[] = [
     title: 'Workflows',
     description:
       'Automate recurring work on a schedule, a webhook, or on demand.',
+    highlights: [
+      {
+        anchor: 'workflows-new',
+        title: 'Create a workflow',
+        description: 'Tell an agent what to do and when it should run.',
+      },
+    ],
   },
   {
     navId: 'agents',
@@ -65,17 +110,40 @@ export const TOUR_STOPS: TourStop[] = [
     title: 'Skills',
     description:
       'Write reusable instructions once and assign them to the agents that need them.',
+    highlights: [
+      {
+        anchor: 'skills-add',
+        title: 'Add a skill',
+        description: 'Browse community skills or write your own.',
+      },
+    ],
   },
   {
     navId: 'connections',
     title: 'Connectors',
     description:
       'Connect the tools your team uses so agents can work in them, with approval where you want it.',
+    highlights: [
+      {
+        anchor: 'connectors-search',
+        title: 'Find an integration',
+        description:
+          'Search the catalog and connect an app for yourself or for the whole workspace.',
+      },
+    ],
   },
   {
     navId: 'teams',
     title: 'Teams',
-    description: 'Organize people into Teams and follow the work each Team owns.',
+    description:
+      'Organize people into Teams and follow the work each Team owns.',
+    highlights: [
+      {
+        anchor: 'teams-create',
+        title: 'Create a Team',
+        description: 'Name a Team and add its members.',
+      },
+    ],
   },
   {
     title: "You're ready",
@@ -84,8 +152,36 @@ export const TOUR_STOPS: TourStop[] = [
   },
 ]
 
-/** Route a stop opens, from the sidebar config; null for centered stops. */
-export function tourStopRoute(stop: TourStop): string | null {
-  if (!stop.navId) return null
-  return NAV_ITEMS.find((item) => item.id === stop.navId)?.to ?? null
+/** One driver.js step, flattened from the stops. */
+export type TourStep = {
+  /** Route the step's page lives on; null keeps the current page. */
+  route: string | null
+  /** `data-nav-id` for a sidebar item, or `data-tour` for a page control. */
+  target: { navId: string } | { anchor: string } | null
+  title: string
+  description: string
+}
+
+/** Flattens the stops into the step sequence driver.js walks. */
+export function tourSteps(stops: TourStop[] = TOUR_STOPS): TourStep[] {
+  return stops.flatMap((stop) => {
+    const route = stop.navId
+      ? (NAV_ITEMS.find((item) => item.id === stop.navId)?.to ?? null)
+      : null
+    const main: TourStep = {
+      route,
+      target: stop.navId ? { navId: stop.navId } : null,
+      title: stop.title,
+      description: stop.description,
+    }
+    const highlights = (stop.highlights ?? []).map(
+      (highlight): TourStep => ({
+        route,
+        target: { anchor: highlight.anchor },
+        title: highlight.title,
+        description: highlight.description,
+      }),
+    )
+    return [main, ...highlights]
+  })
 }
