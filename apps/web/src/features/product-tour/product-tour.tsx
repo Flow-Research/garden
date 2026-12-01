@@ -172,7 +172,7 @@ function renderSkipButton(popover: PopoverDOM, show: boolean) {
   skip.className = 'garden-tour-skip'
   skip.textContent = 'Skip tour'
   skip.addEventListener('click', () => popover.closeButton.click())
-  popover.footerButtons.prepend(skip)
+  popover.footerButtons.insertBefore(skip, popover.footerButtons.firstChild)
 }
 
 function stepSelector(step: TourStep, pointAtSidebar: boolean) {

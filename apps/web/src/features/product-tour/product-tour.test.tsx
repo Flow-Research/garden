@@ -118,7 +118,7 @@ describe('ProductTour', () => {
     beforeEach(() => {
       sidebarItem = document.createElement('div')
       sidebarItem.dataset.navId = 'chats'
-      document.body.append(sidebarItem)
+      document.body.appendChild(sidebarItem)
     })
     afterEach(() => sidebarItem.remove())
 
