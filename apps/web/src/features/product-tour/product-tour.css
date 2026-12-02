@@ -30,7 +30,11 @@
   align-items: center;
 }
 
+/* driver.js renders progress as an inline span; block lets the margin set the
+   gap to the title instead of line-box leading. driver.js hides it with an
+   inline `display: none`, which still wins. */
 .driver-popover.garden-tour .driver-popover-progress-text {
+  display: block;
   margin-bottom: 4px;
   font-size: 0.75rem;
   line-height: 1rem;
