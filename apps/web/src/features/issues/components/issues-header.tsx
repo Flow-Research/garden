@@ -239,6 +239,7 @@ export function IssuesHeader({
 
       <div className="flex items-center gap-1.5 sm:shrink-0">
         <Button
+          data-tour="tasks-new"
           className="h-9 flex-1 gap-2 rounded-lg px-3 sm:flex-none"
           onClick={() => onCreateIssue()}
         >

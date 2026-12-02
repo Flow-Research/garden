@@ -342,6 +342,7 @@ export function BoardView({
           <BoardColumn
             key={status}
             status={status}
+            canHide={visibleStatuses.length > 1}
             issueIds={columns[status] ?? []}
             issueMap={issueMapRef.current}
             childProgressMap={childProgressMap}
@@ -433,8 +434,9 @@ function HiddenColumnsPanel({
                       </Button>
                     }
                   />
-                  <DropdownMenuContent align="end">
+                  <DropdownMenuContent align="end" className="w-auto">
                     <DropdownMenuItem
+                      className="whitespace-nowrap"
                       onClick={() => viewStoreApi.getState().showStatus(status)}
                     >
                       <Eye className="size-3.5" />

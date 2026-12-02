@@ -272,6 +272,7 @@ export function ComposerConnectApps(): ReactElement | null {
   return (
     <div
       ref={trayRef}
+      data-tour="chat-connect-apps"
       className="mx-3 -mt-8 flex justify-end rounded-b-2xl bg-background-main-secondary px-4 pt-10 pb-2.5 md:mx-10 lg:mx-3"
     >
       {isMobile ? (

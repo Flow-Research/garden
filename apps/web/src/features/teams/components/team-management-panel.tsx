@@ -115,6 +115,7 @@ export function CreateTeamButton() {
   return (
     <>
       <Button
+        data-tour="teams-create"
         className="h-10 gap-2 rounded-md px-3"
         onClick={() => setOpen(true)}
       >
