@@ -112,6 +112,21 @@ describe('WorkspaceAccess.current (integration)', () => {
     expect(error._tag).toBe('SkillForbiddenError')
   })
 
+  it('reads workspace_id after a nested question mark in the query', async () => {
+    const { activeWorkspaceId, foreignWorkspaceId, userId } = await setup()
+    const request = new Request(
+      `https://garden.test/api/skills?next=/a?b=1&workspace_id=${foreignWorkspaceId}`,
+    )
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        current(makeContext({ testDb, userId, activeWorkspaceId, request })),
+      ),
+    )
+
+    expect(error._tag).toBe('SkillForbiddenError')
+  })
+
   it('uses the active workspace when the request names none', async () => {
     const { activeWorkspaceId, userId } = await setup()
     const request = new Request('https://garden.test/api/skills')
