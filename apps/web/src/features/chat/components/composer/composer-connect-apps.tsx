@@ -5,7 +5,6 @@ import {
   useState,
   type ReactElement,
 } from 'react'
-import { Option } from 'effect'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useWorkspaceId } from '@garden/app-state/hooks'
@@ -27,17 +26,12 @@ import { cn } from '@garden/ui/lib/utils'
 import {
   connectIntegration,
   executorOAuthStartUrl,
-  searchRegistry,
   type RegistryEntry,
 } from '@/lib/api/executor'
 import { type ExecutorIntegrationItem } from '@/lib/executor-contract'
 import { connectionListOptions, workspaceKeys } from '@/lib/workspace/queries'
-import { executorRegistryKeys } from '@/features/connections/queries'
-import {
-  ProviderIcon,
-  ProviderLogoBitmap,
-  loadProviderLogo,
-} from '@/features/connections/components/provider-icon'
+import { featuredRegistryOptions } from '@/features/connections/queries'
+import { ProviderLogoBitmap } from '@/features/connections/components/provider-icon'
 
 const TRAY_ICON_LIMIT = 4
 
@@ -46,17 +40,6 @@ interface UnconnectedApp {
   entry: RegistryEntry
   /** Installed but not connected (setup was started and never finished). */
   pending: ExecutorIntegrationItem | null
-}
-
-/**
- * Starts logo downloads when the catalog arrives, well before the list opens.
- * The logos come from third-party hosts (integrations.sh, svgl.app, gstatic)
- * that can take seconds.
- */
-function warmIcons(entries: readonly RegistryEntry[]) {
-  for (const entry of entries) {
-    if (Option.isSome(entry.icon)) loadProviderLogo(entry.icon.value)
-  }
 }
 
 function isLive(integration: ExecutorIntegrationItem): boolean {
@@ -82,15 +65,7 @@ export function ComposerConnectApps(): ReactElement | null {
   const isMobile = useIsMobile()
 
   const connectionsQuery = useQuery(connectionListOptions(wsId))
-  const featuredQuery = useQuery({
-    queryKey: executorRegistryKeys.featured(),
-    queryFn: async () => {
-      const response = await searchRegistry({ featured: true })
-      warmIcons(response.entries)
-      return response
-    },
-    staleTime: 60 * 60_000,
-  })
+  const featuredQuery = useQuery(featuredRegistryOptions())
 
   // A missing snapshot (loading or failed) is not an empty one: treating it
   // as empty would list apps the person already connected until it arrives.
@@ -233,10 +208,10 @@ export function ComposerConnectApps(): ReactElement | null {
       Connect your apps
       <span className="flex items-center gap-1.5" aria-hidden="true">
         {apps.slice(0, TRAY_ICON_LIMIT).map((app) => (
-          <ProviderIcon
+          <ProviderLogoBitmap
             key={app.entry.providerId}
             icon={app.entry.icon}
-            className="size-4 object-contain"
+            size={16}
           />
         ))}
       </span>

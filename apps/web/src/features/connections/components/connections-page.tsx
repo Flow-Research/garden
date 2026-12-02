@@ -21,7 +21,7 @@ import {
   type ExecutorIntegrationItem,
 } from '@/lib/executor-contract'
 import { connectionListOptions, workspaceKeys } from '@/lib/workspace/queries'
-import { executorRegistryKeys } from '../queries'
+import { executorRegistryKeys, featuredRegistryOptions } from '../queries'
 import { Button } from '@garden/ui/components/ui/button'
 import { Input } from '@garden/ui/components/ui/input'
 import { Drawer, DrawerContent } from '@garden/ui/components/ui/drawer'
@@ -87,11 +87,7 @@ export function ConnectionsPage({
     enabled: searching,
     staleTime: 10 * 60_000,
   })
-  const featuredQuery = useQuery({
-    queryKey: executorRegistryKeys.featured(),
-    queryFn: () => searchRegistry({ featured: true }),
-    staleTime: 60 * 60_000,
-  })
+  const featuredQuery = useQuery(featuredRegistryOptions())
 
   const refreshConnections = useCallback(async () => {
     await queryClient.invalidateQueries({

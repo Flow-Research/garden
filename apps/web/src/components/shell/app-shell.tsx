@@ -33,6 +33,7 @@ import {
 } from '@/lib/workspace/queries'
 import { InviteMembersDialog } from '@/features/settings/components/invite-members-dialog'
 import { SearchCommand } from '@/features/search'
+import { featuredRegistryOptions } from '@/features/connections/queries'
 import { ChatRuntimeProvider } from '@/features/chat/chat-runtime-provider'
 import { CreateWorkspaceModal } from '@/features/modals/create-workspace'
 import { ProductTour } from '@/features/product-tour/product-tour'
@@ -56,14 +57,16 @@ import { workspaceSwitchTarget } from './workspace-switch-target'
 
 /**
  * Mount-only prefetch for workspace-wide caches (agents, members, skills,
- * connections) so dialogs/pickers read warm caches instead of cold-fetching on
- * open. Moved unchanged from the retired workspace-layout; still renders null.
+ * connections, the featured connector catalog and its logos) so dialogs,
+ * pickers, and the chat composer's Connect your apps tray read warm caches
+ * instead of cold-fetching on open. Renders null.
  */
 function WorkspaceWarmCaches({ wsId }: { wsId: string }) {
   useQuery(agentListOptions(wsId))
   useQuery(memberListOptions(wsId))
   useQuery(skillListOptions(wsId))
   useQuery(connectionListOptions(wsId))
+  useQuery(featuredRegistryOptions())
   return null
 }
 
