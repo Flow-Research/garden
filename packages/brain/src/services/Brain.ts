@@ -737,7 +737,7 @@ const retryWriteConflict = <A, E extends { readonly _tag: string }>(
   })
 
 const setProperties = (
-  traversal: Traversal<'nodes', 'write'>,
+  traversal: Traversal<'nodes', 'read' | 'write'>,
   props: Record<string, PropertyValueInput>,
 ): Traversal<'nodes', 'write'> => {
   const entries = Object.entries(props)
@@ -1496,9 +1496,7 @@ export const makeBrain = Effect.gen(function* () {
             BatchCondition.varEmpty('existing'),
             g().addN(storageLabel, props),
           )
-        const existingNode = g().n(
-          NodeRef.var('existing'),
-        ) as unknown as Traversal<'nodes', 'write'>
+        const existingNode = g().n(NodeRef.var('existing'))
         const existingNodeWithFreshTaskFields =
           item.type === undefined
             ? existingNode

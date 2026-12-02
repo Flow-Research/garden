@@ -1,4 +1,7 @@
-import { g, Predicate, readBatch, writeBatch } from '@helix-db/helix-db'
+import {
+  buildReadQuery,
+  buildUpdateQuery,
+} from './backfill-brain-document-type-query.mjs'
 
 const [, , mode] = process.argv
 
@@ -54,16 +57,7 @@ const itemRows = (result) => {
   return value.filter((row) => typeof row === 'object' && row !== null)
 }
 
-const readQuery = readBatch()
-  .varAs(
-    'items',
-    g()
-      .nWithLabelWhere('file', Predicate.eq('kind', 'file'))
-      .valueMap(['$id', 'type']),
-  )
-  .returning(['items'])
-  .toQueryRequest({ queryName: 'brain.backfill_document_type.read' })
-
+const readQuery = buildReadQuery()
 const matchedRows = itemRows(await request(readQuery))
 const rowsToUpdate = matchedRows.filter((row) => row.type !== 'document')
 
@@ -76,17 +70,9 @@ if (mode === '--apply' && rowsToUpdate.length > 0) {
   })
 
   for (let offset = 0; offset < itemIds.length; offset += WRITE_BATCH_SIZE) {
-    const updateQuery = writeBatch()
-      .varAs(
-        'updated',
-        g()
-          .n(itemIds.slice(offset, offset + WRITE_BATCH_SIZE))
-          .where(Predicate.eq('$label', 'file'))
-          .where(Predicate.eq('kind', 'file'))
-          .setProperty('type', 'document'),
-      )
-      .returning(['updated'])
-      .toQueryRequest({ queryName: 'brain.backfill_document_type.update' })
+    const updateQuery = buildUpdateQuery(
+      itemIds.slice(offset, offset + WRITE_BATCH_SIZE),
+    )
 
     await request(updateQuery, true)
   }

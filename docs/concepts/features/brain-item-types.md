@@ -57,7 +57,7 @@ The type lives in `packages/brain/src/domain/items.ts`. `packages/brain/src/serv
 
 ## Data and permissions
 
-Garden code validates types on write. It rejects task-only fields on items whose type is not `task`. Reads ignore unknown type values and malformed task fields. Agent tools, write-back approval, and `updateItemMetadata` do not accept or change the type field. The backfill reads only Brain nodes with storage label `file` and `kind=file`. It changes only their `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
+Garden code validates types on write. It rejects task-only fields on items whose type is not `task`. Reads ignore unknown type values and malformed task fields. Agent tools, write-back approval, and `updateItemMetadata` do not accept or change the type field. The backfill selects every Brain node with the File storage label, whatever its `kind`, and changes only its `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
 
 ## How to verify it
 

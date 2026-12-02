@@ -1,5 +1,5 @@
 import { DateTime, Effect } from 'effect'
-import { zodSchema } from 'ai'
+import { asSchema } from 'ai'
 import { describe, expect, it } from 'vitest'
 import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { createBrainTools, type BrainToolOperations } from './brain'
@@ -269,7 +269,7 @@ describe('createBrainTools', () => {
     })
   })
 
-  it('exposes every brain tool as an object-typed schema for strict providers', () => {
+  it('exposes every brain tool as an object-typed schema for strict providers', async () => {
     const tools = createBrainTools({
       env: {},
       ai: { run: async () => ({ data: [] }) },
@@ -279,19 +279,18 @@ describe('createBrainTools', () => {
 
     for (const [name, tool] of Object.entries(tools)) {
       if (tool === undefined) continue
-      const json = zodSchema(tool.inputSchema as never).jsonSchema as {
+      const json = (await asSchema(tool.inputSchema).jsonSchema) as {
         type?: string
+        properties?: Record<string, unknown>
       }
       expect(json.type, name).toBe('object')
-    }
 
-    const addToBrain = zodSchema(tools.add_to_brain?.inputSchema as never)
-      .jsonSchema as {
-      properties?: Record<string, unknown>
+      if (name === 'add_to_brain') {
+        expect(json.properties).not.toHaveProperty('type')
+        expect(json.properties).not.toHaveProperty('taskStatus')
+        expect(json.properties).not.toHaveProperty('assigneeAgentId')
+      }
     }
-    expect(addToBrain.properties).not.toHaveProperty('type')
-    expect(addToBrain.properties).not.toHaveProperty('taskStatus')
-    expect(addToBrain.properties).not.toHaveProperty('assigneeAgentId')
   })
 
   it('rejects user scope without a user context', async () => {

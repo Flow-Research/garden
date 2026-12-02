@@ -124,7 +124,7 @@
     "packages/agent-runtime/src/runtime-mcp-controller.observability.test.ts": 4,
     "packages/agent-runtime/src/runtime-mcp-controller.team-approval.test.ts": 3,
     "packages/agent-runtime/src/skills-assignments.test.ts": 2,
-    "packages/brain/src/services/Brain.ts": 7,
+    "packages/brain/src/services/Brain.ts": 6,
     "packages/brain/src/services/Extractor.ts": 1,
     "packages/brain/tests/write-back.test.ts": 1,
     "packages/server/src/issues/cancel-issue-run.integration.test.ts": 1,
