@@ -366,6 +366,16 @@ describe('ProductTour', () => {
     expect(popover.closeButton.click).toHaveBeenCalledTimes(1)
   })
 
+  it('moves progress above the title so Skip tour has the footer to itself', () => {
+    signIn()
+    renderTour()
+    const popover = renderPopover({ lastStep: false })
+    expect(popover.progress.nextElementSibling).toBe(popover.title)
+    expect(popover.footerButtons.firstElementChild?.className).toBe(
+      'garden-tour-skip',
+    )
+  })
+
   it('hides Skip tour on the last step', () => {
     signIn()
     renderTour()
@@ -390,7 +400,14 @@ function hookOpts({ lastStep }: { lastStep: boolean }) {
 function renderPopover({ lastStep }: { lastStep: boolean }) {
   const closeButton = document.createElement('button')
   closeButton.click = vi.fn()
-  const popover = { footerButtons: document.createElement('div'), closeButton }
+  const wrapper = document.createElement('div')
+  const title = document.createElement('header')
+  const footer = document.createElement('footer')
+  const progress = document.createElement('span')
+  const footerButtons = document.createElement('div')
+  footer.append(progress, footerButtons)
+  wrapper.append(closeButton, title, footer)
+  const popover = { wrapper, title, progress, footerButtons, closeButton }
   act(() => {
     tour.config?.onPopoverRender?.(popover as never, hookOpts({ lastStep }))
   })
