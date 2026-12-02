@@ -200,6 +200,8 @@ const toHit = (raw: {
     label: string
     kind: string
     type?: BrainItemType
+    taskStatus?: string
+    assigneeAgentId?: string
     summary?: string
     body?: string
   }
@@ -210,6 +212,12 @@ const toHit = (raw: {
   label: raw.item.label,
   kind: raw.item.kind,
   ...(raw.item.type === undefined ? {} : { type: raw.item.type }),
+  ...(raw.item.taskStatus === undefined
+    ? {}
+    : { taskStatus: raw.item.taskStatus }),
+  ...(raw.item.assigneeAgentId === undefined
+    ? {}
+    : { assigneeAgentId: raw.item.assigneeAgentId }),
   ...(raw.item.summary === undefined ? {} : { summary: raw.item.summary }),
   ...(raw.item.body === undefined
     ? {}
@@ -223,6 +231,8 @@ const toNeighborhoodItem = (item: {
   label: string
   kind: string
   type?: BrainItemType
+  taskStatus?: string
+  assigneeAgentId?: string
   summary?: string
   body?: string
 }) => ({
@@ -230,6 +240,10 @@ const toNeighborhoodItem = (item: {
   label: item.label,
   kind: item.kind,
   ...(item.type === undefined ? {} : { type: item.type }),
+  ...(item.taskStatus === undefined ? {} : { taskStatus: item.taskStatus }),
+  ...(item.assigneeAgentId === undefined
+    ? {}
+    : { assigneeAgentId: item.assigneeAgentId }),
   ...(item.summary === undefined ? {} : { summary: item.summary }),
   ...(item.body === undefined
     ? {}

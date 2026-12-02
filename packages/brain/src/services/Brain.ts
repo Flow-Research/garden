@@ -26,7 +26,6 @@ import {
   Actor,
   BrainEdge,
   BrainItem,
-  BrainItemType,
   BrainNeighborhood,
   BrainIndexStatus,
   ItemId,
@@ -34,7 +33,9 @@ import {
   MentionObservation,
   MentionSpan,
   NewBrainItem,
+  NewBrainItemForWrite,
   Origin,
+  readBrainItemTypeFields,
   scopeOf,
   WorkspaceId,
 } from '../domain/items.ts'
@@ -236,6 +237,8 @@ const ItemRow = Schema.Struct({
   size_bytes: Schema.optional(Schema.Number),
   canonical_type: Schema.optional(Schema.String),
   canonical_value: Schema.optional(Schema.String),
+  task_status: Schema.optional(Schema.Unknown),
+  assignee_agent_id: Schema.optional(Schema.Unknown),
   indexed: Schema.optional(Schema.Boolean),
   index_status: Schema.optional(BrainIndexStatus),
   index_error: Schema.optional(Schema.String),
@@ -345,15 +348,17 @@ const decodeRow = (row: Row): Effect.Effect<BrainItem, HelixError> =>
               item.occurred_at,
             ),
           )
-    const type = Option.getOrUndefined(
-      Schema.decodeUnknownOption(BrainItemType)(item.type),
-    )
+    const typeFields = readBrainItemTypeFields({
+      type: item.type,
+      taskStatus: item.task_status,
+      assigneeAgentId: item.assignee_agent_id,
+    })
 
     return {
       id,
       tenantId: WorkspaceId.make(item.workspace_id),
       kind: Kind.make(item.kind),
-      ...(type === undefined ? {} : { type }),
+      ...typeFields,
       label: item.label,
       summary: item.summary,
       r2Key: item.r2_key,
@@ -513,6 +518,12 @@ const propsOf = (item: NewBrainItem): Record<string, PropertyValueInput> => {
     props[PROPS.canonicalValue] = item.canonical.value
     props[SOURCE_KEY_PROP] = item.canonical.value
   }
+  if (item.taskStatus !== undefined) {
+    props[PROPS.taskStatus] = item.taskStatus
+  }
+  if (item.assigneeAgentId !== undefined) {
+    props[PROPS.assigneeAgentId] = item.assigneeAgentId
+  }
   if (item.body !== undefined) props[PROPS.body] = item.body
   if (item.indexStatus !== undefined) {
     props[PROPS.indexStatus] = item.indexStatus
@@ -550,6 +561,8 @@ const itemProjection = () => [
   PropertyProjection.new('r2_key'),
   PropertyProjection.new('canonical_type'),
   PropertyProjection.new('canonical_value'),
+  PropertyProjection.new(PROPS.taskStatus),
+  PropertyProjection.new(PROPS.assigneeAgentId),
   PropertyProjection.new('indexed'),
   PropertyProjection.new(PROPS.indexStatus),
   PropertyProjection.new(PROPS.indexError),
@@ -1436,7 +1449,7 @@ export const makeBrain = Effect.gen(function* () {
     addItem: (input, onExisting = 'update') =>
       Effect.gen(function* () {
         const item = yield* Effect.try({
-          try: () => Schema.decodeUnknownSync(NewBrainItem)(input),
+          try: () => Schema.decodeUnknownSync(NewBrainItemForWrite)(input),
           catch: (cause) =>
             new HelixError({ message: 'invalid brain item', cause }),
         })
@@ -1483,6 +1496,15 @@ export const makeBrain = Effect.gen(function* () {
             BatchCondition.varEmpty('existing'),
             g().addN(storageLabel, props),
           )
+        const existingNode = g().n(
+          NodeRef.var('existing'),
+        ) as unknown as Traversal<'nodes', 'write'>
+        const existingNodeWithFreshTaskFields =
+          item.type === undefined
+            ? existingNode
+            : existingNode
+                .removeProperty(PROPS.taskStatus)
+                .removeProperty(PROPS.assigneeAgentId)
         const request = (
           onExisting === 'return'
             ? batch.returning(['created', 'existing'])
@@ -1491,10 +1513,7 @@ export const makeBrain = Effect.gen(function* () {
                   'updated',
                   BatchCondition.varNotEmpty('existing'),
                   setProperties(
-                    g().n(NodeRef.var('existing')) as unknown as Traversal<
-                      'nodes',
-                      'write'
-                    >,
+                    existingNodeWithFreshTaskFields,
                     propsWithoutR2Key(props),
                   )
                     .setProperty(PROPS.indexed, false)

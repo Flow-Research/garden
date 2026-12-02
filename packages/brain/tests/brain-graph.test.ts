@@ -151,6 +151,80 @@ it.effect(
     }),
 )
 
+it.effect('replaces task-only properties on typed canonical updates', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const updatedRow = {
+      ...itemRow(1, 'Garden issue', 'issue'),
+      type: 'task',
+      task_status: 'done',
+    }
+    const brain = yield* testBrain(
+      (request) =>
+        request.toJsonString().includes('"query_name":"brain.index"')
+          ? { updated: [updatedRow] }
+          : { item: [updatedRow] },
+      calls,
+    )
+
+    const updated = yield* brain.addItem({
+      tenantId,
+      kind: Kind.make('issue'),
+      type: 'task',
+      label: 'Garden issue',
+      taskStatus: 'done',
+      canonical: { type: 'garden-issue', value: 'issue-1' },
+      origin: {
+        actor: { _tag: 'Human', userId: 'test-user' },
+        at: DateTime.makeUnsafe(new Date('2026-01-01T00:00:00.000Z')),
+      },
+    })
+
+    expect(updated.type).toBe('task')
+    expect(updated.taskStatus).toBe('done')
+    expect(updated.assigneeAgentId).toBeUndefined()
+    const request = calls[0]?.request.toJsonString() ?? ''
+    expect(request.match(/"remove_property"/g)).toHaveLength(2)
+    expect(request).toContain('"name":"task_status"')
+    expect(request).toContain('"name":"assignee_agent_id"')
+  }),
+)
+
+it.effect('preserves task properties when a canonical update omits type', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const existingRow = {
+      ...itemRow(1, 'Garden issue', 'issue'),
+      type: 'task',
+      task_status: 'in_progress',
+      assignee_agent_id: 'agent-1',
+    }
+    const brain = yield* testBrain(
+      (request) =>
+        request.toJsonString().includes('"query_name":"brain.index"')
+          ? { updated: [existingRow] }
+          : { item: [existingRow] },
+      calls,
+    )
+
+    const updated = yield* brain.addItem({
+      tenantId,
+      kind: Kind.make('issue'),
+      label: 'Garden issue',
+      canonical: { type: 'garden-issue', value: 'issue-1' },
+      origin: {
+        actor: { _tag: 'Human', userId: 'test-user' },
+        at: DateTime.makeUnsafe(new Date('2026-01-01T00:00:00.000Z')),
+      },
+    })
+
+    expect(updated.type).toBe('task')
+    expect(updated.taskStatus).toBe('in_progress')
+    expect(updated.assigneeAgentId).toBe('agent-1')
+    expect(calls[0]?.request.toJsonString()).not.toContain('"remove_property"')
+  }),
+)
+
 it.effect('records a terminal file indexing failure', () =>
   Effect.gen(function* () {
     const calls: HelixCall[] = []

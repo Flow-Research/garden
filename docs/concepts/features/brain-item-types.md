@@ -1,8 +1,8 @@
 ---
 title: Brain item types
 description: How Brain uses semantic item types beside its storage labels.
-status: proposal
-owner: "@Flow-Research/security"
+status: current
+owner: '@Flow-Research/security'
 last_reviewed: 2026-12-02
 ---
 
@@ -14,7 +14,7 @@ Brain items can carry one of seven semantic types: `person`, `team`, `project`, 
 
 The semantic type is a separate top-level property. Garden validates it on write. A missing or unknown type on read becomes no type. Garden does not store a special value for an untyped item.
 
-The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write.
+The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write. Tasks can also carry `taskStatus` and `assigneeAgentId`.
 
 ## Scope
 
@@ -31,17 +31,17 @@ Out of scope:
 - Create a Project table or copy Project rows.
 - Add custom types or their registry.
 - Traverse or approve semantic links.
-- Add a type filter to search until Helix can prefilter both vector and text search.
+- Add a type filter to search. It needs Helix SDK 4.1.0 `textSearchWith` ([PR #968](https://github.com/HelixDB/helix-db/pull/968)) and a server that supports that operation. Support on the pinned server v0.0.4 is unverified. Keep this as separate work. Do not filter after ranking.
 
 ## Thin-copy fields
 
-- **Person:** Use `user.id` as the source id and `user.name` as the name. Do not copy email addresses. Match calendar attendees against the database.
-- **Team:** Use `team.id` as the source id, `team.name` as the name, and `team.description` as the description.
+- **Person:** Use `user.id` as the source id and `user.name` as the searchable `label`. Do not copy email addresses. Match calendar attendees against the database during ingestion.
+- **Team:** Use `team.id` as the source id, `team.name` as the searchable `label`, and `team.description` as searchable `body`. Links connect Teams to members and tasks.
 - **Project:** Declare the type. Do not create a copy in C2.
-- **Task:** Use the Garden issue id as the source id. Copy the title, description, and status. Copy the assignee only when the assignee is an agent. Link the Team, parent Task, Project, and human assignee. The representation for status and agent assignee is pending.
-- **Meeting:** Use the calendar source and event id. Its searchable text contains the title, time, and attendee names. Keep notes in a linked Document through `HAS_NOTES`.
-- **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as `label` and searchable text as `body`. Keep a link to the original. The storage field for that link is pending. Garden uploads use their existing canonical key as the source id and do not use the chat `document` table.
-- **Decision:** Use the decision statement as the title and supporting text as the body. Create the item only after approval. Set `origin.actor` and `origin.at` to the approver and approval time.
+- **Task:** Use `issue.id` as the source id. Map `issue.title` to the searchable `label`, `issue.description` to searchable `body`, and `issue.status` to `taskStatus`. Map `issue.assignee_id` to `assigneeAgentId` only when `issue.assignee_type` is `agent`. Links connect the Task to its Team, parent Task, Project, and human assignee.
+- **Meeting:** Use the calendar source and event id in `canonical`. Put the title in `label`, the event time in `occurredAt`, and the title, time, and attendee names in searchable `body`. Keep notes in a linked Document through `HAS_NOTES`.
+- **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as the searchable `label` and text as searchable `body`. Garden uploads use their existing canonical key as the source id and their existing Brain file route for the link. Do not add a URL field in C2. Drive sync will store the provider's own link. Uploads do not use the chat `document` table.
+- **Decision:** Use the decision statement as the searchable title and supporting text as the searchable body. Create the item only after approval. Set `origin.actor` and `origin.at` to the approver and approval time.
 
 For Documents, link `AUTHORED_BY` and `ABOUT` to the parent item. Do not link those edges to a section. `HAS_SECTION` links a Document parent to its sections. The C3 names `MEMBER_OF`, `ASSIGNED_TO`, `BELONGS_TO`, `SUBTASK_OF`, `PART_OF`, `FOLLOWS_FROM`, `MIRRORS`, `ATTENDED_BY`, `HAS_NOTES`, `AUTHORED_BY`, `ABOUT`, `DECIDED_IN`, and `DECIDED_BY` describe links, not item fields.
 
@@ -57,7 +57,7 @@ The type lives in `packages/brain/src/domain/items.ts`. `packages/brain/src/serv
 
 ## Data and permissions
 
-Garden code validates types on write. Agent tools, write-back approval, and `updateItemMetadata` do not accept the type field. The backfill reads only Brain nodes with storage label `file` and `kind=file`. It changes only their `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
+Garden code validates types on write. It rejects task-only fields on items whose type is not `task`. Reads ignore unknown type values and malformed task fields. Agent tools, write-back approval, and `updateItemMetadata` do not accept or change the type field. The backfill reads only Brain nodes with storage label `file` and `kind=file`. It changes only their `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
 
 ## How to verify it
 
@@ -72,7 +72,5 @@ After the Garden-dev apply completes, set the production Helix values. Run the s
 
 ## Gaps and follow-up
 
-- The Task status and agent-assignee storage shape is pending.
-- The Document source-link storage shape is pending.
-- Type-filtered search is pending a Helix path that filters before text ranking.
+- Type-filtered search needs SDK 4.1.0 `textSearchWith` and server support. The pinned server v0.0.4 is unverified. Track this as separate work.
 - Native thin-copy sync, calendar ingestion, Google Drive sync, and approved decision extraction remain separate work.
