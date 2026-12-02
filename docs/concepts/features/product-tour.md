@@ -12,7 +12,7 @@ A new user gets the product tour the first time the app shell opens a workspace.
 
 ## Why it works this way
 
-- **Only new users get it.** Migration `0072` set `product_tour_completed_at` on every account that existed when the tour shipped, so existing users never see it. Accounts created after that start with null.
+- **Only new users get it.** When migration `0072` ran, it set `product_tour_completed_at` on every account that still had null, and kept the time on accounts that already had one. That run is the cutoff, not the release of the tour: accounts that existed then do not see the tour, and accounts created after it start with null and do.
 - **Completion lives on the account, not the browser.** `user.product_tour_completed_at` is a Postgres column, so a new device, a private window, or cleared site data does not bring the tour back. A `localStorage` flag was rejected for that reason.
 - **Hide first, then save.** Ending the tour sets the time in the auth store at once, then `PATCH /api/me` stores it. If the write fails, a toast says so and the tour shows again on the next load.
 - **Skipping counts as done.** Skip tour, the close button, and Escape end the tour the same way Done does. Skip tour is a quiet text button in every footer except the last, where Done does the same job; it clicks driver.js's close button, so it shares the close path. Showing it again to someone who closed it on purpose would be a nag. Clicking the dimmed page does nothing, so a stray click cannot end it.
