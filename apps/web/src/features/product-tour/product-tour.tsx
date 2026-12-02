@@ -149,6 +149,10 @@ function startProductTour(
       move(active, -1)
     },
     onPopoverRender: (popover, { driver: active }) => {
+      // Progress sits above the title so the footer's left side is free for
+      // Skip tour. driver.js updates the element by reference, so moving it
+      // keeps the count current.
+      popover.wrapper.insertBefore(popover.progress, popover.title)
       renderSkipButton(popover, !active.isLastStep())
     },
     onDestroyed: (_element, _step, { reason }) => {
