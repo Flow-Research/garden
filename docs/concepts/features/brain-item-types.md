@@ -61,7 +61,14 @@ Garden code validates types on write. Agent tools, write-back approval, and `upd
 
 ## How to verify it
 
-Run `pnpm verify:docs` to check this page. Run the backfill in dry-run mode before apply. Confirm the target is garden-dev before the first apply, then confirm production before the second apply.
+Set `HELIX_URL` and `HELIX_API_KEY` for Garden-dev in the shell. Run the dry-run and review its counts before you apply:
+
+```sh
+node scripts/backfill-brain-document-type.mjs --dry-run
+node scripts/backfill-brain-document-type.mjs --apply
+```
+
+After the Garden-dev apply completes, set the production Helix values. Run the same dry-run and apply commands in that shell. The dry-run prints aggregate counts only. Run `pnpm verify:docs` to check this page.
 
 ## Gaps and follow-up
 
