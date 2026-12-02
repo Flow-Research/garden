@@ -26,6 +26,7 @@ import {
   Actor,
   BrainEdge,
   BrainItem,
+  BrainItemType,
   BrainNeighborhood,
   BrainIndexStatus,
   ItemId,
@@ -228,6 +229,7 @@ const ItemRow = Schema.Struct({
   id: Schema.optional(Schema.Number),
   workspace_id: Schema.String,
   kind: Schema.String,
+  type: Schema.optional(Schema.Unknown),
   label: Schema.String,
   summary: Schema.optional(Schema.String),
   r2_key: Schema.optional(Schema.String),
@@ -343,11 +345,15 @@ const decodeRow = (row: Row): Effect.Effect<BrainItem, HelixError> =>
               item.occurred_at,
             ),
           )
+    const type = Option.getOrUndefined(
+      Schema.decodeUnknownOption(BrainItemType)(item.type),
+    )
 
     return {
       id,
       tenantId: WorkspaceId.make(item.workspace_id),
       kind: Kind.make(item.kind),
+      ...(type === undefined ? {} : { type }),
       label: item.label,
       summary: item.summary,
       r2Key: item.r2_key,
@@ -483,6 +489,7 @@ const propsOf = (item: NewBrainItem): Record<string, PropertyValueInput> => {
     [PROPS.label]: item.label,
     [PROPS.origin]: originJson(item.origin),
   }
+  if (item.type !== undefined) props[PROPS.type] = item.type
   if (item.scope !== undefined) {
     props[PROPS.scopeKind] = item.scope.kind
     if (item.scope.kind === 'team') props[PROPS.scopeId] = item.scope.teamId
@@ -537,6 +544,7 @@ const itemProjection = () => [
   PropertyProjection.renamed('$id', 'id'),
   PropertyProjection.new('workspace_id'),
   PropertyProjection.new('kind'),
+  PropertyProjection.new(PROPS.type),
   PropertyProjection.new('label'),
   PropertyProjection.new('summary'),
   PropertyProjection.new('r2_key'),
@@ -1371,6 +1379,24 @@ export const makeBrain = Effect.gen(function* () {
               IndexSpec.nodeEquality(LABELS.Note, SOURCE_KEY_PROP),
             ),
           )
+          .varAs(
+            'idx_file_type',
+            g().createIndexIfNotExists(
+              IndexSpec.nodeEquality(LABELS.File, PROPS.type),
+            ),
+          )
+          .varAs(
+            'idx_section_type',
+            g().createIndexIfNotExists(
+              IndexSpec.nodeEquality(LABELS.Section, PROPS.type),
+            ),
+          )
+          .varAs(
+            'idx_note_type',
+            g().createIndexIfNotExists(
+              IndexSpec.nodeEquality(LABELS.Note, PROPS.type),
+            ),
+          )
           .returning([
             'idx_file_vector',
             'idx_file_text',
@@ -1381,6 +1407,9 @@ export const makeBrain = Effect.gen(function* () {
             'idx_file_source',
             'idx_section_source',
             'idx_note_source',
+            'idx_file_type',
+            'idx_section_type',
+            'idx_note_type',
           ])
           .toQueryRequest({ queryName: QUERY.ensureIndexes })
         const result = yield* helix.run(request)
@@ -1393,6 +1422,9 @@ export const makeBrain = Effect.gen(function* () {
           .concat(toRows(result['idx_file_source']))
           .concat(toRows(result['idx_section_source']))
           .concat(toRows(result['idx_note_source']))
+          .concat(toRows(result['idx_file_type']))
+          .concat(toRows(result['idx_section_type']))
+          .concat(toRows(result['idx_note_type']))
           .flatMap((row) => {
             const id = row.operation_id
             return typeof id === 'string' ? [id] : []

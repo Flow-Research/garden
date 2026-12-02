@@ -10,6 +10,17 @@ export type ItemId = typeof ItemId.Type
 export const Kind = Schema.String.pipe(Schema.brand('Kind'))
 export type Kind = typeof Kind.Type
 
+export const BrainItemType = Schema.Literals([
+  'person',
+  'team',
+  'project',
+  'task',
+  'meeting',
+  'document',
+  'decision',
+])
+export type BrainItemType = typeof BrainItemType.Type
+
 export const BrainIndexStatus = Schema.Literals([
   'processing',
   'ready',
@@ -52,6 +63,7 @@ export class BrainItem extends Schema.Class<BrainItem>('BrainItem')({
   id: ItemId,
   tenantId: WorkspaceId,
   kind: Kind,
+  type: Schema.optional(BrainItemType),
   label: Schema.String,
   summary: Schema.optional(Schema.String),
   r2Key: Schema.optional(Schema.String),
@@ -72,6 +84,7 @@ export class BrainItem extends Schema.Class<BrainItem>('BrainItem')({
 export class NewBrainItem extends Schema.Class<NewBrainItem>('NewBrainItem')({
   tenantId: WorkspaceId,
   kind: Kind,
+  type: Schema.optional(BrainItemType),
   label: Schema.String,
   summary: Schema.optional(Schema.String),
   r2Key: Schema.optional(Schema.String),

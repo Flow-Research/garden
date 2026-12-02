@@ -1,0 +1,71 @@
+---
+title: Brain item types
+description: How Brain uses semantic item types beside its storage labels.
+status: proposal
+owner: "@Flow-Research/security"
+last_reviewed: 2026-12-02
+---
+
+## What the feature does
+
+Brain items can carry one of seven semantic types: `person`, `team`, `project`, `task`, `meeting`, `document`, or `decision`. The type helps Garden connect records from Postgres and outside sources. The existing `kind` field and the `file`, `section`, and `note` storage labels keep their current meaning.
+
+## Why it works this way
+
+The semantic type is a separate top-level property. Garden validates it on write. A missing or unknown type on read becomes no type. Garden does not store a special value for an untyped item.
+
+The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write.
+
+## Scope
+
+In scope:
+
+- Declare the seven core semantic types.
+- Set `document` on uploaded file parents. Keep section children untyped.
+- Backfill existing file parents by setting only `type=document`.
+- Keep agents from setting a type through Brain tools, write-back, or metadata updates.
+
+Out of scope:
+
+- Sync native records through an outbox.
+- Create a Project table or copy Project rows.
+- Add custom types or their registry.
+- Traverse or approve semantic links.
+- Add a type filter to search until Helix can prefilter both vector and text search.
+
+## Thin-copy fields
+
+- **Person:** Use `user.id` as the source id and `user.name` as the name. Do not copy email addresses. Match calendar attendees against the database.
+- **Team:** Use `team.id` as the source id, `team.name` as the name, and `team.description` as the description.
+- **Project:** Declare the type. Do not create a copy in C2.
+- **Task:** Use the Garden issue id as the source id. Copy the title, description, and status. Copy the assignee only when the assignee is an agent. Link the Team, parent Task, Project, and human assignee. The representation for status and agent assignee is pending.
+- **Meeting:** Use the calendar source and event id. Its searchable text contains the title, time, and attendee names. Keep notes in a linked Document through `HAS_NOTES`.
+- **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as `label` and searchable text as `body`. Keep a link to the original. The storage field for that link is pending. Garden uploads use their existing canonical key as the source id and do not use the chat `document` table.
+- **Decision:** Use the decision statement as the title and supporting text as the body. Create the item only after approval. Set `origin.actor` and `origin.at` to the approver and approval time.
+
+For Documents, link `AUTHORED_BY` and `ABOUT` to the parent item. Do not link those edges to a section. `HAS_SECTION` links a Document parent to its sections. The C3 names `MEMBER_OF`, `ASSIGNED_TO`, `BELONGS_TO`, `SUBTASK_OF`, `PART_OF`, `FOLLOWS_FROM`, `MIRRORS`, `ATTENDED_BY`, `HAS_NOTES`, `AUTHORED_BY`, `ABOUT`, `DECIDED_IN`, and `DECIDED_BY` describe links, not item fields.
+
+Future custom types can use a registry entry with a namespaced id, version, field schema, owner, and validation rules. C2 does not add that registry.
+
+## What the user sees
+
+There is no new user-facing type editor in C2. Existing Brain notes and sections without a type remain readable. Agents can add notes and search Brain items, but cannot set or change an item's type.
+
+## Where it lives
+
+The type lives in `packages/brain/src/domain/items.ts`. `packages/brain/src/services/Brain.ts` writes and reads the Helix property. File parents get the Document type in `apps/web/src/lib/server/brain-file-ingestion.ts` and `packages/brain/src/services/PageIndex.ts`. The standalone backfill is `scripts/backfill-brain-document-type.mjs`.
+
+## Data and permissions
+
+Garden code validates types on write. Agent tools, write-back approval, and `updateItemMetadata` do not accept the type field. The backfill reads only Brain nodes with storage label `file` and `kind=file`. It changes only their `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
+
+## How to verify it
+
+Run `pnpm verify:docs` to check this page. Run the backfill in dry-run mode before apply. Confirm the target is garden-dev before the first apply, then confirm production before the second apply.
+
+## Gaps and follow-up
+
+- The Task status and agent-assignee storage shape is pending.
+- The Document source-link storage shape is pending.
+- Type-filtered search is pending a Helix path that filters before text ranking.
+- Native thin-copy sync, calendar ingestion, Google Drive sync, and approved decision extraction remain separate work.

@@ -1,7 +1,12 @@
 import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { Context, Effect, Layer, Schema } from 'effect'
-import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
+import {
+  ItemId,
+  Kind,
+  WorkspaceId,
+  type BrainItemType,
+} from '@garden/brain/domain'
 import { orgScope, userScope } from '@garden/brain/domain/scope'
 import { Brain } from '@garden/brain/services/brain'
 import type { BrainShape } from '@garden/brain/services/brain'
@@ -194,6 +199,7 @@ const toHit = (raw: {
     id: string
     label: string
     kind: string
+    type?: BrainItemType
     summary?: string
     body?: string
   }
@@ -203,6 +209,7 @@ const toHit = (raw: {
   id: raw.item.id,
   label: raw.item.label,
   kind: raw.item.kind,
+  ...(raw.item.type === undefined ? {} : { type: raw.item.type }),
   ...(raw.item.summary === undefined ? {} : { summary: raw.item.summary }),
   ...(raw.item.body === undefined
     ? {}
@@ -215,12 +222,14 @@ const toNeighborhoodItem = (item: {
   id: string
   label: string
   kind: string
+  type?: BrainItemType
   summary?: string
   body?: string
 }) => ({
   id: item.id,
   label: item.label,
   kind: item.kind,
+  ...(item.type === undefined ? {} : { type: item.type }),
   ...(item.summary === undefined ? {} : { summary: item.summary }),
   ...(item.body === undefined
     ? {}

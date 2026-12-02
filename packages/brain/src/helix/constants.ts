@@ -7,6 +7,7 @@ export const LABELS = {
 export const PROPS = {
   tenantId: 'workspace_id',
   kind: 'kind',
+  type: 'type',
   label: 'label',
   summary: 'summary',
   r2Key: 'r2_key',
