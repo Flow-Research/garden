@@ -5,35 +5,90 @@ import {
   FILE_STORAGE_LABEL,
 } from '../../../scripts/backfill-brain-document-type-query.mjs'
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const atPath = (
+  value: unknown,
+  path: readonly (number | string)[],
+): unknown => {
+  let current = value
+  for (const segment of path) {
+    if (typeof segment === 'number') {
+      if (!Array.isArray(current)) return undefined
+      current = current[segment]
+      continue
+    }
+    if (!isRecord(current)) return undefined
+    current = current[segment]
+  }
+  return current
+}
+
 describe('Brain document type backfill queries', () => {
   it('selects File-label nodes regardless of kind', () => {
-    const renamedFile = {
-      id: 1,
-      storageLabel: FILE_STORAGE_LABEL,
-      kind: 'renamed-file',
-    }
-    const noteWithFileKind = {
-      id: 2,
-      storageLabel: 'note',
-      kind: 'file',
-    }
-    const fixture = [renamedFile, noteWithFileKind]
-    const selectedFixture = fixture.filter(
-      (node) => node.storageLabel === FILE_STORAGE_LABEL,
+    const readRequest: unknown = JSON.parse(buildReadQuery().toJsonString())
+    const updateRequest: unknown = JSON.parse(
+      buildUpdateQuery([1]).toJsonString(),
     )
+    const readPredicate = atPath(readRequest, [
+      'query',
+      'read',
+      'entries',
+      0,
+      'query',
+      'root',
+      'value_map',
+      'input',
+      'nodes_where',
+      'predicate',
+    ])
+    const updatePredicate = atPath(updateRequest, [
+      'query',
+      'write',
+      'entries',
+      0,
+      'query',
+      'root',
+      'set_property',
+      'input',
+      'where',
+      'predicate',
+    ])
 
-    expect(selectedFixture).toEqual([renamedFile])
+    for (const predicate of [readPredicate, updatePredicate]) {
+      expect(atPath(predicate, ['eq', 'left', 'property'])).toBe('$label')
+      expect(atPath(predicate, ['eq', 'right', 'constant', 'string'])).toBe(
+        FILE_STORAGE_LABEL,
+      )
+      expect(JSON.stringify(predicate) ?? '').not.toContain('"property":"kind"')
+    }
 
-    const readRequest = buildReadQuery().toJsonString()
-    expect(readRequest).toContain('"property":"$label"')
-    expect(readRequest).toContain('"string":"file"')
-    expect(readRequest).not.toContain('"property":"kind"')
-
-    const updateRequest = buildUpdateQuery([renamedFile.id]).toJsonString()
-    expect(updateRequest).toContain('"property":"$label"')
-    expect(updateRequest).toContain('"string":"file"')
-    expect(updateRequest).not.toContain('"property":"kind"')
-    expect(updateRequest).toContain('"name":"type"')
-    expect(updateRequest).toContain('"string":"document"')
+    expect(
+      atPath(updateRequest, [
+        'query',
+        'write',
+        'entries',
+        0,
+        'query',
+        'root',
+        'set_property',
+        'name',
+      ]),
+    ).toBe('type')
+    expect(
+      atPath(updateRequest, [
+        'query',
+        'write',
+        'entries',
+        0,
+        'query',
+        'root',
+        'set_property',
+        'value',
+        'value',
+        'string',
+      ]),
+    ).toBe('document')
   })
 })

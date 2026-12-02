@@ -1715,14 +1715,13 @@ export const makeBrain = Effect.gen(function* () {
         })
         const orphanIds = yield* Effect.forEach(orphanRows, decodeItemId)
 
-        const indexedItem: NewBrainItem = {
-          ...item,
-          body: doc.body,
-          summary: item.summary ?? doc.title,
-          indexStatus: 'ready',
-          indexError: '',
+        const fileProps: Record<string, PropertyValueInput> = {
+          [PROPS.body]: doc.body,
+          [PROPS.summary]: item.summary ?? doc.title,
+          [PROPS.indexStatus]: 'ready',
+          [PROPS.indexError]: '',
+          [VECTOR_PROP]: PropertyValue.f32Array(fileVector),
         }
-        const fileProps = propsWithEmbedding(indexedItem, fileVector)
         const fileUpdate = setProperties(
           g()
             .n([nodeId(item.id)])

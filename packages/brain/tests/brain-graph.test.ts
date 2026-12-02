@@ -34,6 +34,47 @@ type HelixCall = {
   readonly options?: RunOptions
 }
 
+type IndexFixture = {
+  readonly title: string
+  readonly body: string
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const atPath = (
+  value: unknown,
+  path: readonly (number | string)[],
+): unknown => {
+  let current = value
+  for (const segment of path) {
+    if (typeof segment === 'number') {
+      if (!Array.isArray(current)) return undefined
+      current = current[segment]
+      continue
+    }
+    if (!isRecord(current)) return undefined
+    current = current[segment]
+  }
+  return current
+}
+
+const writtenPropertyNames = (value: unknown): string[] => {
+  if (Array.isArray(value)) return value.flatMap(writtenPropertyNames)
+  if (!isRecord(value)) return []
+  const setProperty = value.set_property
+  const currentName =
+    isRecord(setProperty) && typeof setProperty.name === 'string'
+      ? [setProperty.name]
+      : []
+  return [...currentName, ...Object.values(value).flatMap(writtenPropertyNames)]
+}
+
+const parseRequest = (request: QueryRequest): unknown => {
+  const parsed: unknown = JSON.parse(request.toJsonString())
+  return parsed
+}
+
 /**
  * Builds the real Brain implementation over a deterministic Helix adapter.
  * Before these tests, graph methods had no isolated seam; responses can now be
@@ -42,6 +83,7 @@ type HelixCall = {
 const testBrain = (
   respond: (request: QueryRequest) => QueryResponse,
   calls: HelixCall[],
+  indexFixture?: IndexFixture,
 ) =>
   makeBrain.pipe(
     Effect.provideService(
@@ -58,7 +100,15 @@ const testBrain = (
     ),
     Effect.provideService(
       Embeddings,
-      Embeddings.of({ dim: 384, embed: () => Effect.succeed([]) }),
+      Embeddings.of({
+        dim: 384,
+        embed: (texts) =>
+          Effect.succeed(
+            indexFixture === undefined
+              ? []
+              : texts.map(() => Array.from({ length: 384 }, () => 0)),
+          ),
+      }),
     ),
     Effect.provideService(
       Chunker,
@@ -68,14 +118,84 @@ const testBrain = (
       Extractor,
       Extractor.of({
         extract: () => Effect.die('unused extractor'),
-        extractFromBytes: () => Effect.die('unused extractor'),
+        extractFromBytes: () =>
+          indexFixture === undefined
+            ? Effect.die('unused extractor')
+            : Effect.succeed({
+                path: 'source.txt',
+                title: indexFixture.title,
+                body: indexFixture.body,
+                format: 'text' as const,
+              }),
       }),
     ),
     Effect.provideService(
       RawFileStore,
-      RawFileStore.of({ read: () => Effect.die('unused file store') }),
+      RawFileStore.of({
+        read: () =>
+          indexFixture === undefined
+            ? Effect.die('unused file store')
+            : Effect.succeed(new Uint8Array()),
+      }),
     ),
   )
+
+it.effect('indexes extracted fields without rewriting item metadata', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const fileRow = {
+      ...itemRow(1, 'Original label', 'file'),
+      type: 'task',
+      task_status: 'in_progress',
+      assignee_agent_id: 'agent-1',
+      summary: 'Original summary',
+      r2_key: 'brain/workspaces/ws-graph/source.txt',
+      canonical_type: 'file',
+      canonical_value: 'source.txt',
+      scope_kind: 'user',
+      scope_id: 'owner-1',
+    }
+    const brain = yield* testBrain(
+      (request) => {
+        const serialized = request.toJsonString()
+        if (serialized.includes('"query_name":"brain.read"')) {
+          return { item: [fileRow] }
+        }
+        if (serialized.includes('"query_name":"brain.sections_of"')) {
+          return { existing: [] }
+        }
+        if (serialized.includes('"query_name":"brain.index"')) {
+          return { file: [fileRow], stale_sections: [] }
+        }
+        return {}
+      },
+      calls,
+      { title: 'Extracted title', body: 'Extracted body' },
+    )
+
+    yield* brain.index(ItemId.make('1'), tenantId)
+
+    const fileWrite = calls
+      .map(({ request }) => parseRequest(request))
+      .find(
+        (request) =>
+          atPath(request, ['query_name']) === 'brain.index' &&
+          atPath(request, ['query', 'write', 'returns', 0]) === 'file',
+      )
+    if (fileWrite === undefined) throw new Error('missing file index write')
+
+    expect(writtenPropertyNames(fileWrite).sort()).toEqual(
+      [
+        'body',
+        'summary',
+        'index_status',
+        'index_error',
+        'embedding',
+        'indexed',
+      ].sort(),
+    )
+  }),
+)
 
 it.effect('records an append-only mention observation on its source edge', () =>
   Effect.gen(function* () {
