@@ -135,9 +135,11 @@ describe('GitHub install workspace resolution (integration)', () => {
     userId: string
     activeWorkspaceId: string
     query: string
+    headers?: HeadersInit
   }) {
     const request = new Request(
       `https://garden.test/api/github/install?${args.query}`,
+      { headers: args.headers },
     )
     return invokeRouteHandler(Route, 'GET', {
       context: makeContext({ testDb, request, ...args }),
@@ -180,6 +182,22 @@ describe('GitHub install workspace resolution (integration)', () => {
     expect(installations).toHaveLength(2)
     expect(installations.every((row) => row.status === 'connected')).toBe(true)
     expect(mocks.getGitHubAppInstallation).not.toHaveBeenCalled()
+  })
+
+  it('reads workspace_id when the X-Workspace-ID header is blank', async () => {
+    const { activeWorkspaceId, foreignWorkspaceId, userId } = await setup()
+
+    const response = await install({
+      userId,
+      activeWorkspaceId,
+      query: `connector_flow=flow-id&workspace_id=${foreignWorkspaceId}`,
+      headers: { 'X-Workspace-ID': '' },
+    })
+
+    expect(response.status).toBe(403)
+    expect(
+      await callbackEvents([activeWorkspaceId, foreignWorkspaceId]),
+    ).toEqual([])
   })
 
   it('uses the active workspace when the request names none', async () => {

@@ -86,8 +86,9 @@ export async function requireWorkspaceContext(
   const userId = session.user.id
   const request = requestFrom(input)
   const db = await dbFrom(input)
+  // `||`, not `??`: a blank header reads as '' and must not hide `workspace_id`.
   const namedWorkspaceId =
-    request.headers.get('X-Workspace-ID') ??
+    request.headers.get('X-Workspace-ID') ||
     new URL(request.url).searchParams.get('workspace_id')
 
   if (namedWorkspaceId) {

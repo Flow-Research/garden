@@ -96,6 +96,22 @@ describe('WorkspaceAccess.current (integration)', () => {
     expect(error._tag).toBe('SkillForbiddenError')
   })
 
+  it('reads workspace_id when the X-Workspace-ID header is blank', async () => {
+    const { activeWorkspaceId, foreignWorkspaceId, userId } = await setup()
+    const request = new Request(
+      `https://garden.test/api/skills?workspace_id=${foreignWorkspaceId}`,
+      { headers: { 'X-Workspace-ID': '' } },
+    )
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        current(makeContext({ testDb, userId, activeWorkspaceId, request })),
+      ),
+    )
+
+    expect(error._tag).toBe('SkillForbiddenError')
+  })
+
   it('uses the active workspace when the request names none', async () => {
     const { activeWorkspaceId, userId } = await setup()
     const request = new Request('https://garden.test/api/skills')

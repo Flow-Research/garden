@@ -117,8 +117,9 @@ export const workspaceAccessLayer = Layer.effect(
         const activeSession = yield* session()
         const userId = activeSession.user.id
         const query = request.request.url.split('?', 2)[1] ?? ''
+        // `||`, not `??`: a blank header reads as '' and must not hide `workspace_id`.
         const explicit =
-          request.request.headers.get('X-Workspace-ID') ??
+          request.request.headers.get('X-Workspace-ID') ||
           new URLSearchParams(query).get('workspace_id')
 
         // A named workspace is binding, matching `requireWorkspaceContext`.
