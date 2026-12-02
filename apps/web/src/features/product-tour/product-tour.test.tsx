@@ -405,8 +405,12 @@ function renderPopover({ lastStep }: { lastStep: boolean }) {
   const footer = document.createElement('footer')
   const progress = document.createElement('span')
   const footerButtons = document.createElement('div')
-  footer.append(progress, footerButtons)
-  wrapper.append(closeButton, title, footer)
+  // `append` collides with Cloudflare's HTMLRewriter `Element` types.
+  footer.appendChild(progress)
+  footer.appendChild(footerButtons)
+  wrapper.appendChild(closeButton)
+  wrapper.appendChild(title)
+  wrapper.appendChild(footer)
   const popover = { wrapper, title, progress, footerButtons, closeButton }
   act(() => {
     tour.config?.onPopoverRender?.(popover as never, hookOpts({ lastStep }))
