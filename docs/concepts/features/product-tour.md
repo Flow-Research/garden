@@ -3,15 +3,16 @@ title: Product tour
 description: The first-run guided tour of the sidebar surfaces, how it moves between pages, and how Garden records that a user has finished it.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-02
 ---
 
 ## What the feature does
 
-A signed-in user who has not seen the product tour gets it the first time the app shell opens a workspace. The tour opens each sidebar surface in turn, from Home to Teams, explains what it is for, and points at the controls that matter on that page, such as the chat composer and its Connect your apps tray. Finishing or dismissing it records the time on the user account, so the tour does not show again on any device or browser.
+A new user gets the product tour the first time the app shell opens a workspace. The tour opens each sidebar surface in turn, from Home to Teams, explains what it is for, and points at the controls that matter on that page, such as the chat composer and its Connect your apps tray. Finishing or dismissing it records the time on the user account, so the tour does not show again on any device or browser.
 
 ## Why it works this way
 
+- **Only new users get it.** Migration `0072` set `product_tour_completed_at` on every account that existed when the tour shipped, so existing users never see it. Accounts created after that start with null.
 - **Completion lives on the account, not the browser.** `user.product_tour_completed_at` is a Postgres column, so a new device, a private window, or cleared site data does not bring the tour back. A `localStorage` flag was rejected for that reason.
 - **Hide first, then save.** Ending the tour sets the time in the auth store at once, then `PATCH /api/me` stores it. If the write fails, a toast says so and the tour shows again on the next load.
 - **Skipping counts as done.** Skip tour, the close button, and Escape end the tour the same way Done does. Skip tour is a quiet text button in every footer except the last, where Done does the same job; it clicks driver.js's close button, so it shares the close path. Showing it again to someone who closed it on purpose would be a nag. Clicking the dimmed page does nothing, so a stray click cannot end it.
@@ -53,7 +54,7 @@ Out of scope:
 
 ## What the user sees
 
-1. After sign-up, or the first sign-in after this feature shipped, the shell opens a centered "Welcome to Garden" popover over a dimmed page.
+1. After sign-up, the shell opens a centered "Welcome to Garden" popover over a dimmed page.
 2. Next opens Home and points at its sidebar item. Each Next opens the next surface, points at its sidebar item, then at its key controls, with "n of 20" progress.
 3. Back returns to the previous step, opening its page if needed.
 4. Skip tour, the close button, or Escape ends the tour from any step. The last stop says how to open search, and Done ends it there. It does not return after reload or on another device.
@@ -67,7 +68,7 @@ Out of scope:
 - `packages/ui/components/shell/app-sidebar.tsx`: each item row carries `data-nav-id`, which the tour targets.
 - `apps/web/src/routes/api/me.ts`: `PATCH /api/me` with `{ "product_tour_completed": true }` stamps the time.
 - `apps/web/src/lib/server/auth-bootstrap.ts`: returns `product_tour_completed_at` with the shell user.
-- `packages/db/src/schema/users.ts`: `productTourCompletedAt` column, migration `0071`.
+- `packages/db/src/schema/users.ts`: `productTourCompletedAt` column, migration `0071`. Migration `0072` backfills existing accounts.
 
 ## Data and permissions
 
@@ -80,4 +81,4 @@ See the [product tour verification map](../../../.agents/skills/verify/features/
 ## Gaps and follow-up
 
 - No replay entry point. To see the tour again, set the user's `product_tour_completed_at` back to null.
-- Users who existed before this feature see the tour once.
+- For backfilled accounts, `product_tour_completed_at` means "do not show", not "finished the tour".
