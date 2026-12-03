@@ -40,6 +40,12 @@ import {
 } from '@/features/connections/components/provider-icon'
 
 const TRAY_ICON_LIMIT = 4
+const TRAY_APP_ORDER = new Map([
+  ['executor:google_gmail', 0],
+  ['executor:google_calendar', 1],
+  ['executor:slack', 2],
+  ['executor:google_drive', 3],
+])
 
 /** A featured app the person has no live connection to yet. */
 interface UnconnectedApp {
@@ -218,6 +224,14 @@ export function ComposerConnectApps(): ReactElement | null {
 
   if (apps.length === 0) return null
 
+  const trayApps = [...apps]
+    .sort(
+      (a, b) =>
+        (TRAY_APP_ORDER.get(a.entry.providerId) ?? TRAY_APP_ORDER.size) -
+        (TRAY_APP_ORDER.get(b.entry.providerId) ?? TRAY_APP_ORDER.size),
+    )
+    .slice(0, TRAY_ICON_LIMIT)
+
   const connect = (app: UnconnectedApp) => {
     if (app.pending) {
       finishOnConnectionsPage(app.pending.slug)
@@ -232,7 +246,7 @@ export function ComposerConnectApps(): ReactElement | null {
     <>
       Connect your apps
       <span className="flex items-center gap-1.5" aria-hidden="true">
-        {apps.slice(0, TRAY_ICON_LIMIT).map((app) => (
+        {trayApps.map((app) => (
           <ProviderIcon
             key={app.entry.providerId}
             icon={app.entry.icon}

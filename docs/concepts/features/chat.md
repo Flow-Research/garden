@@ -3,7 +3,7 @@ title: Chat opens one live connection per visible thread
 description: How a chat thread maps to a Think facet, how the web app connects to it, and why only the visible thread and one prewarmed thread hold sockets.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-30
+last_reviewed: 2026-12-03
 ---
 
 A chat thread is a conversation between you and one agent. Its metadata lives in the Postgres `chat_thread` table. Its messages live in a Think facet, `ChatSubAgent`, under the agent's `AgentDO`. The facet is named by `chat_thread.runtime_key`. For a thread linked to an issue, `runtime_key` equals the issue ID.
@@ -59,6 +59,8 @@ The chat timeline renders more than messages. Each of these has its own page:
 ## The composer offers featured apps to connect
 
 A tray under the composer pill reads "Connect your apps" and shows the icons of featured catalog integrations that have no live connection yet. It is `composer-connect-apps.tsx`, passed to `Composer` through its `tray` slot. It reads the same cached queries as the Connections page, the featured catalog and the workspace connection snapshot, so it renders nothing until both are cached and disappears once every featured app is connected.
+
+The four tray icons prioritize Gmail, Google Calendar, Slack, and Google Drive in that order. Connected apps are omitted; remaining featured apps fill any open icon slots in catalog order. The menu retains catalog order.
 
 Clicking it opens a popover with one Connect button per app, or a bottom sheet on phones. Connect installs a Personal connection from the catalog's default source, the defaults the Connections page install drawer starts on. What happens next depends on the install response:
 

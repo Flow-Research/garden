@@ -30,7 +30,7 @@ const entry = (providerId: string, name: string) => ({
   providerId,
   name,
   description: '',
-  icon: Option.none(),
+  icon: Option.none<string>(),
   domain: providerId,
   categories: [],
   sources: ['mcp'],
@@ -48,17 +48,20 @@ const integration = (
 })
 
 /** `null` leaves the connection snapshot loading (it never resolves). */
-function renderTray(integrations: unknown[] | null) {
+function renderTray(
+  integrations: unknown[] | null,
+  entries = [
+    entry('notion.so', 'Notion'),
+    entry('slack.com', 'Slack'),
+    entry('linear.app', 'Linear'),
+  ],
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
   queryClient.setQueryData(executorRegistryKeys.featured(), {
-    entries: [
-      entry('notion.so', 'Notion'),
-      entry('slack.com', 'Slack'),
-      entry('linear.app', 'Linear'),
-    ],
-    total: 3,
+    entries,
+    total: entries.length,
   })
   if (integrations === null) {
     queryClient.setQueryDefaults(workspaceKeys.connections(WS_ID), {
@@ -84,6 +87,44 @@ describe('ComposerConnectApps', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mobile.value = false
+  })
+
+  const catalog = [
+    entry('executor:axiom', 'Axiom'),
+    entry('executor:google_drive', 'Google Drive'),
+    entry('executor:slack', 'Slack'),
+    entry('executor:google_calendar', 'Google Calendar'),
+    entry('executor:google_gmail', 'Gmail'),
+  ].map((app) => ({
+    ...app,
+    icon: Option.some(`https://example.com/${app.name}.svg`),
+  }))
+
+  function trayIconUrls() {
+    return Array.from(
+      screen
+        .getByRole('button', { name: /connect your apps/i })
+        .querySelectorAll('img'),
+      (icon) => icon.getAttribute('src'),
+    )
+  }
+
+  it('shows Gmail, Calendar, Slack, and Drive icons ahead of catalog order', () => {
+    renderTray([], catalog)
+    expect(trayIconUrls()).toEqual(
+      ['Gmail', 'Google Calendar', 'Slack', 'Google Drive'].map(
+        (name) => `https://example.com/${name}.svg`,
+      ),
+    )
+  })
+
+  it('fills connected app icon slots with remaining featured apps', () => {
+    renderTray([integration('executor:google_gmail', 'connected')], catalog)
+    expect(trayIconUrls()).toEqual(
+      ['Google Calendar', 'Slack', 'Google Drive', 'Axiom'].map(
+        (name) => `https://example.com/${name}.svg`,
+      ),
+    )
   })
 
   it('opens the list in a bottom sheet on phones', () => {
