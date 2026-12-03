@@ -1717,7 +1717,6 @@ export const makeBrain = Effect.gen(function* () {
 
         const fileProps: Record<string, PropertyValueInput> = {
           [PROPS.body]: doc.body,
-          [PROPS.summary]: item.summary ?? doc.title,
           [PROPS.indexStatus]: 'ready',
           [PROPS.indexError]: '',
           [VECTOR_PROP]: PropertyValue.f32Array(fileVector),
@@ -1731,7 +1730,16 @@ export const makeBrain = Effect.gen(function* () {
           fileProps,
         ).setProperty(PROPS.indexed, true)
 
-        let nodeBatch = writeBatch().varAs('file', fileUpdate)
+        let nodeBatch = writeBatch()
+          .varAs('file', fileUpdate)
+          .varAs(
+            'summary_fallback',
+            g()
+              .n([nodeId(item.id)])
+              .where(Predicate.eq(PROPS.tenantId, item.tenantId))
+              .where(Predicate.isNull(PROPS.summary))
+              .setProperty(PROPS.summary, doc.title),
+          )
         const sectionNames: string[] = []
         const updatedNames: string[] = []
         for (const [i, entry] of sectionEntries.entries()) {
