@@ -575,7 +575,7 @@ const providerNameOrder = (
 
 /** Featured apps people recognize first lead every Featured surface, in this
  * order. Other featured providers follow by name. */
-export const FEATURED_PROVIDER_PRIORITY: readonly string[] = [
+const FEATURED_PROVIDER_PRIORITY: readonly string[] = [
   'executor:google_gmail',
   'executor:google_calendar',
   'executor:slack',
