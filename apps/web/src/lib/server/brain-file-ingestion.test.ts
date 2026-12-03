@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { Result } from 'better-result'
 import { DateTime, Effect, Layer } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
