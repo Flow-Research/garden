@@ -289,7 +289,9 @@ describe('Executor server-owned preset catalog', () => {
         .slice(0, priorityCount)
         .map((entry) => String(entry.providerId)),
     ).toEqual(FEATURED_PROVIDER_PRIORITY)
-    const rest = response.entries.slice(priorityCount).map((entry) => entry.name)
+    const rest = response.entries
+      .slice(priorityCount)
+      .map((entry) => entry.name)
     expect(rest).toEqual([...rest].sort())
   })
 

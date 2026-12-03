@@ -120,18 +120,21 @@ describe('ComposerConnectApps', () => {
     )
   })
 
-  it.each([false, true])('lists apps in catalog order on mobile=%s', (isMobile) => {
-    mobile.value = isMobile
-    renderTray([], catalog)
-    openPopover()
-    const list = screen.getByRole('list', { name: 'Apps to connect' })
-    expect(
-      Array.from(
-        list.querySelectorAll('button'),
-        (button) => button.textContent,
-      ),
-    ).toEqual(catalog.map((app) => `${app.name}Connect`))
-  })
+  it.each([false, true])(
+    'lists apps in catalog order on mobile=%s',
+    (isMobile) => {
+      mobile.value = isMobile
+      renderTray([], catalog)
+      openPopover()
+      const list = screen.getByRole('list', { name: 'Apps to connect' })
+      expect(
+        Array.from(
+          list.querySelectorAll('button'),
+          (button) => button.textContent,
+        ),
+      ).toEqual(catalog.map((app) => `${app.name}Connect`))
+    },
+  )
 
   it('fills connected app icon slots with remaining featured apps', () => {
     renderTray([integration('executor:google_gmail', 'connected')], catalog)
