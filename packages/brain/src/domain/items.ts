@@ -1,4 +1,4 @@
-import { Schema } from 'effect'
+import { Option, Schema } from 'effect'
 import { BrainScope, orgScope } from './scope.ts'
 
 export const WorkspaceId = Schema.String.pipe(Schema.brand('WorkspaceId'))
@@ -9,6 +9,17 @@ export type ItemId = typeof ItemId.Type
 
 export const Kind = Schema.String.pipe(Schema.brand('Kind'))
 export type Kind = typeof Kind.Type
+
+export const BrainItemType = Schema.Literals([
+  'person',
+  'team',
+  'project',
+  'task',
+  'meeting',
+  'document',
+  'decision',
+])
+export type BrainItemType = typeof BrainItemType.Type
 
 export const BrainIndexStatus = Schema.Literals([
   'processing',
@@ -52,6 +63,7 @@ export class BrainItem extends Schema.Class<BrainItem>('BrainItem')({
   id: ItemId,
   tenantId: WorkspaceId,
   kind: Kind,
+  type: Schema.optional(BrainItemType),
   label: Schema.String,
   summary: Schema.optional(Schema.String),
   r2Key: Schema.optional(Schema.String),
@@ -60,6 +72,8 @@ export class BrainItem extends Schema.Class<BrainItem>('BrainItem')({
   /** Last time the stored bytes were replaced in place; unset until then. */
   updatedAt: Schema.optional(Schema.DateTimeUtc),
   canonical: Schema.optional(Canonical),
+  taskStatus: Schema.optional(Schema.String),
+  assigneeAgentId: Schema.optional(Schema.String),
   indexed: Schema.Boolean,
   indexStatus: Schema.optional(BrainIndexStatus),
   indexError: Schema.optional(Schema.String),
@@ -69,15 +83,47 @@ export class BrainItem extends Schema.Class<BrainItem>('BrainItem')({
   occurredAt: Schema.optional(Schema.DateTimeUtc),
 }) {}
 
+/** Decodes semantic type fields without making old or malformed rows unreadable. */
+export const readBrainItemTypeFields = (raw: {
+  readonly type?: unknown
+  readonly taskStatus?: unknown
+  readonly assigneeAgentId?: unknown
+}): Pick<BrainItem, 'type' | 'taskStatus' | 'assigneeAgentId'> => {
+  const type = Option.getOrUndefined(
+    Schema.decodeUnknownOption(BrainItemType)(raw.type),
+  )
+  const taskStatus =
+    type === 'task'
+      ? Option.getOrUndefined(
+          Schema.decodeUnknownOption(Schema.String)(raw.taskStatus),
+        )
+      : undefined
+  const assigneeAgentId =
+    type === 'task'
+      ? Option.getOrUndefined(
+          Schema.decodeUnknownOption(Schema.String)(raw.assigneeAgentId),
+        )
+      : undefined
+
+  return {
+    ...(type === undefined ? {} : { type }),
+    ...(taskStatus === undefined ? {} : { taskStatus }),
+    ...(assigneeAgentId === undefined ? {} : { assigneeAgentId }),
+  }
+}
+
 export class NewBrainItem extends Schema.Class<NewBrainItem>('NewBrainItem')({
   tenantId: WorkspaceId,
   kind: Kind,
+  type: Schema.optional(BrainItemType),
   label: Schema.String,
   summary: Schema.optional(Schema.String),
   r2Key: Schema.optional(Schema.String),
   sizeBytes: Schema.optional(Schema.Number),
   updatedAt: Schema.optional(Schema.DateTimeUtc),
   canonical: Schema.optional(Canonical),
+  taskStatus: Schema.optional(Schema.String),
+  assigneeAgentId: Schema.optional(Schema.String),
   indexStatus: Schema.optional(BrainIndexStatus),
   indexError: Schema.optional(Schema.String),
   origin: Origin,
@@ -85,6 +131,16 @@ export class NewBrainItem extends Schema.Class<NewBrainItem>('NewBrainItem')({
   scope: Schema.optional(BrainScope),
   occurredAt: Schema.optional(Schema.DateTimeUtc),
 }) {}
+
+/** Validates task-only properties before Garden writes an item. */
+export const NewBrainItemForWrite = NewBrainItem.check(
+  Schema.makeFilter((item) =>
+    item.type === 'task' ||
+    (item.taskStatus === undefined && item.assigneeAgentId === undefined)
+      ? undefined
+      : 'taskStatus and assigneeAgentId require type task',
+  ),
+)
 
 export class SearchHit extends Schema.Class<SearchHit>('SearchHit')({
   item: BrainItem,
