@@ -16,12 +16,24 @@ import {
   Wait,
   type StartedTestContainer,
 } from 'testcontainers'
+import { expect } from 'vitest'
 import * as schema from '../schema/index.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 export const MIGRATIONS_DIR = resolve(here, '../../drizzle')
 
 const POSTGRES_IMAGE = 'postgres:16-alpine'
+
+function logProfile(
+  run: string | undefined,
+  file: string | undefined,
+  phase: string,
+) {
+  if (run === undefined) return
+  process.stderr.write(
+    `TEST_DB_PROFILE ${JSON.stringify({ run, file, phase, at: Date.now() })}\n`,
+  )
+}
 
 export type StartTestDbOptions = {
   /**
@@ -55,6 +67,10 @@ export type TestDb = {
 export async function startTestDb(
   options: StartTestDbOptions = {},
 ): Promise<TestDb> {
+  const profiling = process.env.GARDEN_PROFILE_TEST_DB === '1'
+  const run = profiling ? `${process.pid}:${performance.now()}` : undefined
+  const file = profiling ? expect.getState().testPath : undefined
+  logProfile(run, file, 'startup-start')
   const postgres = await new GenericContainer(POSTGRES_IMAGE)
     .withEnvironment({
       POSTGRES_USER: 'test',
@@ -70,6 +86,7 @@ export async function startTestDb(
       ]),
     )
     .start()
+  logProfile(run, file, 'startup-ready')
 
   const host = postgres.getHost()
   const port = postgres.getMappedPort(5432)
@@ -83,6 +100,7 @@ export async function startTestDb(
   })
   const db = drizzle(pool, { schema })
 
+  logProfile(run, file, 'migrations-start')
   if (options.migrationsUpTo === undefined) {
     await migrate(db, { migrationsFolder: MIGRATIONS_DIR })
   } else {
@@ -93,14 +111,17 @@ export async function startTestDb(
       rmSync(folder, { recursive: true, force: true })
     }
   }
+  logProfile(run, file, 'migrations-end')
 
   return {
     db,
     pool,
     databaseUrl,
-    cleanup: () => {
+    cleanup: async () => {
       shutdown.started = true
-      return stopAll(pool, postgres)
+      logProfile(run, file, 'cleanup-start')
+      await stopAll(pool, postgres)
+      logProfile(run, file, 'cleanup-end')
     },
   }
 }

@@ -83,6 +83,8 @@ Integration tests start a real Postgres container. They call `startTestDb` or `w
 
 There is no separate integration script. Integration test files end in `.integration.test.ts` by convention and run with `pnpm test` like any other test. Without Docker, those files fail.
 
+Set `GARDEN_PROFILE_TEST_DB=1` to log container startup, migration, and cleanup timestamps with the `TEST_DB_PROFILE` prefix. The startup interval includes image preparation and waiting for Postgres to accept connections.
+
 The agent-runtime approval, Executor, GitHub assignee, and skill assignment suites also use this helper. Each suite owns a migrated Postgres container and cleans it up after the tests. They run in CI through the `Checks` job without `GARDEN_TEST_DATABASE_URL` or a pre-existing local database. Database setup failures fail the suite instead of skipping permission checks.
 
 To run these four suites:

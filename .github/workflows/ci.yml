@@ -71,6 +71,8 @@ jobs:
       # The SDK call budget test and the @garden/web suite run in their own
       # jobs below so they do not lengthen this one.
       - name: Test
+        env:
+          GARDEN_PROFILE_TEST_DB: '1'
         run: |
           pnpm turbo run test --filter='!@garden/agent-sdk-call-budget' --filter='!@garden/web'
           pnpm run test:dependency-security
@@ -109,6 +111,8 @@ jobs:
 
       - name: Test
         id: test
+        env:
+          GARDEN_PROFILE_TEST_DB: '1'
         run: pnpm --filter @garden/web exec vitest run --shard=${{ matrix.shard }}/2
 
   # GitHub treats a skipped required check as passing, so Verify uses always().
