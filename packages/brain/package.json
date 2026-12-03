@@ -13,6 +13,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./domain": "./src/domain/items.ts",
+    "./domain/relationships": "./src/domain/relationships.ts",
     "./domain/scope": "./src/domain/scope.ts",
     "./errors": "./src/errors.ts",
     "./helix": "./src/helix/constants.ts",

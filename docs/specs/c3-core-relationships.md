@@ -99,6 +99,7 @@ Keep the existing neighborhood result shape, with the root item, matching linked
 - `packages/brain/src/services/Brain.ts`: type checks in `linkItems` and one-name directional reads in `neighborhood`.
 - `packages/agent-runtime/src/agent-tools/brain.ts`: reject C3 names in `brain_link`; add the optional name and direction inputs; update tool descriptions.
 - `packages/brain/tests/brain-graph.test.ts`: write-rule and directional-read tests using the scripted Helix adapter.
+- `packages/brain/tests/brain-relationships.test.ts`: canonical list, pair coverage, read-only query shape, and report grouping tests.
 - `packages/agent-runtime/src/agent-tools/brain.test.ts`: agent rejection, allowed free-text cases, and tool input tests.
 - `packages/brain/scripts/count-link-names.ts`: read-only edge-name count query and report script. The query uses `readBatch()` and `g().eWhere(SourcePredicate.hasKey('$label')).project(...)` to project `$label` and `origin`. The script keeps edges whose origin actor has `_tag: "Agent"`, groups by exact name, and flags names that match the 13 C3 names. Do not run it as part of implementation or tests. Samuel will run it against Garden-dev.
 - `docs/concepts/features/brain-item-types.md`: record the relationship list rules and the new read behavior after implementation.
@@ -141,7 +142,7 @@ Use `packages/agent-runtime/src/agent-tools/brain.test.ts` to check that `brain_
 Run the focused suites:
 
 ```sh
-pnpm --filter @garden/brain test -- tests/brain-graph.test.ts
+pnpm --filter @garden/brain test -- tests/brain-graph.test.ts tests/brain-relationships.test.ts
 pnpm --filter @garden/agent-runtime test -- src/agent-tools/brain.test.ts
 ```
 
@@ -149,15 +150,18 @@ pnpm --filter @garden/agent-runtime test -- src/agent-tools/brain.test.ts
 
 Use only local Docker services and a local Garden workspace. Start the local services with `pnpm offline:up`, run the database migration, and start `pnpm dev:offline` as described in the local verification guide. Create local typed fixtures for a project, tasks, people, and a meeting. Check a valid link, a rejected type pair, an untyped free-text link, and incoming and outgoing filtered reads. Do not set deployed Helix credentials or use a deployed Garden URL.
 
-## Resolved design decisions
+## Accepted design decisions
 
-1. **Where should the definition live?** Proposed: use a new `relationships.ts` beside `items.ts`. This keeps item and relationship schemas separate while keeping both in the domain package. Export one list and derive lookup types from it.
-2. **Should the read be a new service method or a filter on `neighborhood`?** Proposed: add an optional name-and-direction filter to `neighborhood`. It reuses the existing tenant, viewer, limit, and result handling. The filtered mode is one hop; the existing unfiltered mode keeps its current behavior.
-3. **What should a failed write return?** Proposed: use the current `HelixError` path with a specific message. For example, `MEMBER_OF requires person -> team; got task -> project.` The existing tool outcome returns `{ ok: false, error: 'brain_link_failed', message }`. The agent-only reserved-name check returns a `BrainToolInputError` before the service call, with a clear message that Garden owns the name.
+1. **Where should the definition live?** Use a new `relationships.ts` beside `items.ts`. This keeps item and relationship schemas separate while keeping both in the domain package. Export one list and derive lookup types from it.
+2. **Should the read be a new service method or a filter on `neighborhood`?** Add an optional name-and-direction filter to `neighborhood`. It reuses the existing tenant, viewer, limit, and result handling. The filtered mode is one hop; the existing unfiltered mode keeps its current behavior.
+3. **What should a failed write return?** Use the current `HelixError` path with a specific message. For example, `MEMBER_OF requires person -> team; got task -> project.` The existing tool outcome returns `{ ok: false, error: 'brain_link_failed', message }`. The agent-only reserved-name check returns a `BrainToolInputError` before the service call, with a clear message that Garden owns the name.
 4. **Should the agent tool add a separate rule for unlisted labels between typed items?** No. `brain_link` rejects the 13 listed names. The service rejects other names only for a covered type pair, in either direction. Other pairs and pairs with an untyped endpoint keep free-text names. `HAS_SECTION`, `MENTIONS`, and `SAME_AS` keep their current behavior.
-5. **How should we count existing agent-created links?** Use the read-only edge scan and script described above. Do not update existing links. Do not run the script during implementation or tests. Samuel will run it against Garden-dev.
-6. **Does `MIRRORS` target type `task`?** Proposed: yes. The outside task is represented as a task item, so `MIRRORS` is `task -> task`. Confirm this before implementation if the outside record uses another core type.
-7. **Which names can the read filter accept?** Proposed: accept any non-blank exact edge name. This keeps reads available for existing free-text links. Use exact case to match stored edge labels. `HAS_SECTION`, `MENTIONS`, and `SAME_AS` remain queryable.
-8. **What does a filtered neighborhood return?** Proposed: require both the edge name and `incoming` or `outgoing`. Return the existing result shape, including the root item and its matching linked items. Reject a depth of two when the filter is set, because the filter describes one hop.
-9. **How should the service handle outer whitespace in an edge name?** Proposed: trim it before lookup and before writing, but preserve case. The agent schema already trims input. The service should apply the same rule so a padded name cannot bypass the reserved-name check.
-10. **How should the `person -> project` test behave?** The C3 list does not cover this pair, so the pair rule allows free-text names. This conflicts with the requested rejection test. Proposed answer: allow the link because rejecting it would add a pair exception that is not in the agreed list. Confirm this before implementing the pair rule.
+5. **How should we count existing agent-created links?** Use the read-only edge scan and script described above. Do not update existing links. Do not run the script during implementation or tests. Samuel can set `HELIX_URL` and `HELIX_API_KEY` for Garden-dev and run `node --experimental-strip-types packages/brain/scripts/count-link-names.ts` himself.
+6. **Does `MIRRORS` target type `task`?** Yes. The outside task is represented as a task item, so `MIRRORS` is `task -> task`.
+7. **Which names can the read filter accept?** Accept any non-blank exact edge name. This keeps reads available for existing free-text links. Use exact case to match stored edge labels. `HAS_SECTION`, `MENTIONS`, and `SAME_AS` remain queryable.
+8. **What does a filtered neighborhood return?** Require both the edge name and `incoming` or `outgoing`. Return the existing result shape, including the root item and its matching linked items. Reject a depth of two when the filter is set, because the filter describes one hop.
+9. **How should the service handle outer whitespace in an edge name?** Trim it before lookup and before writing, but preserve case. The agent schema already trims input. The service applies the same rule so a padded name cannot bypass the reserved-name check.
+
+## Open decision
+
+1. **How should the `person -> project` test behave?** The C3 list does not cover this pair, so the pair rule allows free-text names. This conflicts with the requested rejection test. Proposed answer: allow the link because rejecting it would add a pair exception that is not in the agreed list.

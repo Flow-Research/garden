@@ -2,6 +2,7 @@ import { DateTime, Effect } from 'effect'
 import { asSchema } from 'ai'
 import { describe, expect, it } from 'vitest'
 import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
+import { CORE_RELATIONSHIP_NAMES } from '@garden/brain/domain/relationships'
 import { createBrainTools, type BrainToolOperations } from './brain'
 
 const execute = async (
@@ -17,6 +18,146 @@ const execute = async (
   )) as Record<string, unknown>
 
 describe('createBrainTools', () => {
+  it('rejects Garden-owned relationship names before calling linkItems', async () => {
+    let linkCalls = 0
+    const brain: BrainToolOperations = {
+      read: () => Effect.die('unused read'),
+      ensureIndexes: () => Effect.void,
+      search: () => Effect.succeed([]),
+      addText: () => Effect.die('unused addText'),
+      updateItemMetadata: () => Effect.die('unused updateItemMetadata'),
+      observeMention: () => Effect.die('unused observeMention'),
+      linkItems: () => {
+        linkCalls += 1
+        return Effect.die('must reject before service call')
+      },
+      neighborhood: () => Effect.die('unused neighborhood'),
+    }
+    const tools = createBrainTools({
+      env: {},
+      ai: { run: async () => ({ data: [] }) },
+      files: { get: async () => null },
+      getContext: () => ({
+        workspaceId: 'workspace-1',
+        agentId: 'agent-1',
+        runId: 'run-1',
+      }),
+      brain,
+    })
+
+    for (const edge of CORE_RELATIONSHIP_NAMES) {
+      const result = await execute(tools.brain_link, {
+        from: '1',
+        to: '2',
+        edge,
+      })
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: `Garden code owns the ${edge} relationship; agents cannot write listed relationship names.`,
+      })
+    }
+    expect(linkCalls).toBe(0)
+  })
+
+  it('passes an unlisted free-text name to linkItems', async () => {
+    let receivedEdge: string | undefined
+    const brain: BrainToolOperations = {
+      read: (id, tenantId) =>
+        Effect.succeed({
+          id,
+          tenantId,
+          kind: Kind.make('file'),
+          type: 'document',
+          label: `Document ${id}`,
+          indexed: true,
+          origin: {
+            actor: { _tag: 'Human', userId: 'user-1' },
+            at: DateTime.makeUnsafe(new Date('2026-01-01T00:00:00Z')),
+          },
+        }),
+      ensureIndexes: () => Effect.void,
+      search: () => Effect.succeed([]),
+      addText: () => Effect.die('unused addText'),
+      updateItemMetadata: () => Effect.die('unused updateItemMetadata'),
+      observeMention: () => Effect.die('unused observeMention'),
+      linkItems: (input) => {
+        receivedEdge = input.edge
+        return Effect.succeed({
+          from: input.from,
+          to: input.to,
+          edge: input.edge,
+          created: true,
+        })
+      },
+      neighborhood: () => Effect.die('unused neighborhood'),
+    }
+    const tools = createBrainTools({
+      env: {},
+      ai: { run: async () => ({ data: [] }) },
+      files: { get: async () => null },
+      getContext: () => ({
+        workspaceId: 'workspace-1',
+        agentId: 'agent-1',
+        runId: 'run-1',
+        userId: 'user-1',
+      }),
+      brain,
+    })
+
+    const result = await execute(tools.brain_link, {
+      from: '1',
+      to: '2',
+      edge: 'REFERENCES',
+    })
+
+    expect(result).toMatchObject({ ok: true, edge: 'REFERENCES' })
+    expect(receivedEdge).toBe('REFERENCES')
+  })
+
+  it('passes an exact one-name direction filter to neighborhood', async () => {
+    let receivedNeighborhoodInput:
+      | Parameters<BrainToolOperations['neighborhood']>[0]
+      | undefined
+    const brain: BrainToolOperations = {
+      read: () => Effect.die('unused read'),
+      ensureIndexes: () => Effect.void,
+      search: () => Effect.succeed([]),
+      addText: () => Effect.die('unused addText'),
+      updateItemMetadata: () => Effect.die('unused updateItemMetadata'),
+      observeMention: () => Effect.die('unused observeMention'),
+      linkItems: () => Effect.die('unused linkItems'),
+      neighborhood: (input) => {
+        receivedNeighborhoodInput = input
+        return Effect.succeed({ items: [], edges: [] })
+      },
+    }
+    const tools = createBrainTools({
+      env: {},
+      ai: { run: async () => ({ data: [] }) },
+      files: { get: async () => null },
+      getContext: () => ({
+        workspaceId: 'workspace-1',
+        agentId: 'agent-1',
+        runId: 'run-1',
+      }),
+      brain,
+    })
+
+    const result = await execute(tools.brain_neighborhood, {
+      itemId: '9',
+      edge: 'ABOUT',
+      direction: 'incoming',
+    })
+
+    expect(result).toEqual({ ok: true, items: [], edges: [] })
+    expect(receivedNeighborhoodInput).toMatchObject({
+      itemId: ItemId.make('9'),
+      edge: 'ABOUT',
+      direction: 'incoming',
+    })
+  })
+
   it('round-trips an agent-invented free-text kind through add_to_brain', async () => {
     let receivedKind: Kind | undefined
     const brain: BrainToolOperations = {

@@ -3,6 +3,8 @@ import { DateTime, Effect } from 'effect'
 import { expect, it } from '@effect/vitest'
 import { EDGES } from '../src/helix/constants.ts'
 import { ItemId, Kind, WorkspaceId } from '../src/domain/items.ts'
+import { CORE_ITEM_TYPES } from '../src/domain/items.ts'
+import { CORE_RELATIONSHIPS } from '../src/domain/relationships.ts'
 import { makeBrain } from '../src/services/Brain.ts'
 import type { BrainShape } from '../src/services/Brain.ts'
 import { Chunker } from '../src/services/Chunker.ts'
@@ -21,13 +23,19 @@ const storedOrigin = JSON.stringify({
   at: '2026-01-01T00:00:00.000Z',
 })
 
-const itemRow = (id: number, label: string, kind = 'decision') => ({
+const itemRow = (
+  id: number,
+  label: string,
+  kind = 'decision',
+  type?: string,
+) => ({
   $id: id,
   workspace_id: tenantId,
   kind,
   label,
   indexed: false,
   origin: storedOrigin,
+  ...(type === undefined ? {} : { type }),
 })
 
 type HelixCall = {
@@ -566,11 +574,19 @@ it.effect(
     Effect.gen(function* () {
       const calls: HelixCall[] = []
       const brain = yield* testBrain(
-        () => ({
-          from: [itemRow(1, 'From')],
-          to: [itemRow(2, 'To')],
-          created: [itemRow(1, 'From')],
-        }),
+        (request) =>
+          request.toJsonString().includes('brain.link_items.read')
+            ? {
+                from_item: [itemRow(1, 'From')],
+                to_item: [itemRow(2, 'To')],
+              }
+            : {
+                from_lookup: [itemRow(1, 'From')],
+                to_lookup: [itemRow(2, 'To')],
+                from: [itemRow(1, 'From')],
+                to: [itemRow(2, 'To')],
+                created: [itemRow(1, 'From')],
+              },
         calls,
       )
       const labels = [
@@ -596,13 +612,222 @@ it.effect(
         })
       }
 
-      expect(calls).toHaveLength(labels.length)
+      expect(calls).toHaveLength(labels.length * 2)
       labels.forEach((edge, index) => {
-        const request = calls[index]?.request.toJsonString() ?? ''
+        const readRequest = calls[index * 2]?.request.toJsonString() ?? ''
+        const request = calls[index * 2 + 1]?.request.toJsonString() ?? ''
+        expect(readRequest).toContain('brain.link_items.read')
+        expect(readRequest).toContain('from_item')
+        expect(readRequest).toContain('to_item')
         expect(request).toContain('"query_name":"brain.link_items"')
         expect(request).toContain(`"label":"${edge}"`)
         expect(request).toContain('"without"')
       })
+    }),
+)
+
+it.effect('allows free-text links between two documents', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(
+      (request) =>
+        request.toJsonString().includes('brain.link_items.read')
+          ? {
+              from_item: [itemRow(1, 'First', 'file', 'document')],
+              to_item: [itemRow(2, 'Second', 'file', 'document')],
+            }
+          : {
+              from_lookup: [itemRow(1, 'First')],
+              to_lookup: [itemRow(2, 'Second')],
+              from: [itemRow(1, 'First')],
+              to: [itemRow(2, 'Second')],
+              created: [itemRow(1, 'First')],
+            },
+      calls,
+    )
+
+    const result = yield* brain.linkItems({
+      tenantId,
+      from: ItemId.make('1'),
+      to: ItemId.make('2'),
+      edge: 'REFERENCES',
+      actor: { _tag: 'Agent', agentId: 'agent-1', runId: 'run-1' },
+    })
+
+    expect(result.created).toBe(true)
+    expect(calls).toHaveLength(2)
+  }),
+)
+
+it.effect(
+  'rejects unlisted links for a covered type pair in reverse order',
+  () =>
+    Effect.gen(function* () {
+      const calls: HelixCall[] = []
+      const brain = yield* testBrain(
+        () => ({
+          from_item: [itemRow(1, 'Project', 'project', 'project')],
+          to_item: [itemRow(2, 'Task', 'task', 'task')],
+        }),
+        calls,
+      )
+
+      const error = yield* Effect.flip(
+        brain.linkItems({
+          tenantId,
+          from: ItemId.make('1'),
+          to: ItemId.make('2'),
+          edge: 'TRACKS',
+          actor: { _tag: 'Agent', agentId: 'agent-1', runId: 'run-1' },
+        }),
+      )
+
+      expect(error.message).toContain('project and task')
+      expect(calls).toHaveLength(1)
+    }),
+)
+
+it.effect('rejects a listed relationship with the wrong endpoint types', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(
+      () => ({
+        from_item: [itemRow(1, 'Task', 'task', 'task')],
+        to_item: [itemRow(2, 'Project', 'project', 'project')],
+      }),
+      calls,
+    )
+
+    const error = yield* Effect.flip(
+      brain.linkItems({
+        tenantId,
+        from: ItemId.make('1'),
+        to: ItemId.make('2'),
+        edge: 'MEMBER_OF',
+        actor: { _tag: 'Agent', agentId: 'agent-1', runId: 'run-1' },
+      }),
+    )
+
+    expect(error.message).toContain('MEMBER_OF requires person -> team')
+    expect(calls).toHaveLength(1)
+  }),
+)
+
+it.effect('checks every listed relationship against its endpoint types', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    let fromType: string | undefined
+    let toType: string | undefined
+    const brain = yield* testBrain(
+      (request) =>
+        request.toJsonString().includes('brain.link_items.read')
+          ? {
+              from_item: [itemRow(1, 'Source', 'note', fromType)],
+              to_item: [itemRow(2, 'Target', 'note', toType)],
+            }
+          : {
+              from_lookup: [itemRow(1, 'Source')],
+              to_lookup: [itemRow(2, 'Target')],
+              from: [itemRow(1, 'Source')],
+              to: [itemRow(2, 'Target')],
+              created: [itemRow(1, 'Source')],
+            },
+      calls,
+    )
+
+    const link = (edge: string) =>
+      brain.linkItems({
+        tenantId,
+        from: ItemId.make('1'),
+        to: ItemId.make('2'),
+        edge,
+        actor: { _tag: 'Agent', agentId: 'agent-1', runId: 'run-1' },
+      })
+
+    for (const relationship of CORE_RELATIONSHIPS) {
+      for (const sourceType of relationship.sourceTypes) {
+        fromType = sourceType
+        toType = relationship.targetType
+        const validLink = yield* link(relationship.name)
+        expect(validLink.edge).toBe(relationship.name)
+
+        const wrongSourceType = CORE_ITEM_TYPES.find(
+          (candidate) =>
+            !relationship.sourceTypes.some((type) => type === candidate),
+        )
+        if (wrongSourceType !== undefined) {
+          const beforeWrongSource = calls.length
+          fromType = wrongSourceType
+          const sourceError = yield* Effect.flip(link(relationship.name))
+          expect(sourceError.message).toContain(`${relationship.name} requires`)
+          expect(calls).toHaveLength(beforeWrongSource + 1)
+        }
+
+        const wrongTargetType = CORE_ITEM_TYPES.find(
+          (candidate) => candidate !== relationship.targetType,
+        )
+        if (wrongTargetType !== undefined) {
+          const beforeWrongTarget = calls.length
+          fromType = sourceType
+          toType = wrongTargetType
+          const targetError = yield* Effect.flip(link(relationship.name))
+          expect(targetError.message).toContain(`${relationship.name} requires`)
+          expect(calls).toHaveLength(beforeWrongTarget + 1)
+        }
+
+        const beforeUntyped = calls.length
+        fromType = undefined
+        toType = relationship.targetType
+        const untypedError = yield* Effect.flip(link(relationship.name))
+        expect(untypedError.message).toContain(`${relationship.name} requires`)
+        expect(calls).toHaveLength(beforeUntyped + 1)
+
+        const beforeUntypedTarget = calls.length
+        fromType = sourceType
+        toType = undefined
+        const untypedTargetError = yield* Effect.flip(link(relationship.name))
+        expect(untypedTargetError.message).toContain(
+          `${relationship.name} requires`,
+        )
+        expect(calls).toHaveLength(beforeUntypedTarget + 1)
+      }
+    }
+  }),
+)
+
+it.effect(
+  'blocks edge creation when an endpoint type changes after validation',
+  () =>
+    Effect.gen(function* () {
+      const calls: HelixCall[] = []
+      const brain = yield* testBrain(
+        (request) =>
+          request.toJsonString().includes('brain.link_items.read')
+            ? {
+                from_item: [itemRow(1, 'Meeting', 'meeting', 'meeting')],
+                to_item: [itemRow(2, 'Notes', 'file', 'document')],
+              }
+            : {
+                from_lookup: [itemRow(1, 'Meeting')],
+                to_lookup: [itemRow(2, 'Notes')],
+                from: [itemRow(1, 'Meeting')],
+              },
+        calls,
+      )
+
+      const error = yield* Effect.flip(
+        brain.linkItems({
+          tenantId,
+          from: ItemId.make('1'),
+          to: ItemId.make('2'),
+          edge: 'HAS_NOTES',
+          actor: { _tag: 'Agent', agentId: 'agent-1', runId: 'run-1' },
+        }),
+      )
+
+      expect(error.message).toContain('type changed during link validation')
+      expect(calls).toHaveLength(2)
+      expect(calls[1]?.request.toJsonString()).toContain('var_not_empty')
     }),
 )
 
@@ -690,6 +915,90 @@ it.effect(
       expect(request).toContain('"literal":100')
       expect(request).not.toContain('"repeat"')
     }),
+)
+
+it.effect('reads one relationship name in either direction', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain((request) => {
+      const serialized = request.toJsonString()
+      const incoming = serialized.includes('"in_e"')
+      return {
+        root_item: [itemRow(1, 'Meeting', 'meeting', 'meeting')],
+        hop_1_items: [itemRow(2, incoming ? 'Decision' : 'Notes')],
+        hop_1_edges: [
+          {
+            id: incoming ? 81 : 82,
+            from: incoming ? 2 : 1,
+            to: incoming ? 1 : 2,
+            edge: incoming ? 'ABOUT' : 'HAS_NOTES',
+            workspace_id: tenantId,
+            origin: storedOrigin,
+          },
+        ],
+      }
+    }, calls)
+
+    const incoming = yield* brain.neighborhood({
+      tenantId,
+      itemId: ItemId.make('1'),
+      edge: 'ABOUT',
+      direction: 'incoming',
+    })
+    const outgoing = yield* brain.neighborhood({
+      tenantId,
+      itemId: ItemId.make('1'),
+      edge: 'HAS_NOTES',
+      direction: 'outgoing',
+    })
+
+    expect(incoming.edges.map((edge) => edge.edge)).toEqual(['ABOUT'])
+    expect(outgoing.edges.map((edge) => edge.edge)).toEqual(['HAS_NOTES'])
+    expect(calls[0]?.request.toJsonString()).toContain('"in_e"')
+    expect(calls[0]?.request.toJsonString()).toContain('"label":"ABOUT"')
+    expect(calls[1]?.request.toJsonString()).toContain('"out_e"')
+    expect(calls[1]?.request.toJsonString()).toContain('"label":"HAS_NOTES"')
+  }),
+)
+
+it.effect('filters hidden endpoints from a directional neighborhood', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(
+      () => ({
+        root_item: [itemRow(1, 'Project', 'project', 'project')],
+        hop_1_items: [
+          {
+            ...itemRow(2, 'Private decision'),
+            scope_kind: 'user',
+            scope_id: 'other-user',
+          },
+        ],
+        hop_1_edges: [
+          {
+            id: 81,
+            from: 2,
+            to: 1,
+            edge: 'ABOUT',
+            workspace_id: tenantId,
+            origin: storedOrigin,
+          },
+        ],
+      }),
+      calls,
+    )
+
+    const result = yield* brain.neighborhood({
+      tenantId,
+      itemId: ItemId.make('1'),
+      edge: 'ABOUT',
+      direction: 'incoming',
+      viewer: { userId: 'current-user', teamIds: new Set() },
+    })
+
+    expect(result.items.map((item) => item.id)).toEqual([ItemId.make('1')])
+    expect(result.edges).toEqual([])
+  }),
 )
 
 it.effect('lists a bounded file set without leaking another workspace', () =>

@@ -23,23 +23,31 @@ import {
 } from '@helix-db/helix-db'
 import type { PropertyValueInput, Traversal } from '@helix-db/helix-db'
 import {
-  Actor,
-  BrainEdge,
-  BrainItem,
-  BrainNeighborhood,
+  BrainItemType,
   BrainIndexStatus,
   ItemId,
   Kind,
-  MentionObservation,
   MentionSpan,
-  NewBrainItem,
   NewBrainItemForWrite,
   Origin,
   readBrainItemTypeFields,
   scopeOf,
   WorkspaceId,
+  CORE_ITEM_TYPES,
 } from '../domain/items.ts'
-import type { SearchHit } from '../domain/items.ts'
+import type {
+  Actor,
+  BrainEdge,
+  BrainItem,
+  BrainNeighborhood,
+  MentionObservation,
+  NewBrainItem,
+  SearchHit,
+} from '../domain/items.ts'
+import {
+  findCoreRelationship,
+  isCoreRelationshipTypePair,
+} from '../domain/relationships.ts'
 import {
   canViewScope,
   orgScope,
@@ -48,12 +56,8 @@ import {
   type BrainScope,
   type ScopeViewer,
 } from '../domain/scope.ts'
-import {
-  EmbedError,
-  ExtractError,
-  HelixError,
-  WriteConflict,
-} from '../errors.ts'
+import { EmbedError, HelixError } from '../errors.ts'
+import type { ExtractError, WriteConflict } from '../errors.ts'
 import {
   EDGES,
   LABELS,
@@ -181,9 +185,8 @@ export type BrainShape = {
     actor: Actor
   }) => Effect.Effect<MentionObservation, HelixError | WriteConflict>
   /**
-   * Links two existing tenant items with a caller-chosen edge label. `SAME_AS`
-   * is always a soft assertion: automatic merging is forbidden, and any later
-   * promotion must update canonical anchors rather than collapsing nodes.
+   * Links two existing tenant items after checking core relationship types.
+   * `SAME_AS` stays a soft assertion and never merges items.
    */
   readonly linkItems: (input: {
     tenantId: WorkspaceId
@@ -201,13 +204,15 @@ export type BrainShape = {
     HelixError | WriteConflict
   >
   /**
-   * Reads a fixed one- or two-hop item neighborhood. Depth is rejected outside
-   * that range, and both query streams and decoded output have hard limits.
+   * Reads a bounded neighborhood, optionally filtered to one edge and direction.
+   * Filtered reads use one hop; unfiltered reads support one or two hops.
    */
   readonly neighborhood: (input: {
     tenantId: WorkspaceId
     itemId: ItemId
     depth?: number
+    edge?: string
+    direction?: 'incoming' | 'outgoing'
     viewer?: ScopeViewer
   }) => Effect.Effect<BrainNeighborhood, HelixError | WriteConflict>
   readonly readFile: (
@@ -282,6 +287,52 @@ const rows = (result: Record<string, unknown>, name: string): readonly Row[] =>
   toRows(result[name])
 
 const nodeId = (itemId: ItemId): number => Number(itemId)
+
+const coreTypeFromRow = (row: Row | undefined) =>
+  Option.getOrUndefined(
+    Schema.decodeUnknownOption(BrainItemType)(row?.[PROPS.type]),
+  )
+
+const typeStatePredicate = (type: BrainItemType | undefined) =>
+  type === undefined
+    ? Predicate.not(
+        Predicate.isIn(
+          PROPS.type,
+          PropertyValue.stringArray([...CORE_ITEM_TYPES]),
+        ),
+      )
+    : Predicate.eq(PROPS.type, type)
+
+const validateLinkTypes = (
+  edge: string,
+  fromType: BrainItemType | undefined,
+  toType: BrainItemType | undefined,
+): string | undefined => {
+  const relationship = findCoreRelationship(edge)
+  if (relationship !== undefined) {
+    if (
+      fromType !== undefined &&
+      relationship.sourceTypes.some((sourceType) => sourceType === fromType) &&
+      toType === relationship.targetType
+    ) {
+      return undefined
+    }
+    const sourceTypes = relationship.sourceTypes.join(' or ')
+    return `${edge} requires ${sourceTypes} -> ${relationship.targetType}; got ${fromType ?? 'untyped'} -> ${toType ?? 'untyped'}.`
+  }
+
+  if (
+    edge === EDGES.hasSection ||
+    edge === EDGES.mentions ||
+    edge === EDGES.sameAs ||
+    fromType === undefined ||
+    toType === undefined ||
+    !isCoreRelationshipTypePair(fromType, toType)
+  ) {
+    return undefined
+  }
+  return `unlisted edge ${edge} is not allowed between ${fromType} and ${toType}; use a listed relationship.`
+}
 
 const decodeItemId = (row: Row): Effect.Effect<ItemId, HelixError> => {
   const raw = row.$id ?? row.id
@@ -934,13 +985,14 @@ export const makeBrain = Effect.gen(function* () {
     edge: string
     actor: Actor
   }) {
-    if (input.edge.trim() === '') {
+    const edge = input.edge.trim()
+    if (edge === '') {
       return yield* Effect.fail(
         new HelixError({ message: 'edge label must not be blank' }),
       )
     }
     const at = yield* DateTime.now
-    const request = writeBatch()
+    const readRequest = readBatch()
       .varAs(
         'from',
         g()
@@ -954,8 +1006,57 @@ export const makeBrain = Effect.gen(function* () {
           .where(Predicate.eq(PROPS.tenantId, input.tenantId)),
       )
       .varAs(
+        'from_item',
+        g().n(NodeRef.var('from')).valueMap(['$id', PROPS.type]),
+      )
+      .varAs('to_item', g().n(NodeRef.var('to')).valueMap(['$id', PROPS.type]))
+      .returning(['from_item', 'to_item'])
+      .toQueryRequest({ queryName: QUERY.linkItemsRead })
+    const readResult = yield* helix.run(readRequest)
+    const fromRow = firstRow(readResult, 'from_item')
+    const toRow = firstRow(readResult, 'to_item')
+    if (fromRow === undefined) {
+      return yield* Effect.fail(
+        new HelixError({ message: `source item not found: ${input.from}` }),
+      )
+    }
+    if (toRow === undefined) {
+      return yield* Effect.fail(
+        new HelixError({ message: `target item not found: ${input.to}` }),
+      )
+    }
+
+    const fromType = coreTypeFromRow(fromRow)
+    const toType = coreTypeFromRow(toRow)
+    const validationError = validateLinkTypes(edge, fromType, toType)
+    if (validationError !== undefined) {
+      return yield* Effect.fail(new HelixError({ message: validationError }))
+    }
+
+    const request = writeBatch()
+      .varAs(
+        'from_lookup',
+        g()
+          .n([nodeId(input.from)])
+          .where(Predicate.eq(PROPS.tenantId, input.tenantId)),
+      )
+      .varAs(
+        'to_lookup',
+        g()
+          .n([nodeId(input.to)])
+          .where(Predicate.eq(PROPS.tenantId, input.tenantId)),
+      )
+      .varAs(
+        'from',
+        g().n(NodeRef.var('from_lookup')).where(typeStatePredicate(fromType)),
+      )
+      .varAs(
+        'to',
+        g().n(NodeRef.var('to_lookup')).where(typeStatePredicate(toType)),
+      )
+      .varAs(
         'already_targets',
-        g().n(NodeRef.var('from')).out(input.edge).has('$id', nodeId(input.to)),
+        g().n(NodeRef.var('from')).out(edge).has('$id', nodeId(input.to)),
       )
       .varAs('unlinked_to', g().n(NodeRef.var('to')).without('already_targets'))
       .varAsIf(
@@ -963,30 +1064,48 @@ export const makeBrain = Effect.gen(function* () {
         BatchCondition.varNotEmpty('unlinked_to'),
         g()
           .n(NodeRef.var('from'))
-          .addE(input.edge, NodeRef.var('unlinked_to'), {
+          .addE(edge, NodeRef.var('unlinked_to'), {
             [PROPS.tenantId]: input.tenantId,
             [PROPS.origin]: originJson({ actor: input.actor, at }),
           }),
       )
-      .returning(['from', 'to', 'already_targets', 'created'])
+      .returning([
+        'from_lookup',
+        'to_lookup',
+        'from',
+        'to',
+        'already_targets',
+        'created',
+      ])
       .toQueryRequest({ queryName: QUERY.linkItems })
     const result = yield* retryWriteConflict(
       helix.run(request, { awaitDurability: true }),
     )
-    if (firstRow(result, 'from') === undefined) {
+    if (firstRow(result, 'from_lookup') === undefined) {
       return yield* Effect.fail(
         new HelixError({ message: `source item not found: ${input.from}` }),
       )
     }
-    if (firstRow(result, 'to') === undefined) {
+    if (firstRow(result, 'to_lookup') === undefined) {
       return yield* Effect.fail(
         new HelixError({ message: `target item not found: ${input.to}` }),
+      )
+    }
+    if (
+      firstRow(result, 'from') === undefined ||
+      firstRow(result, 'to') === undefined
+    ) {
+      return yield* Effect.fail(
+        new HelixError({
+          message:
+            'brain item type changed during link validation; retry the link',
+        }),
       )
     }
     return {
       from: input.from,
       to: input.to,
-      edge: input.edge,
+      edge,
       created: firstRow(result, 'created') !== undefined,
     }
   })
@@ -1001,6 +1120,8 @@ export const makeBrain = Effect.gen(function* () {
     tenantId: WorkspaceId
     itemId: ItemId
     depth?: number
+    edge?: string
+    direction?: 'incoming' | 'outgoing'
     viewer?: ScopeViewer
   }) {
     const depth = input.depth ?? 1
@@ -1009,7 +1130,59 @@ export const makeBrain = Effect.gen(function* () {
         new HelixError({ message: 'neighborhood depth must be 1 or 2' }),
       )
     }
+    if ((input.edge === undefined) !== (input.direction === undefined)) {
+      return yield* Effect.fail(
+        new HelixError({
+          message: 'filtered neighborhood requires both edge and direction',
+        }),
+      )
+    }
+    if (input.edge !== undefined && depth !== 1) {
+      return yield* Effect.fail(
+        new HelixError({
+          message: 'filtered neighborhood supports depth 1 only',
+        }),
+      )
+    }
     const viewer = input.viewer ?? noViewer
+    const firstHop = g().n(NodeRef.var('root'))
+    const hopTraversal =
+      input.edge === undefined
+        ? firstHop
+            .bothE()
+            .where(Predicate.eq(PROPS.tenantId, input.tenantId))
+            .limit(NEIGHBORHOOD_MAX_EDGES)
+            .otherN()
+            .where(Predicate.eq(PROPS.tenantId, input.tenantId))
+            .dedup()
+            .limit(NEIGHBORHOOD_MAX_ITEMS)
+        : (input.direction === 'outgoing'
+            ? firstHop.outE(input.edge)
+            : firstHop.inE(input.edge)
+          )
+            .where(Predicate.eq(PROPS.tenantId, input.tenantId))
+            .limit(NEIGHBORHOOD_MAX_EDGES)
+            .otherN()
+            .where(Predicate.eq(PROPS.tenantId, input.tenantId))
+            .dedup()
+            .limit(NEIGHBORHOOD_MAX_ITEMS)
+    const edgeTraversal =
+      input.edge === undefined
+        ? g()
+            .n(NodeRef.var('root'))
+            .bothE()
+            .where(Predicate.eq(PROPS.tenantId, input.tenantId))
+            .limit(NEIGHBORHOOD_MAX_EDGES)
+            .dedup()
+            .project(edgeProjection())
+        : (input.direction === 'outgoing'
+            ? g().n(NodeRef.var('root')).outE(input.edge)
+            : g().n(NodeRef.var('root')).inE(input.edge)
+          )
+            .where(Predicate.eq(PROPS.tenantId, input.tenantId))
+            .limit(NEIGHBORHOOD_MAX_EDGES)
+            .dedup()
+            .project(edgeProjection())
     let batch = readBatch()
       .varAs(
         'root',
@@ -1018,29 +1191,9 @@ export const makeBrain = Effect.gen(function* () {
           .where(Predicate.eq(PROPS.tenantId, input.tenantId)),
       )
       .varAs('root_item', g().n(NodeRef.var('root')).valueMap(itemProps()))
-      .varAs(
-        'hop_1',
-        g()
-          .n(NodeRef.var('root'))
-          .bothE()
-          .where(Predicate.eq(PROPS.tenantId, input.tenantId))
-          .limit(NEIGHBORHOOD_MAX_EDGES)
-          .otherN()
-          .where(Predicate.eq(PROPS.tenantId, input.tenantId))
-          .dedup()
-          .limit(NEIGHBORHOOD_MAX_ITEMS),
-      )
+      .varAs('hop_1', hopTraversal)
       .varAs('hop_1_items', g().n(NodeRef.var('hop_1')).valueMap(itemProps()))
-      .varAs(
-        'hop_1_edges',
-        g()
-          .n(NodeRef.var('root'))
-          .bothE()
-          .where(Predicate.eq(PROPS.tenantId, input.tenantId))
-          .limit(NEIGHBORHOOD_MAX_EDGES)
-          .dedup()
-          .project(edgeProjection()),
-      )
+      .varAs('hop_1_edges', edgeTraversal)
     const returns = ['root_item', 'hop_1_items', 'hop_1_edges']
     if (depth === 2) {
       batch = batch
