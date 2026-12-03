@@ -16,7 +16,7 @@ From the repository root, run:
 pnpm test
 ```
 
-CI splits this work across jobs in `.github/workflows/ci.yml`. The `Checks` job runs every package except `@garden/web` and `@garden/agent-sdk-call-budget`. The `Web tests (1/2)` and `Web tests (2/2)` jobs run `@garden/web` as two Vitest shards in parallel, and the `Agent SDK call budget` job runs that package alone. The required `Verify` check passes only when `Checks` and both web shards pass.
+CI splits this work across jobs in `.github/workflows/ci.yml`. The `Checks` job runs every package except `@garden/web` and `@garden/agent-sdk-call-budget`. The `Web tests (1/2)` and `Web tests (2/2)` jobs run `@garden/web` as two Vitest shards in parallel, and the `Agent SDK call budget` job runs that package alone. The required `Verify` check requires `Checks` to pass and both shards to report that their Vitest step passed.
 
 To reproduce one web shard locally:
 
