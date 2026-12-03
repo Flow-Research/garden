@@ -89,16 +89,14 @@ describe('ComposerConnectApps', () => {
     mobile.value = false
   })
 
+  // In the order the server's Featured catalog serves it.
   const catalog = [
-    entry('executor:axiom', 'Axiom'),
-    entry('executor:gitlab', 'GitLab'),
-    entry('github.com', 'GitHub'),
-    entry('executor:figma_api', 'Figma'),
-    entry('discord.com', 'Discord'),
-    entry('executor:google_drive', 'Google Drive'),
-    entry('executor:slack', 'Slack'),
-    entry('executor:google_calendar', 'Google Calendar'),
     entry('executor:google_gmail', 'Gmail'),
+    entry('executor:google_calendar', 'Google Calendar'),
+    entry('executor:slack', 'Slack'),
+    entry('executor:google_drive', 'Google Drive'),
+    entry('discord.com', 'Discord'),
+    entry('executor:axiom', 'Axiom'),
   ].map((app) => ({
     ...app,
     icon: Option.some(`https://example.com/${app.name}.svg`),
@@ -113,7 +111,7 @@ describe('ComposerConnectApps', () => {
     )
   }
 
-  it('shows Gmail, Calendar, Slack, and Drive icons ahead of catalog order', () => {
+  it('shows the first four featured apps as tray icons, in catalog order', () => {
     renderTray([], catalog)
     expect(trayIconUrls()).toEqual(
       ['Gmail', 'Google Calendar', 'Slack', 'Google Drive'].map(
@@ -122,7 +120,7 @@ describe('ComposerConnectApps', () => {
     )
   })
 
-  it.each([false, true])('prioritizes menu apps on mobile=%s', (isMobile) => {
+  it.each([false, true])('lists apps in catalog order on mobile=%s', (isMobile) => {
     mobile.value = isMobile
     renderTray([], catalog)
     openPopover()
@@ -132,17 +130,7 @@ describe('ComposerConnectApps', () => {
         list.querySelectorAll('button'),
         (button) => button.textContent,
       ),
-    ).toEqual([
-      'GmailConnect',
-      'Google CalendarConnect',
-      'SlackConnect',
-      'Google DriveConnect',
-      'DiscordConnect',
-      'FigmaConnect',
-      'GitHubConnect',
-      'GitLabConnect',
-      'AxiomConnect',
-    ])
+    ).toEqual(catalog.map((app) => `${app.name}Connect`))
   })
 
   it('fills connected app icon slots with remaining featured apps', () => {

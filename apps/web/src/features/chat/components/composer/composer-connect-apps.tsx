@@ -40,16 +40,6 @@ import {
 } from '@/features/connections/components/provider-icon'
 
 const TRAY_ICON_LIMIT = 4
-const CONNECT_APP_ORDER = new Map([
-  ['executor:google_gmail', 0],
-  ['executor:google_calendar', 1],
-  ['executor:slack', 2],
-  ['executor:google_drive', 3],
-  ['discord.com', 4],
-  ['executor:figma_api', 5],
-  ['github.com', 6],
-  ['executor:gitlab', 7],
-])
 
 /** A featured app the person has no live connection to yet. */
 interface UnconnectedApp {
@@ -108,20 +98,13 @@ export function ComposerConnectApps(): ReactElement | null {
     const integrations = connectionsQuery.data?.integrations
     const featured = featuredQuery.data?.entries
     if (integrations === undefined || featured === undefined) return []
-    return featured
-      .flatMap((entry) => {
-        const forProvider = integrations.filter(
-          (integration) => integration.providerId === entry.providerId,
-        )
-        if (forProvider.some(isLive)) return []
-        return [{ entry, pending: forProvider[0] ?? null }]
-      })
-      .sort(
-        (a, b) =>
-          (CONNECT_APP_ORDER.get(a.entry.providerId) ??
-            CONNECT_APP_ORDER.size) -
-          (CONNECT_APP_ORDER.get(b.entry.providerId) ?? CONNECT_APP_ORDER.size),
+    return featured.flatMap((entry) => {
+      const forProvider = integrations.filter(
+        (integration) => integration.providerId === entry.providerId,
       )
+      if (forProvider.some(isLive)) return []
+      return [{ entry, pending: forProvider[0] ?? null }]
+    })
   }, [connectionsQuery.data?.integrations, featuredQuery.data?.entries])
 
   const refreshConnections = () =>

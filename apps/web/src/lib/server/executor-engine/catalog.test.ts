@@ -2,6 +2,7 @@ import { Effect, Option } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   catalogCandidateSource,
+  FEATURED_PROVIDER_PRIORITY,
   getFeaturedExecutorCatalog,
   listServerOwnedExecutorProviders,
   projectExecutorProviders,
@@ -277,6 +278,19 @@ describe('Executor server-owned preset catalog', () => {
     expect(listServerOwnedExecutorProviders().length).toBeGreaterThan(
       response.entries.length,
     )
+  })
+
+  it('leads Featured with the priority apps, then the rest by name', async () => {
+    const response = await Effect.runPromise(getFeaturedExecutorCatalog())
+    const priorityCount = FEATURED_PROVIDER_PRIORITY.length
+
+    expect(
+      response.entries
+        .slice(0, priorityCount)
+        .map((entry) => String(entry.providerId)),
+    ).toEqual(FEATURED_PROVIDER_PRIORITY)
+    const rest = response.entries.slice(priorityCount).map((entry) => entry.name)
+    expect(rest).toEqual([...rest].sort())
   })
 
   it('keeps GitHub on native/hosted paths and Executor GitHub presets disabled', () => {

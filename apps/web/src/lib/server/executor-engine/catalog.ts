@@ -573,6 +573,31 @@ const providerNameOrder = (
   return name < other ? -1 : name > other ? 1 : 0
 }
 
+/** Featured apps people recognize first lead every Featured surface, in this
+ * order. Other featured providers follow by name. */
+export const FEATURED_PROVIDER_PRIORITY: readonly string[] = [
+  'executor:google_gmail',
+  'executor:google_calendar',
+  'executor:slack',
+  'executor:google_drive',
+  'discord.com',
+  'executor:figma_api',
+  'github.com',
+  'executor:gitlab',
+]
+
+const featuredRank = (provider: CatalogProvider): number => {
+  const rank = FEATURED_PROVIDER_PRIORITY.indexOf(String(provider.providerId))
+  return rank === -1 ? FEATURED_PROVIDER_PRIORITY.length : rank
+}
+
+const featuredOrder = (
+  provider: CatalogProvider,
+  comparison: CatalogProvider,
+): number =>
+  featuredRank(provider) - featuredRank(comparison) ||
+  providerNameOrder(provider, comparison)
+
 /** Precomputed search fields for one projected provider. Keystroke ranking
  * must not re-run toLowerCase/replace across the full catalog. */
 interface ExecutorSearchDoc {
@@ -762,7 +787,7 @@ export const getFeaturedExecutorCatalog = Effect.fn('ExecutorCatalog.featured')(
     const featured = serverOwnedProviders.filter(
       (provider) => provider.featured,
     )
-    featured.sort(providerNameOrder)
+    featured.sort(featuredOrder)
     return ExecutorRegistrySearchResponse.make({
       entries: featured.flatMap((provider) =>
         Option.toArray(publicRegistryEntry(provider)),

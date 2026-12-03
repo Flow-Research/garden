@@ -60,7 +60,7 @@ The chat timeline renders more than messages. Each of these has its own page:
 
 A tray under the composer pill reads "Connect your apps" and shows the icons of featured catalog integrations that have no live connection yet. It is `composer-connect-apps.tsx`, passed to `Composer` through its `tray` slot. It reads the same cached queries as the Connections page, the featured catalog and the workspace connection snapshot, so it renders nothing until both are cached and disappears once every featured app is connected.
 
-The menu and four tray icons prioritize Gmail, Google Calendar, Slack, Google Drive, Discord, Figma, GitHub, and GitLab in that order. Connected apps are omitted; remaining featured apps follow in catalog order.
+The tray keeps the featured catalog's order and leaves out connected apps, so the four icons are the first four unconnected ones. The server's featured catalog (`getFeaturedExecutorCatalog`) leads with Gmail, Google Calendar, Slack, Google Drive, Discord, Figma, GitHub, and GitLab, in that order, then lists the other featured apps by name. The Connections page Featured grid reads the same list, so both show the same order.
 
 Clicking it opens a popover with one Connect button per app, or a bottom sheet on phones. Connect installs a Personal connection from the catalog's default source, the defaults the Connections page install drawer starts on. What happens next depends on the install response:
 
