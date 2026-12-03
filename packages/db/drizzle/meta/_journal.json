@@ -505,6 +505,13 @@
       "when": 1796090044710,
       "tag": "0071_clean_jamie_braddock",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796216107466,
+      "tag": "0072_backfill_product_tour_completed",
+      "breakpoints": true
     }
   ]
 }

@@ -4,6 +4,7 @@ import { expect, it } from '@effect/vitest'
 import { EDGES } from '../src/helix/constants.ts'
 import { ItemId, Kind, WorkspaceId } from '../src/domain/items.ts'
 import { makeBrain } from '../src/services/Brain.ts'
+import type { BrainShape } from '../src/services/Brain.ts'
 import { Chunker } from '../src/services/Chunker.ts'
 import { Embeddings } from '../src/services/Embeddings.ts'
 import { Extractor } from '../src/services/ExtractorService.ts'
@@ -34,6 +35,47 @@ type HelixCall = {
   readonly options?: RunOptions
 }
 
+type IndexFixture = {
+  readonly title: string
+  readonly body: string
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const atPath = (
+  value: unknown,
+  path: readonly (number | string)[],
+): unknown => {
+  let current = value
+  for (const segment of path) {
+    if (typeof segment === 'number') {
+      if (!Array.isArray(current)) return undefined
+      current = current[segment]
+      continue
+    }
+    if (!isRecord(current)) return undefined
+    current = current[segment]
+  }
+  return current
+}
+
+const writtenPropertyNames = (value: unknown): string[] => {
+  if (Array.isArray(value)) return value.flatMap(writtenPropertyNames)
+  if (!isRecord(value)) return []
+  const setProperty = value.set_property
+  const currentName =
+    isRecord(setProperty) && typeof setProperty.name === 'string'
+      ? [setProperty.name]
+      : []
+  return [...currentName, ...Object.values(value).flatMap(writtenPropertyNames)]
+}
+
+const parseRequest = (request: QueryRequest): unknown => {
+  const parsed: unknown = JSON.parse(request.toJsonString())
+  return parsed
+}
+
 /**
  * Builds the real Brain implementation over a deterministic Helix adapter.
  * Before these tests, graph methods had no isolated seam; responses can now be
@@ -42,6 +84,8 @@ type HelixCall = {
 const testBrain = (
   respond: (request: QueryRequest) => QueryResponse,
   calls: HelixCall[],
+  indexFixture?: IndexFixture,
+  duringEmbed?: () => Effect.Effect<void, unknown>,
 ) =>
   makeBrain.pipe(
     Effect.provideService(
@@ -58,7 +102,18 @@ const testBrain = (
     ),
     Effect.provideService(
       Embeddings,
-      Embeddings.of({ dim: 384, embed: () => Effect.succeed([]) }),
+      Embeddings.of({
+        dim: 384,
+        embed: (texts) =>
+          Effect.gen(function* () {
+            if (duringEmbed !== undefined) {
+              yield* duringEmbed().pipe(Effect.orDie)
+            }
+            return indexFixture === undefined
+              ? []
+              : texts.map(() => Array.from({ length: 384 }, () => 0))
+          }),
+      }),
     ),
     Effect.provideService(
       Chunker,
@@ -68,14 +123,206 @@ const testBrain = (
       Extractor,
       Extractor.of({
         extract: () => Effect.die('unused extractor'),
-        extractFromBytes: () => Effect.die('unused extractor'),
+        extractFromBytes: () =>
+          indexFixture === undefined
+            ? Effect.die('unused extractor')
+            : Effect.succeed({
+                path: 'source.txt',
+                title: indexFixture.title,
+                body: indexFixture.body,
+                format: 'text' as const,
+              }),
       }),
     ),
     Effect.provideService(
       RawFileStore,
-      RawFileStore.of({ read: () => Effect.die('unused file store') }),
+      RawFileStore.of({
+        read: () =>
+          indexFixture === undefined
+            ? Effect.die('unused file store')
+            : Effect.succeed(new Uint8Array()),
+      }),
     ),
   )
+
+it.effect('indexes extracted fields without rewriting item metadata', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const fileRow = {
+      ...itemRow(1, 'Original label', 'file'),
+      type: 'task',
+      task_status: 'in_progress',
+      assignee_agent_id: 'agent-1',
+      summary: 'Original summary',
+      r2_key: 'brain/workspaces/ws-graph/source.txt',
+      canonical_type: 'file',
+      canonical_value: 'source.txt',
+      scope_kind: 'user',
+      scope_id: 'owner-1',
+    }
+    const brain = yield* testBrain(
+      (request) => {
+        const serialized = request.toJsonString()
+        if (serialized.includes('"query_name":"brain.read"')) {
+          return { item: [fileRow] }
+        }
+        if (serialized.includes('"query_name":"brain.sections_of"')) {
+          return { existing: [] }
+        }
+        if (serialized.includes('"query_name":"brain.index"')) {
+          return { file: [fileRow], stale_sections: [] }
+        }
+        return {}
+      },
+      calls,
+      { title: 'Extracted title', body: 'Extracted body' },
+    )
+
+    yield* brain.index(ItemId.make('1'), tenantId)
+
+    const fileWrite = calls
+      .map(({ request }) => parseRequest(request))
+      .find(
+        (request) =>
+          atPath(request, ['query_name']) === 'brain.index' &&
+          atPath(request, ['query', 'write', 'returns', 0]) === 'file',
+      )
+    if (fileWrite === undefined) throw new Error('missing file index write')
+
+    expect(writtenPropertyNames(fileWrite).sort()).toEqual(
+      [
+        'body',
+        'summary',
+        'index_status',
+        'index_error',
+        'embedding',
+        'indexed',
+      ].sort(),
+    )
+  }),
+)
+
+it.effect('preserves a summary changed while indexing', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const fileRow = {
+      ...itemRow(1, 'Original label', 'file'),
+      summary: 'Original summary',
+      r2_key: 'brain/workspaces/ws-graph/source.txt',
+      canonical_type: 'file',
+      canonical_value: 'source.txt',
+    }
+    const brainRef: { current: BrainShape | undefined } = {
+      current: undefined,
+    }
+    const service = yield* testBrain(
+      (request) => {
+        const serialized = request.toJsonString()
+        if (serialized.includes('"query_name":"brain.read"')) {
+          return { item: [fileRow] }
+        }
+        if (serialized.includes('"query_name":"brain.sections_of"')) {
+          return { existing: [] }
+        }
+        if (serialized.includes('"query_name":"brain.update_item_metadata"')) {
+          fileRow.summary = 'Updated during indexing'
+          return { updated: [fileRow] }
+        }
+        if (serialized.includes('"query_name":"brain.index"')) {
+          return { file: [fileRow], stale_sections: [] }
+        }
+        return {}
+      },
+      calls,
+      { title: 'Extracted title', body: 'Extracted body' },
+      () =>
+        Effect.gen(function* () {
+          const brain = brainRef.current
+          if (brain === undefined) {
+            return yield* Effect.die('Brain service is not ready')
+          }
+          yield* brain.updateItemMetadata({
+            tenantId,
+            itemId: ItemId.make('1'),
+            kind: Kind.make('file'),
+            summary: 'Updated during indexing',
+          })
+        }),
+    )
+    brainRef.current = service
+
+    const indexed = yield* service.index(ItemId.make('1'), tenantId)
+
+    expect(indexed.summary).toBe('Updated during indexing')
+    const fileWrite = calls
+      .map(({ request }) => parseRequest(request))
+      .find((request) => atPath(request, ['query_name']) === 'brain.index')
+    if (fileWrite === undefined) throw new Error('missing file index write')
+    const entries = atPath(fileWrite, ['query', 'write', 'entries'])
+    if (!Array.isArray(entries)) throw new Error('missing index write entries')
+    expect(
+      writtenPropertyNames(entries[0]).filter((name) => name === 'summary'),
+    ).toEqual([])
+    expect(
+      writtenPropertyNames(entries[1]).filter((name) => name === 'summary'),
+    ).toEqual(['summary'])
+    expect(JSON.stringify(entries[1])).toContain(
+      '"is_null":{"property":"summary"}',
+    )
+  }),
+)
+
+it.effect('uses the extracted title when the stored summary is empty', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const fileRow: Record<string, unknown> = {
+      ...itemRow(1, 'Original label', 'file'),
+      r2_key: 'brain/workspaces/ws-graph/source.txt',
+      canonical_type: 'file',
+      canonical_value: 'source.txt',
+    }
+    const brain = yield* testBrain(
+      (request) => {
+        const serialized = request.toJsonString()
+        if (serialized.includes('"query_name":"brain.read"')) {
+          return { item: [fileRow] }
+        }
+        if (serialized.includes('"query_name":"brain.sections_of"')) {
+          return { existing: [] }
+        }
+        if (serialized.includes('"query_name":"brain.index"')) {
+          if (serialized.includes('"is_null":{"property":"summary"}')) {
+            fileRow.summary = 'Extracted title'
+          }
+          return { file: [fileRow], stale_sections: [] }
+        }
+        return {}
+      },
+      calls,
+      { title: 'Extracted title', body: 'Extracted body' },
+    )
+
+    const indexed = yield* brain.index(ItemId.make('1'), tenantId)
+
+    expect(indexed.summary).toBe('Extracted title')
+    const indexWrite = calls
+      .map(({ request }) => parseRequest(request))
+      .find((request) => atPath(request, ['query_name']) === 'brain.index')
+    if (indexWrite === undefined) throw new Error('missing file index write')
+    const entries = atPath(indexWrite, ['query', 'write', 'entries'])
+    if (!Array.isArray(entries)) throw new Error('missing index write entries')
+    expect(
+      writtenPropertyNames(entries[0]).filter((name) => name === 'summary'),
+    ).toEqual([])
+    expect(
+      writtenPropertyNames(entries[1]).filter((name) => name === 'summary'),
+    ).toEqual(['summary'])
+    expect(JSON.stringify(entries[1])).toContain(
+      '"is_null":{"property":"summary"}',
+    )
+    expect(JSON.stringify(entries[1])).toContain('"string":"Extracted title"')
+  }),
+)
 
 it.effect('records an append-only mention observation on its source edge', () =>
   Effect.gen(function* () {
@@ -149,6 +396,80 @@ it.effect(
       expect(request).not.toContain('"name":"body"')
       expect(request).not.toContain('"name":"embedding"')
     }),
+)
+
+it.effect('replaces task-only properties on typed canonical updates', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const updatedRow = {
+      ...itemRow(1, 'Garden issue', 'issue'),
+      type: 'task',
+      task_status: 'done',
+    }
+    const brain = yield* testBrain(
+      (request) =>
+        request.toJsonString().includes('"query_name":"brain.index"')
+          ? { updated: [updatedRow] }
+          : { item: [updatedRow] },
+      calls,
+    )
+
+    const updated = yield* brain.addItem({
+      tenantId,
+      kind: Kind.make('issue'),
+      type: 'task',
+      label: 'Garden issue',
+      taskStatus: 'done',
+      canonical: { type: 'garden-issue', value: 'issue-1' },
+      origin: {
+        actor: { _tag: 'Human', userId: 'test-user' },
+        at: DateTime.makeUnsafe(new Date('2026-01-01T00:00:00.000Z')),
+      },
+    })
+
+    expect(updated.type).toBe('task')
+    expect(updated.taskStatus).toBe('done')
+    expect(updated.assigneeAgentId).toBeUndefined()
+    const request = calls[0]?.request.toJsonString() ?? ''
+    expect(request.match(/"remove_property"/g)).toHaveLength(2)
+    expect(request).toContain('"name":"task_status"')
+    expect(request).toContain('"name":"assignee_agent_id"')
+  }),
+)
+
+it.effect('preserves task properties when a canonical update omits type', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const existingRow = {
+      ...itemRow(1, 'Garden issue', 'issue'),
+      type: 'task',
+      task_status: 'in_progress',
+      assignee_agent_id: 'agent-1',
+    }
+    const brain = yield* testBrain(
+      (request) =>
+        request.toJsonString().includes('"query_name":"brain.index"')
+          ? { updated: [existingRow] }
+          : { item: [existingRow] },
+      calls,
+    )
+
+    const updated = yield* brain.addItem({
+      tenantId,
+      kind: Kind.make('issue'),
+      label: 'Garden issue',
+      canonical: { type: 'garden-issue', value: 'issue-1' },
+      origin: {
+        actor: { _tag: 'Human', userId: 'test-user' },
+        at: DateTime.makeUnsafe(new Date('2026-01-01T00:00:00.000Z')),
+      },
+    })
+
+    expect(updated.type).toBe('task')
+    expect(updated.taskStatus).toBe('in_progress')
+    expect(updated.assigneeAgentId).toBe('agent-1')
+    expect(calls[0]?.request.toJsonString()).not.toContain('"remove_property"')
+  }),
 )
 
 it.effect('records a terminal file indexing failure', () =>

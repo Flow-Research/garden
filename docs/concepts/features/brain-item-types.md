@@ -1,0 +1,76 @@
+---
+title: Brain item types
+description: How Brain uses semantic item types beside its storage labels.
+status: current
+owner: '@Flow-Research/security'
+last_reviewed: 2026-12-02
+---
+
+## What the feature does
+
+Brain items can carry one of seven semantic types: `person`, `team`, `project`, `task`, `meeting`, `document`, or `decision`. The type helps Garden connect records from Postgres and outside sources. The existing `kind` field and the `file`, `section`, and `note` storage labels keep their current meaning.
+
+## Why it works this way
+
+The semantic type is a separate top-level property. Garden validates it on write. A missing or unknown type on read becomes no type. Garden does not store a special value for an untyped item.
+
+The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write. Tasks can also carry `taskStatus` and `assigneeAgentId`.
+
+## Scope
+
+In scope:
+
+- Declare the seven core semantic types.
+- Set `document` on uploaded file parents. Keep section children untyped.
+- Backfill existing file parents by setting only `type=document`.
+- Keep agents from setting a type through Brain tools, write-back, or metadata updates.
+
+Out of scope:
+
+- Sync native records through an outbox.
+- Create a Project table or copy Project rows.
+- Add custom types or their registry.
+- Traverse or approve semantic links.
+- Add a type filter to search. It needs Helix SDK 4.1.0 `textSearchWith` ([PR #968](https://github.com/HelixDB/helix-db/pull/968)) and a server that supports that operation. Support on the pinned server v0.0.4 is unverified. Keep this as separate work. Do not filter after ranking.
+
+## Thin-copy fields
+
+- **Person:** Use `user.id` as the source id and `user.name` as the searchable `label`. Do not copy email addresses. Match calendar attendees against the database during ingestion.
+- **Team:** Use `team.id` as the source id, `team.name` as the searchable `label`, and `team.description` as searchable `body`. Links connect Teams to members and tasks.
+- **Project:** Declare the type. Do not create a copy in C2.
+- **Task:** Use `issue.id` as the source id. Map `issue.title` to the searchable `label`, `issue.description` to searchable `body`, and `issue.status` to `taskStatus`. Map `issue.assignee_id` to `assigneeAgentId` only when `issue.assignee_type` is `agent`. Links connect the Task to its Team, parent Task, Project, and human assignee.
+- **Meeting:** Use the calendar source and event id in `canonical`. Put the title in `label`, the event time in `occurredAt`, and the title, time, and attendee names in searchable `body`. Keep notes in a linked Document through `HAS_NOTES`.
+- **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as the searchable `label` and text as searchable `body`. Garden uploads use their existing canonical key as the source id and their existing Brain file route for the link. Do not add a URL field in C2. Drive sync will store the provider's own link. Uploads do not use the chat `document` table.
+- **Decision:** Use the decision statement as the searchable title and supporting text as the searchable body. Create the item only after approval. Set `origin.actor` and `origin.at` to the approver and approval time.
+
+For Documents, link `AUTHORED_BY` and `ABOUT` to the parent item. Do not link those edges to a section. `HAS_SECTION` links a Document parent to its sections. The C3 names `MEMBER_OF`, `ASSIGNED_TO`, `BELONGS_TO`, `SUBTASK_OF`, `PART_OF`, `FOLLOWS_FROM`, `MIRRORS`, `ATTENDED_BY`, `HAS_NOTES`, `AUTHORED_BY`, `ABOUT`, `DECIDED_IN`, and `DECIDED_BY` describe links, not item fields.
+
+Future custom types can use a registry entry with a namespaced id, version, field schema, owner, and validation rules. C2 does not add that registry.
+
+## What the user sees
+
+There is no new user-facing type editor in C2. Existing Brain notes and sections without a type remain readable. Agents can add notes and search Brain items, but cannot set or change an item's type.
+
+## Where it lives
+
+The type lives in `packages/brain/src/domain/items.ts`. `packages/brain/src/services/Brain.ts` writes and reads the Helix property. File parents get the Document type in `apps/web/src/lib/server/brain-file-ingestion.ts` and `packages/brain/src/services/PageIndex.ts`. The standalone backfill is `scripts/backfill-brain-document-type.mjs`.
+
+## Data and permissions
+
+Garden code validates types on write. It rejects task-only fields on items whose type is not `task`. Reads ignore unknown type values and malformed task fields. Agent tools, write-back approval, and `updateItemMetadata` do not accept or change the type field. Indexing writes extracted body, summary, index status, index error, embedding, and indexed state on the source file. It fills the summary from the extracted title only when the stored summary is absent at the indexing write. It preserves a summary changed while extraction or embedding runs. It leaves the source file's type, task fields, kind, label, scope, and origin to their write paths. Section items come from extracted chunks and inherit the source item's scope and origin. The backfill selects every Brain node with the File storage label, whatever its `kind`, and changes only its `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
+
+## How to verify it
+
+Set `HELIX_URL` and `HELIX_API_KEY` for Garden-dev in the shell. Run the dry-run and review its counts before you apply:
+
+```sh
+node scripts/backfill-brain-document-type.mjs --dry-run
+node scripts/backfill-brain-document-type.mjs --apply
+```
+
+After the Garden-dev apply completes, set the production Helix values. Run the same dry-run and apply commands in that shell. The dry-run prints aggregate counts only. Run `pnpm verify:docs` to check this page.
+
+## Gaps and follow-up
+
+- Type-filtered search needs SDK 4.1.0 `textSearchWith` and server support. The pinned server v0.0.4 is unverified. Track this as separate work.
+- Native thin-copy sync, calendar ingestion, Google Drive sync, and approved decision extraction remain separate work.

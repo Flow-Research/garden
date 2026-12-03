@@ -1,7 +1,7 @@
 import { DateTime, Effect } from 'effect'
-import { zodSchema } from 'ai'
+import { asSchema } from 'ai'
 import { describe, expect, it } from 'vitest'
-import { ItemId, Kind } from '@garden/brain/domain'
+import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { createBrainTools, type BrainToolOperations } from './brain'
 
 const execute = async (
@@ -137,6 +137,57 @@ describe('createBrainTools', () => {
     })
   })
 
+  it('returns task status and agent assignee in search results', async () => {
+    const task = {
+      id: ItemId.make('42'),
+      tenantId: WorkspaceId.make('workspace-1'),
+      kind: Kind.make('issue'),
+      type: 'task' as const,
+      taskStatus: 'in_review',
+      assigneeAgentId: 'agent-1',
+      label: 'Review the release plan',
+      indexed: true,
+      origin: {
+        actor: { _tag: 'Human' as const, userId: 'user-1' },
+        at: DateTime.makeUnsafe(new Date('2026-01-01T00:00:00Z')),
+      },
+    }
+    const brain: BrainToolOperations = {
+      read: () => Effect.succeed(task),
+      ensureIndexes: () => Effect.void,
+      search: () => Effect.succeed([{ item: task, score: 1 }]),
+      addText: () => Effect.die('unused addText'),
+      updateItemMetadata: () => Effect.die('unused updateItemMetadata'),
+      observeMention: () => Effect.die('unused observeMention'),
+      linkItems: () => Effect.die('unused linkItems'),
+      neighborhood: () => Effect.die('unused neighborhood'),
+    }
+    const tools = createBrainTools({
+      env: {},
+      ai: { run: async () => ({ data: [] }) },
+      files: { get: async () => null },
+      getContext: () => ({
+        workspaceId: 'workspace-1',
+        agentId: 'agent-1',
+        runId: 'run-1',
+      }),
+      brain,
+    })
+
+    const result = await execute(tools.brain_search, { query: 'release plan' })
+
+    expect(result).toMatchObject({
+      ok: true,
+      hits: [
+        {
+          type: 'task',
+          taskStatus: 'in_review',
+          assigneeAgentId: 'agent-1',
+        },
+      ],
+    })
+  })
+
   it('updates an indexed item through add_to_brain without ensuring indexes', async () => {
     let metadataInput:
       | {
@@ -218,7 +269,7 @@ describe('createBrainTools', () => {
     })
   })
 
-  it('exposes every brain tool as an object-typed schema for strict providers', () => {
+  it('exposes every brain tool as an object-typed schema for strict providers', async () => {
     const tools = createBrainTools({
       env: {},
       ai: { run: async () => ({ data: [] }) },
@@ -228,10 +279,17 @@ describe('createBrainTools', () => {
 
     for (const [name, tool] of Object.entries(tools)) {
       if (tool === undefined) continue
-      const json = zodSchema(tool.inputSchema as never).jsonSchema as {
+      const json = (await asSchema(tool.inputSchema).jsonSchema) as {
         type?: string
+        properties?: Record<string, unknown>
       }
       expect(json.type, name).toBe('object')
+
+      if (name === 'add_to_brain') {
+        expect(json.properties).not.toHaveProperty('type')
+        expect(json.properties).not.toHaveProperty('taskStatus')
+        expect(json.properties).not.toHaveProperty('assigneeAgentId')
+      }
     }
   })
 

@@ -7,6 +7,7 @@ export const LABELS = {
 export const PROPS = {
   tenantId: 'workspace_id',
   kind: 'kind',
+  type: 'type',
   label: 'label',
   summary: 'summary',
   r2Key: 'r2_key',
@@ -14,6 +15,8 @@ export const PROPS = {
   updatedAt: 'updated_at',
   canonicalType: 'canonical_type',
   canonicalValue: 'canonical_value',
+  taskStatus: 'task_status',
+  assigneeAgentId: 'assignee_agent_id',
   indexed: 'indexed',
   indexStatus: 'index_status',
   indexError: 'index_error',

@@ -33,7 +33,9 @@ import {
   MentionObservation,
   MentionSpan,
   NewBrainItem,
+  NewBrainItemForWrite,
   Origin,
+  readBrainItemTypeFields,
   scopeOf,
   WorkspaceId,
 } from '../domain/items.ts'
@@ -228,12 +230,15 @@ const ItemRow = Schema.Struct({
   id: Schema.optional(Schema.Number),
   workspace_id: Schema.String,
   kind: Schema.String,
+  type: Schema.optional(Schema.Unknown),
   label: Schema.String,
   summary: Schema.optional(Schema.String),
   r2_key: Schema.optional(Schema.String),
   size_bytes: Schema.optional(Schema.Number),
   canonical_type: Schema.optional(Schema.String),
   canonical_value: Schema.optional(Schema.String),
+  task_status: Schema.optional(Schema.Unknown),
+  assignee_agent_id: Schema.optional(Schema.Unknown),
   indexed: Schema.optional(Schema.Boolean),
   index_status: Schema.optional(BrainIndexStatus),
   index_error: Schema.optional(Schema.String),
@@ -343,11 +348,17 @@ const decodeRow = (row: Row): Effect.Effect<BrainItem, HelixError> =>
               item.occurred_at,
             ),
           )
+    const typeFields = readBrainItemTypeFields({
+      type: item.type,
+      taskStatus: item.task_status,
+      assigneeAgentId: item.assignee_agent_id,
+    })
 
     return {
       id,
       tenantId: WorkspaceId.make(item.workspace_id),
       kind: Kind.make(item.kind),
+      ...typeFields,
       label: item.label,
       summary: item.summary,
       r2Key: item.r2_key,
@@ -483,6 +494,7 @@ const propsOf = (item: NewBrainItem): Record<string, PropertyValueInput> => {
     [PROPS.label]: item.label,
     [PROPS.origin]: originJson(item.origin),
   }
+  if (item.type !== undefined) props[PROPS.type] = item.type
   if (item.scope !== undefined) {
     props[PROPS.scopeKind] = item.scope.kind
     if (item.scope.kind === 'team') props[PROPS.scopeId] = item.scope.teamId
@@ -505,6 +517,12 @@ const propsOf = (item: NewBrainItem): Record<string, PropertyValueInput> => {
     props[PROPS.canonicalType] = item.canonical.type
     props[PROPS.canonicalValue] = item.canonical.value
     props[SOURCE_KEY_PROP] = item.canonical.value
+  }
+  if (item.taskStatus !== undefined) {
+    props[PROPS.taskStatus] = item.taskStatus
+  }
+  if (item.assigneeAgentId !== undefined) {
+    props[PROPS.assigneeAgentId] = item.assigneeAgentId
   }
   if (item.body !== undefined) props[PROPS.body] = item.body
   if (item.indexStatus !== undefined) {
@@ -537,11 +555,14 @@ const itemProjection = () => [
   PropertyProjection.renamed('$id', 'id'),
   PropertyProjection.new('workspace_id'),
   PropertyProjection.new('kind'),
+  PropertyProjection.new(PROPS.type),
   PropertyProjection.new('label'),
   PropertyProjection.new('summary'),
   PropertyProjection.new('r2_key'),
   PropertyProjection.new('canonical_type'),
   PropertyProjection.new('canonical_value'),
+  PropertyProjection.new(PROPS.taskStatus),
+  PropertyProjection.new(PROPS.assigneeAgentId),
   PropertyProjection.new('indexed'),
   PropertyProjection.new(PROPS.indexStatus),
   PropertyProjection.new(PROPS.indexError),
@@ -716,7 +737,7 @@ const retryWriteConflict = <A, E extends { readonly _tag: string }>(
   })
 
 const setProperties = (
-  traversal: Traversal<'nodes', 'write'>,
+  traversal: Traversal<'nodes', 'read' | 'write'>,
   props: Record<string, PropertyValueInput>,
 ): Traversal<'nodes', 'write'> => {
   const entries = Object.entries(props)
@@ -1371,6 +1392,24 @@ export const makeBrain = Effect.gen(function* () {
               IndexSpec.nodeEquality(LABELS.Note, SOURCE_KEY_PROP),
             ),
           )
+          .varAs(
+            'idx_file_type',
+            g().createIndexIfNotExists(
+              IndexSpec.nodeEquality(LABELS.File, PROPS.type),
+            ),
+          )
+          .varAs(
+            'idx_section_type',
+            g().createIndexIfNotExists(
+              IndexSpec.nodeEquality(LABELS.Section, PROPS.type),
+            ),
+          )
+          .varAs(
+            'idx_note_type',
+            g().createIndexIfNotExists(
+              IndexSpec.nodeEquality(LABELS.Note, PROPS.type),
+            ),
+          )
           .returning([
             'idx_file_vector',
             'idx_file_text',
@@ -1381,6 +1420,9 @@ export const makeBrain = Effect.gen(function* () {
             'idx_file_source',
             'idx_section_source',
             'idx_note_source',
+            'idx_file_type',
+            'idx_section_type',
+            'idx_note_type',
           ])
           .toQueryRequest({ queryName: QUERY.ensureIndexes })
         const result = yield* helix.run(request)
@@ -1393,6 +1435,9 @@ export const makeBrain = Effect.gen(function* () {
           .concat(toRows(result['idx_file_source']))
           .concat(toRows(result['idx_section_source']))
           .concat(toRows(result['idx_note_source']))
+          .concat(toRows(result['idx_file_type']))
+          .concat(toRows(result['idx_section_type']))
+          .concat(toRows(result['idx_note_type']))
           .flatMap((row) => {
             const id = row.operation_id
             return typeof id === 'string' ? [id] : []
@@ -1404,7 +1449,7 @@ export const makeBrain = Effect.gen(function* () {
     addItem: (input, onExisting = 'update') =>
       Effect.gen(function* () {
         const item = yield* Effect.try({
-          try: () => Schema.decodeUnknownSync(NewBrainItem)(input),
+          try: () => Schema.decodeUnknownSync(NewBrainItemForWrite)(input),
           catch: (cause) =>
             new HelixError({ message: 'invalid brain item', cause }),
         })
@@ -1451,6 +1496,13 @@ export const makeBrain = Effect.gen(function* () {
             BatchCondition.varEmpty('existing'),
             g().addN(storageLabel, props),
           )
+        const existingNode = g().n(NodeRef.var('existing'))
+        const existingNodeWithFreshTaskFields =
+          item.type === undefined
+            ? existingNode
+            : existingNode
+                .removeProperty(PROPS.taskStatus)
+                .removeProperty(PROPS.assigneeAgentId)
         const request = (
           onExisting === 'return'
             ? batch.returning(['created', 'existing'])
@@ -1459,10 +1511,7 @@ export const makeBrain = Effect.gen(function* () {
                   'updated',
                   BatchCondition.varNotEmpty('existing'),
                   setProperties(
-                    g().n(NodeRef.var('existing')) as unknown as Traversal<
-                      'nodes',
-                      'write'
-                    >,
+                    existingNodeWithFreshTaskFields,
                     propsWithoutR2Key(props),
                   )
                     .setProperty(PROPS.indexed, false)
@@ -1666,14 +1715,12 @@ export const makeBrain = Effect.gen(function* () {
         })
         const orphanIds = yield* Effect.forEach(orphanRows, decodeItemId)
 
-        const indexedItem: NewBrainItem = {
-          ...item,
-          body: doc.body,
-          summary: item.summary ?? doc.title,
-          indexStatus: 'ready',
-          indexError: '',
+        const fileProps: Record<string, PropertyValueInput> = {
+          [PROPS.body]: doc.body,
+          [PROPS.indexStatus]: 'ready',
+          [PROPS.indexError]: '',
+          [VECTOR_PROP]: PropertyValue.f32Array(fileVector),
         }
-        const fileProps = propsWithEmbedding(indexedItem, fileVector)
         const fileUpdate = setProperties(
           g()
             .n([nodeId(item.id)])
@@ -1683,7 +1730,16 @@ export const makeBrain = Effect.gen(function* () {
           fileProps,
         ).setProperty(PROPS.indexed, true)
 
-        let nodeBatch = writeBatch().varAs('file', fileUpdate)
+        let nodeBatch = writeBatch()
+          .varAs('file', fileUpdate)
+          .varAs(
+            'summary_fallback',
+            g()
+              .n([nodeId(item.id)])
+              .where(Predicate.eq(PROPS.tenantId, item.tenantId))
+              .where(Predicate.isNull(PROPS.summary))
+              .setProperty(PROPS.summary, doc.title),
+          )
         const sectionNames: string[] = []
         const updatedNames: string[] = []
         for (const [i, entry] of sectionEntries.entries()) {
