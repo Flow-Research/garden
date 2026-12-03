@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setGardenLogLevel } from '@garden/observability/logger'
 import { getDefaultAgentModelProfile } from '@garden/agent-runtime/src/model'

@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { Result } from 'better-result'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
