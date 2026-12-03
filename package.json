@@ -129,7 +129,9 @@
       "cross-spawn@7": "7.1.2",
       "fast-xml-parser@5": "5.12.1",
       "@grpc/grpc-js@1": "1.14.7",
-      "fflate@0.4": "0.4.9"
+      "fflate@0.4": "0.4.9",
+      "archiver-utils@5.0.2>glob": "14.0.7",
+      "typeorm@0.3.31>glob": "14.0.7"
     },
     "patchedDependencies": {
       "agents@0.34.0": "patches/agents@0.34.0.patch",
