@@ -212,7 +212,9 @@ it.effect('preserves a summary changed while indexing', () =>
       canonical_type: 'file',
       canonical_value: 'source.txt',
     }
-    let brain: BrainShape
+    const brainRef: { current: BrainShape | undefined } = {
+      current: undefined,
+    }
     const service = yield* testBrain(
       (request) => {
         const serialized = request.toJsonString()
@@ -234,18 +236,22 @@ it.effect('preserves a summary changed while indexing', () =>
       calls,
       { title: 'Extracted title', body: 'Extracted body' },
       () =>
-        brain
-          .updateItemMetadata({
+        Effect.gen(function* () {
+          const brain = brainRef.current
+          if (brain === undefined) {
+            return yield* Effect.die('Brain service is not ready')
+          }
+          yield* brain.updateItemMetadata({
             tenantId,
             itemId: ItemId.make('1'),
             kind: Kind.make('file'),
             summary: 'Updated during indexing',
           })
-          .pipe(Effect.asVoid),
+        }),
     )
-    brain = service
+    brainRef.current = service
 
-    const indexed = yield* brain.index(ItemId.make('1'), tenantId)
+    const indexed = yield* service.index(ItemId.make('1'), tenantId)
 
     expect(indexed.summary).toBe('Updated during indexing')
     const fileWrite = calls
