@@ -2,7 +2,7 @@
 title: Run the tests
 description: Run all Garden tests, one package's tests, a single test file, or the Postgres integration tests.
 status: current
-owner: "@Umoren"
+owner: '@Umoren'
 last_reviewed: 2026-12-03
 ---
 
@@ -50,11 +50,13 @@ pnpm --filter @garden/web exec vitest src/features/automations/queries.test.ts
 
 ## Test environments in `@garden/web`
 
-`apps/web/vitest.config.ts` defines two Vitest projects. `.test.ts` files run in the `node` project, and `.test.tsx` files run in the `jsdom` project. jsdom adds setup time to every file, so only component tests get it. A `.ts` test that needs browser globals such as `window` or `document` opts in with a first-line comment:
+`apps/web/vitest.config.ts` defines two Vitest projects. `.test.ts` files run in the `node` project, and `.test.tsx` files run in the `jsdom` project. A `.ts` test that needs browser globals such as `window` or `document` opts in with a first-line comment:
 
 ```ts
 // @vitest-environment jsdom
 ```
+
+The `jsdom` project also loads DOM matchers, browser polyfills, and skeleton fixtures from `vitest.setup.ts`. An environment comment gives a `.ts` test browser globals. If that test also needs the shared setup, import `vitest.setup.ts` in the test file.
 
 To run one project:
 

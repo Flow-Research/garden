@@ -55,7 +55,6 @@ export default defineConfig({
       deps: { inline: [/@tanstack\/(react-start|start-server-core)/] },
     },
     globals: true,
-    setupFiles: ['./vitest.setup.ts'],
     css: false,
     // Large development hosts otherwise start enough jsdom forks to starve
     // Vitest's worker handshake and report unrelated suite timeouts.
@@ -77,6 +76,7 @@ export default defineConfig({
           name: 'jsdom',
           environment: 'jsdom',
           include: ['**/*.test.tsx'],
+          setupFiles: ['./vitest.setup.ts'],
         },
       },
     ],
