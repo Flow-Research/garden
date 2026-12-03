@@ -258,9 +258,17 @@ it.effect('preserves a summary changed while indexing', () =>
       .map(({ request }) => parseRequest(request))
       .find((request) => atPath(request, ['query_name']) === 'brain.index')
     if (fileWrite === undefined) throw new Error('missing file index write')
-    const serializedWrite = JSON.stringify(fileWrite)
-    expect(serializedWrite).toContain('"is_null":{"property":"summary"}')
-    expect(serializedWrite).not.toContain('"string":"Original summary"')
+    const entries = atPath(fileWrite, ['query', 'write', 'entries'])
+    if (!Array.isArray(entries)) throw new Error('missing index write entries')
+    expect(
+      writtenPropertyNames(entries[0]).filter((name) => name === 'summary'),
+    ).toEqual([])
+    expect(
+      writtenPropertyNames(entries[1]).filter((name) => name === 'summary'),
+    ).toEqual(['summary'])
+    expect(JSON.stringify(entries[1])).toContain(
+      '"is_null":{"property":"summary"}',
+    )
   }),
 )
 
@@ -298,10 +306,21 @@ it.effect('uses the extracted title when the stored summary is empty', () =>
 
     expect(indexed.summary).toBe('Extracted title')
     const indexWrite = calls
-      .map(({ request }) => request.toJsonString())
-      .find((request) => request.includes('"query_name":"brain.index"'))
-    expect(indexWrite).toContain('"is_null":{"property":"summary"}')
-    expect(indexWrite).toContain('"string":"Extracted title"')
+      .map(({ request }) => parseRequest(request))
+      .find((request) => atPath(request, ['query_name']) === 'brain.index')
+    if (indexWrite === undefined) throw new Error('missing file index write')
+    const entries = atPath(indexWrite, ['query', 'write', 'entries'])
+    if (!Array.isArray(entries)) throw new Error('missing index write entries')
+    expect(
+      writtenPropertyNames(entries[0]).filter((name) => name === 'summary'),
+    ).toEqual([])
+    expect(
+      writtenPropertyNames(entries[1]).filter((name) => name === 'summary'),
+    ).toEqual(['summary'])
+    expect(JSON.stringify(entries[1])).toContain(
+      '"is_null":{"property":"summary"}',
+    )
+    expect(JSON.stringify(entries[1])).toContain('"string":"Extracted title"')
   }),
 )
 
