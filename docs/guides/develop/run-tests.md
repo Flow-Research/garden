@@ -3,7 +3,7 @@ title: Run the tests
 description: Run all Garden tests, one package's tests, a single test file, or the Postgres integration tests.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-10
+last_reviewed: 2026-12-03
 ---
 
 Garden uses Vitest in every package. The root `pnpm test` script runs `turbo run test`, which runs `vitest run` in each package that has a `test` script.
@@ -16,7 +16,13 @@ From the repository root, run:
 pnpm test
 ```
 
-CI runs the same command in the `Verify` job of `.github/workflows/ci.yml`.
+CI splits this work across jobs in `.github/workflows/ci.yml`. The `Verify` job runs every package except `@garden/web` and `@garden/agent-sdk-call-budget`. The `Web tests (1/2)` and `Web tests (2/2)` jobs run `@garden/web` as two Vitest shards in parallel, and the `Agent SDK call budget` job runs that package alone.
+
+To reproduce one web shard locally:
+
+```bash
+pnpm --filter @garden/web exec vitest run --shard=1/2
+```
 
 ## Run one package
 
@@ -61,7 +67,7 @@ Integration tests start a real Postgres container. They call `startTestDb` or `w
 
 There is no separate integration script. Integration test files end in `.integration.test.ts` by convention and run with `pnpm test` like any other test. Without Docker, those files fail.
 
-The agent-runtime approval, Executor, GitHub assignee, and skill assignment suites also use this helper. Each suite owns a migrated Postgres container and cleans it up after the tests. They run in CI through `pnpm test` without `GARDEN_TEST_DATABASE_URL` or a pre-existing local database. Database setup failures fail the suite instead of skipping permission checks.
+The agent-runtime approval, Executor, GitHub assignee, and skill assignment suites also use this helper. Each suite owns a migrated Postgres container and cleans it up after the tests. They run in CI through the `Verify` job without `GARDEN_TEST_DATABASE_URL` or a pre-existing local database. Database setup failures fail the suite instead of skipping permission checks.
 
 To run these four suites:
 
