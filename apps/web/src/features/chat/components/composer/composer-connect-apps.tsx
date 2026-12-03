@@ -40,11 +40,15 @@ import {
 } from '@/features/connections/components/provider-icon'
 
 const TRAY_ICON_LIMIT = 4
-const TRAY_APP_ORDER = new Map([
+const CONNECT_APP_ORDER = new Map([
   ['executor:google_gmail', 0],
   ['executor:google_calendar', 1],
   ['executor:slack', 2],
   ['executor:google_drive', 3],
+  ['discord.com', 4],
+  ['executor:figma_api', 5],
+  ['github.com', 6],
+  ['executor:gitlab', 7],
 ])
 
 /** A featured app the person has no live connection to yet. */
@@ -104,13 +108,20 @@ export function ComposerConnectApps(): ReactElement | null {
     const integrations = connectionsQuery.data?.integrations
     const featured = featuredQuery.data?.entries
     if (integrations === undefined || featured === undefined) return []
-    return featured.flatMap((entry) => {
-      const forProvider = integrations.filter(
-        (integration) => integration.providerId === entry.providerId,
+    return featured
+      .flatMap((entry) => {
+        const forProvider = integrations.filter(
+          (integration) => integration.providerId === entry.providerId,
+        )
+        if (forProvider.some(isLive)) return []
+        return [{ entry, pending: forProvider[0] ?? null }]
+      })
+      .sort(
+        (a, b) =>
+          (CONNECT_APP_ORDER.get(a.entry.providerId) ??
+            CONNECT_APP_ORDER.size) -
+          (CONNECT_APP_ORDER.get(b.entry.providerId) ?? CONNECT_APP_ORDER.size),
       )
-      if (forProvider.some(isLive)) return []
-      return [{ entry, pending: forProvider[0] ?? null }]
-    })
   }, [connectionsQuery.data?.integrations, featuredQuery.data?.entries])
 
   const refreshConnections = () =>
@@ -224,14 +235,6 @@ export function ComposerConnectApps(): ReactElement | null {
 
   if (apps.length === 0) return null
 
-  const trayApps = [...apps]
-    .sort(
-      (a, b) =>
-        (TRAY_APP_ORDER.get(a.entry.providerId) ?? TRAY_APP_ORDER.size) -
-        (TRAY_APP_ORDER.get(b.entry.providerId) ?? TRAY_APP_ORDER.size),
-    )
-    .slice(0, TRAY_ICON_LIMIT)
-
   const connect = (app: UnconnectedApp) => {
     if (app.pending) {
       finishOnConnectionsPage(app.pending.slug)
@@ -246,7 +249,7 @@ export function ComposerConnectApps(): ReactElement | null {
     <>
       Connect your apps
       <span className="flex items-center gap-1.5" aria-hidden="true">
-        {trayApps.map((app) => (
+        {apps.slice(0, TRAY_ICON_LIMIT).map((app) => (
           <ProviderIcon
             key={app.entry.providerId}
             icon={app.entry.icon}

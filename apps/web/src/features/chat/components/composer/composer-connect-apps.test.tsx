@@ -91,6 +91,10 @@ describe('ComposerConnectApps', () => {
 
   const catalog = [
     entry('executor:axiom', 'Axiom'),
+    entry('executor:gitlab', 'GitLab'),
+    entry('github.com', 'GitHub'),
+    entry('executor:figma_api', 'Figma'),
+    entry('discord.com', 'Discord'),
     entry('executor:google_drive', 'Google Drive'),
     entry('executor:slack', 'Slack'),
     entry('executor:google_calendar', 'Google Calendar'),
@@ -118,10 +122,33 @@ describe('ComposerConnectApps', () => {
     )
   })
 
+  it.each([false, true])('prioritizes menu apps on mobile=%s', (isMobile) => {
+    mobile.value = isMobile
+    renderTray([], catalog)
+    openPopover()
+    const list = screen.getByRole('list', { name: 'Apps to connect' })
+    expect(
+      Array.from(
+        list.querySelectorAll('button'),
+        (button) => button.textContent,
+      ),
+    ).toEqual([
+      'GmailConnect',
+      'Google CalendarConnect',
+      'SlackConnect',
+      'Google DriveConnect',
+      'DiscordConnect',
+      'FigmaConnect',
+      'GitHubConnect',
+      'GitLabConnect',
+      'AxiomConnect',
+    ])
+  })
+
   it('fills connected app icon slots with remaining featured apps', () => {
     renderTray([integration('executor:google_gmail', 'connected')], catalog)
     expect(trayIconUrls()).toEqual(
-      ['Google Calendar', 'Slack', 'Google Drive', 'Axiom'].map(
+      ['Google Calendar', 'Slack', 'Google Drive', 'Discord'].map(
         (name) => `https://example.com/${name}.svg`,
       ),
     )
