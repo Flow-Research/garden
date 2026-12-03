@@ -14,8 +14,8 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Verify
+  checks:
+    name: Checks
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -79,7 +79,7 @@ jobs:
         run: pnpm build
 
   # @garden/web is the slowest suite, so it runs as Vitest shards in parallel
-  # with Verify. Its workspace dependencies export source, so it needs no build.
+  # with Checks. Its workspace dependencies export source, so it needs no build.
   web-tests:
     name: Web tests (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
@@ -106,6 +106,21 @@ jobs:
 
       - name: Test
         run: pnpm --filter @garden/web exec vitest run --shard=${{ matrix.shard }}/2
+
+  # Branch protection requires this check by name. It fails unless every job it
+  # needs succeeded; `always()` keeps it from being skipped, because GitHub
+  # treats a skipped required check as passing.
+  # https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks
+  verify:
+    name: Verify
+    if: always()
+    needs: [checks, web-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every needed job to succeed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
 
   agent-sdk-call-budget:
     name: Agent SDK call budget
