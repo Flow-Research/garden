@@ -4,6 +4,7 @@ import { expect, it } from '@effect/vitest'
 import { EDGES } from '../src/helix/constants.ts'
 import { ItemId, Kind, WorkspaceId } from '../src/domain/items.ts'
 import { makeBrain } from '../src/services/Brain.ts'
+import type { BrainShape } from '../src/services/Brain.ts'
 import { Chunker } from '../src/services/Chunker.ts'
 import { Embeddings } from '../src/services/Embeddings.ts'
 import { Extractor } from '../src/services/ExtractorService.ts'
@@ -84,6 +85,7 @@ const testBrain = (
   respond: (request: QueryRequest) => QueryResponse,
   calls: HelixCall[],
   indexFixture?: IndexFixture,
+  duringEmbed?: () => Effect.Effect<void, unknown>,
 ) =>
   makeBrain.pipe(
     Effect.provideService(
@@ -103,11 +105,14 @@ const testBrain = (
       Embeddings.of({
         dim: 384,
         embed: (texts) =>
-          Effect.succeed(
-            indexFixture === undefined
+          Effect.gen(function* () {
+            if (duringEmbed !== undefined) {
+              yield* duringEmbed().pipe(Effect.orDie)
+            }
+            return indexFixture === undefined
               ? []
-              : texts.map(() => Array.from({ length: 384 }, () => 0)),
-          ),
+              : texts.map(() => Array.from({ length: 384 }, () => 0))
+          }),
       }),
     ),
     Effect.provideService(
@@ -194,6 +199,103 @@ it.effect('indexes extracted fields without rewriting item metadata', () =>
         'indexed',
       ].sort(),
     )
+  }),
+)
+
+it.effect('preserves a summary changed while indexing', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const fileRow = {
+      ...itemRow(1, 'Original label', 'file'),
+      summary: 'Original summary',
+      r2_key: 'brain/workspaces/ws-graph/source.txt',
+      canonical_type: 'file',
+      canonical_value: 'source.txt',
+    }
+    let brain: BrainShape
+    const service = yield* testBrain(
+      (request) => {
+        const serialized = request.toJsonString()
+        if (serialized.includes('"query_name":"brain.read"')) {
+          return { item: [fileRow] }
+        }
+        if (serialized.includes('"query_name":"brain.sections_of"')) {
+          return { existing: [] }
+        }
+        if (serialized.includes('"query_name":"brain.update_item_metadata"')) {
+          fileRow.summary = 'Updated during indexing'
+          return { updated: [fileRow] }
+        }
+        if (serialized.includes('"query_name":"brain.index"')) {
+          return { file: [fileRow], stale_sections: [] }
+        }
+        return {}
+      },
+      calls,
+      { title: 'Extracted title', body: 'Extracted body' },
+      () =>
+        brain
+          .updateItemMetadata({
+            tenantId,
+            itemId: ItemId.make('1'),
+            kind: Kind.make('file'),
+            summary: 'Updated during indexing',
+          })
+          .pipe(Effect.asVoid),
+    )
+    brain = service
+
+    const indexed = yield* brain.index(ItemId.make('1'), tenantId)
+
+    expect(indexed.summary).toBe('Updated during indexing')
+    const fileWrite = calls
+      .map(({ request }) => parseRequest(request))
+      .find((request) => atPath(request, ['query_name']) === 'brain.index')
+    if (fileWrite === undefined) throw new Error('missing file index write')
+    const serializedWrite = JSON.stringify(fileWrite)
+    expect(serializedWrite).toContain('"is_null":{"property":"summary"}')
+    expect(serializedWrite).not.toContain('"string":"Original summary"')
+  }),
+)
+
+it.effect('uses the extracted title when the stored summary is empty', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const fileRow: Record<string, unknown> = {
+      ...itemRow(1, 'Original label', 'file'),
+      r2_key: 'brain/workspaces/ws-graph/source.txt',
+      canonical_type: 'file',
+      canonical_value: 'source.txt',
+    }
+    const brain = yield* testBrain(
+      (request) => {
+        const serialized = request.toJsonString()
+        if (serialized.includes('"query_name":"brain.read"')) {
+          return { item: [fileRow] }
+        }
+        if (serialized.includes('"query_name":"brain.sections_of"')) {
+          return { existing: [] }
+        }
+        if (serialized.includes('"query_name":"brain.index"')) {
+          if (serialized.includes('"is_null":{"property":"summary"}')) {
+            fileRow.summary = 'Extracted title'
+          }
+          return { file: [fileRow], stale_sections: [] }
+        }
+        return {}
+      },
+      calls,
+      { title: 'Extracted title', body: 'Extracted body' },
+    )
+
+    const indexed = yield* brain.index(ItemId.make('1'), tenantId)
+
+    expect(indexed.summary).toBe('Extracted title')
+    const indexWrite = calls
+      .map(({ request }) => request.toJsonString())
+      .find((request) => request.includes('"query_name":"brain.index"'))
+    expect(indexWrite).toContain('"is_null":{"property":"summary"}')
+    expect(indexWrite).toContain('"string":"Extracted title"')
   }),
 )
 
