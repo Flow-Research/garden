@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { randomUUID } from 'node:crypto'
 import { Result } from 'better-result'
 import { eq } from 'drizzle-orm'

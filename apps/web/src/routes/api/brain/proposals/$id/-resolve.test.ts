@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DateTime, Effect, Layer } from 'effect'
 import { ItemId, Kind } from '@garden/brain/domain'
