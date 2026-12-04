@@ -135,3 +135,56 @@ export async function updateProject(
       new ProjectWriteError({ message: 'Project update failed', cause }),
   })
 }
+
+/** Deletes a workspace project while retaining its issues and automations. */
+export async function deleteProject(
+  db: Db,
+  workspaceId: string,
+  projectId: string,
+) {
+  return Result.tryPromise({
+    try: () =>
+      db.transaction(async (tx) => {
+        const [project] = await tx
+          .select({ id: schema.project.id })
+          .from(schema.project)
+          .where(
+            and(
+              eq(schema.project.id, projectId),
+              eq(schema.project.workspaceId, workspaceId),
+            ),
+          )
+          .for('update')
+        if (!project) return { kind: 'not_found' as const }
+        await tx
+          .update(schema.issue)
+          .set({ projectId: null })
+          .where(
+            and(
+              eq(schema.issue.projectId, projectId),
+              eq(schema.issue.workspaceId, workspaceId),
+            ),
+          )
+        await tx
+          .update(schema.automation)
+          .set({ projectId: null })
+          .where(
+            and(
+              eq(schema.automation.projectId, projectId),
+              eq(schema.automation.workspaceId, workspaceId),
+            ),
+          )
+        await tx
+          .delete(schema.project)
+          .where(
+            and(
+              eq(schema.project.id, projectId),
+              eq(schema.project.workspaceId, workspaceId),
+            ),
+          )
+        return { kind: 'deleted' as const }
+      }),
+    catch: (cause) =>
+      new ProjectWriteError({ message: 'Project deletion failed', cause }),
+  })
+}

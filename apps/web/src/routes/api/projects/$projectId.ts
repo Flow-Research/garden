@@ -3,12 +3,13 @@ import { z } from 'zod'
 import { requireAppRequestContext } from '@/lib/server/context'
 import {
   badRequest,
+  forbidden,
   json,
   notFound,
   requireWorkspaceAccess,
   requireWorkspaceContext,
 } from '@/lib/server/control-plane'
-import { updateProject } from '@/lib/server/projects'
+import { deleteProject, updateProject } from '@/lib/server/projects'
 import { updateProjectBodySchema } from '@/lib/server/validation/projects'
 import { parseJsonBody } from '@/lib/server/validation/common'
 import { listProjectsForViewer } from '@/lib/server/queries/projects'
@@ -36,6 +37,31 @@ export const Route = createFileRoute('/api/projects/$projectId')({
           projectId: params.projectId,
         })
         return project ? json(project) : notFound('Project not found')
+      },
+      DELETE: async ({ context, params }) => {
+        const appContext = requireAppRequestContext(context)
+        const workspace = await requireWorkspaceContext(appContext)
+        if (workspace instanceof Response) return workspace
+        const access = await requireWorkspaceAccess(
+          appContext,
+          workspace.workspaceId,
+        )
+        if (access instanceof Response) return access
+        if (!isWorkspaceManager(access.membership.role)) return forbidden()
+        if (!z.string().uuid().safeParse(params.projectId).success)
+          return badRequest('Invalid project ID')
+        const result = await deleteProject(
+          await appContext.db(),
+          workspace.workspaceId,
+          params.projectId,
+        )
+        return result.match({
+          ok: (outcome) =>
+            outcome.kind === 'deleted'
+              ? new Response(null, { status: 204 })
+              : notFound('Project not found'),
+          err: () => json({ error: 'Project deletion failed' }, 500),
+        })
       },
       PATCH: async ({ context, request, params }) => {
         const appContext = requireAppRequestContext(context)

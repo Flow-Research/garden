@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   access: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
+  remove: vi.fn(),
 }))
 vi.mock('@/lib/server/context', () => ({
   requireAppRequestContext: (context: unknown) => context,
@@ -22,6 +23,7 @@ vi.mock('@/lib/server/control-plane', async (original) => ({
 vi.mock('@/lib/server/projects', () => ({
   createProject: mocks.create,
   updateProject: mocks.update,
+  deleteProject: mocks.remove,
 }))
 
 describe('project write routes', () => {
@@ -126,5 +128,35 @@ describe('project write routes', () => {
     ).toBe(400)
     expect((await write('PATCH', { lead_id: leadId })).status).toBe(400)
     expect((await write('PATCH', { title: 'A' })).status).toBe(404)
+  })
+  it('restricts deletion to owners and admins', async () => {
+    const request = new Request(`https://garden.test/api/projects/${id}`, {
+      method: 'DELETE',
+    })
+    const invoke = () =>
+      handlerFor(
+        ProjectRoute,
+        'DELETE',
+      )(
+        invocation(
+          context as Parameters<typeof invocation>[0],
+          request,
+          { projectId: id },
+          '/api/projects/$projectId',
+        ),
+      )
+    expect((await invoke()).status).toBe(403)
+    expect(mocks.remove).not.toHaveBeenCalled()
+    for (const role of ['owner', 'admin']) {
+      mocks.access.mockResolvedValue({
+        session: { user: { id: 'viewer' } },
+        membership: { role },
+      })
+      mocks.remove.mockResolvedValue(Result.ok({ kind: 'deleted' }))
+      expect((await invoke()).status).toBe(204)
+      expect(mocks.remove).toHaveBeenCalledWith(db, 'workspace', id)
+    }
+    mocks.remove.mockResolvedValue(Result.ok({ kind: 'not_found' }))
+    expect((await invoke()).status).toBe(404)
   })
 })

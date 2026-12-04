@@ -12,4 +12,4 @@ Workspace members can list projects with `GET /api/projects` and retrieve one wi
 
 Workspace members can create projects with `POST /api/projects` and update them with `PATCH /api/projects/:projectId`. A lead is optional; when set, its type and ID must identify a member or agent in the same workspace. Updates may change either lead field, and the resulting pair must be valid. To remove a lead, set both fields to null.
 
-The project record lives in Postgres. Issue and automation project references use workspace-scoped foreign keys. Deleting projects and synchronizing projects to Brain are separate work.
+The project record lives in Postgres. Issue and automation project references use workspace-scoped foreign keys. Workspace owners and admins can delete a project with `DELETE /api/projects/:projectId`. The delete clears the project references on its issues and automations in the same transaction, keeping both records. Issue and automation writes reject project IDs outside their workspace. Synchronizing projects to Brain is separate work.
