@@ -1027,14 +1027,31 @@ it.effect.skipIf(skipHelixIntegration)(
         actor: { _tag: 'Human' as const, userId: 'itest' },
         at: DateTime.makeUnsafe(new Date()),
       }
-      let sourceId: number | undefined
+      const setupBrain = yield* testBrainWithClient(helix)
+      const from = yield* setupBrain.addItem({
+        tenantId: localTenant,
+        kind: Kind.make('note'),
+        type: 'person',
+        label: `race-from-${crypto.randomUUID()}`,
+        body: 'person before the race',
+        origin,
+      })
+      const to = yield* setupBrain.addItem({
+        tenantId: localTenant,
+        kind: Kind.make('note'),
+        type: 'team',
+        label: `race-to-${crypto.randomUUID()}`,
+        body: 'team target',
+        origin,
+      })
+      const sourceId = Number(from.id)
       let changedType = false
       const racingHelix: HelixClientShape = {
         run: (request, options) => {
           const isLinkWrite = request
             .toJsonString()
             .includes(`"query_name":"${QUERY.linkItems}"`)
-          if (!isLinkWrite || changedType || sourceId === undefined) {
+          if (!isLinkWrite || changedType) {
             return helix.run(request, options)
           }
           changedType = true
@@ -1054,23 +1071,6 @@ it.effect.skipIf(skipHelixIntegration)(
         },
       }
       const brain = yield* testBrainWithClient(racingHelix)
-      const from = yield* brain.addItem({
-        tenantId: localTenant,
-        kind: Kind.make('note'),
-        type: 'person',
-        label: `race-from-${crypto.randomUUID()}`,
-        body: 'person before the race',
-        origin,
-      })
-      const to = yield* brain.addItem({
-        tenantId: localTenant,
-        kind: Kind.make('note'),
-        type: 'team',
-        label: `race-to-${crypto.randomUUID()}`,
-        body: 'team target',
-        origin,
-      })
-      sourceId = Number(from.id)
 
       const error = yield* Effect.flip(
         brain.linkItems({
