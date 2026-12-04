@@ -13,7 +13,7 @@ import { Pool } from 'pg'
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { GenericContainer, Wait } from 'testcontainers'
-import { expect, inject } from 'vitest'
+import { inject } from 'vitest'
 import * as schema from '../schema/index.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -28,17 +28,6 @@ declare module 'vitest' {
 }
 
 type TestDatabaseTarget = Pick<TestDb, 'databaseUrl' | 'cleanup'>
-
-function logProfile(
-  run: string | undefined,
-  file: string | undefined,
-  phase: string,
-) {
-  if (run === undefined) return
-  process.stderr.write(
-    `TEST_DB_PROFILE ${JSON.stringify({ run, file, phase, at: Date.now() })}\n`,
-  )
-}
 
 export type StartTestDbOptions = {
   /**
@@ -106,17 +95,11 @@ async function createTestDatabase(
 export async function startTestDb(
   options: StartTestDbOptions = {},
 ): Promise<TestDb> {
-  const profiling = process.env.GARDEN_PROFILE_TEST_DB === '1'
-  const run = profiling ? `${process.pid}:${performance.now()}` : undefined
-  const file = profiling ? expect.getState().testPath : undefined
   const adminUrl = inject('testPostgresUrl')
-  const setupPhase = adminUrl === undefined ? 'startup' : 'database'
-  logProfile(run, file, `${setupPhase}-start`)
   const target =
     adminUrl === undefined
       ? await startTestPostgres()
       : await createTestDatabase(adminUrl)
-  logProfile(run, file, `${setupPhase}-ready`)
 
   const { databaseUrl } = target
   const pool = new Pool({ connectionString: databaseUrl })
@@ -129,17 +112,13 @@ export async function startTestDb(
 
   async function cleanup() {
     shutdown.started = true
-    logProfile(run, file, 'cleanup-start')
     await pool.end().finally(() => target.cleanup())
-    logProfile(run, file, 'cleanup-end')
   }
 
-  logProfile(run, file, 'migrations-start')
   await migrateTestDb(db, options).catch(async (error: unknown) => {
     await cleanup()
     throw error
   })
-  logProfile(run, file, 'migrations-end')
 
   return { db, pool, databaseUrl, cleanup }
 }
