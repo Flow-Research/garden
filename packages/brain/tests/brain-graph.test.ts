@@ -1,7 +1,8 @@
 import type { QueryRequest } from '@helix-db/helix-db'
 import { DateTime, Effect } from 'effect'
 import { expect, it } from '@effect/vitest'
-import { EDGES } from '../src/helix/constants.ts'
+import { g, Predicate, PropertyValue, writeBatch } from '@helix-db/helix-db'
+import { EDGES, PROPS, QUERY } from '../src/helix/constants.ts'
 import { ItemId, Kind, WorkspaceId } from '../src/domain/items.ts'
 import { CORE_ITEM_TYPES } from '../src/domain/items.ts'
 import { CORE_RELATIONSHIPS } from '../src/domain/relationships.ts'
@@ -12,6 +13,8 @@ import { Embeddings } from '../src/services/Embeddings.ts'
 import { Extractor } from '../src/services/ExtractorService.ts'
 import {
   HelixClient,
+  makeHelixClientLayer,
+  type HelixClientShape,
   type QueryResponse,
   type RunOptions,
 } from '../src/services/HelixClient.ts'
@@ -22,6 +25,7 @@ const storedOrigin = JSON.stringify({
   actor: { _tag: 'Human', userId: 'test-user' },
   at: '2026-01-01T00:00:00.000Z',
 })
+const skipHelixIntegration = process.env.GARDEN_ITEST_HELIX !== '1'
 
 const itemRow = (
   id: number,
@@ -84,30 +88,14 @@ const parseRequest = (request: QueryRequest): unknown => {
   return parsed
 }
 
-/**
- * Builds the real Brain implementation over a deterministic Helix adapter.
- * Before these tests, graph methods had no isolated seam; responses can now be
- * scripted while assertions inspect the exact pinned-SDK request AST.
- */
-const testBrain = (
-  respond: (request: QueryRequest) => QueryResponse,
-  calls: HelixCall[],
+/** Provides unused services so graph tests can use a supplied Helix client. */
+const testBrainWithClient = (
+  helix: HelixClientShape,
   indexFixture?: IndexFixture,
   duringEmbed?: () => Effect.Effect<void, unknown>,
 ) =>
   makeBrain.pipe(
-    Effect.provideService(
-      HelixClient,
-      HelixClient.of({
-        run: (request, options) => {
-          calls.push({
-            request,
-            ...(options === undefined ? {} : { options }),
-          })
-          return Effect.succeed(respond(request))
-        },
-      }),
-    ),
+    Effect.provideService(HelixClient, HelixClient.of(helix)),
     Effect.provideService(
       Embeddings,
       Embeddings.of({
@@ -151,6 +139,26 @@ const testBrain = (
             : Effect.succeed(new Uint8Array()),
       }),
     ),
+  )
+
+const testBrain = (
+  respond: (request: QueryRequest) => QueryResponse,
+  calls: HelixCall[],
+  indexFixture?: IndexFixture,
+  duringEmbed?: () => Effect.Effect<void, unknown>,
+) =>
+  testBrainWithClient(
+    {
+      run: (request, options) => {
+        calls.push({
+          request,
+          ...(options === undefined ? {} : { options }),
+        })
+        return Effect.succeed(respond(request))
+      },
+    },
+    indexFixture,
+    duringEmbed,
   )
 
 it.effect('indexes extracted fields without rewriting item metadata', () =>
@@ -622,6 +630,8 @@ it.effect(
         expect(request).toContain('"query_name":"brain.link_items"')
         expect(request).toContain(`"label":"${edge}"`)
         expect(request).toContain('"without"')
+        expect(request).toContain('"is_null":{"property":"type"}')
+        expect(request).toContain('"condition":{"var_not_empty":"from"}')
       })
     }),
 )
@@ -892,7 +902,200 @@ it.effect(
       expect(error.message).toContain('type changed during link validation')
       expect(calls).toHaveLength(2)
       expect(calls[1]?.request.toJsonString()).toContain('var_not_empty')
+      expect(calls[1]?.request.toJsonString()).toContain('"var":"from"')
     }),
+)
+
+it.effect.skipIf(skipHelixIntegration)(
+  'links two untyped items through local Helix',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      const localTenant = WorkspaceId.make(`ws-untyped-${crypto.randomUUID()}`)
+      const actor = {
+        _tag: 'Agent' as const,
+        agentId: 'itest',
+        runId: 'itest',
+      }
+      const makeUntyped = (label: string) =>
+        brain.addItem({
+          tenantId: localTenant,
+          kind: Kind.make('note'),
+          label,
+          body: label,
+          origin: {
+            actor: { _tag: 'Human' as const, userId: 'itest' },
+            at: DateTime.makeUnsafe(new Date()),
+          },
+        })
+      const from = yield* makeUntyped(`untyped-from-${crypto.randomUUID()}`)
+      const to = yield* makeUntyped(`untyped-to-${crypto.randomUUID()}`)
+
+      const linked = yield* brain.linkItems({
+        tenantId: localTenant,
+        from: from.id,
+        to: to.id,
+        edge: 'REFERENCES',
+        actor,
+      })
+      const result = yield* brain.neighborhood({
+        tenantId: localTenant,
+        itemId: from.id,
+        edge: 'REFERENCES',
+        direction: 'outgoing',
+      })
+
+      expect(linked.created).toBe(true)
+      expect(result.edges).toHaveLength(1)
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.effect.skipIf(skipHelixIntegration)(
+  'links an untyped item to a typed item through local Helix',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      const localTenant = WorkspaceId.make(`ws-mixed-${crypto.randomUUID()}`)
+      const actor = {
+        _tag: 'Agent' as const,
+        agentId: 'itest',
+        runId: 'itest',
+      }
+      const origin = {
+        actor: { _tag: 'Human' as const, userId: 'itest' },
+        at: DateTime.makeUnsafe(new Date()),
+      }
+      const from = yield* brain.addItem({
+        tenantId: localTenant,
+        kind: Kind.make('note'),
+        label: `untyped-${crypto.randomUUID()}`,
+        body: 'untyped source',
+        origin,
+      })
+      const to = yield* brain.addItem({
+        tenantId: localTenant,
+        kind: Kind.make('note'),
+        type: 'document',
+        label: `typed-${crypto.randomUUID()}`,
+        body: 'typed target',
+        origin,
+      })
+
+      const linked = yield* brain.linkItems({
+        tenantId: localTenant,
+        from: from.id,
+        to: to.id,
+        edge: 'REFERENCES',
+        actor,
+      })
+      const result = yield* brain.neighborhood({
+        tenantId: localTenant,
+        itemId: from.id,
+        edge: 'REFERENCES',
+        direction: 'outgoing',
+      })
+
+      expect(linked.created).toBe(true)
+      expect(result.edges).toHaveLength(1)
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.effect.skipIf(skipHelixIntegration)(
+  'does not write a link when an endpoint type changes before the guarded batch',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const localTenant = WorkspaceId.make(
+        `ws-type-race-${crypto.randomUUID()}`,
+      )
+      const actor = {
+        _tag: 'Agent' as const,
+        agentId: 'itest',
+        runId: 'itest',
+      }
+      const origin = {
+        actor: { _tag: 'Human' as const, userId: 'itest' },
+        at: DateTime.makeUnsafe(new Date()),
+      }
+      let sourceId: number | undefined
+      let changedType = false
+      const racingHelix: HelixClientShape = {
+        run: (request, options) => {
+          const isLinkWrite = request
+            .toJsonString()
+            .includes(`"query_name":"${QUERY.linkItems}"`)
+          if (!isLinkWrite || changedType || sourceId === undefined) {
+            return helix.run(request, options)
+          }
+          changedType = true
+          const changeType = writeBatch()
+            .varAs(
+              'changed',
+              g()
+                .n([sourceId])
+                .where(Predicate.eq(PROPS.tenantId, localTenant))
+                .setProperty(PROPS.type, PropertyValue.string('project')),
+            )
+            .returning(['changed'])
+            .toQueryRequest({ queryName: 'test.brain.link_type_race_change' })
+          return helix
+            .run(changeType)
+            .pipe(Effect.flatMap(() => helix.run(request, options)))
+        },
+      }
+      const brain = yield* testBrainWithClient(racingHelix)
+      const from = yield* brain.addItem({
+        tenantId: localTenant,
+        kind: Kind.make('note'),
+        type: 'person',
+        label: `race-from-${crypto.randomUUID()}`,
+        body: 'person before the race',
+        origin,
+      })
+      const to = yield* brain.addItem({
+        tenantId: localTenant,
+        kind: Kind.make('note'),
+        type: 'team',
+        label: `race-to-${crypto.randomUUID()}`,
+        body: 'team target',
+        origin,
+      })
+      sourceId = Number(from.id)
+
+      const error = yield* Effect.flip(
+        brain.linkItems({
+          tenantId: localTenant,
+          from: from.id,
+          to: to.id,
+          edge: 'MEMBER_OF',
+          actor,
+        }),
+      )
+      const result = yield* brain.neighborhood({
+        tenantId: localTenant,
+        itemId: from.id,
+        edge: 'MEMBER_OF',
+        direction: 'outgoing',
+      })
+
+      expect(error.message).toContain('type changed during link validation')
+      expect(changedType).toBe(true)
+      expect(result.edges).toHaveLength(0)
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
 )
 
 it.effect(

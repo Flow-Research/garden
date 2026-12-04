@@ -295,12 +295,15 @@ const coreTypeFromRow = (row: Row | undefined) =>
 
 const typeStatePredicate = (type: BrainItemType | undefined) =>
   type === undefined
-    ? Predicate.not(
-        Predicate.isIn(
-          PROPS.type,
-          PropertyValue.stringArray([...CORE_ITEM_TYPES]),
+    ? Predicate.or([
+        Predicate.isNull(PROPS.type),
+        Predicate.not(
+          Predicate.isIn(
+            PROPS.type,
+            PropertyValue.stringArray([...CORE_ITEM_TYPES]),
+          ),
         ),
-      )
+      ])
     : Predicate.eq(PROPS.type, type)
 
 const validateLinkTypes = (
@@ -1058,7 +1061,11 @@ export const makeBrain = Effect.gen(function* () {
         'already_targets',
         g().n(NodeRef.var('from')).out(edge).has('$id', nodeId(input.to)),
       )
-      .varAs('unlinked_to', g().n(NodeRef.var('to')).without('already_targets'))
+      .varAsIf(
+        'unlinked_to',
+        BatchCondition.varNotEmpty('from'),
+        g().n(NodeRef.var('to')).without('already_targets'),
+      )
       .varAsIf(
         'created',
         BatchCondition.varNotEmpty('unlinked_to'),
