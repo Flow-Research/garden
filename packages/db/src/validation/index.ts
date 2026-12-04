@@ -15,6 +15,7 @@ import {
   issueComment,
   member,
   organization,
+  project,
   skill,
   skillFile,
   user,
@@ -32,6 +33,8 @@ export {
   issuePriorityValues,
   issueStatusValues,
 } from '../schema/issue-values.js'
+
+export const projectInsertSchema = createInsertSchema(project)
 
 export const uuidSchema = z.string().uuid()
 export const jsonObjectSchema = z.record(z.string(), z.unknown())
