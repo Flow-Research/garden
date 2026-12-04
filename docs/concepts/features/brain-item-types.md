@@ -3,7 +3,7 @@ title: Brain item types
 description: How Brain uses semantic item types beside its storage labels.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-03
 ---
 
 ## What the feature does
@@ -24,13 +24,14 @@ In scope:
 - Set `document` on uploaded file parents. Keep section children untyped.
 - Backfill existing file parents by setting only `type=document`.
 - Keep agents from setting a type through Brain tools, write-back, or metadata updates.
+- Define the 13 core relationship names, validate their endpoint types, and read one relationship in one direction.
 
 Out of scope:
 
 - Sync native records through an outbox.
 - Create a Project table or copy Project rows.
 - Add custom types or their registry.
-- Traverse or approve semantic links.
+- Write native Brain links from external records or approved content. Other Garden services own those writes.
 - Add a type filter to search. It needs Helix SDK 4.1.0 `textSearchWith` ([PR #968](https://github.com/HelixDB/helix-db/pull/968)) and a server that supports that operation. Support on the pinned server v0.0.4 is unverified. Keep this as separate work. Do not filter after ranking.
 
 ## Thin-copy fields
@@ -43,17 +44,25 @@ Out of scope:
 - **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as the searchable `label` and text as searchable `body`. Garden uploads use their existing canonical key as the source id and their existing Brain file route for the link. Do not add a URL field in C2. Drive sync will store the provider's own link. Uploads do not use the chat `document` table.
 - **Decision:** Use the decision statement as the searchable title and supporting text as the searchable body. Create the item only after approval. Set `origin.actor` and `origin.at` to the approver and approval time.
 
-For Documents, link `AUTHORED_BY` and `ABOUT` to the parent item. Do not link those edges to a section. `HAS_SECTION` links a Document parent to its sections. The C3 names `MEMBER_OF`, `ASSIGNED_TO`, `BELONGS_TO`, `SUBTASK_OF`, `PART_OF`, `FOLLOWS_FROM`, `MIRRORS`, `ATTENDED_BY`, `HAS_NOTES`, `AUTHORED_BY`, `ABOUT`, `DECIDED_IN`, and `DECIDED_BY` describe links, not item fields.
+`AUTHORED_BY` links a Document to a person. `ABOUT` links a meeting or decision to a project. Do not link either edge to a section. `HAS_SECTION` links a Document parent to its sections. The C3 names `MEMBER_OF`, `ASSIGNED_TO`, `BELONGS_TO`, `SUBTASK_OF`, `PART_OF`, `FOLLOWS_FROM`, `MIRRORS`, `ATTENDED_BY`, `HAS_NOTES`, `AUTHORED_BY`, `ABOUT`, `DECIDED_IN`, and `DECIDED_BY` describe links, not item fields.
+
+## Core relationships
+
+`packages/brain/src/domain/relationships.ts` defines the 13 Garden-owned relationships, their source and target types, and their origin classes. Garden services that sync database records, ingest meetings, or save approved content own those writes. C3 defines the rules and read paths. It does not write these links.
+
+`linkItems` checks the endpoint types before it writes a listed relationship. For other names, it rejects the write only when the endpoint type pair matches a listed pair in either direction. For example, an unlisted name between a project and a task is rejected because `PART_OF` covers that pair. An unlisted name between two documents remains allowed. `HAS_SECTION`, `MENTIONS`, and `SAME_AS` keep their current behavior. If an item has no core type, the service allows an unlisted name.
+
+Agent tools cannot write the 13 listed names. They can write an unlisted name when the endpoint type pair is not covered, or when one endpoint has no core type. `brain_neighborhood` can return one exact relationship name in one direction. It applies the same tenant and scope filters as the regular neighborhood read.
 
 Future custom types can use a registry entry with a namespaced id, version, field schema, owner, and validation rules. C2 does not add that registry.
 
 ## What the user sees
 
-There is no new user-facing type editor in C2. Existing Brain notes and sections without a type remain readable. Agents can add notes and search Brain items, but cannot set or change an item's type.
+There is no new user-facing type editor. Existing Brain notes and sections without a type remain readable. Agents can add notes, search Brain items, create allowed free-text links, and read one relationship in one direction. They cannot set or change an item's type or write a core relationship name.
 
 ## Where it lives
 
-The type lives in `packages/brain/src/domain/items.ts`. `packages/brain/src/services/Brain.ts` writes and reads the Helix property. File parents get the Document type in `apps/web/src/lib/server/brain-file-ingestion.ts` and `packages/brain/src/services/PageIndex.ts`. The standalone backfill is `scripts/backfill-brain-document-type.mjs`.
+The type lives in `packages/brain/src/domain/items.ts`. The relationship list lives beside it in `packages/brain/src/domain/relationships.ts`. `packages/brain/src/services/Brain.ts` reads and writes types and links. File parents get the Document type in `apps/web/src/lib/server/brain-file-ingestion.ts` and `packages/brain/src/services/PageIndex.ts`. The standalone backfill is `scripts/backfill-brain-document-type.mjs`.
 
 ## Data and permissions
 

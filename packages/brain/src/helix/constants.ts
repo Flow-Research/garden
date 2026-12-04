@@ -55,6 +55,7 @@ export const QUERY = {
   linkSections: 'brain.link_sections',
   sectionsOf: 'brain.sections_of',
   observeMention: 'brain.observe_mention',
+  linkItemsRead: 'brain.link_items.read',
   linkItems: 'brain.link_items',
   updateItemMetadata: 'brain.update_item_metadata',
   updateIndexStatus: 'brain.update_index_status',

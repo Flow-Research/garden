@@ -8,6 +8,7 @@ import {
   type BrainItemType,
 } from '@garden/brain/domain'
 import { orgScope, userScope } from '@garden/brain/domain/scope'
+import { isCoreRelationshipName } from '@garden/brain/domain/relationships'
 import { Brain } from '@garden/brain/services/brain'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
@@ -166,7 +167,7 @@ const brainLinkInputSchema = z
       .trim()
       .min(1)
       .describe(
-        'Free-text relationship label, e.g. "DECIDED_BY", "MENTIONS", or "SAME_AS".',
+        'Unlisted free-text label, e.g. "REFERENCES". Garden code owns listed names. Use free text only for an uncovered type pair or an untyped item.',
       ),
   })
   .strict()
@@ -181,8 +182,29 @@ const brainNeighborhoodInputSchema = z
       .max(2)
       .optional()
       .describe('Fixed traversal depth (default 1, max 2).'),
+    edge: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe('Exact relationship name to read in one direction.'),
+    direction: z
+      .enum(['incoming', 'outgoing'])
+      .optional()
+      .describe('Read links into the item or links from the item.'),
   })
   .strict()
+  .refine(
+    (input) => (input.edge === undefined) === (input.direction === undefined),
+    { message: 'Provide both edge and direction for a filtered read.' },
+  )
+  .refine(
+    (input) =>
+      input.edge === undefined ||
+      input.depth === undefined ||
+      input.depth === 1,
+    { message: 'A filtered read supports depth 1 only.' },
+  )
 
 const brainReadFileInputSchema = z
   .object({
@@ -565,6 +587,11 @@ const makeBrainToolsService = (
   })
 
   const link = Effect.fn('BrainTools.link')(function* (input: LinkInput) {
+    if (isCoreRelationshipName(input.edge)) {
+      return yield* new BrainToolInputError({
+        message: `Garden code owns the ${input.edge} relationship; agents cannot write listed relationship names.`,
+      })
+    }
     const ctx = yield* resolveContext('brain_link')
     const service = yield* requireBrain()
     yield* requireVisibleTarget(ctx, service, input.from)
@@ -588,6 +615,8 @@ const makeBrainToolsService = (
       tenantId: WorkspaceId.make(ctx.workspaceId),
       itemId: ItemId.make(input.itemId),
       ...(input.depth === undefined ? {} : { depth: input.depth }),
+      ...(input.edge === undefined ? {} : { edge: input.edge }),
+      ...(input.direction === undefined ? {} : { direction: input.direction }),
       viewer: {
         teamIds: new Set<string>(),
         userId: ctx.readAudience === 'org' ? undefined : ctx.userId,
@@ -721,14 +750,14 @@ export function createBrainTools(deps: BrainToolDependencies): ToolSet {
 
     brain_link: tool({
       description:
-        'Invent relationship labels as the corpus demands; use SAME_AS only as a soft probable-duplicate link and never merge items.',
+        'Link visible Brain items with an unlisted free-text label when the item-type pair is not covered by a Garden relationship, or when either item has no core type. Garden code writes listed relationship names. Use SAME_AS only as a soft probable-duplicate link and never merge items.',
       inputSchema: brainLinkInputSchema,
       execute: (input) => runService((service) => service.link(input)),
     }),
 
     brain_neighborhood: tool({
       description:
-        'Explore the agent-built graph in a bounded one- or two-hop view; item kinds and relationship labels are free text invented from the corpus.',
+        'Explore visible Brain items in a bounded one- or two-hop view. Optionally filter to one exact relationship name and direction for a one-hop read.',
       inputSchema: brainNeighborhoodInputSchema,
       execute: (input) => runService((service) => service.neighborhood(input)),
     }),

@@ -10,7 +10,7 @@ export type ItemId = typeof ItemId.Type
 export const Kind = Schema.String.pipe(Schema.brand('Kind'))
 export type Kind = typeof Kind.Type
 
-export const BrainItemType = Schema.Literals([
+export const CORE_ITEM_TYPES = [
   'person',
   'team',
   'project',
@@ -18,7 +18,8 @@ export const BrainItemType = Schema.Literals([
   'meeting',
   'document',
   'decision',
-])
+] as const
+export const BrainItemType = Schema.Literals(CORE_ITEM_TYPES)
 export type BrainItemType = typeof BrainItemType.Type
 
 export const BrainIndexStatus = Schema.Literals([
