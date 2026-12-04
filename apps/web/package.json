@@ -126,6 +126,7 @@
     "fumadocs-mdx": "15.4.0",
     "fumadocs-ui": "npm:@fumadocs/base-ui@16.17.10",
     "hast-util-to-html": "^4.0.1",
+    "just-bash": "catalog:",
     "linkify-it": "^5.0.2",
     "lowlight": "^3.3.0",
     "lucide-react": "catalog:",
