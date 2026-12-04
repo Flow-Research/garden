@@ -65,8 +65,8 @@ An override is a root `package.json` rule that makes pnpm install an exact versi
 | Dependency                 | Selected version | Parent that installs it                         |
 | -------------------------- | ---------------- | ----------------------------------------------- |
 | `brace-expansion` major 1  | `1.1.22`         | ExcelJS archive tooling through `minimatch@3`   |
-| `brace-expansion` major 2  | `2.1.8`          | TypeORM and archive tooling through `minimatch` |
-| `brace-expansion` major 5  | `5.0.13`         | just-bash through `minimatch@10`                |
+| `brace-expansion` major 2  | `2.1.8`          | Archive directory reader through `minimatch@5` |
+| `brace-expansion` major 5  | `5.0.13`         | TypeORM and Testcontainers through `minimatch@11` |
 | `isomorphic-git`           | `1.38.10`        | `@cloudflare/shell`                             |
 | `browserslist`             | `4.28.7`         | Babel                                           |
 | `nanoid` major 3           | `3.3.18`         | PostCSS                                         |
@@ -137,6 +137,14 @@ The override applies if a later change selects Terser.
 The workspace catalog and the web package declare `vitest@^4.1.12`.
 The agent-runtime and brain coverage packages move to `4.1.12`, because each declares an exact Vitest version.
 
+### Filesystem matching
+
+TypeORM `0.3.31` and Testcontainers' `archiver-utils@5.0.2` resolve `glob@14.0.7` through scoped overrides. Both call `glob.sync`. This release resolves `minimatch@11.0.10` and addresses the `glob` cancellation and `minimatch` matching advisories. ExcelJS uses an older `glob` branch outside these advisory ranges.
+
+Think imports the Agents SDK skill runner, which imports `just-bash` even though the SDK declares it as an optional peer. The web app and agent runtime provide `just-bash@3.6.2` from the workspace catalog. The call-budget Worker test package supplies the same peer as a dev dependency. This release uses its own matcher in place of the `minimatch@10` dependency.
+
+The dependency checks exercise file discovery through TypeORM and both archive owners, and shell glob expansion through the Bash peer resolved from Think. The Worker build and call-budget suite check that the peer can be loaded in the Worker bundle.
+
 ### Remaining findings
 
 These findings stay open. A fix needs a later major version than the parent declares, or the advisory does not reach the parent's use.
@@ -146,8 +154,6 @@ These findings stay open. A fix needs a later major version than the parent decl
 | `protobufjs`                     | `6.11.6`                  | `onnxruntime-web` in `@xenova/transformers`                      | 7.x                 |
 | `@graphql-tools/utils`           | `10.11.0`, `11.2.1`       | GraphQL Yoga in the Executor GraphQL plugin                      | `12.0.2`            |
 | `katex`                          | `0.16.45`                 | Streamdown math and Mermaid                                      | `0.18.2`            |
-| `glob`                           | `10.5.0`                  | Archive tooling in Testcontainers, TypeORM                       | `13.0.7`            |
-| `minimatch`                      | `9.0.9`, `10.2.5`         | `glob@10`, just-bash                                             | `11.0.8`            |
 | `uuid`                           | `8.3.2`                   | ExcelJS                                                          | `11.1.1`            |
 
 The `uuid` advisory affects the v3, v5 and v6 generators when the caller passes an output buffer. ExcelJS calls only `v4()`.
