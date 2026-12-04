@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import {
   boolean,
   check,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -22,6 +23,7 @@ import {
 import { issuePriorityValues } from './issue-values.js'
 import { user } from './users.js'
 import { organization } from './workspaces.js'
+import { project } from './projects.js'
 import { sqlValueList } from './sql-values.js'
 
 export const automation = pgTable(
@@ -92,6 +94,11 @@ export const automation = pgTable(
     metadata: jsonb('metadata'),
   },
   (table) => [
+    foreignKey({
+      name: 'automation_project_workspace_fk',
+      columns: [table.projectId, table.workspaceId],
+      foreignColumns: [project.id, project.workspaceId],
+    }).onDelete('restrict'),
     index('automation_assignee_agent_id_idx').on(table.assigneeAgentId),
     index('automation_workspace_status_idx').on(
       table.workspaceId,

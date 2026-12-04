@@ -35,6 +35,7 @@ import { Route as ApiInboxRouteImport } from './routes/api/inbox'
 import { Route as ApiIssuesRouteImport } from './routes/api/issues'
 import { Route as ApiMeRouteImport } from './routes/api/me'
 import { Route as ApiProjectsRouteImport } from './routes/api/projects'
+import { Route as ApiProjectsProjectIdRouteImport } from './routes/api/projects/$projectId'
 import { Route as ApiTeamsRouteImport } from './routes/api/teams'
 import { Route as ApiUploadFileRouteImport } from './routes/api/upload-file'
 import { Route as ApiWorkspacesRouteImport } from './routes/api/workspaces'
@@ -306,6 +307,12 @@ const ApiProjectsRoute = ApiProjectsRouteImport.update({
   id: '/api/projects',
   path: '/api/projects',
   getParentRoute: () => rootRouteImport,
+} as any)
+
+const ApiProjectsProjectIdRoute = ApiProjectsProjectIdRouteImport.update({
+  id: '/$projectId',
+  path: '/$projectId',
+  getParentRoute: () => ApiProjectsRoute,
 } as any)
 const ApiTeamsRoute = ApiTeamsRouteImport.update({
   id: '/api/teams',
@@ -1094,7 +1101,8 @@ export interface FileRoutesByFullPath {
   '/api/inbox': typeof ApiInboxRouteWithChildren
   '/api/issues': typeof ApiIssuesRouteWithChildren
   '/api/me': typeof ApiMeRoute
-  '/api/projects': typeof ApiProjectsRoute
+  '/api/projects': typeof ApiProjectsRouteWithChildren
+  '/api/projects/$projectId': typeof ApiProjectsProjectIdRoute
   '/api/teams': typeof ApiTeamsRouteWithChildren
   '/api/upload-file': typeof ApiUploadFileRoute
   '/api/workspaces': typeof ApiWorkspacesRouteWithChildren
@@ -1261,7 +1269,8 @@ export interface FileRoutesByTo {
   '/api/inbox': typeof ApiInboxRouteWithChildren
   '/api/issues': typeof ApiIssuesRouteWithChildren
   '/api/me': typeof ApiMeRoute
-  '/api/projects': typeof ApiProjectsRoute
+  '/api/projects': typeof ApiProjectsRouteWithChildren
+  '/api/projects/$projectId': typeof ApiProjectsProjectIdRoute
   '/api/teams': typeof ApiTeamsRouteWithChildren
   '/api/upload-file': typeof ApiUploadFileRoute
   '/api/workspaces': typeof ApiWorkspacesRouteWithChildren
@@ -1425,7 +1434,8 @@ export interface FileRoutesById {
   '/api/inbox': typeof ApiInboxRouteWithChildren
   '/api/issues': typeof ApiIssuesRouteWithChildren
   '/api/me': typeof ApiMeRoute
-  '/api/projects': typeof ApiProjectsRoute
+  '/api/projects': typeof ApiProjectsRouteWithChildren
+  '/api/projects/$projectId': typeof ApiProjectsProjectIdRoute
   '/api/teams': typeof ApiTeamsRouteWithChildren
   '/api/upload-file': typeof ApiUploadFileRoute
   '/api/workspaces': typeof ApiWorkspacesRouteWithChildren
@@ -1595,6 +1605,7 @@ export interface FileRouteTypes {
     | '/api/issues'
     | '/api/me'
     | '/api/projects'
+    | '/api/projects/$projectId'
     | '/api/teams'
     | '/api/upload-file'
     | '/api/workspaces'
@@ -1762,6 +1773,7 @@ export interface FileRouteTypes {
     | '/api/issues'
     | '/api/me'
     | '/api/projects'
+    | '/api/projects/$projectId'
     | '/api/teams'
     | '/api/upload-file'
     | '/api/workspaces'
@@ -1925,6 +1937,7 @@ export interface FileRouteTypes {
     | '/api/issues'
     | '/api/me'
     | '/api/projects'
+    | '/api/projects/$projectId'
     | '/api/teams'
     | '/api/upload-file'
     | '/api/workspaces'
@@ -2090,7 +2103,7 @@ export interface RootRouteChildren {
   ApiInboxRoute: typeof ApiInboxRouteWithChildren
   ApiIssuesRoute: typeof ApiIssuesRouteWithChildren
   ApiMeRoute: typeof ApiMeRoute
-  ApiProjectsRoute: typeof ApiProjectsRoute
+  ApiProjectsRoute: typeof ApiProjectsRouteWithChildren
   ApiTeamsRoute: typeof ApiTeamsRouteWithChildren
   ApiUploadFileRoute: typeof ApiUploadFileRoute
   ApiWorkspacesRoute: typeof ApiWorkspacesRouteWithChildren
@@ -2308,6 +2321,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/api/me'
       preLoaderRoute: typeof ApiMeRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/api/projects/$projectId': {
+      id: '/api/projects/$projectId'
+      path: '/$projectId'
+      fullPath: '/api/projects/$projectId'
+      preLoaderRoute: typeof ApiProjectsProjectIdRouteImport
+      parentRoute: typeof ApiProjectsRoute
     }
     '/api/projects': {
       id: '/api/projects'
@@ -3926,6 +3946,18 @@ const ApiGmailDraftsRouteWithChildren = ApiGmailDraftsRoute._addFileChildren(
   ApiGmailDraftsRouteChildren,
 )
 
+interface ApiProjectsRouteChildren {
+  ApiProjectsProjectIdRoute: typeof ApiProjectsProjectIdRoute
+}
+
+const ApiProjectsRouteChildren: ApiProjectsRouteChildren = {
+  ApiProjectsProjectIdRoute: ApiProjectsProjectIdRoute,
+}
+
+const ApiProjectsRouteWithChildren = ApiProjectsRoute._addFileChildren(
+  ApiProjectsRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthenticatedRoute: AuthenticatedRouteWithChildren,
@@ -3948,7 +3980,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiInboxRoute: ApiInboxRouteWithChildren,
   ApiIssuesRoute: ApiIssuesRouteWithChildren,
   ApiMeRoute: ApiMeRoute,
-  ApiProjectsRoute: ApiProjectsRoute,
+  ApiProjectsRoute: ApiProjectsRouteWithChildren,
   ApiTeamsRoute: ApiTeamsRouteWithChildren,
   ApiUploadFileRoute: ApiUploadFileRoute,
   ApiWorkspacesRoute: ApiWorkspacesRouteWithChildren,
