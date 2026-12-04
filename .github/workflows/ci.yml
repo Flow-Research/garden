@@ -71,6 +71,8 @@ jobs:
       # The SDK call budget test and the @garden/web suite run in their own
       # jobs below so they do not lengthen this one.
       - name: Test
+        env:
+          GARDEN_SHARE_TEST_POSTGRES: '1'
         run: |
           pnpm turbo run test --filter='!@garden/agent-sdk-call-budget' --filter='!@garden/web'
           pnpm run test:dependency-security
