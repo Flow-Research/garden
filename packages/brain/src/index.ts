@@ -1,4 +1,5 @@
 export * from './domain/items.ts'
+export * from './domain/relationships.ts'
 export * from './domain/scope.ts'
 export * from './errors.ts'
 export * from './helix/constants.ts'
