@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { Deferred, Effect, Layer, Option, Result } from 'effect'

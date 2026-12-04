@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { Effect, Layer, Option } from 'effect'
 import { FetchHttpClient } from 'effect/unstable/http'
 import { createExecutor, IntegrationSlug, Tenant } from '@executor-js/sdk/core'
