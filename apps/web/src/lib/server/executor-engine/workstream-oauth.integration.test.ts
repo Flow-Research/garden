@@ -827,6 +827,71 @@ describe('Workstream public OAuth lifecycle', () => {
           yield* restoredAlice.connections.list({ integration: slug }),
         ).toEqual([])
 
+        const legacyGrant = yield* reconnectAlice(450)
+        const legacyTokenUrl =
+          'https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/token'
+        sqlite
+          .prepare(
+            `update "${oauth_client.names.sql}" set token_url = ? where client_id = 'garden-dev'`,
+          )
+          .run(legacyTokenUrl)
+        const callsBeforeLegacyRefresh = http.mock.calls.length
+        clock.mockReturnValue(now + 28811_000)
+        const legacyRefreshFailure = yield* restoredAlice
+          .execute(aliceTool.address, {})
+          .pipe(Effect.result)
+        expect(Result.isFailure(legacyRefreshFailure)).toBe(true)
+        expect(http.mock.calls).toHaveLength(callsBeforeLegacyRefresh)
+        const legacyState = yield* restoredAlice.connections.list({
+          integration: slug,
+        })
+        expect(legacyState[0]?.lastHealth?.status).toBe('expired')
+        // Pre-cutover grants remain revocable on disconnect before reconnecting.
+        yield* restoredAlice.connections.remove(legacyGrant)
+        expect(refreshTokens.has('member-a-refresh-450')).toBe(false)
+        expect(
+          yield* restoredAlice.connections.list({ integration: slug }),
+        ).toEqual([])
+
+        // Overlapping OAuth starts upgrading a pre-cutover client row or creating
+        // one from scratch must not collide or transiently drop the client row.
+        const [upgradedA, upgradedB] = yield* Effect.all(
+          [
+            ensureServerManagedOAuthClient(alice.oauth, integration, method, {
+              WORKSTREAM_MCP_CLIENT_ID: 'garden-dev',
+            }),
+            ensureServerManagedOAuthClient(bob.oauth, integration, method, {
+              WORKSTREAM_MCP_CLIENT_ID: 'garden-dev',
+            }),
+          ],
+          { concurrency: 'unbounded' },
+        )
+        expect(Option.getOrNull(upgradedA)?.slug).toBe(managed.value.slug)
+        expect(Option.getOrNull(upgradedB)?.slug).toBe(managed.value.slug)
+        const upgradedClients = yield* alice.oauth.listClients()
+        expect(upgradedClients.map((client) => client.tokenUrl)).toEqual([
+          tokenUrl,
+        ])
+
+        sqlite
+          .prepare(
+            `delete from "${oauth_client.names.sql}" where client_id = 'garden-dev'`,
+          )
+          .run()
+        const [createdA, createdB] = yield* Effect.all(
+          [
+            ensureServerManagedOAuthClient(alice.oauth, integration, method, {
+              WORKSTREAM_MCP_CLIENT_ID: 'garden-dev',
+            }),
+            ensureServerManagedOAuthClient(bob.oauth, integration, method, {
+              WORKSTREAM_MCP_CLIENT_ID: 'garden-dev',
+            }),
+          ],
+          { concurrency: 'unbounded' },
+        )
+        expect(Option.getOrNull(createdA)?.slug).toBe(managed.value.slug)
+        expect(Option.getOrNull(createdB)?.slug).toBe(managed.value.slug)
+
         const missingBindingGrant = yield* reconnectAlice(500)
         const retainedIds = yield* aliceCredentialIds
 

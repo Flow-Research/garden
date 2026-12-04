@@ -54,20 +54,29 @@ documented compatibility changes:
     client additionally requests `offline_access`. Other clients and providers
     keep discovered scopes unchanged. The issuer bounds the retained grant.
 11. SDK connection projection prioritizes its durable reauthorization marker over
-    later catalogue health observations. Removing a Workstream connection revokes
-    its refresh credential at the pinned issuer before deleting connection state;
-    provider failure or a missing issuer binding retains the connection. Revocation
-    uses Worker-supported manual redirect handling; the hosted fetch guard honors
-    that mode from request initialization or a `Request` (explicit initialization
-    takes precedence), so a redirect is refused without forwarding the refresh
-    credential. Mint,
-    reconnect, and refresh prepare ciphertext through the existing encrypted
-    provider and publish new credential IDs with the connection in one D1 batch.
-    The batch matches the exact previous credential IDs and removes the obsolete
+    later catalogue health observations. Workstream refresh refuses any token
+    endpoint other than `https://identity.flowresearch.tech/v1/tokens/exchange`,
+    marks the grant expired (`markRefreshGrantDead`), and requires reconnect
+    instead of continuing to refresh against the pre-cutover Keycloak realm
+    endpoint. Removing a Workstream connection revokes its refresh credential at
+    the pinned issuer before deleting connection state (accepting either the
+    current or exact pre-cutover Workstream token-endpoint binding for
+    disconnect only); provider failure or a missing issuer binding retains the
+    connection. `createClient` updates an existing `(owner, subject, slug)` row
+    in place and falls back to `updateMany` on concurrent insert conflicts
+    instead of deleting and re-inserting in two steps, avoiding transient
+    missing-client or unique-constraint races when multiple members start OAuth
+    concurrently. Revocation uses Worker-supported manual redirect handling; the
+    hosted fetch guard honors that mode from request initialization or a
+    `Request` (explicit initialization takes precedence), so a redirect is
+    refused without forwarding the refresh credential. Mint, reconnect, and
+    refresh prepare ciphertext through the existing encrypted provider and
+    publish new credential IDs with the connection in one D1 batch. The batch
+    matches the exact previous credential IDs and removes the obsolete
     ciphertext. The request-scoped Executor and hibernatable MCP session both
     receive this D1 capability. Disconnect batches credential and catalogue
-    deletion after issuer revocation. A database rollback retains local custody for
-    retry. A competing grant change leaves the current connection intact.
+    deletion after issuer revocation. A database rollback retains local custody
+    for retry. A competing grant change leaves the current connection intact.
 
 Garden aliases only the exact retained entrypoints. The generic MCP serving
 envelope and in-memory session host, its browser-approval store, and Executor's
