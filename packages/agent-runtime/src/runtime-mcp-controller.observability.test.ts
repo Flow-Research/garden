@@ -156,10 +156,11 @@ describe('executor tool lifecycle logging', () => {
       ),
     ).resolves.toMatchObject({
       isError: true,
-      content: [{ type: 'text', text: failure.message }],
+      content: [{ type: 'text', text: "Couldn't analyze your data." }],
       structuredContent: {
         status: 'error',
         failureStage: 'decide_analysis',
+        userMessage: "Couldn't analyze your data.",
         error: { message: failure.message },
       },
     })

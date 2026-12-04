@@ -302,9 +302,10 @@ export function getToolActivityItem(args: {
         .filter(Boolean)
         .join(' — ')
     : null
+  const userMessage = mcpFailure?.userMessage
   const label = args.debugMode
     ? toolName
-    : productToolLabel(toolName, input, output)
+    : (userMessage ?? productToolLabel(toolName, input, output))
   const inputPreview = formatApprovalInput(input)
   const outputPreview = formatApprovalInput(output)
   const detail = args.debugMode
@@ -313,12 +314,15 @@ export function getToolActivityItem(args: {
         `input\n${inputPreview || '{}'}`,
         outputPreview ? `output\n${outputPreview}` : null,
         errorText ? `error\n${errorText}` : null,
+        mcpFailureDetail ? `error\n${mcpFailureDetail}` : null,
       ]
         .filter(Boolean)
         .join('\n\n')
-    : errorText || mcpFailure
-      ? (mcpFailureDetail ?? `error — ${errorText}`)
-      : toolStateLabel(state)
+    : userMessage
+      ? null
+      : errorText || mcpFailure
+        ? "Couldn't complete that action."
+        : toolStateLabel(state)
 
   return {
     active,
@@ -427,9 +431,16 @@ export function extractMcpFailure(output: unknown) {
       : typeof record.failureStage === 'string'
         ? record.failureStage
         : undefined
+  const userMessage =
+    typeof structured?.userMessage === 'string' && structured.userMessage.trim()
+      ? structured.userMessage.trim()
+      : typeof record.userMessage === 'string' && record.userMessage.trim()
+        ? record.userMessage.trim()
+        : undefined
   return {
     message,
     stage,
+    ...(userMessage === undefined ? {} : { userMessage }),
     ...(status === undefined ? {} : { status }),
     ...(mcpCode === undefined ? {} : { mcpCode }),
   }

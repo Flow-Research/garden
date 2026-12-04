@@ -3,6 +3,7 @@ import {
   extractExecutorToolRefs,
   type ExecutorToolRef,
 } from '@garden/connectors/capabilities'
+import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
 
 export { extractExecutorToolRefs, type ExecutorToolRef }
 
@@ -43,6 +44,8 @@ export type ExecutorToolFailure = {
   stage: ExecutorFailureStage
   kind?: ExecutorFailureKind
   message: string
+  /** Plain-language outcome safe for the chat timeline and the model. */
+  userMessage: string
   code?: string
   status?: number
   mcpCode?: number
@@ -211,6 +214,57 @@ function failureStage(input: {
     return 'mcp_handoff'
   }
   return 'unknown'
+}
+
+/** Humanizes an Executor slug when no registered connector supplies a label. */
+function executorSlugLabel(slug: string) {
+  return slug
+    .split(/[_-]/)
+    .filter(Boolean)
+    .map((word) =>
+      word === 'google'
+        ? 'Google'
+        : `${word[0]?.toUpperCase() ?? ''}${word.slice(1)}`,
+    )
+    .join(' ')
+}
+
+/**
+ * Names the failed action without exposing the exception or an internal stage.
+ * Calendar event writes get a specific label; other calls fall back to the
+ * connector name so the copy stays true when the tool is unknown.
+ */
+export function executorFailureUserMessage(input: {
+  refs: readonly ExecutorToolRef[]
+  toolName?: string
+}): string {
+  const ref = input.refs[0]
+  const tool = (ref?.tool ?? input.toolName ?? '').toLowerCase()
+  const slug = ref?.executorSlug ?? ''
+  const connectorLabel = ref
+    ? (getConnectorByExecutorSlug(ref.executorSlug)?.label ??
+      executorSlugLabel(slug))
+    : null
+  const isCalendar =
+    slug.toLowerCase().includes('calendar') || tool.includes('calendar')
+  const verb = /create|insert|add/.test(tool)
+    ? 'create'
+    : /update|edit|modify/.test(tool)
+      ? 'update'
+      : /delete|remove|cancel/.test(tool)
+        ? 'delete'
+        : null
+  if (isCalendar && tool.includes('event') && verb) {
+    return `Couldn't ${verb} calendar event.`
+  }
+  if (
+    /analy/.test(tool) &&
+    (/decide/.test(slug) || /decide/.test(input.toolName ?? ''))
+  ) {
+    return "Couldn't analyze your data."
+  }
+  if (connectorLabel) return `Couldn't use ${connectorLabel}.`
+  return "Couldn't complete that action."
 }
 
 /** Accepts only failure stages that Garden can safely expose to the UI. */
@@ -394,6 +448,7 @@ export function extractExecutorToolFailure(input: {
   return {
     ...(code ? { code } : {}),
     message: effectiveMessage,
+    userMessage: executorFailureUserMessage({ refs, toolName: input.toolName }),
     ...(kind ? { kind } : {}),
     ...(status === undefined ? {} : { status }),
     ...(resolvedMcpCode === undefined ? {} : { mcpCode: resolvedMcpCode }),

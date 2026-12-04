@@ -176,6 +176,7 @@ function executorToolFailureResult(
   failure: ExecutorToolFailure | null,
 ) {
   const message = failure?.message || error.message || 'MCP tool call failed.'
+  const userMessage = failure?.userMessage ?? "Couldn't complete that action."
   const details = {
     ...(failure?.kind === undefined ? {} : { kind: failure.kind }),
     ...(failure?.status === undefined ? {} : { status: failure.status }),
@@ -198,10 +199,11 @@ function executorToolFailureResult(
   }
   return {
     isError: true,
-    content: [{ type: 'text' as const, text: message }],
+    content: [{ type: 'text' as const, text: userMessage }],
     structuredContent: {
       status: 'error' as const,
       failureStage: failure?.stage ?? 'mcp_handoff',
+      userMessage,
       ...(failure?.code === undefined ? {} : { errorCode: failure.code }),
       error: {
         message,

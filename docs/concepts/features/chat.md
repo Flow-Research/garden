@@ -3,7 +3,7 @@ title: Chat opens one live connection per visible thread
 description: How a chat thread maps to a Think facet, how the web app connects to it, and why only the visible thread and one prewarmed thread hold sockets.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 ---
 
 A chat thread is a conversation between you and one agent. Its metadata lives in the Postgres `chat_thread` table. Its messages live in a Think facet, `ChatSubAgent`, under the agent's `AgentDO`. The facet is named by `chat_thread.runtime_key`. For a thread linked to an issue, `runtime_key` equals the issue ID.
@@ -55,6 +55,12 @@ The chat timeline renders more than messages. Each of these has its own page:
 - Decide analyses render as a status card. See [Decide](./decide.md).
 - Tool approvals render inline through `use-tool-approvals.ts`. See [permissions](./permissions.md).
 - Skills load on demand during a turn. See [skills](./skills.md).
+
+## Tool failures name the action, not the exception
+
+An expanded activity step shows a plain-language outcome, such as "Couldn't create calendar event." The assistant gets the same sentence in its tool-block reason, reports the outcome, and gives a next step when one helps. It does not quote an exception, a stack trace, an internal stage name such as `mcp_handoff`, or a tool identifier.
+
+`executorFailureUserMessage` in `packages/agent-runtime/src/executor-codemode.ts` is the one source of that copy. `extractMcpFailure` in `apps/web/src/features/chat/components/chat-message-model.ts` reads it for the timeline. The raw exception, stage, status and MCP code stay in the tool result's `structuredContent` and in server logs. With Debug mode on, the expanded step also shows them; without it, a legacy failure with no plain-language copy falls back to "Couldn't complete that action."
 
 ## The composer offers featured apps to connect
 

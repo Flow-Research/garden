@@ -106,6 +106,7 @@ describe('extractExecutorToolRefs', () => {
     ).toEqual({
       code: 'insufficient_credits',
       message: 'Not enough Decide credits to run this request.',
+      userMessage: "Couldn't analyze your data.",
       kind: 'insufficient_credits',
       retryable: false,
       userAction: 'add_credits',
@@ -129,6 +130,7 @@ describe('extractExecutorToolRefs', () => {
       }),
     ).toEqual({
       message: 'Not enough Decide credits to run this request.',
+      userMessage: "Couldn't analyze your data.",
       kind: 'provider_error',
       retryable: false,
       userAction: 'none',
@@ -150,6 +152,7 @@ describe('extractExecutorToolRefs', () => {
       }),
     ).toEqual({
       message: 'First failure detail.\nSecond failure detail.',
+      userMessage: "Couldn't complete that action.",
       kind: 'provider_error',
       retryable: false,
       userAction: 'none',
@@ -180,6 +183,7 @@ describe('extractExecutorToolRefs', () => {
     ).toEqual({
       code: 'mcp_tool_error',
       message: 'Not enough Decide credits to run this request.',
+      userMessage: "Couldn't analyze your data.",
       kind: 'provider_error',
       retryable: false,
       userAction: 'none',
@@ -236,6 +240,7 @@ describe('extractExecutorToolRefs', () => {
     ).toEqual({
       code: 'mcp_tool_error',
       message: 'MCP transport returned HTTP 502.',
+      userMessage: "Couldn't use Decide.",
       kind: 'transport',
       status: 502,
       transportFailure: true,
@@ -286,6 +291,30 @@ describe('extractExecutorToolRefs', () => {
     ).toMatchObject({
       message: 'MCP request timed out.',
       stage: 'transport_timeout',
+    })
+  })
+
+  it('names a failed calendar event write without leaking the exception', () => {
+    expect(
+      extractExecutorToolFailure({
+        output: {
+          isError: true,
+          structuredContent: {
+            status: 'error',
+            failureStage: 'mcp_handoff',
+            error: {
+              message: 'insert.typeScriptDefinitions?.slice is not a function',
+            },
+          },
+        },
+        toolName: 'executor_execute',
+        toolInput: {
+          code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+        },
+      }),
+    ).toMatchObject({
+      userMessage: "Couldn't create calendar event.",
+      stage: 'mcp_handoff',
     })
   })
 })

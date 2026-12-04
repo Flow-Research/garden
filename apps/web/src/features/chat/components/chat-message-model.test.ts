@@ -9,6 +9,7 @@ import {
   decideFileKind,
   formatElapsed,
   extractMcpFailure,
+  getToolActivityItem,
   isInternalChatMessage,
   productToolLabel,
 } from './chat-message-model'
@@ -95,6 +96,104 @@ describe('chat integration tool presentation', () => {
       message: 'Not enough Decide credits to run this request.',
       stage: undefined,
     })
+  })
+
+  it('reads the plain-language outcome alongside the raw error', () => {
+    expect(
+      extractMcpFailure({
+        isError: true,
+        structuredContent: {
+          status: 'error',
+          failureStage: 'mcp_handoff',
+          userMessage: "Couldn't create calendar event.",
+          error: {
+            message: 'insert.typeScriptDefinitions?.slice is not a function',
+          },
+        },
+      }),
+    ).toEqual({
+      message: 'insert.typeScriptDefinitions?.slice is not a function',
+      stage: 'mcp_handoff',
+      userMessage: "Couldn't create calendar event.",
+    })
+  })
+})
+
+describe('failed tool activity', () => {
+  const rawError = 'insert.typeScriptDefinitions?.slice is not a function'
+  const part: ChatUiMessage['parts'][number] = {
+    type: 'tool-tool_executor_execute',
+    toolCallId: 'call_calendar',
+    state: 'output-error',
+    input: {
+      code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+    },
+    output: {
+      isError: true,
+      content: [{ type: 'text', text: "Couldn't create calendar event." }],
+      structuredContent: {
+        status: 'error',
+        failureStage: 'mcp_handoff',
+        userMessage: "Couldn't create calendar event.",
+        error: { message: rawError },
+        details: { status: 502, mcpCode: -32603 },
+      },
+    },
+    errorText: rawError,
+  }
+
+  it('names the failed action in the expanded activity without raw errors', () => {
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part,
+    })
+
+    expect(item?.label).toBe("Couldn't create calendar event.")
+    expect(item?.detail).toBeNull()
+    expect(item?.tone).toBe('error')
+    const visible = `${item?.label} ${item?.detail ?? ''}`
+    expect(visible).not.toContain(rawError)
+    expect(visible).not.toContain('mcp_handoff')
+  })
+
+  it('keeps the raw error and stage in debug mode', () => {
+    const item = getToolActivityItem({
+      debugMode: true,
+      index: 0,
+      messageId: 'm1',
+      part,
+    })
+
+    expect(item?.label).toBe('tool_executor_execute')
+    expect(item?.detail).toContain(rawError)
+    expect(item?.detail).toContain('mcp_handoff')
+    expect(item?.detail).toContain('status 502')
+    expect(item?.detail).toContain('MCP code -32603')
+  })
+
+  it('never shows a legacy raw-only error in normal mode', () => {
+    const legacy: ChatUiMessage['parts'][number] = {
+      ...part,
+      output: {
+        isError: true,
+        structuredContent: {
+          status: 'error',
+          failureStage: 'mcp_handoff',
+          error: { message: rawError },
+        },
+      },
+    }
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part: legacy,
+    })
+
+    expect(item?.detail).toBe("Couldn't complete that action.")
+    expect(`${item?.label} ${item?.detail}`).not.toContain(rawError)
   })
 })
 
