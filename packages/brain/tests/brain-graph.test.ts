@@ -659,6 +659,70 @@ it.effect('allows free-text links between two documents', () =>
   }),
 )
 
+it.effect('allows a free-text link between a person and a project', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(
+      (request) =>
+        request.toJsonString().includes('brain.link_items.read')
+          ? {
+              from_item: [itemRow(1, 'Sam', 'person', 'person')],
+              to_item: [itemRow(2, 'Garden', 'project', 'project')],
+            }
+          : {
+              from_lookup: [itemRow(1, 'Sam')],
+              to_lookup: [itemRow(2, 'Garden')],
+              from: [itemRow(1, 'Sam')],
+              to: [itemRow(2, 'Garden')],
+              created: [itemRow(1, 'Sam')],
+            },
+      calls,
+    )
+
+    const result = yield* brain.linkItems({
+      tenantId,
+      from: ItemId.make('1'),
+      to: ItemId.make('2'),
+      edge: 'WORKS_ON',
+      actor: { _tag: 'Agent', agentId: 'agent-1', runId: 'run-1' },
+    })
+
+    expect(result).toMatchObject({
+      from: ItemId.make('1'),
+      to: ItemId.make('2'),
+      edge: 'WORKS_ON',
+      created: true,
+    })
+    expect(calls).toHaveLength(2)
+  }),
+)
+
+it.effect('rejects an unlisted name on the person-to-team pair', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(
+      () => ({
+        from_item: [itemRow(1, 'Sam', 'person', 'person')],
+        to_item: [itemRow(2, 'Team', 'team', 'team')],
+      }),
+      calls,
+    )
+
+    const error = yield* Effect.flip(
+      brain.linkItems({
+        tenantId,
+        from: ItemId.make('1'),
+        to: ItemId.make('2'),
+        edge: 'WORKS_WITH',
+        actor: { _tag: 'Agent', agentId: 'agent-1', runId: 'run-1' },
+      }),
+    )
+
+    expect(error.message).toContain('person and team')
+    expect(calls).toHaveLength(1)
+  }),
+)
+
 it.effect(
   'rejects unlisted links for a covered type pair in reverse order',
   () =>

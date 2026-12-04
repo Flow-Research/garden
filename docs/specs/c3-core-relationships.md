@@ -22,21 +22,21 @@ The linked [Garden Item Model and Relationships tab](https://docs.google.com/doc
 
 Names read from source to target. `Origin class` is metadata in the code list. It does not replace the stored edge `origin`, which continues to hold the actor and time.
 
-| Name | Source type | Target type | Origin class |
-| --- | --- | --- | --- |
-| `MEMBER_OF` | person | team | garden |
-| `ASSIGNED_TO` | task | person | garden |
-| `BELONGS_TO` | task | team | garden |
-| `SUBTASK_OF` | task | task | garden |
-| `PART_OF` | task | project | garden |
-| `FOLLOWS_FROM` | task | decision | garden |
-| `DECIDED_IN` | decision | meeting | garden |
-| `MIRRORS` | task | task | garden |
-| `ATTENDED_BY` | meeting | person | source |
-| `HAS_NOTES` | meeting | document | source |
-| `AUTHORED_BY` | document | person | source |
-| `ABOUT` | meeting or decision | project | content |
-| `DECIDED_BY` | decision | person | content |
+| Name           | Source type         | Target type | Origin class |
+| -------------- | ------------------- | ----------- | ------------ |
+| `MEMBER_OF`    | person              | team        | garden       |
+| `ASSIGNED_TO`  | task                | person      | garden       |
+| `BELONGS_TO`   | task                | team        | garden       |
+| `SUBTASK_OF`   | task                | task        | garden       |
+| `PART_OF`      | task                | project     | garden       |
+| `FOLLOWS_FROM` | task                | decision    | garden       |
+| `DECIDED_IN`   | decision            | meeting     | garden       |
+| `MIRRORS`      | task                | task        | garden       |
+| `ATTENDED_BY`  | meeting             | person      | source       |
+| `HAS_NOTES`    | meeting             | document    | source       |
+| `AUTHORED_BY`  | document            | person      | source       |
+| `ABOUT`        | meeting or decision | project     | content      |
+| `DECIDED_BY`   | decision            | person      | content      |
 
 `ABOUT` has two valid source types. The definition must represent both without duplicating the relationship name.
 
@@ -72,6 +72,7 @@ This adds one Helix round trip. A concurrent type change can cause a valid reque
 - Keep the existing system edges `HAS_SECTION`, `MENTIONS`, and `SAME_AS` as explicit exceptions with their current behavior.
 - For any other unlisted name, reject it only when the endpoint type pair matches a source-target pair in the C3 list, in either direction. A pair not covered by the list, such as `document -> document`, keeps free-text names.
 - When either endpoint has no core type, allow an unlisted free-text name.
+- Put the decision in two questions: Is the name listed? If not, does a listed name cover the pair in either direction? Reject only when the answer to the second question is yes.
 - Do not change or migrate existing edges.
 
 The check must preserve the existing not-found errors for missing or cross-tenant endpoints. It must not add fields to an edge or change the existing `origin` property.
@@ -130,7 +131,8 @@ Use the scripted Helix adapter in `packages/brain/tests/brain-graph.test.ts` to 
 - Every listed name accepts its allowed source and target types.
 - Each name rejects a wrong source type, a wrong target type, and an untyped endpoint.
 - `document -> document` allows an unlisted name.
-- `person -> project` rejects an unlisted name. This expected case needs a pair rule decision because no listed relationship covers this pair.
+- `person -> project` saves a free-text `WORKS_ON` link because no listed relationship covers this pair.
+- `person -> team` rejects an unlisted `WORKS_WITH` link because `MEMBER_OF` covers this pair.
 - `project -> task` rejects an unlisted name because `PART_OF` covers the reversed pair.
 - An unlisted name passes when one endpoint has no core type and when a typed pair is not covered by the list.
 - `HAS_SECTION`, `MENTIONS`, and `SAME_AS` keep their current behavior.
@@ -161,7 +163,3 @@ Use only local Docker services and a local Garden workspace. Start the local ser
 7. **Which names can the read filter accept?** Accept any non-blank exact edge name. This keeps reads available for existing free-text links. Use exact case to match stored edge labels. `HAS_SECTION`, `MENTIONS`, and `SAME_AS` remain queryable.
 8. **What does a filtered neighborhood return?** Require both the edge name and `incoming` or `outgoing`. Return the existing result shape, including the root item and its matching linked items. Reject a depth of two when the filter is set, because the filter describes one hop.
 9. **How should the service handle outer whitespace in an edge name?** Trim it before lookup and before writing, but preserve case. The agent schema already trims input. The service applies the same rule so a padded name cannot bypass the reserved-name check.
-
-## Open decision
-
-1. **How should the `person -> project` test behave?** The C3 list does not cover this pair, so the pair rule allows free-text names. This conflicts with the requested rejection test. Proposed answer: allow the link because rejecting it would add a pair exception that is not in the agreed list.
