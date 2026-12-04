@@ -83,9 +83,9 @@ Integration tests start a real Postgres container. They call `startTestDb` or `w
 
 There is no separate integration script. Integration test files end in `.integration.test.ts` by convention and run with `pnpm test` like any other test. Without Docker, those files fail.
 
-Set `GARDEN_PROFILE_TEST_DB=1` to log container startup, migration, and cleanup timestamps with the `TEST_DB_PROFILE` prefix. The startup interval includes image preparation and waiting for Postgres to accept connections.
+Set `GARDEN_PROFILE_TEST_DB=1` to log database setup, migration, and cleanup timestamps with the `TEST_DB_PROFILE` prefix. Container startup includes image preparation and waiting for Postgres to accept connections. The shared-container pilot logs that startup separately as `TEST_DB_SHARED_STARTUP_MS`.
 
-The agent-runtime approval, Executor, GitHub assignee, and skill assignment suites also use this helper. Each suite owns a migrated Postgres container and cleans it up after the tests. They run in CI through the `Checks` job without `GARDEN_TEST_DATABASE_URL` or a pre-existing local database. Database setup failures fail the suite instead of skipping permission checks.
+The agent-runtime approval, Executor, GitHub assignee, and skill assignment suites also use this helper. Database setup failures fail the suite. In the CI pilot, `GARDEN_SHARE_TEST_POSTGRES=1` gives the agent-runtime Vitest project one disposable Postgres container. Each helper call creates, migrates, and drops its own database. Vitest stops the container after the project finishes. Use the same flag to try the pilot locally with the full agent-runtime test command.
 
 To run these four suites:
 

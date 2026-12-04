@@ -73,6 +73,7 @@ jobs:
       - name: Test
         env:
           GARDEN_PROFILE_TEST_DB: '1'
+          GARDEN_SHARE_TEST_POSTGRES: '1'
         run: |
           pnpm turbo run test --filter='!@garden/agent-sdk-call-budget' --filter='!@garden/web'
           pnpm run test:dependency-security
