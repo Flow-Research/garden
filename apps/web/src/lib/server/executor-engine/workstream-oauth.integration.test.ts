@@ -38,8 +38,12 @@ vi.mock('@/lib/server/executor-runtime', () => ({
 }))
 
 const resource = 'https://workstream.flowresearch.tech/mcp'
-const issuer = 'https://identity.flowresearch.tech/realms/flow'
-const tokenUrl = `${issuer}/protocol/openid-connect/token`
+const issuer = 'https://identity.flowresearch.tech'
+const authorizationUrl =
+  'https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/auth'
+const revokeUrl =
+  'https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/revoke'
+const tokenUrl = `${issuer}/v1/tokens/exchange`
 const callback =
   'https://garden-dev.flow-research.workers.dev/api/oauth/callback'
 const resourceScopes = ['workstream:access', 'workstream-mcp-audience']
@@ -68,7 +72,7 @@ describe('Workstream public OAuth lifecycle', () => {
         fetch: http,
         resolveHostname: async () => [{ address: '93.184.216.34', family: 4 }],
       })
-      const url = `${issuer}/protocol/openid-connect/revoke`
+      const url = revokeUrl
       const input =
         mode === 'init'
           ? url
@@ -130,10 +134,13 @@ describe('Workstream public OAuth lifecycle', () => {
           scopes_supported: resourceScopes,
         })
       }
-      if (request.url === `${issuer}/.well-known/openid-configuration`) {
+      if (
+        request.url === `${issuer}/.well-known/oauth-authorization-server` ||
+        request.url === `${issuer}/.well-known/openid-configuration`
+      ) {
         return Response.json({
           issuer,
-          authorization_endpoint: `${issuer}/protocol/openid-connect/auth`,
+          authorization_endpoint: authorizationUrl,
           token_endpoint: tokenUrl,
           response_types_supported: ['code'],
           scopes_supported: scopes,
@@ -143,7 +150,7 @@ describe('Workstream public OAuth lifecycle', () => {
       if (request.url.includes('/.well-known/')) {
         return new Response(null, { status: 404 })
       }
-      if (request.url === `${issuer}/protocol/openid-connect/revoke`) {
+      if (request.url === revokeUrl) {
         revocationRedirects.push(request.redirect)
         if (revocationStatus !== 200) {
           return new Response(null, {
