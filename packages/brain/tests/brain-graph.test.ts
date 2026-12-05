@@ -18,6 +18,7 @@ import {
   type BrainItemType,
 } from '../src/domain/items.ts'
 import { CORE_RELATIONSHIPS } from '../src/domain/relationships.ts'
+import { membersScope, orgScope } from '../src/domain/scope.ts'
 import { HelixError } from '../src/errors.ts'
 import { Brain, makeBrain } from '../src/services/Brain.ts'
 import type { BrainShape } from '../src/services/Brain.ts'
@@ -499,6 +500,157 @@ it.effect('preserves task properties when a canonical update omits type', () =>
     expect(updated.taskStatus).toBe('in_progress')
     expect(updated.assigneeAgentId).toBe('agent-1')
     expect(calls[0]?.request.toJsonString()).not.toContain('"remove_property"')
+  }),
+)
+
+it.effect('writes a members scope as a string array without a scalar id', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const row = {
+      ...itemRow(1, 'Members note', 'note'),
+      scope_kind: 'members',
+      scope_user_ids: ['u1', 'u2'],
+    }
+    const brain = yield* testBrain(
+      (request) =>
+        request.toJsonString().includes('"query_name":"brain.index"')
+          ? { created: [row] }
+          : { item: [row] },
+      calls,
+    )
+    const scope = membersScope(['u2', 'u1', 'u2'])
+    const added = yield* brain.addItem({
+      tenantId,
+      kind: Kind.make('note'),
+      label: 'Members note',
+      origin: {
+        actor: { _tag: 'Human', userId: 'test-user' },
+        at: yield* DateTime.now,
+      },
+      scope,
+    })
+
+    expect(added.scope).toEqual(scope)
+    const request = calls[0]?.request.toJsonString() ?? ''
+    expect(request).toContain('["scope_kind",{"value":{"string":"members"}}]')
+    expect(request).toContain(
+      '["scope_user_ids",{"value":{"string_array":["u1","u2"]}}]',
+    )
+    expect(request).not.toContain('"scope_id"')
+  }),
+)
+
+it.effect(
+  'rejects oversized members scopes before Helix or embedding work',
+  () =>
+    Effect.gen(function* () {
+      const calls: HelixCall[] = []
+      let embeddingCalls = 0
+      const brain = yield* testBrain(
+        () => ({}),
+        calls,
+        undefined,
+        () =>
+          Effect.sync(() => {
+            embeddingCalls++
+          }),
+      )
+      const input = {
+        tenantId,
+        label: 'Oversized scope',
+        body: 'Body',
+        scope: {
+          kind: 'members' as const,
+          userIds: Array.from({ length: 51 }, (_, index) => `u${index}`),
+        },
+      }
+      const actor = { _tag: 'Human' as const, userId: 'test-user' }
+      const itemError = yield* Effect.flip(
+        brain.addItem({
+          ...input,
+          kind: Kind.make('note'),
+          origin: { actor, at: yield* DateTime.now },
+        }),
+      )
+      const textError = yield* Effect.flip(brain.addText({ ...input, actor }))
+
+      for (const error of [itemError, textError]) {
+        expect(error).toMatchObject({
+          _tag: 'HelixError',
+          message: 'invalid brain item',
+        })
+      }
+      expect(calls).toEqual([])
+      expect(embeddingCalls).toBe(0)
+    }),
+)
+
+it.effect(
+  'removes stored scope fields only when a canonical update supplies scope',
+  () =>
+    Effect.gen(function* () {
+      const calls: HelixCall[] = []
+      const existingRow = {
+        ...itemRow(1, 'Members note', 'note'),
+        scope_kind: 'members',
+        scope_user_ids: ['u1', 'u2'],
+      }
+      const orgRow = {
+        ...itemRow(1, 'Members note', 'note'),
+        scope_kind: 'org',
+      }
+      const brain = yield* testBrain((request) => {
+        const row = calls.length <= 2 ? existingRow : orgRow
+        return request.toJsonString().includes('"query_name":"brain.index"')
+          ? { updated: [row] }
+          : { item: [row] }
+      }, calls)
+      const input = {
+        tenantId,
+        kind: Kind.make('note'),
+        label: 'Members note',
+        canonical: { type: 'note', value: 'members-note' },
+        origin: {
+          actor: { _tag: 'Human' as const, userId: 'test-user' },
+          at: yield* DateTime.now,
+        },
+      }
+
+      const unchanged = yield* brain.addItem(input)
+      expect(unchanged.scope).toEqual(membersScope(['u1', 'u2']))
+      const unchangedRequest = calls[0]?.request.toJsonString() ?? ''
+      expect(unchangedRequest).not.toContain('"remove_property"')
+      expect(unchangedRequest).not.toContain('"scope_kind"')
+
+      const updated = yield* brain.addItem({ ...input, scope: orgScope() })
+      expect(updated.scope).toEqual(orgScope())
+      const updatedRequest = calls[2]?.request.toJsonString() ?? ''
+      expect(updatedRequest.match(/"remove_property"/g)).toHaveLength(2)
+      expect(updatedRequest).toContain('"name":"scope_id"')
+      expect(updatedRequest).toContain('"name":"scope_user_ids"')
+    }),
+)
+
+it.effect('rejects a stored members scope with no ids', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(
+      () => ({
+        item: [
+          {
+            ...itemRow(1, 'Invalid members note', 'note'),
+            scope_kind: 'members',
+          },
+        ],
+      }),
+      calls,
+    )
+
+    const error = yield* Effect.flip(brain.read(ItemId.make('1'), tenantId))
+    expect(error).toMatchObject({
+      _tag: 'HelixError',
+      message: 'invalid brain item scope',
+    })
   }),
 )
 
@@ -1063,7 +1215,6 @@ it.live.skipIf(skipHelixIntegration)(
   () =>
     Effect.gen(function* () {
       const helix = yield* HelixClient
-      const property = 'scope_user_ids'
       const userIds = ['a', 'b']
       const workspaceId = `ws-string-array-${crypto.randomUUID()}`
       yield* helix.run(
@@ -1072,7 +1223,7 @@ it.live.skipIf(skipHelixIntegration)(
             'created',
             g().addN(LABELS.Note, {
               [PROPS.tenantId]: workspaceId,
-              [property]: PropertyValue.stringArray(userIds),
+              [PROPS.scopeUserIds]: PropertyValue.stringArray(userIds),
             }),
           )
           .returning(['created'])
@@ -1088,14 +1239,14 @@ it.live.skipIf(skipHelixIntegration)(
         readBatch()
           .varAs(
             'value_map',
-            storedNode().valueMap([...Object.values(PROPS), property, '$id']),
+            storedNode().valueMap([...Object.values(PROPS), '$id']),
           )
           .varAs(
             'projection',
             storedNode().project([
               PropertyProjection.renamed('$id', 'id'),
               PropertyProjection.new(PROPS.tenantId),
-              PropertyProjection.new(property),
+              PropertyProjection.new(PROPS.scopeUserIds),
             ]),
           )
           .returning(['value_map', 'projection'])

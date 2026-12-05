@@ -49,11 +49,12 @@ import {
   isCoreRelationshipTypePair,
 } from '../domain/relationships.ts'
 import {
+  BrainScope,
   canViewScope,
+  MembersScope,
   orgScope,
   teamScope,
   userScope,
-  type BrainScope,
   type ScopeViewer,
 } from '../domain/scope.ts'
 import { EmbedError, HelixError } from '../errors.ts'
@@ -258,6 +259,7 @@ const ItemRow = Schema.Struct({
   body: Schema.optional(Schema.String),
   scope_kind: Schema.optional(Schema.String),
   scope_id: Schema.optional(Schema.String),
+  scope_user_ids: Schema.optional(Schema.Unknown),
   occurred_at: Schema.optional(Schema.String),
   updated_at: Schema.optional(Schema.String),
 })
@@ -370,6 +372,7 @@ const originJson = (origin: Origin): string =>
 const decodeScope = (
   kind: unknown,
   id: unknown,
+  userIds: unknown,
 ): Effect.Effect<BrainScope, HelixError> => {
   if (kind === undefined || kind === null || kind === '' || kind === 'org') {
     return Effect.succeed(orgScope())
@@ -379,6 +382,14 @@ const decodeScope = (
   }
   if (kind === 'user' && typeof id === 'string' && id !== '') {
     return Effect.succeed(userScope(id))
+  }
+  if (kind === 'members') {
+    return Schema.decodeUnknownEffect(MembersScope)({ kind, userIds }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new HelixError({ message: 'invalid brain item scope', cause }),
+      ),
+    )
   }
   return Effect.fail(new HelixError({ message: 'invalid brain item scope' }))
 }
@@ -392,7 +403,11 @@ const decodeRow = (row: Row): Effect.Effect<BrainItem, HelixError> =>
     )
     const id = yield* decodeItemId(row)
     const origin = yield* decodeItemOrigin(item.origin)
-    const scope = yield* decodeScope(item.scope_kind, item.scope_id)
+    const scope = yield* decodeScope(
+      item.scope_kind,
+      item.scope_id,
+      item.scope_user_ids,
+    )
     const updatedAt =
       item.updated_at === undefined
         ? undefined
@@ -560,6 +575,11 @@ const propsOf = (item: NewBrainItem): Record<string, PropertyValueInput> => {
     props[PROPS.scopeKind] = item.scope.kind
     if (item.scope.kind === 'team') props[PROPS.scopeId] = item.scope.teamId
     if (item.scope.kind === 'user') props[PROPS.scopeId] = item.scope.userId
+    if (item.scope.kind === 'members') {
+      props[PROPS.scopeUserIds] = PropertyValue.stringArray([
+        ...item.scope.userIds,
+      ])
+    }
   }
   if (item.occurredAt !== undefined) {
     props[PROPS.occurredAt] = new Date(
@@ -631,6 +651,7 @@ const itemProjection = () => [
   PropertyProjection.new('body'),
   PropertyProjection.new(PROPS.scopeKind),
   PropertyProjection.new(PROPS.scopeId),
+  PropertyProjection.new(PROPS.scopeUserIds),
   PropertyProjection.new(PROPS.occurredAt),
   PropertyProjection.new(PROPS.updatedAt),
 ]
@@ -1744,6 +1765,12 @@ export const makeBrain = Effect.gen(function* () {
             : existingNode
                 .removeProperty(PROPS.taskStatus)
                 .removeProperty(PROPS.assigneeAgentId)
+        const existingNodeWithFreshFields =
+          item.scope === undefined
+            ? existingNodeWithFreshTaskFields
+            : existingNodeWithFreshTaskFields
+                .removeProperty(PROPS.scopeId)
+                .removeProperty(PROPS.scopeUserIds)
         const request = (
           onExisting === 'return'
             ? batch.returning(['created', 'existing'])
@@ -1752,7 +1779,7 @@ export const makeBrain = Effect.gen(function* () {
                   'updated',
                   BatchCondition.varNotEmpty('existing'),
                   setProperties(
-                    existingNodeWithFreshTaskFields,
+                    existingNodeWithFreshFields,
                     propsWithoutR2Key(props),
                   )
                     .setProperty(PROPS.indexed, false)
@@ -1796,12 +1823,21 @@ export const makeBrain = Effect.gen(function* () {
       actor,
     }) =>
       Effect.gen(function* () {
+        const validatedScope =
+          scope === undefined
+            ? undefined
+            : yield* Schema.decodeUnknownEffect(BrainScope)(scope).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new HelixError({ message: 'invalid brain item', cause }),
+                ),
+              )
         const item: NewBrainItem = {
           tenantId,
           kind: kind ?? Kind.make(LABELS.Note),
           label,
           ...(summary === undefined ? {} : { summary }),
-          ...(scope === undefined ? {} : { scope }),
+          ...(validatedScope === undefined ? {} : { scope: validatedScope }),
           ...(canonical === undefined ? {} : { canonical }),
           body,
           origin: { actor, at: DateTime.makeUnsafe(new Date()) },
