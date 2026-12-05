@@ -7,6 +7,22 @@ const require = createRequire(import.meta.url)
 const proxyaddr = require('proxy-addr')
 const { quote } = require('shell-quote')
 
+test('ONNX model schemas round-trip through their installed Protobuf runtime', () => {
+  const transformersRequire = createRequire(
+    require.resolve('@xenova/transformers'),
+  )
+  const onnxRuntimeRequire = createRequire(
+    transformersRequire.resolve('onnxruntime-web'),
+  )
+  const { onnx } = onnxRuntimeRequire('onnx-proto')
+  const model = { producerName: 'Garden', graph: { name: 'identity' } }
+  const encoded = onnx.ModelProto.encode(model).finish()
+  assert.deepEqual(
+    onnx.ModelProto.toObject(onnx.ModelProto.decode(encoded)),
+    model,
+  )
+})
+
 test('Seroval retains ordinary structured values and settled promises', async () => {
   const value = {
     date: new Date('2026-11-21T00:00:00Z'),

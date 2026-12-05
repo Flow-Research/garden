@@ -3,7 +3,7 @@ title: Authentication and server-function dependency security
 description: Patched dependency families, callback preservation, and required compatibility evidence.
 status: proposal
 owner: "@Umoren"
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-05
 ---
 
 ## Scope
@@ -95,10 +95,6 @@ The PostCSS identifier generator ends when the size is zero. That check runs in 
 PostCSS retains a previous source map and refuses an indexed source map with an extreme section offset.
 `scripts/screenshot-webp.mjs` converts generated PNG and SVG inputs in a temporary directory and refuses a truncated PNG.
 
-GraphQL Tools, protobufjs, Tiptap and ProseMirror View retain their high audit findings.
-The patched GraphQL Tools and protobufjs releases are in a later major version than their parents declare.
-Tiptap and ProseMirror View need a separate rich-text unit with editor tests.
-
 ## Advisory refresh
 
 Later advisories reached several versions that the earlier units selected.
@@ -139,25 +135,31 @@ The agent-runtime and brain coverage packages move to `4.1.12`, because each dec
 
 ### Filesystem matching
 
-TypeORM `0.3.31` and Testcontainers' `archiver-utils@5.0.2` resolve `glob@14.0.7` through scoped overrides. Both call `glob.sync`. This release resolves `minimatch@11.0.10` and addresses the `glob` cancellation and `minimatch` matching advisories. ExcelJS uses an older `glob` branch outside these advisory ranges.
+TypeORM `0.3.31` and Testcontainers' `archiver-utils@5.0.2` resolve `glob@14.0.7` through scoped overrides. Both call `glob.sync`. This release resolves `minimatch@11.0.10` and addresses the `glob` cancellation and `minimatch` matching advisories.
 
 Think imports the Agents SDK skill runner, which imports `just-bash` even though the SDK declares it as an optional peer. The web app and agent runtime provide `just-bash@3.6.2` from the workspace catalog. The call-budget Worker test package supplies the same peer as a dev dependency. This release uses its own matcher in place of the `minimatch@10` dependency.
 
 The dependency checks exercise file discovery through TypeORM and both archive owners, and shell glob expansion through the Bash peer resolved from Think. The Worker build and call-budget suite check that the peer can be loaded in the Worker bundle.
 
-### Remaining findings
+### December advisory fixes
 
-These findings stay open. A fix needs a later major version than the parent declares, or the advisory does not reach the parent's use.
+DOMPurify moves from `3.4.18` to `3.5.1` for Mermaid and PostHog. The npm audit also found `ws@8.21.0` and `valibot@1.2.0`. Both stay on their current major versions and resolve to `ws@8.23.1` and `valibot@1.4.2`.
 
-| Dependency                       | Installed version         | Parent that installs it                                          | First fixed version |
-| -------------------------------- | ------------------------- | ---------------------------------------------------------------- | ------------------- |
-| `protobufjs`                     | `6.11.6`                  | `onnxruntime-web` in `@xenova/transformers`                      | 7.x                 |
-| `@graphql-tools/utils`           | `10.11.0`, `11.2.1`       | GraphQL Yoga in the Executor GraphQL plugin                      | `12.0.2`            |
-| `katex`                          | `0.16.45`                 | Streamdown math and Mermaid                                      | `0.18.2`            |
-| `uuid`                           | `8.3.2`                   | ExcelJS                                                          | `11.1.1`            |
+The remaining Dependabot alerts required versions outside their parents' declared ranges. Each override covers an affected dependency or parent.
 
-The `uuid` advisory affects the v3, v5 and v6 generators when the caller passes an output buffer. ExcelJS calls only `v4()`.
-The vendored `better-result` source in `.agents/skills/` declares `vitest` but is not a workspace package.
+| Dependency | Selected version | Parent |
+| --- | --- | --- |
+| `@graphql-tools/utils` | `12.0.2` | GraphQL Yoga and the GraphQL Tools packages it installs |
+| `@hono/node-server` | `2.1.11` | Alchemy's Prisma development server and the MCP SDK |
+| `katex` | `0.18.2` | Streamdown Math, Mermaid, rehype-katex and micromark-extension-math |
+| `protobufjs` | `7.6.5` | `onnx-proto` in `onnxruntime-web` |
+| `uuid` | `11.1.1` | ExcelJS |
+
+The npm audit also flags `glob@7.2.3` in ExcelJS. Both archive utilities call `glob.sync` and now use `glob@14.0.7`. The ExcelJS ZIP reader uses `unzipper@0.12.1`, which drops the separate path to glob through `fstream` and `rimraf`. Later unzipper releases import the AWS S3 client in their ZIP module, which the Worker build cannot resolve.
+
+The vendored `better-result` reference has its own Bun lockfile and test toolchain. It uses Vitest `4.1.12` and resolves the remaining Bun audit findings within their existing majors.
+
+Package audits cover the versions that pnpm and Bun install. The ONNX Runtime Web and ExcelJS upstream browser bundles contain their own Protobuf and UUID code. Updating the dependency graph leaves those embedded copies in the published bundles.
 
 ## Server functions
 
