@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
+import { Schema } from 'effect'
 import {
+  BrainScope,
   canViewScope,
+  membersScope,
   narrowestScope,
   orgScope,
   scopeKey,
   teamScope,
   userScope,
-  type BrainScope,
   type ScopeViewer,
 } from '../src/domain/scope.ts'
 
@@ -36,13 +38,49 @@ describe('canViewScope', () => {
     expect(canViewScope(scope, viewer({ userId: 'u2' }))).toBe(false)
     expect(canViewScope(scope, viewer({}))).toBe(false)
   })
+
+  it('shows members scope only to users in the list', () => {
+    const scope = membersScope(['u1', 'u2'])
+    expect(canViewScope(scope, viewer({ userId: 'u1' }))).toBe(true)
+    expect(canViewScope(scope, viewer({ userId: 'u3' }))).toBe(false)
+    expect(canViewScope(scope, viewer({}))).toBe(false)
+    expect(canViewScope(scope, viewer({ userId: 'u3', teamIds: ['u1'] }))).toBe(
+      false,
+    )
+  })
+})
+
+describe('members scope', () => {
+  it('deduplicates and sorts the user IDs', () => {
+    expect(membersScope(['u2', 'u1', 'u2'])).toEqual({
+      kind: 'members',
+      userIds: ['u1', 'u2'],
+    })
+  })
+
+  it.each([
+    { userIds: [], valid: false },
+    { userIds: ['u1'], valid: true },
+    { userIds: Array.from({ length: 50 }, (_, i) => `u${i}`), valid: true },
+    { userIds: Array.from({ length: 51 }, (_, i) => `u${i}`), valid: false },
+    { userIds: [''], valid: false },
+  ])('validates the list of user IDs %j', ({ userIds, valid }) => {
+    expect(Schema.is(BrainScope)({ kind: 'members', userIds })).toBe(valid)
+  })
 })
 
 describe('scopeKey', () => {
-  it('distinguishes the three scopes and their targets', () => {
+  it('distinguishes scope kinds and their targets', () => {
     expect(scopeKey(orgScope())).toBe('org')
     expect(scopeKey(teamScope('t1'))).toBe('team:t1')
     expect(scopeKey(userScope('u1'))).toBe('user:u1')
+  })
+
+  it('uses the same members key regardless of order', () => {
+    expect(scopeKey(membersScope(['u1', 'u2']))).toBe('members:u1,u2')
+    expect(scopeKey({ kind: 'members', userIds: ['u2', 'u1'] })).toBe(
+      'members:u1,u2',
+    )
   })
 })
 
@@ -70,12 +108,24 @@ describe('narrowestScope', () => {
     )
   })
 
+  it('keeps a members scope shared by all restricted sources', () => {
+    const scope = membersScope(['u1', 'u2'])
+    expect(narrowestScope([orgScope(), scope])).toEqual(scope)
+    expect(
+      narrowestScope([scope, { kind: 'members', userIds: ['u2', 'u1'] }]),
+    ).toEqual(scope)
+  })
+
   it('refuses to derive when two incomparable scopes are mixed', () => {
     const cases: readonly BrainScope[][] = [
       [teamScope('t1'), teamScope('t2')],
       [userScope('u1'), userScope('u2')],
       [teamScope('t1'), userScope('u1')],
       [orgScope(), teamScope('t1'), userScope('u1')],
+      [membersScope(['u1']), membersScope(['u2'])],
+      [userScope('u1'), membersScope(['u1'])],
+      [membersScope(['u1']), userScope('u1')],
+      [membersScope(['a,b', 'c']), membersScope(['a', 'b,c'])],
     ]
     for (const scopes of cases) {
       expect(narrowestScope(scopes)).toBeUndefined()
