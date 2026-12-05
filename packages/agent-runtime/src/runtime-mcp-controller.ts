@@ -228,7 +228,11 @@ function withPlainFailureMessage(value: unknown, failure: ExecutorToolFailure) {
     ? value.structuredContent
     : null
   const structuredError = structured?.error
-  const preservedError = isRecord(structuredError) ? structuredError : undefined
+  const preservedError = isRecord(structuredError)
+    ? structuredError
+    : isRecord(value.error)
+      ? value.error
+      : undefined
   const hasRawMessage =
     typeof structuredError === 'string'
       ? structuredError.trim().length > 0

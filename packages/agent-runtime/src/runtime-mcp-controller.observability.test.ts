@@ -282,6 +282,55 @@ describe('executor tool lifecycle logging', () => {
     })
   })
 
+  it('keeps top-level error diagnostics when adding structured content', async () => {
+    const rawError = 'Not enough Decide credits to run this request.'
+    const returned = {
+      isError: true,
+      content: [{ type: 'text', text: rawError }],
+      error: {
+        code: 'insufficient_credits',
+        status: 500,
+        mcpCode: -32000,
+        message: rawError,
+      },
+    }
+    const { controller, rawToolKey } = makeLoggingController(
+      async () => returned,
+    )
+    const wrapped = controller.wrapGetAITools(() => ({
+      [rawToolKey]: {
+        name: EXECUTOR_TOOL,
+        description: 'probe executor tool',
+        inputSchema: z.object({ code: z.string() }),
+        execute: async () => returned,
+      },
+    }))
+    const tool = wrapped[rawToolKey]
+    if (!tool || !('execute' in tool) || typeof tool.execute !== 'function') {
+      throw new Error('expected a wrapped executor tool')
+    }
+    const input = {
+      code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+    }
+    const execute = tool.execute as (
+      input: unknown,
+      options: unknown,
+    ) => Promise<unknown>
+    const output = await execute(input, { toolCallId: 'call-top-level' })
+
+    expect(output).toMatchObject({
+      structuredContent: {
+        userMessage: "Couldn't create calendar event.",
+        error: {
+          code: 'insufficient_credits',
+          status: 500,
+          mcpCode: -32000,
+          message: rawError,
+        },
+      },
+    })
+  })
+
   it('keeps direct Decide copy in the model output', async () => {
     const rawError = 'Not enough Decide credits to run this request.'
     const returned = {
