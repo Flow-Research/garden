@@ -10,7 +10,12 @@
     "artifacts",
     "skills",
     "teams",
+    "settings",
+    "product-tour",
     "permissions",
-    "handbook"
+    "brain-item-types",
+    "handbook",
+    "database-load-testing",
+    "model-health-check"
   ]
 }

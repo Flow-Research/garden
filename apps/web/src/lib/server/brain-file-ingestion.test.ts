@@ -1,7 +1,13 @@
-// @vitest-environment node
+import { Result } from 'better-result'
 import { DateTime, Effect, Layer } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ItemId, Kind, WorkspaceId, type BrainItem } from '@garden/brain/domain'
+import {
+  ItemId,
+  Kind,
+  WorkspaceId,
+  type BrainItem,
+  type NewBrainItem,
+} from '@garden/brain/domain'
 import { Brain, type BrainShape } from '@garden/brain/services/brain'
 import { HelixError } from '@garden/brain/errors'
 import type { AppEnv } from '@/lib/server/env'
@@ -57,15 +63,13 @@ const brainFiles = {} as AppEnv['BRAIN_FILES']
 
 const unused = () => Effect.die('unused Brain operation')
 
-/** Runs the production service layer with only Brain indexing replaced. */
-const runDeferredBrainIndexAndAudit = (
-  indexEffect: Effect.Effect<BrainItem, HelixError>,
-) => {
-  const brain = Brain.of({
+const makeTestBrain = (overrides: Partial<BrainShape> = {}) =>
+  Brain.of({
     ensureIndexes: () => Effect.void,
-    index: () => indexEffect,
+    index: () => Effect.die('unused index'),
     addItem: unused,
     addText: unused,
+    replaceFileContent: () => Effect.die('unused replaceFileContent'),
     updateItemMetadata: unused,
     updateIndexStatus: (input) =>
       Effect.sync(() => {
@@ -83,11 +87,17 @@ const runDeferredBrainIndexAndAudit = (
     readFileItem: unused,
     readFile: unused,
     listFiles: unused,
+    ...overrides,
   } satisfies BrainShape)
-  const live = makeBrainFileIngestionLayer({
+
+const makeIngestionLayer = (
+  brain: BrainShape,
+  env: Pick<AppEnv, 'BRAIN_FILES' | 'HYPERDRIVE'> = {
     BRAIN_FILES: brainFiles,
     HYPERDRIVE: hyperdrive,
-  }).pipe(
+  },
+) =>
+  makeBrainFileIngestionLayer(env).pipe(
     Layer.provide(
       Layer.merge(
         Layer.succeed(Brain, brain),
@@ -95,6 +105,12 @@ const runDeferredBrainIndexAndAudit = (
       ),
     ),
   )
+
+/** Runs the production service layer with only Brain indexing replaced. */
+const runDeferredBrainIndexAndAudit = (
+  indexEffect: Effect.Effect<BrainItem, HelixError>,
+) => {
+  const live = makeIngestionLayer(makeTestBrain({ index: () => indexEffect }))
   return Effect.runPromise(
     Effect.flatMap(BrainFileIngestion, (ingestion) =>
       ingestion.indexAndAudit({
@@ -108,10 +124,12 @@ const runDeferredBrainIndexAndAudit = (
 
 describe('deferred brain indexing audit trigger', () => {
   beforeEach(() => {
-    mockEnsureAgentRow.mockReset().mockResolvedValue({
-      id: 'agent-1',
-      hostName: 'agent-host-1',
-    })
+    mockEnsureAgentRow.mockReset().mockResolvedValue(
+      Result.ok({
+        id: 'agent-1',
+        hostName: 'agent-host-1',
+      }),
+    )
     mockGetAgentByName.mockReset().mockResolvedValue({
       startBrainAudit: mockStartBrainAudit,
     })
@@ -121,6 +139,54 @@ describe('deferred brain indexing audit trigger', () => {
     mockStartBrainAudit
       .mockReset()
       .mockResolvedValue({ ok: true, status: 'completed' })
+  })
+
+  it('sets document type when it creates an uploaded file item', async () => {
+    let addItemInput: NewBrainItem | undefined
+    const brain = makeTestBrain({
+      addItem: (input) =>
+        Effect.sync(() => {
+          addItemInput = input
+          return {
+            ...indexedItem,
+            ...input,
+            id: ItemId.make('uploaded-item'),
+            indexed: false,
+          }
+        }),
+    })
+    const uploadBucket = {
+      ...brainFiles,
+      put: vi.fn().mockResolvedValue(undefined),
+      delete: vi.fn().mockResolvedValue(undefined),
+    }
+    const staged = await Effect.runPromise(
+      Effect.flatMap(BrainFileIngestion, (ingestion) =>
+        ingestion.stage({
+          file: new File(['Garden file text'], 'garden.txt', {
+            type: 'text/plain',
+          }),
+          itemId: 'uploaded-item',
+          ownerUserId: 'user-1',
+          r2Key: 'brain/workspaces/workspace-1/uploaded-item/garden.txt',
+          workspaceId: 'workspace-1',
+        }),
+      ).pipe(
+        Effect.provide(
+          makeIngestionLayer(brain, {
+            BRAIN_FILES: uploadBucket,
+            HYPERDRIVE: hyperdrive,
+          }),
+        ),
+      ),
+    )
+
+    expect(addItemInput).toMatchObject({
+      kind: Kind.make('file'),
+      type: 'document',
+    })
+    expect(staged.type).toBe('document')
+    expect(uploadBucket.put).toHaveBeenCalledTimes(1)
   })
 
   it('calls the workspace AgentDO only after indexing succeeds', async () => {
@@ -162,6 +228,21 @@ describe('deferred brain indexing audit trigger', () => {
       status: 'failed',
       error: 'index failed',
     })
+  })
+
+  it('keeps indexed content when default-agent recovery is denied', async () => {
+    mockEnsureAgentRow.mockResolvedValueOnce(
+      Result.err(new Error('setup recovery denied')),
+    )
+    await expect(
+      runDeferredBrainIndexAndAudit(Effect.succeed(indexedItem)),
+    ).resolves.toBeUndefined()
+    expect(mockStartBrainAudit).not.toHaveBeenCalled()
+    expect(mockUpdateIndexStatus).toHaveBeenCalledTimes(1)
+    expect(mockLogError).toHaveBeenCalledWith(
+      'brain file deferred audit failed',
+      expect.objectContaining({ itemId: 'item-42' }),
+    )
   })
 
   it('logs AgentDO failures without rejecting the deferred task', async () => {

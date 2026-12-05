@@ -372,7 +372,7 @@ export function ConnectionsPage({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div className="flex h-full min-h-0 flex-col">
       <header className="px-8 pt-6 pb-1">
         <div className="flex items-baseline justify-between gap-4">
           <h1 className="text-lg font-semibold tracking-[-0.015em] text-foreground">
@@ -402,7 +402,7 @@ export function ConnectionsPage({
           </TabsList>
         </Tabs>
 
-        <div className="relative mt-4 max-w-2xl">
+        <div className="relative mt-4 max-w-2xl" data-tour="connectors-search">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             ref={searchInputRef}

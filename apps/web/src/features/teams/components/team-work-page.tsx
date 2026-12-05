@@ -16,10 +16,12 @@ import {
   EmptyTitle,
 } from '@garden/ui/components/ui/empty'
 import { Button } from '@garden/ui/components/ui/button'
+import { cn } from '@garden/ui/lib/utils'
 import { Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { BoardView } from '@/features/issues/components/board-view'
 import { ListView } from '@/features/issues/components/list-view'
+import { StatusIcon } from '@/features/issues/components/status-icon'
 import { PageHeader } from '@/features/layout/page-header'
 import { CreateIssueModal } from '@/features/modals/create-issue'
 import { useUpdateIssue } from '@/lib/issues/mutations'
@@ -27,18 +29,17 @@ import { projectListOptions } from '@/lib/projects/queries'
 import { memberListOptions } from '@/lib/workspace/queries'
 import { allTeamIssuesOptions, teamListOptions } from '../queries'
 import { teamIssueViewStore } from '../view-store'
-import { StatusIcon } from '@/features/issues/components/status-icon'
 import { TeamMembersLoadError } from './team-route-error'
 import { TeamSummaryCard } from './team-summary-card'
 import { ViewModeToggle } from './team-tab-toolbar'
-import { hashColor, teamColor } from './team-tokens'
+import { hashColor, teamColor, TEAM_BOARD_FRAME_CLASS } from './team-tokens'
 
 /**
  * Admin-only cross-team work surface backing the sidebar Teams dropdown
- * (Teams › Issues). A single Issues view: the toggle beside the Team pills
- * flips between the design's grouped Team list and the kanban board. The page
- * defaults to the All view (every team-scoped issue) and the Team pills toggle
- * single-Team filters.
+ * (Teams › Issues). The status cards count every Team issue; the Team pills
+ * narrow the issues to one Team, with All as the default, and the toggle beside them flips between
+ * the grouped list and the board. Garden has no Backlog status, so the
+ * design's Backlog card is In Review, as on the Team detail Issues tab.
  */
 export function TeamWorkPage() {
   const wsId = useWorkspaceId()
@@ -48,7 +49,6 @@ export function TeamWorkPage() {
   const [createData, setCreateData] = useState<Record<string, unknown> | null>(
     null,
   )
-  const updateIssueMutation = useUpdateIssue()
 
   const {
     data: members,
@@ -111,15 +111,11 @@ export function TeamWorkPage() {
   )
 
   const counts = useMemo(() => {
-    let todo = 0
-    let inProgress = 0
-    let done = 0
+    const byStatus = new Map<IssueStatus, number>()
     for (const issue of allIssues) {
-      if (issue.status === 'todo') todo += 1
-      else if (issue.status === 'in_progress') inProgress += 1
-      else if (issue.status === 'done') done += 1
+      byStatus.set(issue.status, (byStatus.get(issue.status) ?? 0) + 1)
     }
-    return { todo, inProgress, done }
+    return byStatus
   }, [allIssues])
 
   const doneTotal = useMemo(
@@ -128,9 +124,9 @@ export function TeamWorkPage() {
   )
 
   /**
-   * Shared by the header CTA and the per-status/column plus buttons. The modal
+   * Shared by the header CTA and the per-status plus buttons. The modal
    * receives the filtered Team when one is active, otherwise the Team picker
-   * (All view), plus any per-status data from the list/board.
+   * (All view), plus any per-status data from the list.
    */
   const openCreateIssue = useCallback(
     (data?: Record<string, unknown> | null) => {
@@ -138,25 +134,6 @@ export function TeamWorkPage() {
       setCreateOpen(true)
     },
     [],
-  )
-
-  const handleMoveIssue = useCallback(
-    (issueId: string, newStatus: IssueStatus, newPosition?: string) => {
-      const viewState = teamIssueViewStore.getState()
-      if (viewState.sortBy !== 'position') {
-        viewState.setSortBy('position')
-        viewState.setSortDirection('asc')
-      }
-      updateIssueMutation.mutate(
-        {
-          id: issueId,
-          status: newStatus,
-          ...(newPosition !== undefined ? { position: newPosition } : {}),
-        },
-        { onError: () => toast.error('Failed to move issue') },
-      )
-    },
-    [updateIssueMutation],
   )
 
   if (membersPending) {
@@ -182,36 +159,35 @@ export function TeamWorkPage() {
         </Link>
         <span className="text-sm text-text-tertiary">/</span>
         <span className="text-sm font-medium text-text-default">Issues</span>
-        {teams.length > 0 ? (
-          <Button
-            className="ml-auto h-8 gap-2 rounded-md px-3"
-            onClick={() => openCreateIssue()}
-          >
-            <Plus className="size-4" />
-            New Issue
-          </Button>
-        ) : null}
       </PageHeader>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-[80rem] flex-col gap-5 px-6 py-5">
-          <div className="flex gap-4">
-            <TeamSummaryCard
-              icon={<StatusIcon status="todo" className="size-4.5" />}
-              label="Todo"
-              value={counts.todo}
-            />
-            <TeamSummaryCard
-              icon={<StatusIcon status="in_progress" className="size-4.5" />}
-              label="In Progress"
-              value={counts.inProgress}
-            />
-            <TeamSummaryCard
-              icon={<StatusIcon status="done" className="size-4.5" />}
-              label="Done"
-              value={counts.done}
-            />
+        <div className="mx-auto flex min-h-full w-full max-w-[80rem] flex-col gap-6 px-4 py-6 sm:px-6 md:py-10">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <h1 className="text-xl font-medium">Issues</h1>
+            {teams.length > 0 ? (
+              <Button
+                className="h-8 gap-2 rounded-md px-3"
+                onClick={() => openCreateIssue()}
+              >
+                <Plus className="size-4" />
+                New Issue
+              </Button>
+            ) : null}
           </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {STATUS_CARDS.map(({ status, label }) => (
+              <TeamSummaryCard
+                icon={<StatusIcon status={status} className="size-4.5" />}
+                key={status}
+                label={label}
+                value={counts.get(status) ?? 0}
+              />
+            ))}
+          </div>
+
+          <div className="border-t border-border-default" />
 
           {teams.length === 0 ? (
             <Empty className="rounded-2xl bg-background-main-secondary py-16">
@@ -224,47 +200,38 @@ export function TeamWorkPage() {
             </Empty>
           ) : (
             <ViewStoreProvider store={teamIssueViewStore}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1">
-                  <button
-                    type="button"
+              <div className="flex items-center justify-between gap-2">
+                <div className="-ml-4 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-4 sm:ml-0 sm:flex-wrap sm:pl-0">
+                  <TeamPill
+                    active={!effectiveTeam}
                     onClick={() => setSelectedTeamId(null)}
-                    className={
-                      !effectiveTeam
-                        ? 'flex h-6 items-center rounded-pill bg-background-brand-tertiary px-4 text-sm text-text-brand-secondary'
-                        : 'flex h-6 items-center rounded-pill bg-background-main-secondary px-4 text-sm text-text-neutral-default hover:bg-background-main-secondary-hover'
-                    }
                   >
                     All
-                  </button>
+                  </TeamPill>
                   {teams.map((team) => {
                     const active = team.id === effectiveTeam?.id
                     return (
-                      <button
+                      <TeamPill
+                        active={active}
                         key={team.id}
-                        type="button"
                         onClick={() =>
                           setSelectedTeamId(active ? null : team.id)
                         }
-                        className={
-                          active
-                            ? 'flex h-6 items-center rounded-pill bg-background-brand-tertiary px-4 text-sm text-text-brand-secondary'
-                            : 'flex h-6 items-center rounded-pill bg-background-main-secondary px-4 text-sm text-text-neutral-default hover:bg-background-main-secondary-hover'
-                        }
                       >
                         {team.name}
-                      </button>
+                      </TeamPill>
                     )
                   })}
                 </div>
-                <ViewModeToggle />
+                <div className="shrink-0">
+                  <ViewModeToggle />
+                </div>
               </div>
 
               <TeamWorkPanel
                 doneTotal={doneTotal}
-                filteredIssues={filteredIssues}
+                issues={filteredIssues}
                 onCreateIssue={openCreateIssue}
-                onMoveIssue={handleMoveIssue}
                 projects={projects}
                 teamChips={teamChips}
               />
@@ -292,56 +259,114 @@ export function TeamWorkPage() {
 }
 
 /**
- * Renders the list or board for the admin cross-team Issues page based on the
- * shared `teamIssueViewStore` viewMode. Split out of `TeamWorkPage` because
- * the view store is only available below the `ViewStoreProvider` — the toggle
- * in the pills row above writes the same state this reads.
+ * List or board for the cross-team Issues page, following the shared
+ * `teamIssueViewStore` viewMode. Split out of `TeamWorkPage` because the view
+ * store is only readable below its `ViewStoreProvider`.
  */
 function TeamWorkPanel({
   doneTotal,
-  filteredIssues,
+  issues,
   onCreateIssue,
-  onMoveIssue,
   projects,
   teamChips,
 }: {
   doneTotal: number
-  filteredIssues: Issue[]
+  issues: Issue[]
   onCreateIssue: (data?: Record<string, unknown> | null) => void
-  onMoveIssue: (
-    issueId: string,
-    newStatus: IssueStatus,
-    newPosition?: string,
-  ) => void
   projects: Map<string, { title: string; color: string }>
   teamChips: Map<string, { name: string; color: string }>
 }) {
   const viewMode = useViewStore((s) => s.viewMode)
+  const statusFilters = useViewStore((s) => s.statusFilters)
+  const updateIssueMutation = useUpdateIssue()
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {viewMode === 'board' ? (
-        <BoardView
-          issues={filteredIssues}
-          allIssues={filteredIssues}
-          visibleStatuses={BOARD_STATUSES}
-          hiddenStatuses={[]}
-          onMoveIssue={onMoveIssue}
-          doneTotal={doneTotal}
-          teamChips={teamChips}
-          onCreateIssue={onCreateIssue}
-        />
-      ) : (
-        <ListView
-          issues={filteredIssues}
-          visibleStatuses={BOARD_STATUSES}
-          teamChips={teamChips}
-          projects={projects}
-          variant="team"
-          doneTotal={doneTotal}
-          onCreateIssue={onCreateIssue}
-        />
-      )}
+  // The board's hide/show column controls write the shared `statusFilters`,
+  // so the board must read them back or hiding a column does nothing here
+  // and only shows up on the Team detail tab. The list keeps every status:
+  // this page has no Filter control to reveal or clear a status filter.
+  const { boardVisible, boardHidden } = useMemo(() => {
+    if (statusFilters.length === 0) {
+      return { boardVisible: BOARD_STATUSES, boardHidden: [] }
+    }
+    return {
+      boardVisible: BOARD_STATUSES.filter((s) => statusFilters.includes(s)),
+      boardHidden: BOARD_STATUSES.filter((s) => !statusFilters.includes(s)),
+    }
+  }, [statusFilters])
+
+  const handleMoveIssue = useCallback(
+    (issueId: string, newStatus: IssueStatus, newPosition?: string) => {
+      const viewState = teamIssueViewStore.getState()
+      if (viewState.sortBy !== 'position') {
+        viewState.setSortBy('position')
+        viewState.setSortDirection('asc')
+      }
+      updateIssueMutation.mutate(
+        {
+          id: issueId,
+          status: newStatus,
+          ...(newPosition !== undefined ? { position: newPosition } : {}),
+        },
+        { onError: () => toast.error('Failed to move issue') },
+      )
+    },
+    [updateIssueMutation],
+  )
+
+  return viewMode === 'board' ? (
+    <div className={TEAM_BOARD_FRAME_CLASS}>
+      <BoardView
+        allIssues={issues}
+        doneTotal={doneTotal}
+        hiddenStatuses={boardHidden}
+        issues={issues}
+        onCreateIssue={onCreateIssue}
+        onMoveIssue={handleMoveIssue}
+        teamChips={teamChips}
+        visibleStatuses={boardVisible}
+      />
     </div>
+  ) : (
+    <ListView
+      doneTotal={doneTotal}
+      issues={issues}
+      onCreateIssue={onCreateIssue}
+      projects={projects}
+      teamChips={teamChips}
+      variant="team"
+      visibleStatuses={BOARD_STATUSES}
+    />
+  )
+}
+
+const STATUS_CARDS: readonly { status: IssueStatus; label: string }[] = [
+  { status: 'todo', label: 'Todo' },
+  { status: 'in_progress', label: 'In Progress' },
+  { status: 'in_review', label: 'In Review' },
+]
+
+function TeamPill({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      aria-pressed={active}
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'flex h-6 shrink-0 items-center rounded-pill px-4 text-sm',
+        active
+          ? 'bg-background-brand-tertiary text-text-brand-secondary'
+          : 'bg-background-main-secondary text-text-neutral-default hover:bg-background-main-secondary-hover',
+      )}
+    >
+      {children}
+    </button>
   )
 }

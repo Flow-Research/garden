@@ -73,6 +73,8 @@ export interface SearchIssuesResponse {
 export interface UpdateMeRequest {
   name?: string
   avatar_url?: string
+  /** Records that the product tour ended; the server stamps the time. */
+  product_tour_completed?: true
 }
 
 export interface CreateMemberRequest {
@@ -80,6 +82,12 @@ export interface CreateMemberRequest {
   role?: MemberRole
   /** Idempotent re-send of an existing pending (or expired) invitation. */
   resend?: boolean
+  /** Teams the invitee joins on accept. */
+  team_ids?: string[]
+}
+
+export interface WorkspaceTeamSettings {
+  default_team_id: string | null
 }
 
 export interface UpdateMemberRequest {

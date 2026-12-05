@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as schema from '@garden/db/schema'
@@ -56,6 +55,7 @@ describe('GET /api/inbox brain proposals', () => {
       { id: fallbackId, email: `${fallbackId}@example.com`, name: 'Fallback' },
     ])
     await testDb.db.insert(schema.brainWriteProposal).values({
+      operationKey: crypto.randomUUID(),
       id: proposalId,
       workspaceId,
       runId: 'run-1',
