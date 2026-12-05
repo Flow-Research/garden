@@ -5,6 +5,7 @@
  * into `../chat-composer.tsx` directly.
  */
 export { Composer, type ComposerHandle, type ComposerProps } from './composer'
+export { ComposerConnectApps } from './composer-connect-apps'
 /**
  * `EMPTY_INTRO_EASE` lives with the pills rather than in the controller so the
  * pill animation and the composer's lift animation cannot drift apart — the

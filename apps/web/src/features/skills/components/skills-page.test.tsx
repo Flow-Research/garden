@@ -205,6 +205,44 @@ describe('SkillsPage list states', () => {
   })
 })
 
+describe('SkillsPage tour anchor', () => {
+  // The product tour's "Add a skill" step targets [data-tour="skills-add"].
+  function tourAnchor() {
+    const anchors = document.querySelectorAll<HTMLElement>(
+      '[data-tour="skills-add"]',
+    )
+    expect(anchors).toHaveLength(1)
+    const [anchor] = anchors
+    if (!anchor) throw new Error('no skills-add anchor')
+    return within(anchor)
+  }
+
+  it('marks both add actions in an empty library', async () => {
+    vi.clearAllMocks()
+    mocks.listSkills.mockResolvedValue([])
+    renderPage()
+
+    await screen.findByText('Your skill library is empty')
+    expect(
+      tourAnchor().getByRole('button', { name: 'Browse skills' }),
+    ).toBeInTheDocument()
+    expect(
+      tourAnchor().getByRole('button', { name: 'Create yours' }),
+    ).toBeInTheDocument()
+  })
+
+  it('marks the Add skill button in a populated library', async () => {
+    vi.clearAllMocks()
+    mocks.listSkills.mockResolvedValue([skill({})])
+    mocks.getSkill.mockResolvedValue(skill({}))
+    renderPage()
+
+    await screen.findByRole('navigation', { name: 'Skills' })
+    const [anchor] = document.querySelectorAll('[data-tour="skills-add"]')
+    expect(anchor).toBe(screen.getByRole('button', { name: 'Add skill' }))
+  })
+})
+
 describe('SkillsPage library', () => {
   const second = skill({
     id: 'skill-2',

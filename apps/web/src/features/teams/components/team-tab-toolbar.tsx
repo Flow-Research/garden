@@ -6,12 +6,24 @@ import {
   useViewStoreApi,
 } from '@garden/app-state/issues/stores/view-store-context'
 import { Button } from '@garden/ui/components/ui/button'
+import {
+  Drawer,
+  DrawerContent,
+  DrawerTitle,
+  DrawerTrigger,
+} from '@garden/ui/components/ui/drawer'
+import { useIsMobile } from '@garden/ui/hooks/use-mobile'
 import { Input } from '@garden/ui/components/ui/input'
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@garden/ui/components/ui/popover'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@garden/ui/components/ui/tooltip'
 import { cn } from '@garden/ui/lib/utils'
 import {
   IssueFilterTray,
@@ -90,30 +102,118 @@ export function ExportDataButton({ onExport }: { onExport?: () => void }) {
 export function ViewModeToggle() {
   const viewMode = useViewStore((s) => s.viewMode)
   const actions = useViewStoreApi().getState()
+  const label =
+    viewMode === 'board' ? 'Switch to list view' : 'Switch to board view'
   return (
-    <Button
-      aria-label={
-        viewMode === 'board' ? 'Switch to list view' : 'Switch to board view'
-      }
-      className={TOOLBAR_BUTTON_CLASS}
-      onClick={() =>
-        actions.setViewMode(viewMode === 'board' ? 'list' : 'board')
-      }
-      variant="outline"
-    >
-      {viewMode === 'board' ? (
-        <List className="size-4" />
-      ) : (
-        <Columns3 className="size-4" />
-      )}
-    </Button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            aria-label={label}
+            className={TOOLBAR_BUTTON_CLASS}
+            onClick={() =>
+              actions.setViewMode(viewMode === 'board' ? 'list' : 'board')
+            }
+            variant="outline"
+          />
+        }
+      >
+        {viewMode === 'board' ? (
+          <List className="size-4" />
+        ) : (
+          <Columns3 className="size-4" />
+        )}
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   )
 }
 
 /**
- * Issues toolbar shared by the Team detail tab and the member Teams view.
- * Lives inside the shared `teamIssueViewStore` provider so its Filter
- * popover, the view toggle, and the panel below read the same view state.
+ * Filter popover for the Team issue surfaces, shown as a bottom sheet on
+ * mobile where a popover is cramped. Reads and writes the
+ * surrounding `teamIssueViewStore` provider, so the panel below applies the
+ * same filters.
+ */
+export function IssueFilterButton({ issues }: { issues: Issue[] }) {
+  const actions = useViewStoreApi().getState()
+  const statusFilters = useViewStore((s) => s.statusFilters)
+  const priorityFilters = useViewStore((s) => s.priorityFilters)
+  const assigneeFilters = useViewStore((s) => s.assigneeFilters)
+  const includeNoAssignee = useViewStore((s) => s.includeNoAssignee)
+  const creatorFilters = useViewStore((s) => s.creatorFilters)
+  const projectFilters = useViewStore((s) => s.projectFilters)
+  const includeNoProject = useViewStore((s) => s.includeNoProject)
+  const counts = useMemo(() => countIssues(issues), [issues])
+  const isMobile = useIsMobile()
+  const filterCount = numberOfActiveFilters({
+    statusFilters,
+    priorityFilters,
+    assigneeFilters,
+    includeNoAssignee,
+    creatorFilters,
+    projectFilters,
+    includeNoProject,
+  })
+
+  const trigger = (
+    <Button className={TOOLBAR_BUTTON_CLASS} variant="outline">
+      <Funnel className="size-4" />
+      Filter
+      {filterCount ? (
+        <span className="flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground">
+          {filterCount}
+        </span>
+      ) : null}
+    </Button>
+  )
+  const tray = (
+    <IssueFilterTray
+      actions={actions}
+      counts={counts}
+      state={{
+        statusFilters,
+        priorityFilters,
+        assigneeFilters,
+        includeNoAssignee,
+        creatorFilters,
+        projectFilters,
+        includeNoProject,
+      }}
+    />
+  )
+
+  if (isMobile) {
+    return (
+      <Drawer showSwipeHandle>
+        <DrawerTrigger render={trigger} />
+        <DrawerContent className="max-h-[80dvh] pb-[env(safe-area-inset-bottom)]">
+          <DrawerTitle className="px-4 pt-2 pb-1 text-base font-medium text-text-default">
+            Filter
+          </DrawerTitle>
+          <div className="min-h-0 overflow-y-auto px-4 pb-4">{tray}</div>
+        </DrawerContent>
+      </Drawer>
+    )
+  }
+
+  return (
+    <Popover>
+      <PopoverTrigger render={trigger} />
+      <PopoverContent
+        align="end"
+        className="max-h-[min(70vh,38rem)] w-[min(34rem,calc(100vw-2rem))] overflow-y-auto p-4"
+      >
+        {tray}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/**
+ * Issues toolbar for the member Teams view: search, filter, list/board
+ * toggle and New Issue. Lives inside the shared `teamIssueViewStore`
+ * provider. The Team detail page uses search and filter only.
  */
 export function IssuesToolbar({
   issues,
@@ -126,66 +226,15 @@ export function IssuesToolbar({
   onSearchChange: (value: string) => void
   search: string
 }) {
-  const actions = useViewStoreApi().getState()
-  const statusFilters = useViewStore((s) => s.statusFilters)
-  const priorityFilters = useViewStore((s) => s.priorityFilters)
-  const assigneeFilters = useViewStore((s) => s.assigneeFilters)
-  const includeNoAssignee = useViewStore((s) => s.includeNoAssignee)
-  const creatorFilters = useViewStore((s) => s.creatorFilters)
-  const projectFilters = useViewStore((s) => s.projectFilters)
-  const includeNoProject = useViewStore((s) => s.includeNoProject)
-  const counts = useMemo(() => countIssues(issues), [issues])
-  const filterCount = numberOfActiveFilters({
-    statusFilters,
-    priorityFilters,
-    assigneeFilters,
-    includeNoAssignee,
-    creatorFilters,
-    projectFilters,
-    includeNoProject,
-  })
-
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex flex-wrap items-center gap-3">
       <SearchField
         label="Search issues"
         onChange={onSearchChange}
         placeholder="Search issues..."
         value={search}
       />
-      <Popover>
-        <PopoverTrigger
-          render={
-            <Button className={TOOLBAR_BUTTON_CLASS} variant="outline">
-              <Funnel className="size-4" />
-              Filter
-              {filterCount ? (
-                <span className="flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground">
-                  {filterCount}
-                </span>
-              ) : null}
-            </Button>
-          }
-        />
-        <PopoverContent
-          align="end"
-          className="max-h-[min(70vh,38rem)] w-[min(34rem,calc(100vw-2rem))] overflow-y-auto p-4"
-        >
-          <IssueFilterTray
-            actions={actions}
-            counts={counts}
-            state={{
-              statusFilters,
-              priorityFilters,
-              assigneeFilters,
-              includeNoAssignee,
-              creatorFilters,
-              projectFilters,
-              includeNoProject,
-            }}
-          />
-        </PopoverContent>
-      </Popover>
+      <IssueFilterButton issues={issues} />
       <ExportDataButton />
       <ViewModeToggle />
       <Button className="h-8 gap-2 rounded-md px-3" onClick={onCreateIssue}>
