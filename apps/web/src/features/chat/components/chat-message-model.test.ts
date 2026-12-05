@@ -124,7 +124,7 @@ describe('failed tool activity', () => {
   const part: ChatUiMessage['parts'][number] = {
     type: 'tool-tool_executor_execute',
     toolCallId: 'call_calendar',
-    state: 'output-error',
+    state: 'output-available',
     input: {
       code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
     },
@@ -139,7 +139,6 @@ describe('failed tool activity', () => {
         details: { status: 502, mcpCode: -32603 },
       },
     },
-    errorText: rawError,
   }
 
   it('names the failed action in the expanded activity without raw errors', () => {
