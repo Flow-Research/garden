@@ -112,11 +112,10 @@ overrides:
   '@babel/core': 7.29.6
   '@modelcontextprotocol/sdk': 1.32.2
   '@modelcontextprotocol/sdk>@hono/node-server': 2.1.11
-  '@prisma/dev@0.20.0>@hono/node-server': 2.1.11
+  '@hono/node-server@1': 2.1.11
   zod@4: 4.6.6
   '@tanstack/start-server-core': 1.169.39
   body-parser: 2.4.0
-  brace-expansion@1: 1.1.22
   brace-expansion@2: 2.1.8
   brace-expansion@>=4 <6: 5.0.13
   browserslist@4: 4.28.7

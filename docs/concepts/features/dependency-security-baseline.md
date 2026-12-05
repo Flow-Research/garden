@@ -64,9 +64,8 @@ An override is a root `package.json` rule that makes pnpm install an exact versi
 
 | Dependency                 | Selected version | Parent that installs it                         |
 | -------------------------- | ---------------- | ----------------------------------------------- |
-| `brace-expansion` major 1  | `1.1.22`         | ExcelJS archive tooling through `minimatch@3`   |
 | `brace-expansion` major 2  | `2.1.8`          | Archive directory reader through `minimatch@5` |
-| `brace-expansion` major 5  | `5.0.13`         | TypeORM and Testcontainers through `minimatch@11` |
+| `brace-expansion` major 5  | `5.0.13`         | TypeORM and the archive utilities through `minimatch@11` |
 | `isomorphic-git`           | `1.38.10`        | `@cloudflare/shell`                             |
 | `browserslist`             | `4.28.7`         | Babel                                           |
 | `nanoid` major 3           | `3.3.18`         | PostCSS                                         |
@@ -101,12 +100,12 @@ Later advisories reached several versions that the earlier units selected.
 An exact override also stops Dependabot from proposing a newer release, so each such advisory stays open until the override changes.
 This unit raises those overrides and adds overrides where a parent declares an exact vulnerable version.
 Each selected version stays in the major version that its parent declares.
+The December advisory fixes below later raise DOMPurify and move the Prisma dev server to `@hono/node-server` major 2.
 
 | Dependency                     | Before    | Selected version | Parent that installs it                                    |
 | ------------------------------ | --------- | ---------------- | ---------------------------------------------------------- |
 | `hono`                         | `4.12.34` | `4.13.23`        | Cloudflare Sandbox, the MCP SDK, the Prisma dev server     |
 | `@hono/node-server` major 2    | `2.0.10`  | `2.1.11`         | The MCP SDK                                                |
-| `@hono/node-server` major 1    | `1.19.9`  | `1.19.19`        | The Prisma dev server in Alchemy                           |
 | `dompurify`                    | `3.4.13`  | `3.4.18`         | Mermaid and PostHog                                        |
 | `ip-address`                   | `10.3.1`  | `10.7.7`         | `express-rate-limit`                                       |
 | `@ai-sdk/provider-utils` 4.0   | `4.0.27`  | `4.0.40`         | The AI SDK 3 providers in `ai-gateway-provider`            |
@@ -156,7 +155,9 @@ The remaining Dependabot alerts required versions outside their parents' declare
 | `protobufjs` | `7.6.5` | `onnx-proto` in `onnxruntime-web` |
 | `uuid` | `11.1.1` | ExcelJS |
 
-The npm audit also flags `glob@7.2.3` in ExcelJS. Both archive utilities call `glob.sync` and now use `glob@14.0.7`. The ExcelJS ZIP reader uses `unzipper@0.12.1`, which drops the separate path to glob through `fstream` and `rimraf`. Later unzipper releases import the AWS S3 client in their ZIP module, which the Worker build cannot resolve.
+The `@hono/node-server` override applies to every parent that declares major 1, so a later Prisma dev server release still installs `2.1.11`.
+
+The npm audit also flags `glob@7.2.3` in ExcelJS. Both archive utilities call `glob.sync` and now use `glob@14.0.7`. No package installs `minimatch@3` after this change, so the `brace-expansion` major 1 override is removed. The ExcelJS ZIP reader uses `unzipper@0.12.1`, which drops the separate path to glob through `fstream` and `rimraf`. Later unzipper releases import the AWS S3 client in their ZIP module, which the Worker build cannot resolve.
 
 The vendored `better-result` reference has its own Bun lockfile and test toolchain. It uses Vitest `4.1.12` and resolves the remaining Bun audit findings within their existing majors.
 
