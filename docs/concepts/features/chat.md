@@ -2,7 +2,7 @@
 title: Chat opens one live connection per visible thread
 description: How a chat thread maps to a Think facet, how the web app connects to it, and why only the visible thread and one prewarmed thread hold sockets.
 status: current
-owner: "@Umoren"
+owner: '@Umoren'
 last_reviewed: 2026-12-04
 ---
 
@@ -58,9 +58,9 @@ The chat timeline renders more than messages. Each of these has its own page:
 
 ## Tool failures name the action, not the exception
 
-An expanded activity step shows a plain-language outcome, such as "Couldn't create calendar event." The assistant gets the same sentence in its tool-block reason, reports the outcome, and gives a next step when one helps. It does not quote an exception, a stack trace, an internal stage name such as `mcp_handoff`, or a tool identifier.
+An expanded activity step shows a plain-language outcome, such as "Couldn't create calendar event." The assistant receives that sentence as the model-facing tool result. It also receives it as a tool-block reason only when it makes another tool call after a selected-integration failure; if it answers without another call, that reason is not sent. The reply names the failed action plainly and gives a next step when one helps. It does not quote an exception, a stack trace, an internal stage name such as `mcp_handoff`, or a tool identifier.
 
-`executorFailureUserMessage` in `packages/agent-runtime/src/executor-codemode.ts` is the one source of that copy. `extractMcpFailure` in `apps/web/src/features/chat/components/chat-message-model.ts` reads it for the timeline. The raw exception, stage, status and MCP code stay in the tool result's `structuredContent` and in server logs. With Debug mode on, the expanded step also shows them; without it, a legacy failure with no plain-language copy falls back to "Couldn't complete that action."
+`executorFailureUserMessage` in `packages/agent-runtime/src/executor-codemode.ts` is the one source of that copy. `extractMcpFailure` in `apps/web/src/features/chat/components/chat-message-model.ts` reads it for the timeline. The full tool result keeps the raw exception, stage, status and MCP code for Debug mode and server logs; the model-facing result carries only the plain sentence. A failure without an MCP envelope still names the action derived from the tool call, without showing raw error text in normal mode. With Debug mode on, the expanded step shows the raw details; without it, normal mode never does.
 
 ## The composer offers featured apps to connect
 
@@ -74,4 +74,3 @@ Clicking it opens a popover with one Connect button per app, or a bottom sheet o
 - `oauth_ready`: authorization opens in a popup, and chat stays in place. The popup's `executor-oauth` message refreshes the connection list.
 - `authorization_redirect`: GitHub and Discord install as apps on their own sites, so the page navigates away and their callbacks land on `/connectors`.
 - `credentials_required`, or an app whose setup was started and never finished: the popover sends you to `/connectors?connector_id=<slug>`, where the drawer collects the rest.
-

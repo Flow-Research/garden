@@ -214,6 +214,30 @@ function executorToolFailureResult(
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** Adds the plain outcome to a returned failure without touching its diagnostics. */
+function withPlainFailureMessage(value: unknown, failure: ExecutorToolFailure) {
+  if (!isRecord(value) || !isRecord(value.structuredContent)) return value
+  const content = Array.isArray(value.content) ? value.content : null
+  return {
+    ...value,
+    content: content
+      ? content.map((block) =>
+          isRecord(block) && block.type === 'text'
+            ? { ...block, text: failure.userMessage }
+            : block,
+        )
+      : [{ type: 'text', text: failure.userMessage }],
+    structuredContent: {
+      ...value.structuredContent,
+      userMessage: failure.userMessage,
+    },
+  }
+}
+
 export const EXECUTOR_TOOL_KEY_PREFIX = buildMcpAiToolKey(
   EXECUTOR_MCP_SERVER_ID,
   '',
@@ -678,21 +702,30 @@ export class RuntimeMcpController {
                         ...callFields,
                         ...executorResultFields(result.value),
                       })
-                    } else {
-                      runtimeMcpLogger.info('mcp.tool_call.completed', {
-                        agentName: this.host.name,
-                        serverId: tool.serverId,
-                        toolName: tool.name,
-                        durationMs: Date.now() - startedAt,
-                        ...callFields,
-                        ...executorResultFields(result.value),
-                      })
+                      return withPlainFailureMessage(result.value, failure)
                     }
 
+                    runtimeMcpLogger.info('mcp.tool_call.completed', {
+                      agentName: this.host.name,
+                      serverId: tool.serverId,
+                      toolName: tool.name,
+                      durationMs: Date.now() - startedAt,
+                      ...callFields,
+                      ...executorResultFields(result.value),
+                    })
                     return result.value
                   },
                 }
               : {}),
+            toModelOutput: ({ input, output }) => {
+              const failure = extractExecutorToolFailure({
+                output,
+                toolInput: input,
+              })
+              return failure
+                ? { type: 'text' as const, value: failure.userMessage }
+                : { type: 'json' as const, value: output as never }
+            },
             needsApproval: async (
               input: unknown,
               options: {

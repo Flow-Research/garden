@@ -238,7 +238,9 @@ export function executorFailureUserMessage(input: {
   refs: readonly ExecutorToolRef[]
   toolName?: string
 }): string {
-  const ref = input.refs[0]
+  // Several refs in one snippet make the first one a guess about which call
+  // failed. Only a single unambiguous ref can name the action.
+  const ref = input.refs.length === 1 ? input.refs[0] : undefined
   const tool = (ref?.tool ?? input.toolName ?? '').toLowerCase()
   const slug = ref?.executorSlug ?? ''
   const connectorLabel = ref

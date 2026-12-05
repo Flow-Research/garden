@@ -317,4 +317,27 @@ describe('extractExecutorToolRefs', () => {
       stage: 'mcp_handoff',
     })
   })
+
+  it('does not guess which action failed when a snippet has several refs', () => {
+    expect(
+      extractExecutorToolFailure({
+        output: {
+          isError: true,
+          structuredContent: {
+            status: 'error',
+            error: {
+              message: 'insert.typeScriptDefinitions?.slice is not a function',
+            },
+          },
+        },
+        toolName: 'executor_execute',
+        toolInput: {
+          code: [
+            'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+            'await tools.google_calendar.user.calendar.calendar.events.delete({})',
+          ].join('\n'),
+        },
+      }),
+    ).toMatchObject({ userMessage: "Couldn't complete that action." })
+  })
 })

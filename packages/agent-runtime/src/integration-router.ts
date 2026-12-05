@@ -427,7 +427,7 @@ export function renderIntegrationRouteDirective(
     )
   }
   lines.push(
-    `If ${route.name} fails, report the exact error. Do not silently replace it with local analysis.`,
+    `If ${route.name} fails, name the action you couldn't finish in plain language. Do not show exception text. Do not silently replace it with local analysis.`,
   )
   return lines.join('\n')
 }

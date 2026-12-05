@@ -11,6 +11,7 @@ import {
   canonicalizeJson,
   extractExecutorToolRefs,
 } from '@garden/connectors/capabilities'
+import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
 import { isToolStateActive } from './chat-tool-state'
 import {
   normalizeGardenArtifact,
@@ -286,7 +287,8 @@ export function getToolActivityItem(args: {
   // failed connector call is visible instead of rendering as a neutral "info"
   // row with its message dropped. [M5]
   const errorText =
-    state === 'output-error' && typeof record.errorText === 'string'
+    (state === 'error' || state === 'output-error') &&
+    typeof record.errorText === 'string'
       ? record.errorText
       : undefined
   const mcpFailure = extractMcpFailure(output)
@@ -302,7 +304,9 @@ export function getToolActivityItem(args: {
         .filter(Boolean)
         .join(' — ')
     : null
-  const userMessage = mcpFailure?.userMessage
+  const userMessage =
+    mcpFailure?.userMessage ??
+    (errorText || mcpFailure ? failedActivityLabel(toolName, input) : null)
   const label = args.debugMode
     ? toolName
     : (userMessage ?? productToolLabel(toolName, input, output))
@@ -535,6 +539,38 @@ export function toolStateLabel(state: string) {
     default:
       return state.split('-').join(' ')
   }
+}
+
+/** Names a failed action when no MCP failure envelope supplied a user message. */
+function failedActivityLabel(toolName: string, input: unknown): string {
+  const record =
+    input && typeof input === 'object' && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : null
+  if (record && typeof record.code === 'string') {
+    const refs = extractExecutorToolRefs(record.code)
+    if (refs.length === 1) {
+      const ref = refs[0]
+      const slugLabel = ref.executorSlug
+        .split(/[_-]/)
+        .map((word) =>
+          word === 'google'
+            ? 'Google'
+            : `${word[0]?.toUpperCase() ?? ''}${word.slice(1)}`,
+        )
+        .join(' ')
+      const label =
+        getConnectorByExecutorSlug(ref.executorSlug)?.label ?? slugLabel
+      return `Couldn't use ${label}.`
+    }
+  }
+  if (toolName.includes('executor')) {
+    return "Couldn't use your connected tools."
+  }
+  const action = formatApprovalToolName(toolName)
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+  return action ? `Couldn't ${action}.` : "Couldn't complete that action."
 }
 
 /**

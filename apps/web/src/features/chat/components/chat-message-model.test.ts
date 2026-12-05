@@ -191,8 +191,36 @@ describe('failed tool activity', () => {
       part: legacy,
     })
 
-    expect(item?.detail).toBe("Couldn't complete that action.")
-    expect(`${item?.label} ${item?.detail}`).not.toContain(rawError)
+    expect(item?.label).toBe("Couldn't use Google Calendar.")
+    expect(item?.detail).toBeNull()
+    expect(`${item?.label} ${item?.detail ?? ''}`).not.toContain(rawError)
+  })
+
+  it('names the failed action when a tool call has no MCP envelope', () => {
+    const partWithoutEnvelope: ChatUiMessage['parts'][number] = {
+      type: 'tool-readDocument',
+      toolCallId: 'call_read',
+      state: 'output-error',
+      input: { document_id: 'doc-1' },
+      errorText: rawError,
+    }
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part: partWithoutEnvelope,
+    })
+    const debugItem = getToolActivityItem({
+      debugMode: true,
+      index: 0,
+      messageId: 'm1',
+      part: partWithoutEnvelope,
+    })
+
+    expect(item?.label).toBe("Couldn't read document.")
+    expect(item?.detail).toBeNull()
+    expect(`${item?.label} ${item?.detail ?? ''}`).not.toContain(rawError)
+    expect(debugItem?.detail).toContain(rawError)
   })
 })
 

@@ -16,7 +16,7 @@ function makeLoggingController(
     [rawToolKey]: {
       name: EXECUTOR_TOOL,
       description: 'probe executor tool',
-      inputSchema: z.object({}),
+      inputSchema: z.object({ code: z.string().optional() }),
       execute,
     },
   } as unknown as ToolSet
@@ -173,5 +173,68 @@ describe('executor tool lifecycle logging', () => {
         }),
       ]),
     )
+  })
+
+  it('normalizes a returned failure and hides raw details from the model', async () => {
+    const rawError = 'insert.typeScriptDefinitions?.slice is not a function'
+    const returned = {
+      isError: true,
+      content: [{ type: 'text', text: rawError }],
+      structuredContent: {
+        status: 'error',
+        failureStage: 'mcp_handoff',
+        error: { message: rawError },
+      },
+    }
+    const { controller, rawToolKey } = makeLoggingController(
+      async () => returned,
+    )
+    const wrapped = controller.wrapGetAITools(() => ({
+      [rawToolKey]: {
+        name: EXECUTOR_TOOL,
+        description: 'probe executor tool',
+        inputSchema: z.object({ code: z.string() }),
+        execute: async () => returned,
+      },
+    }))
+    const tool = wrapped[rawToolKey]
+    if (
+      !tool ||
+      !('execute' in tool) ||
+      !('toModelOutput' in tool) ||
+      typeof tool.execute !== 'function' ||
+      typeof tool.toModelOutput !== 'function'
+    ) {
+      throw new Error('expected a wrapped executor tool')
+    }
+    const input = {
+      code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+    }
+    const execute = tool.execute as (
+      input: unknown,
+      options: unknown,
+    ) => Promise<unknown>
+    const output = await execute(input, { toolCallId: 'call-returned' })
+
+    expect(output).toMatchObject({
+      isError: true,
+      content: [{ type: 'text', text: "Couldn't create calendar event." }],
+      structuredContent: {
+        status: 'error',
+        failureStage: 'mcp_handoff',
+        userMessage: "Couldn't create calendar event.",
+        error: { message: rawError },
+      },
+    })
+    expect(
+      await tool.toModelOutput({
+        toolCallId: 'call-returned',
+        input,
+        output: output as {},
+      }),
+    ).toEqual({
+      type: 'text',
+      value: "Couldn't create calendar event.",
+    })
   })
 })
