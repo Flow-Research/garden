@@ -48,7 +48,7 @@ Because the gateway only checks the secret, Garden's server must enforce workspa
 
 That job belongs to `packages/brain`. The `Brain` service in `packages/brain/src/services/Brain.ts` builds the queries and stamps each record with its `workspace_id`. `packages/brain/src/domain/scope.ts` defines four scopes inside a workspace (`org`, `team`, `user`, and `members`). `canViewScope` decides whether a viewer may see a record.
 
-Helix stores the `members` scope as `scope_kind = 'members'` with a `scope_user_ids` string array of 1–500 non-empty user IDs. The `membersScope` constructor deduplicates and sorts the IDs before write validation. Only viewers whose user ID appears in the array can see the item.
+Helix stores the `members` scope as `scope_kind = 'members'` with a `scope_user_ids` string array of 1–50 non-empty user IDs, generous for a meeting invite ([C7](https://github.com/Flow-Research/garden/issues/512)). The `membersScope` constructor deduplicates and sorts the IDs before write validation. Only viewers whose user ID appears in the array can see the item.
 
 Helix ranks search candidates before Garden checks visibility, so restricted items can occupy ranked result slots for viewers who cannot see them.
 

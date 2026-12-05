@@ -61,8 +61,8 @@ describe('members scope', () => {
   it.each([
     { userIds: [], valid: false },
     { userIds: ['u1'], valid: true },
-    { userIds: Array.from({ length: 500 }, (_, i) => `u${i}`), valid: true },
-    { userIds: Array.from({ length: 501 }, (_, i) => `u${i}`), valid: false },
+    { userIds: Array.from({ length: 50 }, (_, i) => `u${i}`), valid: true },
+    { userIds: Array.from({ length: 51 }, (_, i) => `u${i}`), valid: false },
     { userIds: [''], valid: false },
   ])('validates the list of user IDs %j', ({ userIds, valid }) => {
     expect(Schema.is(BrainScope)({ kind: 'members', userIds })).toBe(valid)

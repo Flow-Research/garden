@@ -10,7 +10,7 @@ export const UserScope = Schema.Struct({
   userId: Schema.String,
 })
 
-export const MAX_MEMBERS_SCOPE_USER_IDS = 500
+export const MAX_MEMBERS_SCOPE_USER_IDS = 50
 
 /** Restricts an item to an explicit list of workspace users. */
 export const MembersScope = Schema.Struct({
