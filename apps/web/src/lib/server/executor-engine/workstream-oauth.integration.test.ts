@@ -38,8 +38,12 @@ vi.mock('@/lib/server/executor-runtime', () => ({
 }))
 
 const resource = 'https://workstream.flowresearch.tech/mcp'
-const issuer = 'https://identity.flowresearch.tech/realms/flow'
-const tokenUrl = `${issuer}/protocol/openid-connect/token`
+const issuer = 'https://identity.flowresearch.tech'
+const authorizationUrl =
+  'https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/auth'
+const revokeUrl =
+  'https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/revoke'
+const tokenUrl = `${issuer}/v1/tokens/exchange`
 const callback =
   'https://garden-dev.flow-research.workers.dev/api/oauth/callback'
 const resourceScopes = ['workstream:access', 'workstream-mcp-audience']
@@ -68,7 +72,7 @@ describe('Workstream public OAuth lifecycle', () => {
         fetch: http,
         resolveHostname: async () => [{ address: '93.184.216.34', family: 4 }],
       })
-      const url = `${issuer}/protocol/openid-connect/revoke`
+      const url = revokeUrl
       const input =
         mode === 'init'
           ? url
@@ -130,10 +134,13 @@ describe('Workstream public OAuth lifecycle', () => {
           scopes_supported: resourceScopes,
         })
       }
-      if (request.url === `${issuer}/.well-known/openid-configuration`) {
+      if (
+        request.url === `${issuer}/.well-known/oauth-authorization-server` ||
+        request.url === `${issuer}/.well-known/openid-configuration`
+      ) {
         return Response.json({
           issuer,
-          authorization_endpoint: `${issuer}/protocol/openid-connect/auth`,
+          authorization_endpoint: authorizationUrl,
           token_endpoint: tokenUrl,
           response_types_supported: ['code'],
           scopes_supported: scopes,
@@ -143,7 +150,7 @@ describe('Workstream public OAuth lifecycle', () => {
       if (request.url.includes('/.well-known/')) {
         return new Response(null, { status: 404 })
       }
-      if (request.url === `${issuer}/protocol/openid-connect/revoke`) {
+      if (request.url === revokeUrl) {
         revocationRedirects.push(request.redirect)
         if (revocationStatus !== 200) {
           return new Response(null, {
@@ -819,6 +826,130 @@ describe('Workstream public OAuth lifecycle', () => {
         expect(
           yield* restoredAlice.connections.list({ integration: slug }),
         ).toEqual([])
+
+        const legacyGrant = yield* reconnectAlice(450)
+        const legacyTokenUrl =
+          'https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/token'
+        sqlite
+          .prepare(
+            `update "${oauth_client.names.sql}" set token_url = ? where client_id = 'garden-dev'`,
+          )
+          .run(legacyTokenUrl)
+        // Valid pre-cutover Workstream grants self-heal by refreshing through
+        // /v1/tokens/exchange even before the workspace client row is upgraded.
+        clock.mockReturnValue(now + 28811_000)
+        const selfHealed = yield* restoredAlice.execute(aliceTool.address, {})
+        expect(JSON.stringify(selfHealed)).toContain('member-a-access-451')
+        expect(
+          http.mock.calls.some(
+            ([input, init]) => new Request(input, init).url === legacyTokenUrl,
+          ),
+        ).toBe(false)
+        const healedState = yield* restoredAlice.connections.list({
+          integration: slug,
+        })
+        expect(healedState[0]?.lastHealth?.status).not.toBe('expired')
+
+        // A callback started against the old Keycloak token endpoint before
+        // deployment must fail closed with restartRequired rather than
+        // exchanging at Keycloak.
+        const staleFlow = yield* alice.oauth.start({
+          client: managed.value.slug,
+          clientOwner: 'org',
+          owner: 'user',
+          name: ConnectionName.make('Workstream'),
+          integration: slug,
+          template: AuthTemplateSlug.make('oauth2'),
+          redirectUri: callback,
+        })
+        expect(staleFlow.status).toBe('redirect')
+        if (staleFlow.status !== 'redirect') return
+        const callsBeforeStaleComplete = http.mock.calls.length
+        const staleComplete = yield* alice.oauth
+          .complete({ state: staleFlow.state, code: 'stale-deploy-code' })
+          .pipe(Effect.result)
+        expect(staleComplete).toMatchObject({
+          _tag: 'Failure',
+          failure: { _tag: 'OAuthCompleteError', restartRequired: true },
+        })
+        expect(http.mock.calls).toHaveLength(callsBeforeStaleComplete)
+
+        // Pre-cutover grants remain revocable on disconnect before reconnecting.
+        const currentHealed = (yield* restoredAlice.connections.list({
+          integration: slug,
+        }))[0]
+        if (!currentHealed) throw new Error('Expected healed connection')
+        yield* restoredAlice.connections.remove(currentHealed)
+        expect(refreshTokens.has('member-a-refresh-451')).toBe(false)
+        expect(
+          yield* restoredAlice.connections.list({ integration: slug }),
+        ).toEqual([])
+        expect(legacyGrant.name).toBe(currentHealed.name)
+
+        // Overlapping OAuth starts upgrading a pre-cutover client row or creating
+        // one from scratch must not collide or transiently drop the client row.
+        const [upgradedA, upgradedB] = yield* Effect.all(
+          [
+            ensureServerManagedOAuthClient(alice.oauth, integration, method, {
+              WORKSTREAM_MCP_CLIENT_ID: 'garden-dev',
+            }),
+            ensureServerManagedOAuthClient(bob.oauth, integration, method, {
+              WORKSTREAM_MCP_CLIENT_ID: 'garden-dev',
+            }),
+          ],
+          { concurrency: 'unbounded' },
+        )
+        expect(Option.getOrNull(upgradedA)?.slug).toBe(managed.value.slug)
+        expect(Option.getOrNull(upgradedB)?.slug).toBe(managed.value.slug)
+        const upgradedClients = yield* alice.oauth.listClients()
+        expect(upgradedClients.map((client) => client.tokenUrl)).toEqual([
+          tokenUrl,
+        ])
+
+        sqlite
+          .prepare(
+            `delete from "${oauth_client.names.sql}" where client_id = 'garden-dev'`,
+          )
+          .run()
+        const [createdA, createdB] = yield* Effect.all(
+          [
+            ensureServerManagedOAuthClient(alice.oauth, integration, method, {
+              WORKSTREAM_MCP_CLIENT_ID: 'garden-dev',
+            }),
+            ensureServerManagedOAuthClient(bob.oauth, integration, method, {
+              WORKSTREAM_MCP_CLIENT_ID: 'garden-dev',
+            }),
+          ],
+          { concurrency: 'unbounded' },
+        )
+        expect(Option.getOrNull(createdA)?.slug).toBe(managed.value.slug)
+        expect(Option.getOrNull(createdB)?.slug).toBe(managed.value.slug)
+
+        // An unexpected non-Workstream token endpoint still fails closed on
+        // refresh and marks the connection expired so Reconnect is shown.
+        const foreignGrant = yield* reconnectAlice(460)
+        sqlite
+          .prepare(
+            `update "${oauth_client.names.sql}" set token_url = ? where client_id = 'garden-dev'`,
+          )
+          .run('https://attacker.example/token')
+        const callsBeforeForeignRefresh = http.mock.calls.length
+        clock.mockReturnValue(now + 32412_000)
+        const foreignRefreshFailure = yield* restoredAlice
+          .execute(aliceTool.address, {})
+          .pipe(Effect.result)
+        expect(Result.isFailure(foreignRefreshFailure)).toBe(true)
+        expect(http.mock.calls).toHaveLength(callsBeforeForeignRefresh)
+        const foreignState = yield* restoredAlice.connections.list({
+          integration: slug,
+        })
+        expect(foreignState[0]?.lastHealth?.status).toBe('expired')
+        sqlite
+          .prepare(
+            `update "${oauth_client.names.sql}" set token_url = ? where client_id = 'garden-dev'`,
+          )
+          .run(tokenUrl)
+        yield* restoredAlice.connections.remove(foreignGrant)
 
         const missingBindingGrant = yield* reconnectAlice(500)
         const retainedIds = yield* aliceCredentialIds

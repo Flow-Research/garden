@@ -54,20 +54,37 @@ documented compatibility changes:
     client additionally requests `offline_access`. Other clients and providers
     keep discovered scopes unchanged. The issuer bounds the retained grant.
 11. SDK connection projection prioritizes its durable reauthorization marker over
-    later catalogue health observations. Removing a Workstream connection revokes
-    its refresh credential at the pinned issuer before deleting connection state;
-    provider failure or a missing issuer binding retains the connection. Revocation
-    uses Worker-supported manual redirect handling; the hosted fetch guard honors
-    that mode from request initialization or a `Request` (explicit initialization
-    takes precedence), so a redirect is refused without forwarding the refresh
-    credential. Mint,
-    reconnect, and refresh prepare ciphertext through the existing encrypted
-    provider and publish new credential IDs with the connection in one D1 batch.
-    The batch matches the exact previous credential IDs and removes the obsolete
-    ciphertext. The request-scoped Executor and hibernatable MCP session both
-    receive this D1 capability. Disconnect batches credential and catalogue
-    deletion after issuer revocation. A database rollback retains local custody for
-    retry. A competing grant change leaves the current connection intact.
+    later catalogue health observations. For Workstream, `performTokenRefresh`
+    routes the exact pre-cutover Keycloak realm binding
+    (`https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/token`
+    with a `garden-` client ID) to `https://identity.flowresearch.tech/v1/tokens/exchange`
+    so valid existing grants self-heal without forcing Reconnect, while refusing
+    any other unexpected token endpoint by marking the grant expired
+    (`markRefreshGrantDead`). Workstream `complete()` callbacks refuse any
+    token endpoint other than `https://identity.flowresearch.tech/v1/tokens/exchange`,
+    delete the stale OAuth session, and return `OAuthCompleteError` with
+    `restartRequired: true` so pre-deployment authorizations finishing after
+    deployment never save a Keycloak token. Removing a Workstream connection
+    revokes its refresh credential at the pinned issuer before deleting
+    connection state (accepting either the current or exact pre-cutover
+    Workstream token-endpoint binding for disconnect only); provider failure or
+    a missing issuer binding retains the connection. `createClient` updates an
+    existing `(owner, subject, slug)` row in place and on a concurrent insert
+    conflict succeeds only when the winning row has identical client ID,
+    endpoints, grant, resource, and secret binding (never overwriting another
+    connector's distinct `client_id`), avoiding transient missing-client or
+    unique-constraint races when multiple members start OAuth concurrently.
+    Revocation uses Worker-supported manual redirect handling; the hosted fetch
+    guard honors that mode from request initialization or a `Request` (explicit
+    initialization takes precedence), so a redirect is refused without
+    forwarding the refresh credential. Mint, reconnect, and refresh prepare
+    ciphertext through the existing encrypted provider and publish new
+    credential IDs with the connection in one D1 batch. The batch matches the
+    exact previous credential IDs and removes the obsolete ciphertext. The
+    request-scoped Executor and hibernatable MCP session both receive this D1
+    capability. Disconnect batches credential and catalogue deletion after
+    issuer revocation. A database rollback retains local custody for retry. A
+    competing grant change leaves the current connection intact.
 
 Garden aliases only the exact retained entrypoints. The generic MCP serving
 envelope and in-memory session host, its browser-approval store, and Executor's
