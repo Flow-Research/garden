@@ -4,6 +4,7 @@ import { expect, it } from '@effect/vitest'
 import { g, Predicate, PropertyValue, writeBatch } from '@helix-db/helix-db'
 import { EDGES, PROPS, QUERY } from '../src/helix/constants.ts'
 import { ItemId, Kind, WorkspaceId } from '../src/domain/items.ts'
+import type { BrainItemType } from '../src/domain/items.ts'
 import { CORE_ITEM_TYPES } from '../src/domain/items.ts'
 import { CORE_RELATIONSHIPS } from '../src/domain/relationships.ts'
 import { makeBrain } from '../src/services/Brain.ts'
@@ -904,6 +905,241 @@ it.effect(
       expect(calls[1]?.request.toJsonString()).toContain('var_not_empty')
       expect(calls[1]?.request.toJsonString()).toContain('"var":"from"')
     }),
+)
+
+it.effect('rejects a blank unlink edge label without calling Helix', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(() => ({}), calls)
+
+    const error = yield* Effect.flip(
+      brain.unlinkItems({
+        tenantId,
+        from: ItemId.make('1'),
+        to: ItemId.make('2'),
+        edge: ' \t ',
+      }),
+    )
+
+    expect(error).toMatchObject({
+      _tag: 'HelixError',
+      message: 'edge label must not be blank',
+    })
+    expect(calls).toHaveLength(0)
+  }),
+)
+
+it.effect('unlinks with a durable labeled drop between scoped endpoints', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const from = itemRow(1, 'From')
+    const to = itemRow(2, 'To')
+    const brain = yield* testBrain(
+      () => ({ from_lookup: [from], to_lookup: [to], existing: [to] }),
+      calls,
+    )
+
+    const result = yield* brain.unlinkItems({
+      tenantId,
+      from: ItemId.make('1'),
+      to: ItemId.make('2'),
+      edge: ' REFERENCES ',
+    })
+
+    expect(result).toEqual({ removed: true })
+    expect(calls).toHaveLength(1)
+    const [call] = calls
+    if (call === undefined) throw new Error('missing unlink write')
+    expect(call.options?.awaitDurability).toBe(true)
+    const request = parseRequest(call.request)
+    expect(atPath(request, ['query_name'])).toBe(QUERY.unlinkItems)
+    const entries = atPath(request, ['query', 'write', 'entries'])
+    const tenantPredicate = {
+      eq: {
+        left: { property: PROPS.tenantId },
+        right: { constant: { string: tenantId } },
+      },
+    }
+    expect(entries).toMatchObject([
+      {
+        query: {
+          name: 'from_lookup',
+          root: {
+            where: {
+              input: { nodes: { reference: { ids: [1] } } },
+              predicate: tenantPredicate,
+            },
+          },
+        },
+      },
+      {
+        query: {
+          name: 'to_lookup',
+          root: {
+            where: {
+              input: { nodes: { reference: { ids: [2] } } },
+              predicate: tenantPredicate,
+            },
+          },
+        },
+      },
+      { query: { name: 'existing' } },
+      {
+        query: {
+          name: 'dropped',
+          condition: { var_not_empty: 'existing' },
+          root: {
+            drop_edge_labeled: {
+              input: { nodes: { reference: { var: 'from_lookup' } } },
+              to: { var: 'to_lookup' },
+              label: 'REFERENCES',
+            },
+          },
+        },
+      },
+    ])
+  }),
+)
+
+it.effect.skipIf(skipHelixIntegration)(
+  'unlinks only the requested edge in its tenant through local Helix',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      const tenantId = WorkspaceId.make(`ws-unlink-${crypto.randomUUID()}`)
+      const otherTenant = WorkspaceId.make(`ws-unlink-${crypto.randomUUID()}`)
+      const actor = { _tag: 'Human' as const, userId: 'itest' }
+      const at = yield* DateTime.now
+      const addItem = (label: string, type?: BrainItemType) =>
+        brain.addItem({
+          tenantId,
+          kind: Kind.make('note'),
+          label,
+          type,
+          origin: { actor, at },
+        })
+      const meeting = yield* addItem('Meeting', 'meeting')
+      const person = yield* addItem('Person 1', 'person')
+      const otherPerson = yield* addItem('Person 2', 'person')
+      const document = yield* addItem('Document', 'document')
+      const note = yield* addItem('Note')
+      const input = {
+        tenantId,
+        from: meeting.id,
+        to: person.id,
+        edge: 'ATTENDED_BY',
+      }
+      const outgoingTargets = (itemId: ItemId, edge: string) =>
+        brain
+          .neighborhood({ tenantId, itemId, edge, direction: 'outgoing' })
+          .pipe(Effect.map(({ edges }) => edges.map((edge) => edge.to)))
+
+      yield* brain.linkItems({ ...input, actor })
+      yield* brain.linkItems({ ...input, to: otherPerson.id, actor })
+      yield* brain.linkItems({
+        ...input,
+        to: document.id,
+        edge: 'HAS_NOTES',
+        actor,
+      })
+      yield* brain.linkItems({
+        ...input,
+        from: note.id,
+        edge: 'REFERENCES',
+        actor,
+      })
+
+      const crossTenantError = yield* Effect.flip(
+        brain.unlinkItems({ ...input, tenantId: otherTenant }),
+      )
+      expect(crossTenantError).toMatchObject({
+        _tag: 'HelixError',
+        message: `source item not found: ${meeting.id}`,
+      })
+      expect(yield* outgoingTargets(meeting.id, 'ATTENDED_BY')).toEqual(
+        expect.arrayContaining([person.id, otherPerson.id]),
+      )
+
+      expect(yield* brain.unlinkItems(input)).toEqual({ removed: true })
+      expect(yield* outgoingTargets(meeting.id, 'ATTENDED_BY')).toEqual([
+        otherPerson.id,
+      ])
+      expect(yield* outgoingTargets(meeting.id, 'HAS_NOTES')).toEqual([
+        document.id,
+      ])
+      expect(yield* outgoingTargets(note.id, 'REFERENCES')).toEqual([person.id])
+      for (const item of [meeting, person, otherPerson, document, note]) {
+        expect(yield* brain.read(item.id, tenantId)).toEqual(item)
+      }
+      expect(yield* brain.unlinkItems(input)).toEqual({ removed: false })
+      expect(yield* brain.linkItems({ ...input, actor })).toMatchObject({
+        created: true,
+      })
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.effect.skipIf(skipHelixIntegration)(
+  'unlinks duplicate stored edges through local Helix',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      const tenantId = WorkspaceId.make(`ws-unlink-dupe-${crypto.randomUUID()}`)
+      const actor = { _tag: 'Human' as const, userId: 'itest' }
+      const at = yield* DateTime.now
+      const meeting = yield* brain.addItem({
+        tenantId,
+        kind: Kind.make('note'),
+        label: 'Meeting',
+        type: 'meeting',
+        origin: { actor, at },
+      })
+      const person = yield* brain.addItem({
+        tenantId,
+        kind: Kind.make('note'),
+        label: 'Person',
+        type: 'person',
+        origin: { actor, at },
+      })
+      const edge = 'ATTENDED_BY'
+      const addEdge = () =>
+        g()
+          .n([Number(meeting.id)])
+          .addE(edge, Number(person.id), { [PROPS.tenantId]: tenantId })
+      const duplicates = writeBatch()
+        .varAs('first', addEdge())
+        .varAs('second', addEdge())
+        .returning(['first', 'second'])
+        .toQueryRequest({ queryName: 'test.brain.unlink_duplicates' })
+      yield* helix.run(duplicates, { awaitDurability: true })
+      const neighborhood = () =>
+        brain.neighborhood({
+          tenantId,
+          itemId: meeting.id,
+          edge,
+          direction: 'outgoing',
+        })
+
+      expect((yield* neighborhood()).edges).toHaveLength(2)
+      expect(
+        yield* brain.unlinkItems({
+          tenantId,
+          from: meeting.id,
+          to: person.id,
+          edge,
+        }),
+      ).toEqual({ removed: true })
+      expect((yield* neighborhood()).edges).toHaveLength(0)
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
 )
 
 it.effect.skipIf(skipHelixIntegration)(

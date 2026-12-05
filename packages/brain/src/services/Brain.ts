@@ -203,6 +203,13 @@ export type BrainShape = {
     },
     HelixError | WriteConflict
   >
+  /** Removes a directed relationship between two existing items in this tenant. */
+  readonly unlinkItems: (input: {
+    tenantId: WorkspaceId
+    from: ItemId
+    to: ItemId
+    edge: string
+  }) => Effect.Effect<{ readonly removed: boolean }, HelixError | WriteConflict>
   /**
    * Reads a bounded neighborhood, optionally filtered to one edge and direction.
    * Filtered reads use one hop; unfiltered reads support one or two hops.
@@ -1115,6 +1122,65 @@ export const makeBrain = Effect.gen(function* () {
       edge,
       created: firstRow(result, 'created') !== undefined,
     }
+  })
+
+  const unlinkItems = Effect.fn('Brain.unlinkItems')(function* (input: {
+    tenantId: WorkspaceId
+    from: ItemId
+    to: ItemId
+    edge: string
+  }) {
+    const edge = input.edge.trim()
+    if (edge === '') {
+      return yield* Effect.fail(
+        new HelixError({ message: 'edge label must not be blank' }),
+      )
+    }
+
+    const request = writeBatch()
+      .varAs(
+        'from_lookup',
+        g()
+          .n([nodeId(input.from)])
+          .where(Predicate.eq(PROPS.tenantId, input.tenantId)),
+      )
+      .varAs(
+        'to_lookup',
+        g()
+          .n([nodeId(input.to)])
+          .where(Predicate.eq(PROPS.tenantId, input.tenantId)),
+      )
+      .varAs(
+        'existing',
+        g()
+          .n(NodeRef.var('from_lookup'))
+          .out(edge)
+          .has('$id', nodeId(input.to)),
+      )
+      // Helix v0.0.4 removes every stored edge matching this source, target, and label.
+      .varAsIf(
+        'dropped',
+        BatchCondition.varNotEmpty('existing'),
+        g()
+          .n(NodeRef.var('from_lookup'))
+          .dropEdgeLabeled(NodeRef.var('to_lookup'), edge),
+      )
+      .returning(['from_lookup', 'to_lookup', 'existing', 'dropped'])
+      .toQueryRequest({ queryName: QUERY.unlinkItems })
+    const result = yield* retryWriteConflict(
+      helix.run(request, { awaitDurability: true }),
+    )
+    if (firstRow(result, 'from_lookup') === undefined) {
+      return yield* Effect.fail(
+        new HelixError({ message: `source item not found: ${input.from}` }),
+      )
+    }
+    if (firstRow(result, 'to_lookup') === undefined) {
+      return yield* Effect.fail(
+        new HelixError({ message: `target item not found: ${input.to}` }),
+      )
+    }
+    return { removed: firstRow(result, 'existing') !== undefined }
   })
 
   /**
@@ -2291,6 +2357,7 @@ export const makeBrain = Effect.gen(function* () {
       }),
     observeMention,
     linkItems,
+    unlinkItems,
     neighborhood,
     readFile: (itemId, tenantId, range, viewer) =>
       Effect.gen(function* () {
