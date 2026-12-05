@@ -20,7 +20,7 @@ A document artifact is a file, such as a DOCX or PDF, that a chat agent generate
 
 `readDocument` returns text for PDF, DOCX, XLSX, and plain-text files, and image data for images. PDFs are parsed with `unpdf`, the serverless pdfjs build that runs in workerd; plain `pdfjs-dist` needs browser globals such as `DOMMatrix` and fails in the agent Worker. PDF text keeps `[Page N]` markers so `findInDocument` can cite pages. When extraction fails, the tool returns a `reason` of `unreadable` (encrypted or damaged), `no_text` (scanned, no text layer), or `unsupported` (for example legacy `.doc`), with a message that tells the agent to ask the user to paste the text or upload a text-based copy. The parser detail is logged as `[documents] text extraction failed`, not shown to the model. OCR for scanned PDFs is not built.
 
-Document artifacts are owned by one chat thread. `workspace_id` controls access but does not make a document a shared workspace file. The data model is specific to documents, so it does not fit generated web apps, images, or code bundles.
+Document artifacts are owned by one chat thread. Only chat agents get the document tools: `createChatSubAgentTools` includes them only when the caller passes `documentArtifacts`, which only the chat facet hosts. Issue runs deliver documents as work products, which reviewers download as Markdown or Word or save to Files. `workspace_id` controls access but does not make a document a shared workspace file. The data model is specific to documents, so it does not fit generated web apps, images, or code bundles.
 
 ## Live document editing matches Cloudflare Workspace Docs
 
