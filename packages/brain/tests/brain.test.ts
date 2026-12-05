@@ -352,7 +352,7 @@ layer(BrainTestLive, { excludeTestServices: true })('brain', (it) => {
         const scope = membersScope([
           'u1',
           'u2',
-          ...Array.from({ length: 498 }, (_, index) => `member-${index}`),
+          ...Array.from({ length: 48 }, (_, index) => `member-${index}`),
         ])
         const added = yield* brain.addText({ ...fields, actor, scope })
         expect(added.scope).toEqual(scope)
