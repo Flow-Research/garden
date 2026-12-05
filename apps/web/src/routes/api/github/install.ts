@@ -2,12 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { matchError } from 'better-result'
 import { and, eq } from 'drizzle-orm'
-import {
-  badRequest,
-  requireSession,
-  resolveWorkspaceId,
-  unauthorized,
-} from '@/lib/server/control-plane'
+import { badRequest, requireWorkspaceContext } from '@/lib/server/control-plane'
 import {
   requireWorkspacePermission,
   workspacePermissions,
@@ -32,11 +27,16 @@ function readConnectorFlowId(request: Request) {
   return value || null
 }
 
-function redirectToGitHubPanel(request: Request, flowId?: string | null) {
+function redirectToGitHubPanel(
+  request: Request,
+  workspaceId: string,
+  flowId?: string | null,
+) {
   const url = new URL('/connectors', request.url)
   url.search = connectorCallbackSearchParams({
     connectorId: 'github',
     flowId,
+    workspaceId,
   }).toString()
   return new Response(null, {
     status: 302,
@@ -72,14 +72,11 @@ export const Route = createFileRoute('/api/github/install')({
     handlers: {
       GET: async ({ context, request }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) return badRequest('Workspace not found')
+        const workspaceContext = await requireWorkspaceContext(appContext, {
+          missingWorkspaceResponse: () => badRequest('Workspace not found'),
+        })
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const permission = await requireWorkspacePermission({
           appContext,
@@ -117,7 +114,7 @@ export const Route = createFileRoute('/api/github/install')({
           })
 
           return event.match({
-            ok: () => redirectToGitHubPanel(request, flowId),
+            ok: () => redirectToGitHubPanel(request, workspaceId, flowId),
             err: (error) =>
               matchError(error, {
                 ConnectorCallbackDatabaseError: (databaseError) =>

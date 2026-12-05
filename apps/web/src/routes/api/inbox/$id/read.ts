@@ -2,8 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { markInboxThreadRead } from '@/lib/server/inbox-dismissal'
 import {
-  requireSession,
-  resolveWorkspaceId,
+  requireWorkspaceContext,
   unauthorized,
 } from '@/lib/server/control-plane'
 
@@ -12,13 +11,11 @@ export const Route = createFileRoute('/api/inbox/$id/read')({
     handlers: {
       POST: async ({ context, params }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) return unauthorized()
+        const workspaceContext = await requireWorkspaceContext(appContext, {
+          missingWorkspaceResponse: () => unauthorized(),
+        })
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
         await markInboxThreadRead({
           workspaceId,
           userId: session.user.id,

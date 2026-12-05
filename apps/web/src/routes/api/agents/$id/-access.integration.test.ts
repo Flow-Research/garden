@@ -4,8 +4,7 @@ import { Route } from './access'
 import { invokeRouteHandler } from '@/test/route-handler'
 
 const mocks = vi.hoisted(() => ({
-  requireSession: vi.fn(),
-  resolveWorkspaceId: vi.fn(),
+  requireWorkspaceContext: vi.fn(),
 }))
 
 vi.mock('@/lib/server/control-plane', async (importOriginal) => {
@@ -13,8 +12,7 @@ vi.mock('@/lib/server/control-plane', async (importOriginal) => {
     await importOriginal<typeof import('@/lib/server/control-plane')>()
   return {
     ...actual,
-    requireSession: mocks.requireSession,
-    resolveWorkspaceId: mocks.resolveWorkspaceId,
+    requireWorkspaceContext: mocks.requireWorkspaceContext,
   }
 })
 
@@ -30,14 +28,18 @@ describe('agent access route', () => {
   beforeEach(() => {
     vi.clearAllMocks()
 
-    mocks.requireSession.mockResolvedValue({
-      user: { id: 'member-id' },
+    mocks.requireWorkspaceContext.mockResolvedValue({
+      session: {
+        user: { id: 'member-id' },
+      },
+      workspaceId: 'workspace-id',
     })
-    mocks.resolveWorkspaceId.mockResolvedValue('workspace-id')
   })
 
   it('rejects unauthenticated callers', async () => {
-    mocks.requireSession.mockResolvedValueOnce(null)
+    mocks.requireWorkspaceContext.mockResolvedValueOnce(
+      Response.json({ error: 'Unauthorized' }, { status: 401 }),
+    )
 
     const response = await invokeRouteHandler(Route, 'GET', {
       context: {} as AppRequestContext,
