@@ -1,8 +1,15 @@
 import type { QueryRequest } from '@helix-db/helix-db'
 import { DateTime, Effect } from 'effect'
 import { expect, it } from '@effect/vitest'
-import { g, Predicate, PropertyValue, writeBatch } from '@helix-db/helix-db'
-import { EDGES, PROPS, QUERY } from '../src/helix/constants.ts'
+import {
+  g,
+  Predicate,
+  PropertyProjection,
+  PropertyValue,
+  readBatch,
+  writeBatch,
+} from '@helix-db/helix-db'
+import { EDGES, LABELS, PROPS, QUERY } from '../src/helix/constants.ts'
 import {
   CORE_ITEM_TYPES,
   ItemId,
@@ -1049,6 +1056,63 @@ it.effect('sets up the Note label index on the first direct search', () =>
       QUERY.search,
     ])
   }),
+)
+
+it.live.skipIf(skipHelixIntegration)(
+  'round-trips a string array through Helix valueMap and project',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const property = 'scope_user_ids'
+      const userIds = ['a', 'b']
+      const workspaceId = `ws-string-array-${crypto.randomUUID()}`
+      yield* helix.run(
+        writeBatch()
+          .varAs(
+            'created',
+            g().addN(LABELS.Note, {
+              [PROPS.tenantId]: workspaceId,
+              [property]: PropertyValue.stringArray(userIds),
+            }),
+          )
+          .returning(['created'])
+          .toQueryRequest(),
+        { awaitDurability: true },
+      )
+
+      const storedNode = () =>
+        g()
+          .nWithLabel(LABELS.Note)
+          .where(Predicate.eq(PROPS.tenantId, workspaceId))
+      const result = yield* helix.run(
+        readBatch()
+          .varAs(
+            'value_map',
+            storedNode().valueMap([...Object.values(PROPS), property, '$id']),
+          )
+          .varAs(
+            'projection',
+            storedNode().project([
+              PropertyProjection.renamed('$id', 'id'),
+              PropertyProjection.new(PROPS.tenantId),
+              PropertyProjection.new(property),
+            ]),
+          )
+          .returning(['value_map', 'projection'])
+          .toQueryRequest(),
+      )
+
+      expect(result.value_map).toEqual([
+        expect.objectContaining({ scope_user_ids: ['a', 'b'] }),
+      ])
+      expect(result.projection).toEqual([
+        expect.objectContaining({ scope_user_ids: ['a', 'b'] }),
+      ])
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
 )
 
 it.live.skipIf(skipHelixIntegration)(
