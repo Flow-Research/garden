@@ -346,6 +346,7 @@ describe('default agent recovery (Postgres and Better Auth)', () => {
         linkSections: unused,
         sectionsOf: unused,
         observeMention: unused,
+        unlinkItems: unused,
         linkItems: unused,
         neighborhood: unused,
         readFileItem: unused,
