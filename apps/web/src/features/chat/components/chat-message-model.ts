@@ -549,8 +549,8 @@ function failedActivityLabel(toolName: string, input: unknown): string {
       : null
   if (record && typeof record.code === 'string') {
     const refs = extractExecutorToolRefs(record.code)
-    if (refs.length === 1) {
-      const ref = refs[0]
+    const [ref] = refs
+    if (refs.length === 1 && ref !== undefined) {
       const slugLabel = ref.executorSlug
         .split(/[_-]/)
         .map((word) =>
