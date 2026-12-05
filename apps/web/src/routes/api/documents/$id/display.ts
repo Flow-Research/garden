@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer'
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { readChatThreadDocumentVersionBytes } from '@/lib/server/chat-agents'
-import { getChatDocumentAccess } from '@/lib/server/document-access'
+import { getChatDocumentAccess } from '@/lib/server/documents/access'
 import { storedObjectHeaders } from '@/lib/server/stored-object-headers'
 
 export const Route = createFileRoute('/api/documents/$id/display')({
