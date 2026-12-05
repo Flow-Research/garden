@@ -87,10 +87,10 @@ test('the glob owners still read files and return from nested brace patterns', (
   const archiveGlob = archiverUtilsRequire('glob')
   const testcontainersGlob = testcontainersArchiveUtilsRequire('glob')
   const typeormGlob = typeormRequire('glob')
-  assert.deepEqual(archiveGlob.sync('{package,turbo}.json', { cwd: root }), [
-    'package.json',
-    'turbo.json',
-  ])
+  assert.deepEqual(
+    archiveGlob.sync('{package,turbo}.json', { cwd: root }).sort(),
+    ['package.json', 'turbo.json'],
+  )
   assert.deepEqual(
     testcontainersGlob.sync('{package,turbo}.json', { cwd: root }).sort(),
     ['package.json', 'turbo.json'],

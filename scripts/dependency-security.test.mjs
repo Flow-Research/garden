@@ -15,12 +15,25 @@ test('ONNX model schemas round-trip through their installed Protobuf runtime', (
     transformersRequire.resolve('onnxruntime-web'),
   )
   const { onnx } = onnxRuntimeRequire('onnx-proto')
-  const model = { producerName: 'Garden', graph: { name: 'identity' } }
-  const encoded = onnx.ModelProto.encode(model).finish()
-  assert.deepEqual(
-    onnx.ModelProto.toObject(onnx.ModelProto.decode(encoded)),
-    model,
-  )
+  const Long = onnxRuntimeRequire('long')
+  const model = {
+    irVersion: 8,
+    producerName: 'Garden',
+    graph: {
+      name: 'identity',
+      initializer: [{ name: 'weights', dataType: 1, dims: [2, 2 ** 33] }],
+    },
+  }
+  const decoded = onnx.ModelProto.decode(onnx.ModelProto.encode(model).finish())
+  // ONNX Runtime Web converts int64 fields with its own `long` release.
+  const toNumber = (value) => (Long.isLong(value) ? value.toNumber() : value)
+  assert.equal(decoded.producerName, 'Garden')
+  assert.equal(decoded.graph.name, 'identity')
+  assert.equal(toNumber(decoded.irVersion), 8)
+  assert.deepEqual(decoded.graph.initializer[0].dims.map(toNumber), [
+    2,
+    2 ** 33,
+  ])
 })
 
 test('GraphQL Yoga reads directive variables through its installed executor', async () => {
