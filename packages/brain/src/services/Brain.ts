@@ -16,12 +16,18 @@ import {
   PropertyValue,
   SourcePredicate,
   VectorDistanceMetric,
+  defineParams,
   g,
+  param,
   readBatch,
   writeBatch,
   Order,
 } from '@helix-db/helix-db'
-import type { PropertyValueInput, Traversal } from '@helix-db/helix-db'
+import type {
+  ParamRef,
+  PropertyValueInput,
+  Traversal,
+} from '@helix-db/helix-db'
 import {
   BrainItemType,
   BrainIndexStatus,
@@ -835,10 +841,13 @@ const retryWriteConflict = <A, E extends { readonly _tag: string }>(
 
 const setProperties = (
   traversal: Traversal<'nodes', 'read' | 'write'>,
-  props: Record<string, PropertyValueInput>,
+  props: Record<string, PropertyValueInput | ParamRef>,
 ): Traversal<'nodes', 'write'> => {
   const entries = Object.entries(props)
-  const [firstName, firstValue] = entries[0] as [string, PropertyValueInput]
+  const [firstName, firstValue] = entries[0] as [
+    string,
+    PropertyValueInput | ParamRef,
+  ]
   let result = traversal.setProperty(firstName, firstValue)
   for (const [name, value] of entries.slice(1)) {
     result = result.setProperty(name, value)
@@ -1934,6 +1943,13 @@ export const makeBrain = Effect.gen(function* () {
         ])
         const fileVector = yield* embeddingAt(vectors, 0)
         const sectionVectors = vectors.slice(1)
+        const scope = scopeOf(item)
+        const scopeUserIds =
+          scope.kind === 'members'
+            ? PropertyValue.stringArray([...scope.userIds])
+            : undefined
+        // Helix limits the request body, so every section uses the same array parameter.
+        const sectionParams = defineParams({ scopeUserIds: param.value() })
 
         const sectionEntries = yield* Effect.forEach(
           boundedChunks,
@@ -1945,7 +1961,7 @@ export const makeBrain = Effect.gen(function* () {
                 label: chunk.title,
                 body: chunk.body,
                 r2Key: item.r2Key,
-                scope: scopeOf(item),
+                scope,
                 canonical:
                   item.canonical === undefined
                     ? undefined
@@ -1979,7 +1995,7 @@ export const makeBrain = Effect.gen(function* () {
           g()
             .n([nodeId(item.id)])
             .where(Predicate.eq(PROPS.tenantId, tenantId))
-            .where(matchesStoredScope(scopeOf(item))),
+            .where(matchesStoredScope(scope)),
           fileProps,
         )
         const file = () => g().n(NodeRef.var('file'))
@@ -2011,16 +2027,22 @@ export const makeBrain = Effect.gen(function* () {
           .varAs('stale_sections', staleSections.drop())
         for (const [i, entry] of sectionEntries.entries()) {
           const sourceKey = entry.section.canonical?.value
-          const created = `created_section${i}`
+          const props =
+            scopeUserIds === undefined
+              ? entry.props
+              : {
+                  ...entry.props,
+                  [PROPS.scopeUserIds]: sectionParams.scopeUserIds,
+                }
           const target = `section${i}`
           if (sourceKey === undefined) {
             nodeBatch = nodeBatch.varAs(
               target,
-              file().addN(LABELS.Section, entry.props),
+              file().addN(LABELS.Section, props),
             )
           } else {
             const existing = `existing_section${i}`
-            const updated = `updated_section${i}`
+            const created = `created_section${i}`
             nodeBatch = nodeBatch
               .varAs(
                 existing,
@@ -2034,22 +2056,19 @@ export const makeBrain = Effect.gen(function* () {
               .varAsIf(
                 created,
                 BatchCondition.varEmpty(existing),
-                file().addN(LABELS.Section, entry.props),
+                file().addN(LABELS.Section),
               )
               .varAsIf(
-                updated,
+                target,
                 BatchCondition.varNotEmpty('file'),
                 setProperties(
                   g()
                     .n(NodeRef.var(existing))
+                    .inject(created)
                     .removeProperty(PROPS.scopeId)
                     .removeProperty(PROPS.scopeUserIds),
-                  entry.props,
-                ),
-              )
-              .varAs(
-                target,
-                g().n(NodeRef.var(created)).inject(updated).limit(1),
+                  props,
+                ).limit(1),
               )
           }
           const attached = `attached_file${i}`
@@ -2065,13 +2084,18 @@ export const makeBrain = Effect.gen(function* () {
                 }),
             )
         }
+        const batch = nodeBatch.returning(['file'])
+        const queryOptions = { queryName: QUERY.index }
+        const request =
+          scopeUserIds === undefined
+            ? batch.toQueryRequest(queryOptions)
+            : batch.toQueryRequest(
+                sectionParams,
+                { scopeUserIds },
+                queryOptions,
+              )
         const nodeResult = yield* retryWriteConflict(
-          helix.run(
-            nodeBatch
-              .returning(['file'])
-              .toQueryRequest({ queryName: QUERY.index }),
-            { awaitDurability: true },
-          ),
+          helix.run(request, { awaitDurability: true }),
         )
         if (firstRow(nodeResult, 'file') === undefined) {
           return yield* Effect.fail(
