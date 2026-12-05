@@ -3,7 +3,7 @@ title: Authentication and server-function dependency security
 description: Patched dependency families, callback preservation, and required compatibility evidence.
 status: proposal
 owner: "@Umoren"
-last_reviewed: 2026-11-21
+last_reviewed: 2026-12-02
 ---
 
 ## Scope
@@ -21,18 +21,19 @@ Local checks use Node `22.22.2`.
 
 | Dependency        | Selected version |
 | ----------------- | ---------------- |
-| `@fastify/busboy` | `3.2.1`          |
+| `@fastify/busboy` | `3.2.7`          |
 | `@xmldom/xmldom`  | `0.8.15`         |
 | `body-parser`     | `2.4.0`          |
-| `fast-uri`        | `3.1.7`          |
+| `fast-uri`        | `3.1.9`          |
 | `js-yaml`         | `4.3.2`          |
-| `smol-toml`       | `1.7.1`          |
+| `qs`              | `6.16.2`         |
+| `smol-toml`       | `1.9.1`          |
 | `undici` major 7  | `7.30.1`         |
 | `undici` major 8  | `8.12.2`         |
 
-`body-parser@2.4.0` declares `qs@^6.16.1`, so a scoped override gives that branch `qs@6.16.1`.
-A test checks that the installed query parser is in the declared range.
-Other query-parser branches retain their separate versions and audit findings.
+`body-parser@2.4.0` declares `qs@^6.16.1` and Express declares `qs@^6.14.0`.
+One override gives both owners `qs@6.16.2`.
+A test checks that the installed query parser is in the range that body-parser declares.
 The package manager generates the dependency lock with lifecycle scripts disabled.
 
 The compatibility tests use the actual Executor OpenAPI importer, wrangler's `smol-toml` owner, AJV, Express body parser, multipart parser, and both Node transports.
@@ -64,9 +65,9 @@ An override is a root `package.json` rule that makes pnpm install an exact versi
 | Dependency                 | Selected version | Parent that installs it                         |
 | -------------------------- | ---------------- | ----------------------------------------------- |
 | `brace-expansion` major 1  | `1.1.22`         | ExcelJS archive tooling through `minimatch@3`   |
-| `brace-expansion` major 2  | `2.1.8`          | TypeORM and archive tooling through `minimatch` |
-| `brace-expansion` major 5  | `5.0.13`         | just-bash through `minimatch@10`                |
-| `isomorphic-git`           | `1.38.6`         | `@cloudflare/shell`                             |
+| `brace-expansion` major 2  | `2.1.8`          | Archive directory reader through `minimatch@5` |
+| `brace-expansion` major 5  | `5.0.13`         | TypeORM and Testcontainers through `minimatch@11` |
+| `isomorphic-git`           | `1.38.10`        | `@cloudflare/shell`                             |
 | `browserslist`             | `4.28.7`         | Babel                                           |
 | `nanoid` major 3           | `3.3.18`         | PostCSS                                         |
 | `source-map-js`            | `1.2.2`          | PostCSS                                         |
@@ -97,6 +98,66 @@ PostCSS retains a previous source map and refuses an indexed source map with an 
 GraphQL Tools, protobufjs, Tiptap and ProseMirror View retain their high audit findings.
 The patched GraphQL Tools and protobufjs releases are in a later major version than their parents declare.
 Tiptap and ProseMirror View need a separate rich-text unit with editor tests.
+
+## Advisory refresh
+
+Later advisories reached several versions that the earlier units selected.
+An exact override also stops Dependabot from proposing a newer release, so each such advisory stays open until the override changes.
+This unit raises those overrides and adds overrides where a parent declares an exact vulnerable version.
+Each selected version stays in the major version that its parent declares.
+
+| Dependency                     | Before    | Selected version | Parent that installs it                                    |
+| ------------------------------ | --------- | ---------------- | ---------------------------------------------------------- |
+| `hono`                         | `4.12.34` | `4.13.23`        | Cloudflare Sandbox, the MCP SDK, the Prisma dev server     |
+| `@hono/node-server` major 2    | `2.0.10`  | `2.1.11`         | The MCP SDK                                                |
+| `@hono/node-server` major 1    | `1.19.9`  | `1.19.19`        | The Prisma dev server in Alchemy                           |
+| `dompurify`                    | `3.4.13`  | `3.4.18`         | Mermaid and PostHog                                        |
+| `ip-address`                   | `10.3.1`  | `10.7.7`         | `express-rate-limit`                                       |
+| `@ai-sdk/provider-utils` 4.0   | `4.0.27`  | `4.0.40`         | The AI SDK 3 providers in `ai-gateway-provider`            |
+| `cross-spawn`                  | `7.0.6`   | `7.1.2`          | The AI SDK and MCP SDK clients, PostHog plugin utilities   |
+| `fast-xml-parser`              | `5.10.1`  | `5.12.1`         | Alchemy's AWS client and just-bash                         |
+| `fflate`                       | `0.4.8`   | `0.4.9`          | PostHog                                                    |
+| `@grpc/grpc-js`                | `1.14.4`  | `1.14.7`         | Dockerode in Testcontainers                                |
+| `lodash`                       | `4.17.21` | `4.18.1`         | Chevrotain in the Prisma dev server                        |
+| `postcss-selector-parser`      | `6.0.10`  | `6.1.6`          | `@tailwindcss/typography`                                  |
+| `tinypool`                     | `2.1.0`   | `2.1.2`          | `oxfmt`                                                    |
+| `terser`                       | `5.46.1`  | Not installed    | Vite, as an optional peer                                  |
+| `vitest` and `@vitest/*`       | `4.1.4`   | `4.1.12`         | Workspace test packages                                    |
+
+The parser and build-tool tables above list the new `@fastify/busboy`, `fast-uri`, `qs`, `smol-toml` and `isomorphic-git` versions.
+
+Each selected version is the newest release of its branch, except `@ai-sdk/provider-utils`.
+Version `4.0.41` adds `undici@5` as a runtime dependency, and later releases add `undici@6`.
+Version `4.0.40` is the newest fixed release without that dependency.
+The override applies only to the exact `4.0.27` that the AI SDK 3 providers declare.
+At runtime, `ai-gateway-provider` loads the hoisted 4.0 release, as it did before.
+
+Vite declares Terser as an optional peer. The Garden build uses Vite's default minifier, so Terser is no longer installed.
+The override applies if a later change selects Terser.
+The workspace catalog and the web package declare `vitest@^4.1.12`.
+The agent-runtime and brain coverage packages move to `4.1.12`, because each declares an exact Vitest version.
+
+### Filesystem matching
+
+TypeORM `0.3.31` and Testcontainers' `archiver-utils@5.0.2` resolve `glob@14.0.7` through scoped overrides. Both call `glob.sync`. This release resolves `minimatch@11.0.10` and addresses the `glob` cancellation and `minimatch` matching advisories. ExcelJS uses an older `glob` branch outside these advisory ranges.
+
+Think imports the Agents SDK skill runner, which imports `just-bash` even though the SDK declares it as an optional peer. The web app and agent runtime provide `just-bash@3.6.2` from the workspace catalog. The call-budget Worker test package supplies the same peer as a dev dependency. This release uses its own matcher in place of the `minimatch@10` dependency.
+
+The dependency checks exercise file discovery through TypeORM and both archive owners, and shell glob expansion through the Bash peer resolved from Think. The Worker build and call-budget suite check that the peer can be loaded in the Worker bundle.
+
+### Remaining findings
+
+These findings stay open. A fix needs a later major version than the parent declares, or the advisory does not reach the parent's use.
+
+| Dependency                       | Installed version         | Parent that installs it                                          | First fixed version |
+| -------------------------------- | ------------------------- | ---------------------------------------------------------------- | ------------------- |
+| `protobufjs`                     | `6.11.6`                  | `onnxruntime-web` in `@xenova/transformers`                      | 7.x                 |
+| `@graphql-tools/utils`           | `10.11.0`, `11.2.1`       | GraphQL Yoga in the Executor GraphQL plugin                      | `12.0.2`            |
+| `katex`                          | `0.16.45`                 | Streamdown math and Mermaid                                      | `0.18.2`            |
+| `uuid`                           | `8.3.2`                   | ExcelJS                                                          | `11.1.1`            |
+
+The `uuid` advisory affects the v3, v5 and v6 generators when the caller passes an output buffer. ExcelJS calls only `v4()`.
+The vendored `better-result` source in `.agents/skills/` declares `vitest` but is not a workspace package.
 
 ## Server functions
 
