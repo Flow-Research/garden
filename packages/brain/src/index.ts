@@ -12,6 +12,7 @@ export * from './services/RawFileStore.ts'
 
 export * from './services/selection.ts'
 export * from './services/freshness.ts'
+export * from './services/person.ts'
 export * from './services/write-back.ts'
 
 export {

@@ -82,6 +82,7 @@ const makeTestBrain = (overrides: Partial<BrainShape> = {}) =>
     linkSections: unused,
     sectionsOf: unused,
     observeMention: unused,
+    unlinkItems: unused,
     linkItems: unused,
     neighborhood: unused,
     readFileItem: unused,
