@@ -563,24 +563,27 @@ const rowToBrainEdge = (raw: Row): Effect.Effect<BrainEdge, HelixError> =>
     }
   })
 
+const scopeProps = (scope: BrainScope): Record<string, PropertyValueInput> => {
+  const props: Record<string, PropertyValueInput> = {
+    [PROPS.scopeKind]: scope.kind,
+  }
+  if (scope.kind === 'team') props[PROPS.scopeId] = scope.teamId
+  if (scope.kind === 'user') props[PROPS.scopeId] = scope.userId
+  if (scope.kind === 'members') {
+    props[PROPS.scopeUserIds] = PropertyValue.stringArray([...scope.userIds])
+  }
+  return props
+}
+
 const propsOf = (item: NewBrainItem): Record<string, PropertyValueInput> => {
   const props: Record<string, PropertyValueInput> = {
     [PROPS.tenantId]: item.tenantId,
     [PROPS.kind]: item.kind,
     [PROPS.label]: item.label,
     [PROPS.origin]: originJson(item.origin),
+    ...(item.scope === undefined ? {} : scopeProps(item.scope)),
   }
   if (item.type !== undefined) props[PROPS.type] = item.type
-  if (item.scope !== undefined) {
-    props[PROPS.scopeKind] = item.scope.kind
-    if (item.scope.kind === 'team') props[PROPS.scopeId] = item.scope.teamId
-    if (item.scope.kind === 'user') props[PROPS.scopeId] = item.scope.userId
-    if (item.scope.kind === 'members') {
-      props[PROPS.scopeUserIds] = PropertyValue.stringArray([
-        ...item.scope.userIds,
-      ])
-    }
-  }
   if (item.occurredAt !== undefined) {
     props[PROPS.occurredAt] = new Date(
       DateTime.toEpochMillis(item.occurredAt),
@@ -894,29 +897,17 @@ const readFileItem = (
     return yield* decodeRow(row)
   })
 
-/**
- * Selects sections linked to one item that are absent from its latest chunk
- * source keys. Helix's traversal `drop` removes stale nodes and their edges;
- * when chunks have no canonical keys, all old linked sections are replaced.
- */
-const staleSectionsOf = (
-  item: BrainItem,
-  currentSourceKeys: readonly string[],
-): Traversal<'nodes', 'write'> => {
-  const linkedSections = g()
-    .n([nodeId(item.id)])
-    .where(Predicate.eq(PROPS.tenantId, item.tenantId))
-    .out(EDGES.hasSection)
-  const staleSections =
-    currentSourceKeys.length === 0
-      ? linkedSections
-      : linkedSections.where(
-          Predicate.not(
-            Predicate.isIn(SOURCE_KEY_PROP, [...currentSourceKeys]),
-          ),
-        )
-  return staleSections.drop()
-}
+const matchesStoredScope = (scope: BrainScope): Predicate =>
+  scope.kind === 'org'
+    ? Predicate.or([
+        Predicate.isNull(PROPS.scopeKind),
+        Predicate.isIn(PROPS.scopeKind, ['', 'org']),
+      ])
+    : Predicate.and(
+        Object.entries(scopeProps(scope)).map(([name, value]) =>
+          Predicate.eq(name, value),
+        ),
+      )
 
 /**
  * Builds the Effect-native Brain service over Helix, embeddings, extraction,
@@ -1771,21 +1762,32 @@ export const makeBrain = Effect.gen(function* () {
             : existingNodeWithFreshTaskFields
                 .removeProperty(PROPS.scopeId)
                 .removeProperty(PROPS.scopeUserIds)
+        let updateBatch = batch.varAsIf(
+          'updated',
+          BatchCondition.varNotEmpty('existing'),
+          setProperties(existingNodeWithFreshFields, propsWithoutR2Key(props))
+            .setProperty(PROPS.indexed, false)
+            .setProperty(PROPS.indexError, ''),
+        )
+        if (item.scope !== undefined && storageLabel === LABELS.File) {
+          updateBatch = updateBatch.varAsIf(
+            'updated_sections',
+            BatchCondition.varNotEmpty('updated'),
+            setProperties(
+              existingNode
+                .out(EDGES.hasSection)
+                .hasLabel(LABELS.Section)
+                .where(Predicate.eq(PROPS.tenantId, item.tenantId))
+                .removeProperty(PROPS.scopeId)
+                .removeProperty(PROPS.scopeUserIds),
+              scopeProps(item.scope),
+            ),
+          )
+        }
         const request = (
           onExisting === 'return'
             ? batch.returning(['created', 'existing'])
-            : batch
-                .varAsIf(
-                  'updated',
-                  BatchCondition.varNotEmpty('existing'),
-                  setProperties(
-                    existingNodeWithFreshFields,
-                    propsWithoutR2Key(props),
-                  )
-                    .setProperty(PROPS.indexed, false)
-                    .setProperty(PROPS.indexError, ''),
-                )
-                .returning(['created', 'updated'])
+            : updateBatch.returning(['created', 'updated'])
         ).toQueryRequest({ queryName: QUERY.index })
         const result = yield* retryWriteConflict(
           helix.run(request, { awaitDurability: true }),
@@ -1964,175 +1966,120 @@ export const makeBrain = Effect.gen(function* () {
             }),
         )
 
-        const existingRequest = readBatch()
-          .varAs(
-            'existing',
-            g()
-              .n([nodeId(item.id)])
-              .where(Predicate.eq(PROPS.tenantId, item.tenantId))
-              .out(EDGES.hasSection)
-              .valueMap(itemProps()),
-          )
-          .returning(['existing'])
-          .toQueryRequest({ queryName: QUERY.sectionsOf })
-        const existingResult = yield* helix.run(existingRequest)
-        const existingRows = rows(existingResult, 'existing').filter(
-          (row) => row.workspace_id === item.tenantId,
-        )
-        const newSourceKeys = new Set(
-          sectionEntries
-            .map((entry) => entry.section.canonical?.value)
-            .filter((value): value is string => value !== undefined),
-        )
-        const orphanRows = existingRows.filter((row) => {
-          const canonical = row.canonical_value
-          return !(
-            typeof canonical === 'string' && newSourceKeys.has(canonical)
-          )
-        })
-        const orphanIds = yield* Effect.forEach(orphanRows, decodeItemId)
-
         const fileProps: Record<string, PropertyValueInput> = {
           [PROPS.body]: doc.body,
           [PROPS.indexStatus]: 'ready',
           [PROPS.indexError]: '',
           [VECTOR_PROP]: PropertyValue.f32Array(fileVector),
+          [PROPS.indexed]: true,
         }
+        // Extraction can race a scope change. Keep section creation and linking
+        // in the same write as the parent scope check.
         const fileUpdate = setProperties(
           g()
             .n([nodeId(item.id)])
-            .where(
-              Predicate.eq(PROPS.tenantId, item.tenantId),
-            ) as unknown as Traversal<'nodes', 'write'>,
+            .where(Predicate.eq(PROPS.tenantId, tenantId))
+            .where(matchesStoredScope(scopeOf(item))),
           fileProps,
-        ).setProperty(PROPS.indexed, true)
-
+        )
+        const file = () => g().n(NodeRef.var('file'))
+        const currentSourceKeys = sectionEntries.flatMap(({ section }) =>
+          section.canonical === undefined ? [] : [section.canonical.value],
+        )
+        const linkedSections = file()
+          .out(EDGES.hasSection)
+          .where(Predicate.eq(PROPS.tenantId, tenantId))
+        const staleSections =
+          currentSourceKeys.length === 0
+            ? linkedSections
+            : linkedSections.where(
+                Predicate.or([
+                  Predicate.isNull(SOURCE_KEY_PROP),
+                  Predicate.not(
+                    Predicate.isIn(SOURCE_KEY_PROP, currentSourceKeys),
+                  ),
+                ]),
+              )
         let nodeBatch = writeBatch()
           .varAs('file', fileUpdate)
           .varAs(
             'summary_fallback',
-            g()
-              .n([nodeId(item.id)])
-              .where(Predicate.eq(PROPS.tenantId, item.tenantId))
+            file()
               .where(Predicate.isNull(PROPS.summary))
               .setProperty(PROPS.summary, doc.title),
           )
-        const sectionNames: string[] = []
-        const updatedNames: string[] = []
+          .varAs('stale_sections', staleSections.drop())
         for (const [i, entry] of sectionEntries.entries()) {
           const sourceKey = entry.section.canonical?.value
+          const created = `created_section${i}`
+          const target = `section${i}`
           if (sourceKey === undefined) {
-            sectionNames.push(`section${i}`)
             nodeBatch = nodeBatch.varAs(
-              `section${i}`,
-              g().addN(LABELS.Section, entry.props),
+              target,
+              file().addN(LABELS.Section, entry.props),
             )
           } else {
-            updatedNames.push(`updated${i}`)
-            sectionNames.push(`section${i}`)
+            const existing = `existing_section${i}`
+            const updated = `updated_section${i}`
             nodeBatch = nodeBatch
               .varAs(
-                `existing${i}`,
+                existing,
                 g()
                   .nWithLabelWhere(
                     LABELS.Section,
                     SourcePredicate.eq(SOURCE_KEY_PROP, sourceKey),
                   )
-                  .where(Predicate.eq(PROPS.tenantId, entry.section.tenantId)),
+                  .where(Predicate.eq(PROPS.tenantId, tenantId)),
               )
               .varAsIf(
-                `section${i}`,
-                BatchCondition.varEmpty(`existing${i}`),
-                g().addN(LABELS.Section, entry.props),
+                created,
+                BatchCondition.varEmpty(existing),
+                file().addN(LABELS.Section, entry.props),
               )
               .varAsIf(
-                `updated${i}`,
-                BatchCondition.varNotEmpty(`existing${i}`),
+                updated,
+                BatchCondition.varNotEmpty('file'),
                 setProperties(
-                  g().n(NodeRef.var(`existing${i}`)) as unknown as Traversal<
-                    'nodes',
-                    'write'
-                  >,
+                  g()
+                    .n(NodeRef.var(existing))
+                    .removeProperty(PROPS.scopeId)
+                    .removeProperty(PROPS.scopeUserIds),
                   entry.props,
                 ),
               )
+              .varAs(
+                target,
+                g().n(NodeRef.var(created)).inject(updated).limit(1),
+              )
           }
+          const attached = `attached_file${i}`
+          nodeBatch = nodeBatch
+            .varAs(attached, g().n(NodeRef.var(target)).in(EDGES.hasSection))
+            .varAsIf(
+              `edge${i}`,
+              BatchCondition.varNotEmpty(target),
+              file()
+                .without(attached)
+                .addE(EDGES.hasSection, NodeRef.var(target), {
+                  [PROPS.tenantId]: tenantId,
+                }),
+            )
         }
-        orphanIds.forEach((orphanId, i) => {
-          nodeBatch = nodeBatch.varAs(
-            `orphan${i}`,
-            g()
-              .n([nodeId(orphanId)])
-              .drop(),
-          )
-        })
         const nodeResult = yield* retryWriteConflict(
           helix.run(
             nodeBatch
-              .returning([
-                'file',
-                ...sectionNames,
-                ...updatedNames,
-                ...orphanIds.map((_, i) => `orphan${i}`),
-              ])
+              .returning(['file'])
               .toQueryRequest({ queryName: QUERY.index }),
             { awaitDurability: true },
           ),
         )
-        const sectionIds = yield* Effect.forEach(sectionEntries, (_, i) => {
-          const created = firstRow(nodeResult, `section${i}`)
-          const updated = firstRow(nodeResult, `updated${i}`)
-          const row = created ?? updated
-          if (row === undefined) {
-            return Effect.fail(
-              new HelixError({ message: `index did not return section ${i}` }),
-            )
-          }
-          return decodeItemId({ ...row, $id: row.$id ?? row.id })
-        })
-
-        const currentSourceKeys = sectionEntries
-          .map((entry) => entry.section.canonical?.value)
-          .filter((sourceKey): sourceKey is string => sourceKey !== undefined)
-        const staleRequest = writeBatch()
-          .varAs('stale_sections', staleSectionsOf(item, currentSourceKeys))
-          .returning(['stale_sections'])
-          .toQueryRequest({ queryName: QUERY.index })
-        yield* retryWriteConflict(
-          helix.run(staleRequest, { awaitDurability: true }),
-        )
-
-        let edgeBatch = writeBatch().varAs(
-          'file',
-          g()
-            .n([nodeId(item.id)])
-            .where(Predicate.eq(PROPS.tenantId, item.tenantId)),
-        )
-        sectionIds.forEach((sectionId, i) => {
-          edgeBatch = edgeBatch
-            .varAs(
-              `already${i}`,
-              g()
-                .n(NodeRef.var('file'))
-                .out(EDGES.hasSection)
-                .has('$id', nodeId(sectionId)),
-            )
-            .varAsIf(
-              `edge${i}`,
-              BatchCondition.varEmpty(`already${i}`),
-              g()
-                .n(NodeRef.var('file'))
-                .addE(EDGES.hasSection, [nodeId(sectionId)], {
-                  [PROPS.tenantId]: item.tenantId,
-                }),
-            )
-        })
-        const edgeRequest = edgeBatch
-          .returning(sectionIds.map((_, i) => `edge${i}`))
-          .toQueryRequest({ queryName: QUERY.linkSections })
-        yield* retryWriteConflict(
-          helix.run(edgeRequest, { awaitDurability: true }),
-        )
+        if (firstRow(nodeResult, 'file') === undefined) {
+          return yield* Effect.fail(
+            new HelixError({
+              message: 'file changed scope or disappeared while indexing',
+            }),
+          )
+        }
         return yield* readItem(helix, itemId, tenantId).pipe(
           Effect.flatMap((loaded) =>
             loaded === null

@@ -6,7 +6,12 @@ import { g, Predicate, readBatch } from '@helix-db/helix-db'
 import { Brain, RRF_K } from '../src/services/Brain.ts'
 import { Kind, WorkspaceId } from '../src/domain/items.ts'
 import type { NewBrainItem } from '../src/domain/items.ts'
-import { membersScope, orgScope } from '../src/domain/scope.ts'
+import {
+  membersScope,
+  orgScope,
+  teamScope,
+  userScope,
+} from '../src/domain/scope.ts'
 import { PROPS } from '../src/helix/constants.ts'
 import { BrainLive } from '../src/layers.ts'
 import {
@@ -448,42 +453,79 @@ layer(BrainTestLive, { excludeTestServices: true })('brain', (it) => {
   )
 
   it.effect.skipIf(skipHelixIntegration)(
-    'preserves a file members scope on indexed sections',
+    'applies file scope changes to every indexed section without reindexing',
     () =>
       Effect.scoped(
         Effect.gen(function* () {
           const brain = yield* Brain
           const fs = yield* FileSystem
           yield* brain.ensureIndexes()
+          const tenantId = WorkspaceId.make(
+            `ws-file-scope-${crypto.randomUUID()}`,
+          )
           const path = yield* fs.makeTempFileScoped({
             prefix: 'garden-brain-members-',
             suffix: '.md',
           })
           yield* fs.writeFileString(
             path,
-            '## Private section\nA shared note for two members.',
+            '## First section\nShared project notes.\n## Second section\nShared project decisions.',
           )
-          const scope = membersScope(['u1', 'u2'])
-          const file = yield* brain.addItem(
-            note({
-              label: 'Scoped file',
-              canonical: { type: 'file', value: path },
-              scope,
-            }),
-          )
-          yield* brain.index(file.id, workspaceId)
-
-          const sections = yield* brain.sectionsOf(file.id, workspaceId, {
-            teamIds: new Set(),
-            userId: 'u2',
+          const item = note({
+            tenantId,
+            label: 'Scoped file',
+            canonical: { type: 'file', value: path },
+            scope: membersScope(['u1', 'u2']),
           })
-          expect(sections).toMatchObject([{ label: 'Private section', scope }])
-          expect(
-            yield* brain.sectionsOf(file.id, workspaceId, {
-              teamIds: new Set(),
-              userId: 'u3',
-            }),
-          ).toEqual([])
+          const file = yield* brain.addItem(item)
+          yield* brain.index(file.id, tenantId)
+          const viewers = [
+            { teamIds: new Set<string>(), userId: 'u1' },
+            { teamIds: new Set<string>(), userId: 'u2' },
+            { teamIds: new Set(['t1']), userId: 'u3' },
+          ]
+          const sections = yield* brain.sectionsOf(
+            file.id,
+            tenantId,
+            viewers[0],
+          )
+          expect(sections.map((section) => section.scope)).toEqual([
+            item.scope,
+            item.scope,
+          ])
+          const ids = sections.map((section) => section.id)
+          const transitions = [
+            { scope: teamScope('t1'), allowed: ['u3'] },
+            { scope: userScope('u1'), allowed: ['u1'] },
+            { scope: orgScope(), allowed: ['u1', 'u2', 'u3'] },
+            { scope: membersScope(['u2']), allowed: ['u2'] },
+          ]
+          for (const { scope, allowed } of transitions) {
+            const updated = yield* brain.addItem({ ...item, scope })
+            expect(updated).toMatchObject({ id: file.id, scope })
+            for (const viewer of viewers) {
+              const canRead = allowed.includes(viewer.userId)
+              const linked = yield* brain.sectionsOf(file.id, tenantId, viewer)
+              expect(linked.map((section) => section.id).sort()).toEqual(
+                canRead ? [...ids].sort() : [],
+              )
+              expect(linked.map((section) => section.scope)).toEqual(
+                canRead ? ids.map(() => scope) : [],
+              )
+              const hits = yield* brain.search({
+                tenantId,
+                viewer,
+                query: 'shared project',
+                k: 5,
+              })
+              expect(
+                hits
+                  .filter((hit) => ids.includes(hit.item.id))
+                  .map((hit) => hit.item.id)
+                  .sort(),
+              ).toEqual(canRead ? [...ids].sort() : [])
+            }
+          }
         }),
       ),
   )

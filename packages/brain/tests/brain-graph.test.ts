@@ -22,7 +22,7 @@ import { membersScope, orgScope } from '../src/domain/scope.ts'
 import { HelixError } from '../src/errors.ts'
 import { Brain, makeBrain } from '../src/services/Brain.ts'
 import type { BrainShape } from '../src/services/Brain.ts'
-import { Chunker } from '../src/services/Chunker.ts'
+import { Chunker, type Chunk } from '../src/services/Chunker.ts'
 import { Embeddings } from '../src/services/Embeddings.ts'
 import { Extractor } from '../src/services/ExtractorService.ts'
 import {
@@ -65,6 +65,7 @@ type HelixCall = {
 type IndexFixture = {
   readonly title: string
   readonly body: string
+  readonly chunks?: readonly Chunk[]
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -122,13 +123,15 @@ const testBrainWithClient = (
             }
             return indexFixture === undefined
               ? []
-              : texts.map(() => Array.from({ length: 384 }, () => 0))
+              : texts.map(() =>
+                  Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0)),
+                )
           }),
       }),
     ),
     Effect.provideService(
       Chunker,
-      Chunker.of({ chunk: () => Effect.succeed([]) }),
+      Chunker.of({ chunk: () => Effect.succeed(indexFixture?.chunks ?? []) }),
     ),
     Effect.provideService(
       Extractor,
@@ -1208,6 +1211,70 @@ it.effect('sets up the Note label index on the first direct search', () =>
       QUERY.search,
     ])
   }),
+)
+
+it.live.skipIf(skipHelixIntegration)(
+  'rejects a stale indexing write when membership changes during embedding',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const tenantId = WorkspaceId.make(`ws-index-scope-${crypto.randomUUID()}`)
+      const fixture = {
+        title: 'Scoped file',
+        body: 'Private content',
+        chunks: [{ title: 'Private section', body: 'Private content' }],
+      }
+      const writer = yield* testBrainWithClient(helix, fixture)
+      const item = {
+        tenantId,
+        kind: Kind.make('file'),
+        label: fixture.title,
+        canonical: { type: 'file', value: 'scope-race.txt' },
+        origin: {
+          at: yield* DateTime.now,
+          actor: { _tag: 'Human' as const, userId: 'old-member' },
+        },
+      }
+      const file = yield* writer.addItem({
+        ...item,
+        scope: membersScope(['old-member']),
+      })
+      const scope = membersScope(['new-member'])
+      const indexer = yield* testBrainWithClient(helix, fixture, () =>
+        writer.addItem({ ...item, scope }).pipe(Effect.asVoid),
+      )
+
+      const error = yield* Effect.flip(indexer.index(file.id, tenantId))
+      expect(error).toMatchObject({
+        _tag: 'HelixError',
+        message: 'file changed scope or disappeared while indexing',
+      })
+      const result = yield* helix.run(
+        readBatch()
+          .varAs(
+            'sections',
+            g()
+              .nWithLabel(LABELS.Section)
+              .where(Predicate.eq(PROPS.tenantId, tenantId))
+              .valueMap([PROPS.scopeUserIds]),
+          )
+          .returning(['sections'])
+          .toQueryRequest(),
+      )
+      expect(result.sections).toEqual([])
+
+      expect((yield* writer.index(file.id, tenantId)).scope).toEqual(scope)
+      expect(
+        yield* writer.sectionsOf(file.id, tenantId, {
+          teamIds: new Set(),
+          userId: 'new-member',
+        }),
+      ).toMatchObject([{ label: 'Private section', scope }])
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
 )
 
 it.live.skipIf(skipHelixIntegration)(
