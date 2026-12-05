@@ -184,7 +184,7 @@ index 34cf72783eabf91bab4ff90a9028c8b51689546e..cfc8a8bb664353cd9669c8d42ae643b2
    { state: OAuthState }
  ) {
 diff --git a/dist/chunk-VWFZ6OPE.js b/dist/chunk-VWFZ6OPE.js
-index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdba5f6104b 100644
+index 6cf936862fbea4d8f6a106fe9282aa7571336c76..ea4625b59de9d4d9c9ef2de7ce625878ae7700ee 100644
 --- a/dist/chunk-VWFZ6OPE.js
 +++ b/dist/chunk-VWFZ6OPE.js
 @@ -4177,6 +4177,8 @@ var discoverProtectedResourceMetadata = (resourceUrl, options = {}) => Effect6.g
@@ -196,7 +196,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
    return issuerPath && issuerPath !== "/" ? `${issuerOrigin2}/.well-known/${suffix}${issuerPath}` : `${issuerOrigin2}/.well-known/${suffix}`;
  };
  var discoverAuthorizationServerMetadata = (issuer, options = {}) => Effect6.gen(function* () {
-@@ -4591,36 +4593,67 @@ var makeOAuthService = (deps) => {
+@@ -4591,36 +4593,70 @@ var makeOAuthService = (deps) => {
        clientSecretItemIdValue = clientSecretItemId(input.owner, input.slug);
        yield* provider.set(ProviderItemId.make(clientSecretItemIdValue), input.clientSecret);
      }
@@ -279,21 +279,24 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
 +            "oauth_client.findOnConflict",
 +            (db) => looseDb(db).findFirst("oauth_client", { where: matchClient })
 +          );
-+          if (!concurrent) return yield* Effect7.fail(createError);
-+          yield* deps.fuma.use(
-+            "oauth_client.updateOnConflict",
-+            (db) => looseDb(db).updateMany("oauth_client", {
-+              where: matchClient,
-+              set: clientValues
-+            })
-+          );
++          if (
++            !concurrent ||
++            String(concurrent.client_id) !== input.clientId ||
++            String(concurrent.authorization_url) !== input.authorizationUrl ||
++            String(concurrent.token_url) !== input.tokenUrl ||
++            String(concurrent.grant) !== input.grant ||
++            (concurrent.resource == null ? null : String(concurrent.resource)) !== (input.resource ?? null) ||
++            (concurrent.client_secret_item_id == null ? null : String(concurrent.client_secret_item_id)) !== clientSecretItemIdValue
++          ) {
++            return yield* Effect7.fail(createError);
++          }
 +        }))
 +      );
 +    }
      return input.slug;
    });
    const removeClient = (owner, slug) => Effect7.gen(function* () {
-@@ -4873,6 +4906,12 @@ var makeOAuthService = (deps) => {
+@@ -4873,6 +4909,12 @@ var makeOAuthService = (deps) => {
          })
        )
      ) : dedupeScopes(scopePolicy.scopes);
@@ -306,7 +309,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
      if (client.grant === "client_credentials") {
        const token = yield* exchangeClientCredentials({
          tokenUrl: client.tokenUrl,
-@@ -5028,7 +5067,8 @@ var makeOAuthService = (deps) => {
+@@ -5028,8 +5070,19 @@ var makeOAuthService = (deps) => {
      }
      const tokenUrl = rebindTokenEndpointHostToCallbackDomain(
        client.tokenUrl,
@@ -314,9 +317,20 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
 +      // Workstream's resource credential must stay on its configured issuer.
 +      client.resource === "https://workstream.flowresearch.tech/mcp" ? void 0 : input.callbackDomain
      );
++    if (
++      client.resource === "https://workstream.flowresearch.tech/mcp" &&
++      tokenUrl !== "https://identity.flowresearch.tech/v1/tokens/exchange"
++    ) {
++      yield* deleteSession(input.state);
++      return yield* new OAuthCompleteError({
++        message: "Workstream identity endpoint changed; restart authorization.",
++        restartRequired: true
++      });
++    }
      const token = yield* exchangeAuthorizationCode({
        tokenUrl,
-@@ -5065,7 +5105,8 @@ var makeOAuthService = (deps) => {
+       clientId: client.clientId,
+@@ -5065,7 +5118,8 @@ var makeOAuthService = (deps) => {
        session.clientOwner,
        // Persist the regional token endpoint ONLY when it differs from the
        // client's configured one, so refresh redeems against the same region.
@@ -326,7 +340,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
      ).pipe(
        Effect7.mapError(
          (cause) => new OAuthCompleteError({
-@@ -5078,7 +5119,7 @@ var makeOAuthService = (deps) => {
+@@ -5078,7 +5132,7 @@ var makeOAuthService = (deps) => {
      yield* Effect7.annotateCurrentSpan({
        "executor.oauth.token_host_rebound": tokenUrl !== client.tokenUrl
      });
@@ -335,7 +349,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
      return connection;
    }).pipe(
      Effect7.withSpan("executor.oauth.complete", {
-@@ -5091,7 +5132,7 @@ var makeOAuthService = (deps) => {
+@@ -5091,7 +5145,7 @@ var makeOAuthService = (deps) => {
        }
      })
    );
@@ -344,7 +358,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
      const provider = deps.defaultWritableProvider();
      if (!provider || !provider.set) {
        return yield* new StorageError({
-@@ -5099,12 +5140,24 @@ var makeOAuthService = (deps) => {
+@@ -5099,12 +5153,24 @@ var makeOAuthService = (deps) => {
          cause: void 0
        });
      }
@@ -375,7 +389,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
      }
      const oauthScope = recordedOAuthScope(token, requestedScopes);
      const missingScopes = client.grant === "authorization_code" ? missingGrantedOAuthScopes(requestedScopes, oauthScope) : [];
-@@ -5124,6 +5177,7 @@ var makeOAuthService = (deps) => {
+@@ -5124,6 +5190,7 @@ var makeOAuthService = (deps) => {
        // empty label, never replace a user-curated one on reconnect.
        derivedIdentityLabel: token.idTokenIdentityLabel ?? null,
        provider: String(provider.key),
@@ -383,7 +397,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
        itemId,
        oauthClient: OAuthClientSlug.make(client.slug),
        oauthClientOwner: clientOwner,
-@@ -5307,6 +5361,7 @@ var decodeOAuthReauthRequiredProviderState = Schema6.decodeUnknownOption(
+@@ -5307,6 +5374,7 @@ var decodeOAuthReauthRequiredProviderState = Schema6.decodeUnknownOption(
  );
  var oauthReauthRequiredFromProviderState = (value) => Option4.getOrNull(decodeOAuthReauthRequiredProviderState(decodeJsonColumn(value)));
  var rowToConnection = (row) => {
@@ -391,7 +405,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
    const owner = row.owner;
    const integration = IntegrationSlug.make(row.integration);
    const name = ConnectionName.make(row.name);
-@@ -5324,7 +5379,11 @@ var rowToConnection = (row) => {
+@@ -5324,7 +5392,11 @@ var rowToConnection = (row) => {
      oauthClientOwner: row.oauth_client_owner == null ? null : String(row.oauth_client_owner),
      oauthScope: row.oauth_scope == null ? null : String(row.oauth_scope),
      missingOAuthScopes: missingOAuthScopesFromProviderState(row.provider_state),
@@ -404,7 +418,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
    };
  };
  var grantedScopesFromRow = (row) => {
-@@ -5793,6 +5852,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -5793,6 +5865,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
    });
    const rootDbUntyped = "db" in dbInput ? dbInput.db : dbInput;
    const closeDb = "db" in dbInput ? dbInput.close : void 0;
@@ -412,7 +426,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
    yield* Effect8.try({
      try: () => {
        validateExecutorDbTables(tables, rootDbUntyped.internal.tables);
-@@ -5883,10 +5943,21 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -5883,10 +5956,21 @@ var createExecutor = (config) => Effect8.gen(function* () {
      )
    });
    const refreshInFlight = /* @__PURE__ */ new Map();
@@ -435,7 +449,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
    const markRefreshGrantDead = (row, detail) => {
      const existingState = decodeJsonColumn(row.provider_state);
      const mergedState = existingState != null && typeof existingState === "object" && !Array.isArray(existingState) ? existingState : {};
-@@ -5899,7 +5970,8 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -5899,7 +5983,8 @@ var createExecutor = (config) => Effect8.gen(function* () {
        where: (b) => b.and(
          byOwner(row.owner)(b),
          b("integration", "=", String(row.integration)),
@@ -445,19 +459,29 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
        ),
        set: {
          provider_state: {
-@@ -5937,6 +6009,11 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -5936,7 +6021,20 @@ var createExecutor = (config) => Effect8.gen(function* () {
+     }
      const clientSecret = clientRow.client_secret_item_id ? (yield* provider.get(ProviderItemId.make(String(clientRow.client_secret_item_id)))) ?? "" : "";
      const grantedScopes = row.oauth_scope ? String(row.oauth_scope).split(/\s+/).filter(Boolean) : [];
-     const tokenUrl = row.oauth_token_url ? String(row.oauth_token_url) : String(clientRow.token_url);
-+    if (clientRow.resource === "https://workstream.flowresearch.tech/mcp" && tokenUrl !== "https://identity.flowresearch.tech/v1/tokens/exchange") {
-+      const detail = "Workstream identity endpoint changed. Reconnect to continue.";
-+      yield* markRefreshGrantDead(row, detail);
-+      return yield* reauth(detail);
+-    const tokenUrl = row.oauth_token_url ? String(row.oauth_token_url) : String(clientRow.token_url);
++    const rawTokenUrl = row.oauth_token_url ? String(row.oauth_token_url) : String(clientRow.token_url);
++    let tokenUrl = rawTokenUrl;
++    if (clientRow.resource === "https://workstream.flowresearch.tech/mcp") {
++      if (
++        rawTokenUrl === "https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/token" &&
++        String(clientRow.client_id).startsWith("garden-")
++      ) {
++        tokenUrl = "https://identity.flowresearch.tech/v1/tokens/exchange";
++      } else if (rawTokenUrl !== "https://identity.flowresearch.tech/v1/tokens/exchange") {
++        const detail = "Workstream identity endpoint changed. Reconnect to continue.";
++        yield* markRefreshGrantDead(row, detail);
++        return yield* reauth(detail);
++      }
 +    }
      const token = String(clientRow.grant) === "client_credentials" ? yield* exchangeClientCredentials({
        tokenUrl,
        clientId: String(clientRow.client_id),
-@@ -6006,6 +6083,25 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6006,6 +6104,25 @@ var createExecutor = (config) => Effect8.gen(function* () {
          )
        );
      });
@@ -483,7 +507,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
      if (provider.set) {
        const tokenItemId = connectionItemIds(row)[PRIMARY_INPUT_VARIABLE] ?? `connection:${row.owner}:${row.integration}:${row.name}:${PRIMARY_INPUT_VARIABLE}`;
        yield* provider.set(ProviderItemId.make(tokenItemId), token.access_token);
-@@ -6013,7 +6109,6 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6013,7 +6130,6 @@ var createExecutor = (config) => Effect8.gen(function* () {
          yield* provider.set(ProviderItemId.make(row.refresh_item_id), token.refresh_token);
        }
      }
@@ -491,7 +515,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
      const set = {
        expires_at: nextExpiresAt,
        updated_at: /* @__PURE__ */ new Date()
-@@ -6023,7 +6118,8 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6023,7 +6139,8 @@ var createExecutor = (config) => Effect8.gen(function* () {
        where: (b) => b.and(
          byOwner(owner)(b),
          b("integration", "=", String(row.integration)),
@@ -501,7 +525,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
        ),
        set
      });
-@@ -6677,6 +6773,40 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6677,6 +6794,40 @@ var createExecutor = (config) => Effect8.gen(function* () {
        integration: input.integration,
        name
      };
@@ -542,7 +566,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
      let identityLabel = null;
      yield* transaction(
        Effect8.gen(function* () {
-@@ -6807,7 +6937,39 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6807,7 +6958,39 @@ var createExecutor = (config) => Effect8.gen(function* () {
      const updated = yield* findConnectionRow(ref);
      return rowToConnection(updated ?? row);
    });
@@ -583,7 +607,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
      Effect8.gen(function* () {
        const row = yield* findConnectionRow(ref);
        if (!row) {
-@@ -6846,6 +7008,15 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6846,6 +7029,15 @@ var createExecutor = (config) => Effect8.gen(function* () {
        });
      })
    );
@@ -599,7 +623,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
    const connectionsRefresh = (ref) => Effect8.gen(function* () {
      const row = yield* findConnectionRow(ref);
      if (!row) {
-@@ -6862,11 +7033,12 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6862,11 +7054,12 @@ var createExecutor = (config) => Effect8.gen(function* () {
      return yield* produceConnectionTools(integrationRow, ref);
    });
    const unknownHealth = () => ({ status: "unknown", checkedAt: Date.now() });
@@ -614,7 +638,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
      ),
      set: { last_health: result, updated_at: /* @__PURE__ */ new Date() }
    }).pipe(Effect8.ignore);
-@@ -6958,7 +7130,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6958,7 +7151,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
      if (spec === void 0 && connectionRow.oauth_client != null) {
        const result2 = yield* oauthCredentialHealthWithoutProbe(connectionRow);
        yield* annotateHealthVerdict("credential_only", result2);
@@ -623,7 +647,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..571e3dfc0dec80ebaf321f2873ef3cdb
        return result2;
      }
      const result = yield* Effect8.gen(function* () {
-@@ -6984,7 +7156,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6984,7 +7177,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
        );
      }).pipe(Effect8.catchTag("CredentialResolutionError", healthFromCredentialResolutionError));
      yield* annotateHealthVerdict("probe", result);

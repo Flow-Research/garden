@@ -835,23 +835,56 @@ describe('Workstream public OAuth lifecycle', () => {
             `update "${oauth_client.names.sql}" set token_url = ? where client_id = 'garden-dev'`,
           )
           .run(legacyTokenUrl)
-        const callsBeforeLegacyRefresh = http.mock.calls.length
+        // Valid pre-cutover Workstream grants self-heal by refreshing through
+        // /v1/tokens/exchange even before the workspace client row is upgraded.
         clock.mockReturnValue(now + 28811_000)
-        const legacyRefreshFailure = yield* restoredAlice
-          .execute(aliceTool.address, {})
-          .pipe(Effect.result)
-        expect(Result.isFailure(legacyRefreshFailure)).toBe(true)
-        expect(http.mock.calls).toHaveLength(callsBeforeLegacyRefresh)
-        const legacyState = yield* restoredAlice.connections.list({
+        const selfHealed = yield* restoredAlice.execute(aliceTool.address, {})
+        expect(JSON.stringify(selfHealed)).toContain('member-a-access-451')
+        expect(
+          http.mock.calls.some(
+            ([input, init]) => new Request(input, init).url === legacyTokenUrl,
+          ),
+        ).toBe(false)
+        const healedState = yield* restoredAlice.connections.list({
           integration: slug,
         })
-        expect(legacyState[0]?.lastHealth?.status).toBe('expired')
+        expect(healedState[0]?.lastHealth?.status).not.toBe('expired')
+
+        // A callback started against the old Keycloak token endpoint before
+        // deployment must fail closed with restartRequired rather than
+        // exchanging at Keycloak.
+        const staleFlow = yield* alice.oauth.start({
+          client: managed.value.slug,
+          clientOwner: 'org',
+          owner: 'user',
+          name: ConnectionName.make('Workstream'),
+          integration: slug,
+          template: AuthTemplateSlug.make('oauth2'),
+          redirectUri: callback,
+        })
+        expect(staleFlow.status).toBe('redirect')
+        if (staleFlow.status !== 'redirect') return
+        const callsBeforeStaleComplete = http.mock.calls.length
+        const staleComplete = yield* alice.oauth
+          .complete({ state: staleFlow.state, code: 'stale-deploy-code' })
+          .pipe(Effect.result)
+        expect(staleComplete).toMatchObject({
+          _tag: 'Failure',
+          failure: { _tag: 'OAuthCompleteError', restartRequired: true },
+        })
+        expect(http.mock.calls).toHaveLength(callsBeforeStaleComplete)
+
         // Pre-cutover grants remain revocable on disconnect before reconnecting.
-        yield* restoredAlice.connections.remove(legacyGrant)
-        expect(refreshTokens.has('member-a-refresh-450')).toBe(false)
+        const currentHealed = (yield* restoredAlice.connections.list({
+          integration: slug,
+        }))[0]
+        if (!currentHealed) throw new Error('Expected healed connection')
+        yield* restoredAlice.connections.remove(currentHealed)
+        expect(refreshTokens.has('member-a-refresh-451')).toBe(false)
         expect(
           yield* restoredAlice.connections.list({ integration: slug }),
         ).toEqual([])
+        expect(legacyGrant.name).toBe(currentHealed.name)
 
         // Overlapping OAuth starts upgrading a pre-cutover client row or creating
         // one from scratch must not collide or transiently drop the client row.
@@ -891,6 +924,32 @@ describe('Workstream public OAuth lifecycle', () => {
         )
         expect(Option.getOrNull(createdA)?.slug).toBe(managed.value.slug)
         expect(Option.getOrNull(createdB)?.slug).toBe(managed.value.slug)
+
+        // An unexpected non-Workstream token endpoint still fails closed on
+        // refresh and marks the connection expired so Reconnect is shown.
+        const foreignGrant = yield* reconnectAlice(460)
+        sqlite
+          .prepare(
+            `update "${oauth_client.names.sql}" set token_url = ? where client_id = 'garden-dev'`,
+          )
+          .run('https://attacker.example/token')
+        const callsBeforeForeignRefresh = http.mock.calls.length
+        clock.mockReturnValue(now + 32412_000)
+        const foreignRefreshFailure = yield* restoredAlice
+          .execute(aliceTool.address, {})
+          .pipe(Effect.result)
+        expect(Result.isFailure(foreignRefreshFailure)).toBe(true)
+        expect(http.mock.calls).toHaveLength(callsBeforeForeignRefresh)
+        const foreignState = yield* restoredAlice.connections.list({
+          integration: slug,
+        })
+        expect(foreignState[0]?.lastHealth?.status).toBe('expired')
+        sqlite
+          .prepare(
+            `update "${oauth_client.names.sql}" set token_url = ? where client_id = 'garden-dev'`,
+          )
+          .run(tokenUrl)
+        yield* restoredAlice.connections.remove(foreignGrant)
 
         const missingBindingGrant = yield* reconnectAlice(500)
         const retainedIds = yield* aliceCredentialIds
