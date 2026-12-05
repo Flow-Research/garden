@@ -57,6 +57,7 @@ export function ManageDrawerBody({
   pending,
   onConnect,
   onOAuth,
+  workspaceId,
   onConnected,
   onManageSource,
   onInstall,
@@ -70,6 +71,8 @@ export function ManageDrawerBody({
   pending: boolean
   onConnect: (integration: ExecutorIntegrationItem) => void
   onOAuth: (url: string) => void
+  /** Workspace the connection belongs to; pinned into the OAuth URL. */
+  workspaceId: string
   onConnected: () => Promise<void>
   onManageSource: (slug: string) => void
   onInstall: (source: ExecutorIntegrationSource) => void
@@ -233,7 +236,9 @@ export function ManageDrawerBody({
       <Button
         size="sm"
         disabled={saving}
-        onClick={() => onOAuth(executorOAuthStartUrl(integration.slug, owner))}
+        onClick={() =>
+          onOAuth(executorOAuthStartUrl(integration.slug, owner, workspaceId))
+        }
       >
         {needsReauthorization ? 'Reconnect' : 'Authorize'} {integration.label}
       </Button>

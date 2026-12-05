@@ -3,9 +3,7 @@ import { requireAppRequestContext } from '@/lib/server/context'
 import {
   json,
   notFound,
-  requireSession,
-  resolveWorkspaceId,
-  unauthorized,
+  requireWorkspaceContext,
 } from '@/lib/server/control-plane'
 import { getAgentActivityFeed } from '@/lib/server/agents/activity-service'
 
@@ -18,16 +16,9 @@ export const Route = createFileRoute('/api/agents/$id/activity')({
     handlers: {
       GET: async ({ context, params }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) {
-          return notFound('Workspace not found')
-        }
+        const workspaceContext = await requireWorkspaceContext(appContext)
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { workspaceId } = workspaceContext
 
         const result = await getAgentActivityFeed({
           db: await appContext.db(),

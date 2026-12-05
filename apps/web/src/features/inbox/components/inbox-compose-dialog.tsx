@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
+import { useWorkspaceId } from '@garden/app-state/hooks'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -191,11 +192,14 @@ function DraftLoader({
 }
 
 function ConnectGmailButton({ label }: { label: string }) {
+  const wsId = useWorkspaceId()
   return (
     <Button
       type="button"
       onClick={() => {
-        window.location.assign(executorOAuthStartUrl('google_gmail', 'user'))
+        window.location.assign(
+          executorOAuthStartUrl('google_gmail', 'user', wsId),
+        )
       }}
     >
       {label}
