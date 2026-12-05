@@ -3,7 +3,7 @@ title: Brain item types
 description: How Brain uses semantic item types beside its storage labels.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-05
 ---
 
 ## What the feature does
@@ -36,7 +36,7 @@ Out of scope:
 
 ## Thin-copy fields
 
-- **Person:** Use `user.id` as the source id and `user.name` as the searchable `label`. Do not copy email addresses. Match calendar attendees against the database during ingestion.
+- **Person:** Set `canonical.value` to `user:<user.id>` and store `user.name` in `label`. Brain keyword search uses the workspace-scoped Note label index, so renaming a Person updates the name that matches search. All Person writes go through `apps/web/src/lib/server/brain-person.ts`. The writer checks workspace membership and holds a Postgres transaction-scoped advisory lock for the workspace and user until the Brain write completes. Email stays in Postgres. Match calendar attendees against the database during ingestion.
 - **Team:** Use `team.id` as the source id, `team.name` as the searchable `label`, and `team.description` as searchable `body`. Links connect Teams to members and tasks.
 - **Project:** Declare the type. Do not create a copy in C2.
 - **Task:** Use `issue.id` as the source id. Map `issue.title` to the searchable `label`, `issue.description` to searchable `body`, and `issue.status` to `taskStatus`. Map `issue.assignee_id` to `assigneeAgentId` only when `issue.assignee_type` is `agent`. Links connect the Task to its Team, parent Task, Project, and human assignee.
@@ -51,6 +51,8 @@ Out of scope:
 `packages/brain/src/domain/relationships.ts` defines the 13 Garden-owned relationships, their source and target types, and their origin classes. Garden services that sync database records, ingest meetings, or save approved content own those writes. C3 defines the rules and read paths. It does not write these links.
 
 `linkItems` checks the endpoint types before it writes a listed relationship. For other names, it rejects the write only when the endpoint type pair matches a listed pair in either direction. For example, an unlisted name between a project and a task is rejected because `PART_OF` covers that pair. An unlisted name between two documents remains allowed. `HAS_SECTION`, `MENTIONS`, and `SAME_AS` keep their current behavior. If an item has no core type, the service allows an unlisted name.
+
+Server code uses `unlinkItems` to remove the edge that matches the source, target, and label in a workspace. Both nodes and all other links remain intact. A retry returns `removed: false` once the edge is gone. Removal skips type validation, and agent tools have no access to this operation.
 
 Agent tools cannot write the 13 listed names. They can write an unlisted name when the endpoint type pair is not covered, or when one endpoint has no core type. `brain_neighborhood` can return one exact relationship name in one direction. It applies the same tenant and scope filters as the regular neighborhood read.
 
