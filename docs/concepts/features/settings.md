@@ -3,7 +3,7 @@ title: Settings page rollout
 description: The routed Settings shell, its sections, User Management's Members and Team sub-tabs, and every entry point that opens it.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-04
 ---
 
 Settings is the authenticated `/settings` page. There is no Settings modal. Every Settings entry point navigates to a section:
@@ -76,7 +76,7 @@ The designs also show elements Garden has no backend for, so they are not built:
 The Preferences section is one card with two sections:
 
 - **Appearance.** A Theme row with a dropdown of Light, Dark and System. It calls `next-themes`, so the choice applies to this device only. Until `next-themes` reads the stored choice, the trigger shows no option.
-- **Developer.** A Debug mode switch bound to the client-side `useDevSettingsStore`. It shows the agent chat debug drawer on this device.
+- **Developer.** A Debug mode switch bound to the client-side `useDevSettingsStore`. It shows the agent chat debug drawer on this device and reveals raw tool failure details (exception, stage, status and MCP code) in each expanded activity step.
 
 Design elements without backend support are not shown: Agent preferences (communication style, proactivity, decision autonomy), Language and time, and Privacy (cookie settings, view history). Garden has no setting, schema or API for them. Notifications is also left out, as above.
 

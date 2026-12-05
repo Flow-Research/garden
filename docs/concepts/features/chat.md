@@ -2,8 +2,8 @@
 title: Chat opens one live connection per visible thread
 description: How a chat thread maps to a Think facet, how the web app connects to it, and why only the visible thread and one prewarmed thread hold sockets.
 status: current
-owner: "@Umoren"
-last_reviewed: 2026-12-03
+owner: '@Umoren'
+last_reviewed: 2026-12-04
 ---
 
 A chat thread is a conversation between you and one agent. Its metadata lives in the Postgres `chat_thread` table. Its messages live in a Think facet, `ChatSubAgent`, under the agent's `AgentDO`. The facet is named by `chat_thread.runtime_key`. For a thread linked to an issue, `runtime_key` equals the issue ID.
@@ -56,6 +56,12 @@ The chat timeline renders more than messages. Each of these has its own page:
 - Tool approvals render inline through `use-tool-approvals.ts`. See [permissions](./permissions.md).
 - Skills load on demand during a turn. See [skills](./skills.md).
 
+## Tool failures name the action, not the exception
+
+An expanded activity step shows a plain-language outcome, such as "Couldn't create calendar event." The assistant receives that sentence as the model-facing tool result. It also receives it as a tool-block reason only when it makes another tool call after a selected-integration failure; if it answers without another call, that reason is not sent. The reply names the failed action plainly and gives a next step when one helps. It does not quote an exception, a stack trace, an internal stage name such as `mcp_handoff`, or a tool identifier.
+
+`executorFailureUserMessage` in `packages/agent-runtime/src/executor-codemode.ts` is the one source of that copy. `extractMcpFailure` in `apps/web/src/features/chat/components/chat-message-model.ts` reads it for the timeline. Returned failures, including content-only envelopes, are normalized with the plain sentence while the raw message stays in `structuredContent.error.message`. The full tool result keeps the raw exception, stage, status and MCP code for Debug mode and server logs; the model-facing result carries only the plain sentence. A failure with no returned envelope still names the action derived from the tool call, without showing raw error text in normal mode. With Debug mode on, the expanded step shows the raw details; without it, normal mode never does.
+
 ## The composer offers featured apps to connect
 
 A tray under the composer pill reads "Connect your apps" and shows the icons of featured catalog integrations that have no live connection yet. It is `composer-connect-apps.tsx`, passed to `Composer` through its `tray` slot. It reads the same cached queries as the Connections page, the featured catalog and the workspace connection snapshot, so it renders nothing until both are cached and disappears once every featured app is connected.
@@ -68,4 +74,3 @@ Clicking it opens a popover with one Connect button per app, or a bottom sheet o
 - `oauth_ready`: authorization opens in a popup, and chat stays in place. The popup's `executor-oauth` message refreshes the connection list.
 - `authorization_redirect`: GitHub and Discord install as apps on their own sites, so the page navigates away and their callbacks land on `/connectors`.
 - `credentials_required`, or an app whose setup was started and never finished: the popover sends you to `/connectors?connector_id=<slug>`, where the drawer collects the rest.
-
