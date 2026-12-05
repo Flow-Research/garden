@@ -4,14 +4,14 @@ import { redactSavedExecutorFailures } from './executor-failure-history'
 
 const rawError = 'insert.typeScriptDefinitions?.slice is not a function'
 
-function savedFailure() {
+function savedFailure(message = rawError) {
   return {
     isError: true,
-    content: [{ type: 'text', text: rawError }],
+    content: [{ type: 'text', text: message }],
     structuredContent: {
       status: 'error',
       failureStage: 'mcp_handoff',
-      error: { message: rawError },
+      error: { message },
     },
   }
 }
@@ -76,6 +76,82 @@ describe('saved Executor failure history', () => {
     const serialized = JSON.stringify(message)
     expect(serialized).toContain('Diagnostic:')
     expect(serialized).not.toContain('mcp_handoff')
+  })
+
+  it('classifies a saved output-error tool result', () => {
+    const ui = [
+      {
+        id: 'm1',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-execute',
+            toolCallId: 'call-1',
+            state: 'output-error',
+            input: {
+              code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+            },
+            errorText: rawError,
+          },
+        ],
+      },
+    ] as UIMessage[]
+    const model = [
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'call-1',
+            toolName: 'tool_executor_execute',
+            output: { type: 'error-text', value: rawError },
+          },
+        ],
+      },
+    ] as ModelMessage[]
+
+    const [message] = redactSavedExecutorFailures({
+      modelMessages: model,
+      uiMessages: ui,
+    })
+
+    expect(message).toMatchObject({
+      role: 'tool',
+      content: [
+        {
+          output: {
+            type: 'text',
+            value: expect.stringContaining("Couldn't create calendar event."),
+          },
+        },
+      ],
+    })
+  })
+
+  it('keeps the SDK truncation limit for older saved failures', () => {
+    const longError = 'x'.repeat(8_000)
+    const ui = [
+      ...uiMessages(savedFailure(longError)),
+      ...Array.from({ length: 4 }, (_, index) => ({
+        id: `recent-${index}`,
+        role: 'user' as const,
+        parts: [{ type: 'text' as const, text: `recent ${index}` }],
+      })),
+    ] as UIMessage[]
+    const [message] = redactSavedExecutorFailures({
+      modelMessages: modelMessages(),
+      uiMessages: ui,
+    })
+    if (!message || message.role !== 'tool') {
+      throw new Error('expected a tool message')
+    }
+    const [part] = message.content
+    if (!part || part.type !== 'tool-result' || part.output.type !== 'text') {
+      throw new Error('expected a text tool result')
+    }
+
+    expect(part.output.value.length).toBeLessThanOrEqual(500)
+    expect(part.output.value).toContain('[truncated')
   })
 
   it('leaves a completed result whose return value is ok:false unchanged', () => {

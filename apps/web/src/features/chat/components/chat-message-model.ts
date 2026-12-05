@@ -10,6 +10,7 @@ import { getToolName, isToolUIPart } from 'ai'
 import {
   canonicalizeJson,
   extractExecutorToolRefs,
+  extractExecutorToolRefsForCopy,
 } from '@garden/connectors/capabilities'
 import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
 import { isToolStateActive } from './chat-tool-state'
@@ -545,7 +546,7 @@ function failedActivityLabel(toolName: string, input: unknown): string {
       ? (input as Record<string, unknown>)
       : null
   if (record && typeof record.code === 'string') {
-    const refs = extractExecutorToolRefs(record.code)
+    const refs = extractExecutorToolRefsForCopy(record.code)
     const [ref] = refs
     if (refs.length === 1 && ref !== undefined) {
       const slugLabel = ref.executorSlug

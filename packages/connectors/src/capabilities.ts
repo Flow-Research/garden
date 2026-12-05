@@ -108,7 +108,10 @@ function executorRefFromPath(path: string): ExecutorToolRef | null {
   return { executorSlug, owner, connection, tool }
 }
 
-export function extractExecutorToolRefs(code: unknown): ExecutorToolRef[] {
+function collectExecutorToolRefs(
+  code: unknown,
+  includeDiscovery: boolean,
+): ExecutorToolRef[] {
   if (typeof code !== 'string' || code.length === 0) return []
   const refs: ExecutorToolRef[] = []
   const seen = new Set<string>()
@@ -124,10 +127,24 @@ export function extractExecutorToolRefs(code: unknown): ExecutorToolRef[] {
     if (!executorSlug || !owner || !connection || !tool) continue
     add({ executorSlug, owner, connection, tool })
   }
-  for (const match of code.matchAll(EXECUTOR_DESCRIBE_TOOL_PATTERN)) {
-    add(executorRefFromPath(match[2] ?? ''))
+  if (includeDiscovery) {
+    for (const match of code.matchAll(EXECUTOR_DESCRIBE_TOOL_PATTERN)) {
+      add(executorRefFromPath(match[2] ?? ''))
+    }
   }
   return refs
+}
+
+/** Direct tool calls only; discovery paths must not trigger execution approval. */
+export function extractExecutorToolRefs(code: unknown): ExecutorToolRef[] {
+  return collectExecutorToolRefs(code, false)
+}
+
+/** Direct and discovery refs for failure copy only. */
+export function extractExecutorToolRefsForCopy(
+  code: unknown,
+): ExecutorToolRef[] {
+  return collectExecutorToolRefs(code, true)
 }
 
 export function guardedMcpToolDescription(input: {

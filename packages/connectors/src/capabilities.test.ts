@@ -4,6 +4,7 @@ import {
   canonicalJsonString,
   defaultTrustLevelForRisk,
   extractExecutorToolRefs,
+  extractExecutorToolRefsForCopy,
   guardedMcpToolDescription,
   resolveEffectiveTrust,
 } from './capabilities'
@@ -72,9 +73,9 @@ describe('connector capability helpers', () => {
     ])
   })
 
-  it('extracts the target path from a describe.tool discovery call', () => {
+  it('extracts the target path from a describe.tool discovery call for copy', () => {
     expect(
-      extractExecutorToolRefs(
+      extractExecutorToolRefsForCopy(
         `await tools.describe.tool({ path: 'google_calendar.user.calendar.calendar.events.insert' })`,
       ),
     ).toEqual([
@@ -89,8 +90,16 @@ describe('connector capability helpers', () => {
 
   it('ignores describe.tool paths that are not direct tool addresses', () => {
     expect(
-      extractExecutorToolRefs(
+      extractExecutorToolRefsForCopy(
         `await tools.describe.tool({ path: 'describe.tool' })`,
+      ),
+    ).toEqual([])
+  })
+
+  it('keeps discovery paths out of execution approval refs', () => {
+    expect(
+      extractExecutorToolRefs(
+        `await tools.describe.tool({ path: 'google_calendar.user.calendar.calendar.events.insert' })`,
       ),
     ).toEqual([])
   })

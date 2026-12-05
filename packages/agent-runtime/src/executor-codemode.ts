@@ -1,6 +1,7 @@
 import { Result } from 'better-result'
 import {
   extractExecutorToolRefs,
+  extractExecutorToolRefsForCopy,
   type ExecutorToolRef,
 } from '@garden/connectors/capabilities'
 import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
@@ -63,12 +64,38 @@ function serializedInput(input: unknown): string {
   }).unwrapOr('')
 }
 
+function inputCode(input: unknown): string | null {
+  if (!input || typeof input !== 'object') return null
+  const code = (input as Record<string, unknown>).code
+  return typeof code === 'string' && code.length > 0 ? code : null
+}
+
+/** Direct refs only, so discovery metadata never triggers execution approval. */
 export function extractExecutorToolRefsFromInput(
   input: unknown,
 ): ExecutorToolRef[] {
   if (typeof input === 'string') return extractExecutorToolRefs(input)
   if (input && typeof input === 'object') {
-    return extractExecutorToolRefs(serializedInput(input))
+    const code = inputCode(input)
+    const direct = code === null ? [] : extractExecutorToolRefs(code)
+    return direct.length > 0
+      ? direct
+      : extractExecutorToolRefs(serializedInput(input))
+  }
+  return []
+}
+
+/** Direct and discovery refs, used for plain-language failure copy. */
+function extractExecutorToolRefsForCopyFromInput(
+  input: unknown,
+): ExecutorToolRef[] {
+  if (typeof input === 'string') return extractExecutorToolRefsForCopy(input)
+  if (input && typeof input === 'object') {
+    const code = inputCode(input)
+    const refs = code === null ? [] : extractExecutorToolRefsForCopy(code)
+    return refs.length > 0
+      ? refs
+      : extractExecutorToolRefsForCopy(serializedInput(input))
   }
   return []
 }
@@ -82,7 +109,7 @@ export function mentionsUnparsedExecutorTools(input: unknown): boolean {
         : ''
   return (
     serialized.includes('tools.') &&
-    extractExecutorToolRefs(serialized).length === 0
+    extractExecutorToolRefsForCopyFromInput(input).length === 0
   )
 }
 
@@ -351,7 +378,7 @@ export function extractExecutorToolFailure(input: {
   toolName?: string
   toolInput?: unknown
 }): ExecutorToolFailure | null {
-  const refs = extractExecutorToolRefsFromInput(input.toolInput)
+  const refs = extractExecutorToolRefsForCopyFromInput(input.toolInput)
   const outputRecord = recordValue(input.output)
   const structured = recordValue(outputRecord?.structuredContent)
   const thrownError = recordValue(input.error)

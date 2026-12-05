@@ -67,6 +67,36 @@ describe('extractExecutorToolRefs', () => {
     expect(extractExecutorToolRefsFromInput(null)).toEqual([])
   })
 
+  it('extracts double-quoted discovery paths before serialization', () => {
+    expect(
+      extractExecutorToolFailure({
+        output: {
+          isError: true,
+          structuredContent: {
+            status: 'error',
+            error: {
+              message: 'insert.typeScriptDefinitions?.slice is not a function',
+            },
+          },
+        },
+        toolName: 'executor_execute',
+        toolInput: {
+          code: `await tools.describe.tool({ path: "google_calendar.user.calendar.calendar.events.insert" })`,
+        },
+      }),
+    ).toMatchObject({
+      userMessage: "Couldn't create calendar event.",
+    })
+  })
+
+  it('keeps discovery paths out of execution approval input refs', () => {
+    expect(
+      extractExecutorToolRefsFromInput({
+        code: `await tools.describe.tool({ path: "google_calendar.user.calendar.calendar.events.insert" })`,
+      }),
+    ).toEqual([])
+  })
+
   it('flags tool mentions without parseable references', () => {
     expect(
       mentionsUnparsedExecutorTools(
