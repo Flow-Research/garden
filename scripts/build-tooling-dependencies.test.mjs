@@ -16,15 +16,17 @@ const archiverRequire = createRequire(exceljsRequire.resolve('archiver'))
 const archiverUtilsRequire = createRequire(
   archiverRequire.resolve('archiver-utils'),
 )
+const testcontainersArchiveUtilsRequire = createRequire(
+  createRequire(
+    createRequire(import.meta.resolve('testcontainers')).resolve('archiver'),
+  ).resolve('archiver-utils'),
+)
 const typeormRequire = createRequire(
   createRequire(
     createRequire(import.meta.resolve('@executor-js/fumadb')).resolve(
       'kysely-typeorm',
     ),
   ).resolve('typeorm'),
-)
-const justBashRequire = createRequire(
-  createRequire(import.meta.resolve('@cloudflare/think')).resolve('just-bash'),
 )
 const postcssRequire = createRequire(import.meta.resolve('postcss'))
 const babelRequire = createRequire(
@@ -47,7 +49,6 @@ const minimatchOwners = [
     createRequire(archiverRequire.resolve('readdir-glob'))('minimatch'),
   ],
   ['TypeORM glob', createRequire(typeormRequire.resolve('glob'))('minimatch')],
-  ['just-bash', justBashRequire('minimatch')],
 ]
 
 // Input sizes come from the brace-expansion advisories GHSA-qhr7-859c-m2p7 and
@@ -83,19 +84,38 @@ for (const [owner, loaded] of minimatchOwners) {
 test('the glob owners still read files and return from nested brace patterns', () => {
   const root = fileURLToPath(new URL('..', import.meta.url))
   const archiveGlob = archiverUtilsRequire('glob')
+  const testcontainersGlob = testcontainersArchiveUtilsRequire('glob')
   const typeormGlob = typeormRequire('glob')
   assert.deepEqual(archiveGlob.sync('{package,turbo}.json', { cwd: root }), [
     'package.json',
     'turbo.json',
   ])
   assert.deepEqual(
-    typeormGlob.globSync('{package,turbo}.json', { cwd: root }).sort(),
+    testcontainersGlob.sync('{package,turbo}.json', { cwd: root }).sort(),
+    ['package.json', 'turbo.json'],
+  )
+  assert.deepEqual(
+    typeormGlob.sync('{package,turbo}.json', { cwd: root }).sort(),
     ['package.json', 'turbo.json'],
   )
   const [, pattern] = nestedPatterns[1]
   assert.deepEqual(typeormGlob.globSync(pattern, { cwd: root }), [])
   // glob 7 returns an unmatched pattern that has no glob characters left.
   assert.ok(archiveGlob.sync(pattern, { cwd: root }).length <= 1)
+})
+
+test('the Think skill runner resolves its Bash peer for workspace globs', async () => {
+  const thinkRequire = createRequire(import.meta.resolve('@cloudflare/think'))
+  const skillRunnerRequire = createRequire(
+    thinkRequire.resolve('agents/skills/runner'),
+  )
+  const { Bash } = skillRunnerRequire('just-bash')
+  const bash = new Bash({
+    files: { '/src/a.ts': '', '/src/b.tsx': '', '/src/notes.md': '' },
+  })
+  const result = await bash.exec('echo /src/*.{ts,tsx}')
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.stdout, '/src/a.ts /src/b.tsx\n')
 })
 
 test('Babel resolves browser targets through its installed Browserslist', () => {

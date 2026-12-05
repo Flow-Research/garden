@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { fileURLToPath } from 'node:url'
 import { build, createServer, type Rolldown } from 'vite'
 import { fumadocsMdx } from 'fumadocs-mdx/vite'

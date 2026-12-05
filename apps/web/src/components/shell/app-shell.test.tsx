@@ -38,15 +38,10 @@ vi.mock('@/lib/api', async (importActual) => ({
     },
   ),
 }))
-vi.mock('@/features/settings', async () => ({
-  InviteMembersDialog: (
-    await import('@/features/settings/components/invite-members-dialog')
-  ).InviteMembersDialog,
-  SettingsDialog: () => null,
-  useSettingsDialogStore: (select: (state: object) => unknown) =>
-    select({ openSettings: vi.fn() }),
-}))
 vi.mock('@/features/search', () => ({ SearchCommand: () => null }))
+vi.mock('@/features/product-tour/product-tour', () => ({
+  ProductTour: () => null,
+}))
 vi.mock('@/features/chat/chat-runtime-provider', () => ({
   ChatRuntimeProvider: ({ children }: { children: React.ReactNode }) => (
     <>{children}</>
