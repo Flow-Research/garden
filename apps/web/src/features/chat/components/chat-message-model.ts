@@ -283,9 +283,8 @@ export function getToolActivityItem(args: {
   const output = record.output ?? record.result
   const active = isToolStateActive(state)
   // A tool that ended in `output-error` is terminal (not active) but must not
-  // read as a quiet success: surface its `errorText` and an error tone so a
-  // failed connector call is visible instead of rendering as a neutral "info"
-  // row with its message dropped. [M5]
+  // read as a quiet success: use its `errorText` to pick the failed-action
+  // label and an error tone, without showing the raw text in normal mode. [M5]
   const errorText =
     (state === 'error' || state === 'output-error') &&
     typeof record.errorText === 'string'
@@ -324,9 +323,7 @@ export function getToolActivityItem(args: {
         .join('\n\n')
     : userMessage
       ? null
-      : errorText || mcpFailure
-        ? "Couldn't complete that action."
-        : toolStateLabel(state)
+      : toolStateLabel(state)
 
   return {
     active,
@@ -567,10 +564,24 @@ function failedActivityLabel(toolName: string, input: unknown): string {
   if (toolName.includes('executor')) {
     return "Couldn't use your connected tools."
   }
-  const action = formatApprovalToolName(toolName)
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .toLowerCase()
-  return action ? `Couldn't ${action}.` : "Couldn't complete that action."
+  switch (toolName) {
+    case 'readDocument':
+      return "Couldn't read the document."
+    case 'findInDocument':
+      return "Couldn't search the document."
+    case 'generateDocx':
+      return "Couldn't write the document."
+    case 'editDocument':
+      return "Couldn't edit the document."
+    case 'listDocuments':
+      return "Couldn't check available documents."
+    case 'askUserInput':
+      return "Couldn't ask for your input."
+  }
+  if (toolName.startsWith('brain_')) {
+    return "Couldn't complete that Brain action."
+  }
+  return "Couldn't complete that action."
 }
 
 /**

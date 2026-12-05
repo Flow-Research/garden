@@ -87,17 +87,45 @@ export type ExecutorToolRef = {
 export const EXECUTOR_TOOL_REF_PATTERN =
   /tools\.([A-Za-z0-9_-]+)\.(org|user)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_.$-]+?)\s*\(/g
 
+export const EXECUTOR_DESCRIBE_TOOL_PATTERN =
+  /tools\.describe\.tool\s*\(\s*\{[^}]*?\bpath\s*:\s*(['"])([^'"]+)\1/g
+
+/** Parses an Executor tool path such as `google_calendar.user.calendar.events.insert`. */
+function executorRefFromPath(path: string): ExecutorToolRef | null {
+  const normalized = path.startsWith('tools.')
+    ? path.slice('tools.'.length)
+    : path
+  const [executorSlug, owner, connection, ...toolParts] = normalized.split('.')
+  const tool = toolParts.join('.')
+  if (
+    !executorSlug ||
+    (owner !== 'org' && owner !== 'user') ||
+    !connection ||
+    !tool
+  ) {
+    return null
+  }
+  return { executorSlug, owner, connection, tool }
+}
+
 export function extractExecutorToolRefs(code: unknown): ExecutorToolRef[] {
   if (typeof code !== 'string' || code.length === 0) return []
   const refs: ExecutorToolRef[] = []
   const seen = new Set<string>()
+  const add = (ref: ExecutorToolRef | null) => {
+    if (!ref) return
+    const key = `${ref.executorSlug}.${ref.owner}.${ref.connection}.${ref.tool}`
+    if (seen.has(key)) return
+    seen.add(key)
+    refs.push(ref)
+  }
   for (const match of code.matchAll(EXECUTOR_TOOL_REF_PATTERN)) {
     const [, executorSlug, owner, connection, tool] = match
     if (!executorSlug || !owner || !connection || !tool) continue
-    const key = `${executorSlug}.${owner}.${connection}.${tool}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    refs.push({ executorSlug, owner, connection, tool })
+    add({ executorSlug, owner, connection, tool })
+  }
+  for (const match of code.matchAll(EXECUTOR_DESCRIBE_TOOL_PATTERN)) {
+    add(executorRefFromPath(match[2] ?? ''))
   }
   return refs
 }

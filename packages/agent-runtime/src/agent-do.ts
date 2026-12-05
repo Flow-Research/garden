@@ -102,6 +102,7 @@ import {
   extractExecutorToolRefsFromInput,
   type ExecutorToolFailure,
 } from './executor-codemode'
+import { redactSavedExecutorFailures } from './executor-failure-history'
 import {
   renderIntegrationRouteDirective,
   isIntegrationToolAllowed,
@@ -2371,6 +2372,10 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       }),
       maxRetries: THINK_TURN_MAX_RETRIES,
       sendReasoning: true,
+      messages: redactSavedExecutorFailures({
+        modelMessages: ctx.messages,
+        uiMessages: this.messages,
+      }),
       ...(systemAdditions
         ? { system: `${ctx.system}\n\n${systemAdditions}` }
         : {}),

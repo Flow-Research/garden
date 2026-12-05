@@ -238,7 +238,8 @@ describe('executor tool lifecycle logging', () => {
       }),
     ).toEqual({
       type: 'text',
-      value: "Couldn't create calendar event.",
+      value:
+        'Couldn\'t create calendar event.\n\nDiagnostic: {"kind":"provider_error","userAction":"none","message":"insert.typeScriptDefinitions?.slice is not a function"}',
     })
   })
 
@@ -288,7 +289,7 @@ describe('executor tool lifecycle logging', () => {
       isError: true,
       content: [{ type: 'text', text: rawError }],
       error: {
-        code: 'insufficient_credits',
+        code: 'server_error',
         status: 500,
         mcpCode: -32000,
         message: rawError,
@@ -322,7 +323,7 @@ describe('executor tool lifecycle logging', () => {
       structuredContent: {
         userMessage: "Couldn't create calendar event.",
         error: {
-          code: 'insufficient_credits',
+          code: 'server_error',
           status: 500,
           mcpCode: -32000,
           message: rawError,
@@ -382,7 +383,8 @@ describe('executor tool lifecycle logging', () => {
       }),
     ).toEqual({
       type: 'text',
-      value: "Couldn't analyze your data.",
+      value:
+        'Couldn\'t analyze your data.\n\nDiagnostic: {"kind":"provider_error","userAction":"none","message":"Not enough Decide credits to run this request."}',
     })
   })
 })

@@ -237,6 +237,8 @@ function executorSlugLabel(slug: string) {
 export function executorFailureUserMessage(input: {
   refs: readonly ExecutorToolRef[]
   toolName?: string
+  kind?: ExecutorFailureKind
+  userAction?: ExecutorFailureAction
 }): string {
   // Several refs in one snippet make the first one a guess about which call
   // failed. Only a single unambiguous ref can name the action.
@@ -247,15 +249,37 @@ export function executorFailureUserMessage(input: {
     ? (getConnectorByExecutorSlug(ref.executorSlug)?.label ??
       executorSlugLabel(slug))
     : null
+  if (input.userAction === 'add_credits') {
+    return "You're out of credits to run this analysis. Add credits, then try again."
+  }
+  if (input.userAction === 'reconnect') {
+    return connectorLabel
+      ? `Reconnect ${connectorLabel} to continue.`
+      : 'Reconnect the integration to continue.'
+  }
+  if (input.userAction === 'contact_support') {
+    return 'The integration is unavailable. Contact support if it keeps failing.'
+  }
+  if (input.userAction === 'select_file') {
+    return 'Choose a different file and try again.'
+  }
+  if (tool.endsWith('readdocument') || tool.includes('read_document')) {
+    return "Couldn't read the document. Try a smaller file or a narrower request."
+  }
   const isCalendar =
     slug.toLowerCase().includes('calendar') || tool.includes('calendar')
-  const verb = /create|insert|add/.test(tool)
+  const segments = tool.split(/[._-]/)
+  const verb = segments.some((segment) =>
+    ['create', 'insert', 'add'].includes(segment),
+  )
     ? 'create'
-    : /update|edit|modify/.test(tool)
+    : segments.some((segment) => ['update', 'edit', 'modify'].includes(segment))
       ? 'update'
-      : /delete|remove|cancel/.test(tool)
+      : segments.some((segment) => ['delete', 'remove'].includes(segment))
         ? 'delete'
-        : null
+        : segments.some((segment) => segment === 'cancel')
+          ? 'cancel'
+          : null
   if (isCalendar && tool.includes('event') && verb) {
     return `Couldn't ${verb} calendar event.`
   }
@@ -267,6 +291,26 @@ export function executorFailureUserMessage(input: {
   }
   if (connectorLabel) return `Couldn't use ${connectorLabel}.`
   return "Couldn't complete that action."
+}
+
+/**
+ * Builds the model-facing tool result: the plain outcome plus compact typed
+ * diagnostics. Raw provider text is included only when the model can act on it.
+ */
+export function executorFailureModelOutput(
+  failure: ExecutorToolFailure,
+): string {
+  const diagnostics: Record<string, string> = {}
+  if (failure.kind) diagnostics.kind = failure.kind
+  if (failure.userAction) diagnostics.userAction = failure.userAction
+  if (
+    failure.message &&
+    (failure.kind === 'provider_error' || failure.kind === 'result_parsing')
+  ) {
+    diagnostics.message = failure.message
+  }
+  if (Object.keys(diagnostics).length === 0) return failure.userMessage
+  return `${failure.userMessage}\n\nDiagnostic: ${JSON.stringify(diagnostics)}`
 }
 
 /** Accepts only failure stages that Garden can safely expose to the UI. */
@@ -295,11 +339,11 @@ function explicitFailureStage(
 }
 
 /**
- * Reads a failed MCP envelope without changing the envelope returned to the
- * model. Executor reports domain failures in the success channel with
- * `isError` and `structuredContent`; AI SDK tool errors use a thrown error.
- * Keeping both shapes here gives logs, route guards, and the chat UI the same
- * failure stage. No input data or generated file contents are read.
+ * Reads a failed MCP envelope. Executor reports domain failures in the success
+ * channel with `isError` and `structuredContent`; AI SDK tool errors use a
+ * thrown error. Keeping both shapes here gives logs, route guards, and the chat
+ * UI the same failure stage. Callers decide what the model sees. No input data
+ * or generated file contents are read.
  */
 export function extractExecutorToolFailure(input: {
   output?: unknown
@@ -328,11 +372,13 @@ export function extractExecutorToolFailure(input: {
     recordValue(thrownData?.details) ??
     recordValue(thrownCause?.details) ??
     recordValue(thrownError?.details)
+  const nestedProviderError =
+    executionResult?.ok === false && recordValue(executionResult.error) !== null
   const failedEnvelope =
     outputRecord?.isError === true ||
     outputRecord?.ok === false ||
     structured?.status === 'error' ||
-    executionResult?.ok === false
+    nestedProviderError
   const message =
     (failedEnvelope ? errorMessage(structured?.error) : null) ??
     (failedEnvelope ? errorMessage(outputRecord?.error) : null) ??
@@ -447,10 +493,20 @@ export function extractExecutorToolFailure(input: {
             toolName: input.toolName,
           }))
 
+  const userAction = failureAction({
+    code,
+    status,
+    transportKind: resolvedTransportKind,
+  })
   return {
     ...(code ? { code } : {}),
     message: effectiveMessage,
-    userMessage: executorFailureUserMessage({ refs, toolName: input.toolName }),
+    userMessage: executorFailureUserMessage({
+      refs,
+      toolName: input.toolName,
+      kind,
+      userAction,
+    }),
     ...(kind ? { kind } : {}),
     ...(status === undefined ? {} : { status }),
     ...(resolvedMcpCode === undefined ? {} : { mcpCode: resolvedMcpCode }),
@@ -458,11 +514,7 @@ export function extractExecutorToolFailure(input: {
     ...(resolvedTransportKind ? { transportKind: resolvedTransportKind } : {}),
     ...(transportMessage ? { transportMessage } : {}),
     retryable: false,
-    userAction: failureAction({
-      code,
-      status,
-      transportKind: resolvedTransportKind,
-    }),
+    userAction,
     stage,
   }
 }

@@ -217,10 +217,29 @@ describe('failed tool activity', () => {
       part: partWithoutEnvelope,
     })
 
-    expect(item?.label).toBe("Couldn't read document.")
+    expect(item?.label).toBe("Couldn't read the document.")
     expect(item?.detail).toBeNull()
     expect(`${item?.label} ${item?.detail ?? ''}`).not.toContain(rawError)
     expect(debugItem?.detail).toContain(rawError)
+  })
+
+  it('keeps native tool identifiers out of failure labels', () => {
+    const partWithNativeFailure: ChatUiMessage['parts'][number] = {
+      type: 'tool-brain_search',
+      toolCallId: 'call_brain',
+      state: 'output-available',
+      input: { query: 'protocol' },
+      output: { ok: false, error: 'index unavailable' },
+    }
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part: partWithNativeFailure,
+    })
+
+    expect(item?.label).toBe("Couldn't complete that Brain action.")
+    expect(`${item?.label} ${item?.detail ?? ''}`).not.toContain('brain_search')
   })
 })
 

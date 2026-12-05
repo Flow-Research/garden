@@ -29,6 +29,7 @@ import {
   resolveEffectiveTrust,
 } from '@garden/connectors/capabilities'
 import {
+  executorFailureModelOutput,
   extractExecutorToolFailure,
   extractExecutorToolRefsFromInput,
   mentionsUnparsedExecutorTools,
@@ -240,15 +241,13 @@ function withPlainFailureMessage(value: unknown, failure: ExecutorToolFailure) {
         typeof structuredError.message === 'string' &&
         structuredError.message.trim().length > 0
   const content = Array.isArray(value.content) ? value.content : null
+  const failureContent = [{ type: 'text' as const, text: failure.userMessage }]
+  const otherContent = content
+    ? content.filter((block) => !(isRecord(block) && block.type === 'text'))
+    : []
   return {
     ...value,
-    content: content
-      ? content.map((block) =>
-          isRecord(block) && block.type === 'text'
-            ? { ...block, text: failure.userMessage }
-            : block,
-        )
-      : [{ type: 'text', text: failure.userMessage }],
+    content: [...failureContent, ...otherContent],
     structuredContent: {
       ...structured,
       userMessage: failure.userMessage,
@@ -749,9 +748,15 @@ export class RuntimeMcpController {
                 toolName: tool.name,
                 toolInput: input,
               })
-              return failure
-                ? { type: 'text' as const, value: failure.userMessage }
-                : { type: 'json' as const, value: output as never }
+              if (failure) {
+                return {
+                  type: 'text' as const,
+                  value: executorFailureModelOutput(failure),
+                }
+              }
+              return typeof output === 'string'
+                ? { type: 'text' as const, value: output }
+                : { type: 'json' as const, value: (output ?? null) as never }
             },
             needsApproval: async (
               input: unknown,

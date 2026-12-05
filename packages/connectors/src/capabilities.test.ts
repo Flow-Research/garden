@@ -3,6 +3,7 @@ import {
   buildMcpAiToolKey,
   canonicalJsonString,
   defaultTrustLevelForRisk,
+  extractExecutorToolRefs,
   guardedMcpToolDescription,
   resolveEffectiveTrust,
 } from './capabilities'
@@ -54,6 +55,44 @@ describe('connector capability helpers', () => {
     expect(
       resolveEffectiveTrust({ connectionTrust: 'allow', riskClass: 'read' }),
     ).toEqual({ trust: 'allow', visible: true })
+  })
+
+  it('extracts direct Executor tool calls', () => {
+    expect(
+      extractExecutorToolRefs(
+        'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+      ),
+    ).toEqual([
+      {
+        executorSlug: 'google_calendar',
+        owner: 'user',
+        connection: 'calendar',
+        tool: 'calendar.events.insert',
+      },
+    ])
+  })
+
+  it('extracts the target path from a describe.tool discovery call', () => {
+    expect(
+      extractExecutorToolRefs(
+        `await tools.describe.tool({ path: 'google_calendar.user.calendar.calendar.events.insert' })`,
+      ),
+    ).toEqual([
+      {
+        executorSlug: 'google_calendar',
+        owner: 'user',
+        connection: 'calendar',
+        tool: 'calendar.events.insert',
+      },
+    ])
+  })
+
+  it('ignores describe.tool paths that are not direct tool addresses', () => {
+    expect(
+      extractExecutorToolRefs(
+        `await tools.describe.tool({ path: 'describe.tool' })`,
+      ),
+    ).toEqual([])
   })
 
   it('derives visibility last from the resolved trust', () => {
