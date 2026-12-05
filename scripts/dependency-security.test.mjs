@@ -23,6 +23,30 @@ test('ONNX model schemas round-trip through their installed Protobuf runtime', (
   )
 })
 
+test('GraphQL Yoga reads directive variables through its installed executor', async () => {
+  const graphqlPluginRequire = createRequire(
+    import.meta.resolve('@executor-js/plugin-graphql'),
+  )
+  const { createSchema, createYoga } = graphqlPluginRequire('graphql-yoga')
+  const yoga = createYoga({
+    logging: false,
+    schema: createSchema({
+      typeDefs: 'type Query { name: String, count: Int }',
+      resolvers: { Query: { name: () => 'Garden', count: () => 2 } },
+    }),
+  })
+  const response = await yoga.fetch('http://localhost/graphql', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      query:
+        'query ($withName: Boolean!, $withoutCount: Boolean!) { name @include(if: $withName) count @skip(if: $withoutCount) }',
+      variables: { withName: true, withoutCount: true },
+    }),
+  })
+  assert.deepEqual(await response.json(), { data: { name: 'Garden' } })
+})
+
 test('Seroval retains ordinary structured values and settled promises', async () => {
   const value = {
     date: new Date('2026-11-21T00:00:00Z'),

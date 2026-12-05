@@ -145,11 +145,12 @@ The dependency checks exercise file discovery through TypeORM and both archive o
 
 DOMPurify moves from `3.4.18` to `3.5.1` for Mermaid and PostHog. The npm audit also found `ws@8.21.0` and `valibot@1.2.0`. Both stay on their current major versions and resolve to `ws@8.23.1` and `valibot@1.4.2`.
 
+The Executor GraphQL plugin declares GraphQL Yoga `^5.17.0`. Yoga moves from `5.17.0` to `5.24.6` inside that range, which installs `@graphql-tools/executor@2.1.0` and `@graphql-tools/utils@12.1.0` without an override. The utils `12` release reads directive variables in a shape that executor `1.x` does not pass. With executor `1.x`, a directive such as `@include(if: $flag)` fails because the variable has no runtime value. A dependency check runs that query through the installed Yoga.
+
 The remaining Dependabot alerts required versions outside their parents' declared ranges. Each override covers an affected dependency or parent.
 
 | Dependency | Selected version | Parent |
 | --- | --- | --- |
-| `@graphql-tools/utils` | `12.0.2` | GraphQL Yoga and the GraphQL Tools packages it installs |
 | `@hono/node-server` | `2.1.11` | Alchemy's Prisma development server and the MCP SDK |
 | `katex` | `0.18.2` | Streamdown Math, Mermaid, rehype-katex and micromark-extension-math |
 | `protobufjs` | `7.6.5` | `onnx-proto` in `onnxruntime-web` |
