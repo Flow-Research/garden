@@ -1,4 +1,4 @@
-import { Schema } from 'effect'
+import { Schema, SchemaGetter } from 'effect'
 
 export const OrgScope = Schema.Struct({ kind: Schema.Literal('org') })
 export const TeamScope = Schema.Struct({
@@ -12,13 +12,32 @@ export const UserScope = Schema.Struct({
 
 export const MAX_MEMBERS_SCOPE_USER_IDS = 50
 
+/**
+ * Deduplicates and sorts before the count check, so a scope decoded here gets
+ * the same canonical form whether it came through `membersScope` or was
+ * passed in by hand.
+ */
+const MembersScopeUserIds = Schema.Array(
+  Schema.String.check(Schema.isMinLength(1)),
+).pipe(
+  Schema.decodeTo(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(MAX_MEMBERS_SCOPE_USER_IDS),
+    ),
+    {
+      decode: SchemaGetter.transform((userIds: readonly string[]) =>
+        [...new Set(userIds)].sort(),
+      ),
+      encode: SchemaGetter.transform((userIds: readonly string[]) => userIds),
+    },
+  ),
+)
+
 /** Restricts an item to an explicit list of workspace users. */
 export const MembersScope = Schema.Struct({
   kind: Schema.Literal('members'),
-  userIds: Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(MAX_MEMBERS_SCOPE_USER_IDS),
-  ),
+  userIds: MembersScopeUserIds,
 })
 
 export const BrainScope = Schema.Union([

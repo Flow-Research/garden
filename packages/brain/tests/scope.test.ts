@@ -67,6 +67,25 @@ describe('members scope', () => {
   ])('validates the list of user IDs %j', ({ userIds, valid }) => {
     expect(Schema.is(BrainScope)({ kind: 'members', userIds })).toBe(valid)
   })
+
+  it('canonicalizes a hand-built scope the same as membersScope on decode', () => {
+    const decode = Schema.decodeUnknownSync(BrainScope)
+    expect(decode({ kind: 'members', userIds: ['u2', 'u1', 'u2'] })).toEqual(
+      membersScope(['u2', 'u1', 'u2']),
+    )
+  })
+
+  it('checks the cap after dedup, not before', () => {
+    const decode = Schema.decodeUnknownSync(BrainScope)
+    const fiftyUnique = Array.from({ length: 50 }, (_, i) => `u${i}`)
+    const withDuplicates = [...fiftyUnique, ...fiftyUnique]
+    expect(decode({ kind: 'members', userIds: withDuplicates })).toEqual(
+      membersScope(fiftyUnique),
+    )
+    expect(() =>
+      decode({ kind: 'members', userIds: [...fiftyUnique, 'u50'] }),
+    ).toThrow('length of at most 50')
+  })
 })
 
 describe('scopeKey', () => {
