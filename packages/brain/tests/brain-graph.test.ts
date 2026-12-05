@@ -3,11 +3,16 @@ import { DateTime, Effect } from 'effect'
 import { expect, it } from '@effect/vitest'
 import { g, Predicate, PropertyValue, writeBatch } from '@helix-db/helix-db'
 import { EDGES, PROPS, QUERY } from '../src/helix/constants.ts'
-import { ItemId, Kind, WorkspaceId } from '../src/domain/items.ts'
-import type { BrainItemType } from '../src/domain/items.ts'
-import { CORE_ITEM_TYPES } from '../src/domain/items.ts'
+import {
+  CORE_ITEM_TYPES,
+  ItemId,
+  Kind,
+  WorkspaceId,
+  type BrainItemType,
+} from '../src/domain/items.ts'
 import { CORE_RELATIONSHIPS } from '../src/domain/relationships.ts'
-import { makeBrain } from '../src/services/Brain.ts'
+import { HelixError } from '../src/errors.ts'
+import { Brain, makeBrain } from '../src/services/Brain.ts'
 import type { BrainShape } from '../src/services/Brain.ts'
 import { Chunker } from '../src/services/Chunker.ts'
 import { Embeddings } from '../src/services/Embeddings.ts'
@@ -20,6 +25,7 @@ import {
   type RunOptions,
 } from '../src/services/HelixClient.ts'
 import { RawFileStore } from '../src/services/RawFileStore.ts'
+import { upsertPerson } from '../src/services/person.ts'
 
 const tenantId = WorkspaceId.make('ws-graph')
 const storedOrigin = JSON.stringify({
@@ -999,6 +1005,93 @@ it.effect('unlinks with a durable labeled drop between scoped endpoints', () =>
       },
     ])
   }),
+)
+
+it.effect('sets up the Note label index on the first direct search', () =>
+  Effect.gen(function* () {
+    const calls: string[] = []
+    const brain = yield* testBrainWithClient(
+      {
+        run: (request) => {
+          const name = String(atPath(parseRequest(request), ['query_name']))
+          calls.push(name)
+          if (calls.length === 1) {
+            return Effect.fail(
+              new HelixError({
+                status: 400,
+                message:
+                  'planner error: missing Node text index for `note.label`',
+              }),
+            )
+          }
+          if (name === QUERY.ensureNoteLabelIndex) {
+            return Effect.succeed({
+              idx_note_label: [{ operation_id: crypto.randomUUID() }],
+            })
+          }
+          if (name === QUERY.indexStatus) {
+            return Effect.succeed({ status: [{ status: 'succeeded' }] })
+          }
+          return Effect.succeed({
+            keyword_note_label: [itemRow(1, 'Ada Lovelace', 'note', 'person')],
+          })
+        },
+      },
+      { title: '', body: '' },
+    )
+
+    const hits = yield* brain.search({ tenantId, query: 'Lovelace', k: 5 })
+    expect(hits.map(({ item }) => item.id)).toEqual([ItemId.make('1')])
+    expect(calls).toEqual([
+      QUERY.search,
+      QUERY.ensureNoteLabelIndex,
+      QUERY.indexStatus,
+      QUERY.search,
+    ])
+  }),
+)
+
+it.live.skipIf(skipHelixIntegration)(
+  'searches Person names within their workspace after creation and rename',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix, { title: '', body: '' })
+      const workspaceId = WorkspaceId.make(`ws-person-${crypto.randomUUID()}`)
+      const otherWorkspace = WorkspaceId.make(
+        `ws-person-${crypto.randomUUID()}`,
+      )
+      const userId = crypto.randomUUID()
+      const writePerson = (workspaceId: WorkspaceId, name: string) =>
+        upsertPerson({ workspaceId, userId, name }).pipe(
+          Effect.provideService(Brain, brain),
+        )
+      const searchIds = (tenantId: WorkspaceId, query: string) =>
+        brain
+          .search({ tenantId, query, k: 5 })
+          .pipe(Effect.map((hits) => hits.map(({ item }) => item.id)))
+
+      yield* brain.ensureIndexes()
+      const person = yield* writePerson(workspaceId, 'Ada Lovelace')
+      const otherPerson = yield* writePerson(otherWorkspace, 'Ada Lovelace')
+      expect(yield* searchIds(workspaceId, 'Lovelace')).toEqual([person.id])
+      expect(yield* searchIds(otherWorkspace, 'Lovelace')).toEqual([
+        otherPerson.id,
+      ])
+
+      const renamed = yield* writePerson(workspaceId, 'Grace Hopper')
+      expect(renamed.id).toBe(person.id)
+      expect(yield* searchIds(workspaceId, 'Hopper')).toEqual([person.id])
+      expect(yield* searchIds(workspaceId, 'Lovelace')).toEqual([])
+      expect(yield* searchIds(otherWorkspace, 'Hopper')).toEqual([])
+      expect(yield* searchIds(otherWorkspace, 'Lovelace')).toEqual([
+        otherPerson.id,
+      ])
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
 )
 
 it.effect.skipIf(skipHelixIntegration)(

@@ -683,6 +683,18 @@ const waitForIndex = (helix: HelixClientShape, operationId: string) =>
     )
   })
 
+const createNoteLabelIndex = () =>
+  g().createIndexIfNotExists(
+    IndexSpec.nodeText(LABELS.Note, PROPS.label, PROPS.tenantId),
+  )
+
+const isMissingNoteLabelIndex = (error: HelixError | WriteConflict): boolean =>
+  error._tag === 'HelixError' &&
+  error.status === 400 &&
+  error.message.includes(
+    `missing Node text index for \`${LABELS.Note}.${PROPS.label}\``,
+  )
+
 const SEARCH_FETCH_K = 50
 const FRESHNESS_HALF_LIFE_DAYS = 90
 const FRESHNESS_FLOOR = 0.25
@@ -1600,6 +1612,7 @@ export const makeBrain = Effect.gen(function* () {
               IndexSpec.nodeText(LABELS.Note, PROPS.body, PROPS.tenantId),
             ),
           )
+          .varAs('idx_note_label', createNoteLabelIndex())
           .varAs(
             'idx_file_source',
             g().createIndexIfNotExists(
@@ -1643,6 +1656,7 @@ export const makeBrain = Effect.gen(function* () {
             'idx_section_text',
             'idx_note_vector',
             'idx_note_text',
+            'idx_note_label',
             'idx_file_source',
             'idx_section_source',
             'idx_note_source',
@@ -1658,6 +1672,7 @@ export const makeBrain = Effect.gen(function* () {
           .concat(toRows(result['idx_section_text']))
           .concat(toRows(result['idx_note_vector']))
           .concat(toRows(result['idx_note_text']))
+          .concat(toRows(result['idx_note_label']))
           .concat(toRows(result['idx_file_source']))
           .concat(toRows(result['idx_section_source']))
           .concat(toRows(result['idx_note_source']))
@@ -2223,6 +2238,18 @@ export const makeBrain = Effect.gen(function* () {
               )
               .project(hitProjection()),
           )
+          .varAs(
+            'keyword_note_label',
+            g()
+              .textSearchNodes(
+                LABELS.Note,
+                PROPS.label,
+                query,
+                SEARCH_FETCH_K,
+                tenantId,
+              )
+              .project(hitProjection()),
+          )
           .returning([
             'semantic_file',
             'semantic_section',
@@ -2230,9 +2257,29 @@ export const makeBrain = Effect.gen(function* () {
             'keyword_section',
             'semantic_note',
             'keyword_note',
+            'keyword_note_label',
           ])
           .toQueryRequest({ queryName: QUERY.search })
-        const result = yield* helix.run(request)
+        const result = yield* helix.run(request).pipe(
+          Effect.catchIf(isMissingNoteLabelIndex, () =>
+            Effect.gen(function* () {
+              // Automatic Brain reads can arrive before the index setup call.
+              const createIndex = writeBatch()
+                .varAs('idx_note_label', createNoteLabelIndex())
+                .returning(['idx_note_label'])
+                .toQueryRequest({ queryName: QUERY.ensureNoteLabelIndex })
+              const created = yield* retryWriteConflict(helix.run(createIndex))
+              const operationId = firstRow(
+                created,
+                'idx_note_label',
+              )?.operation_id
+              if (typeof operationId === 'string') {
+                yield* waitForIndex(helix, operationId)
+              }
+              return yield* helix.run(request)
+            }),
+          ),
+        )
         const rowToHit = (row: Row): Effect.Effect<SearchHit, HelixError> =>
           Effect.gen(function* () {
             const bm25Score =
@@ -2258,6 +2305,7 @@ export const makeBrain = Effect.gen(function* () {
             'keyword_section',
             'semantic_note',
             'keyword_note',
+            'keyword_note_label',
           ],
           (name) =>
             Effect.forEach(filterTenant(rows(result, name)), rowToHit, {

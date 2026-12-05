@@ -36,7 +36,7 @@ Out of scope:
 
 ## Thin-copy fields
 
-- **Person:** Set `canonical.value` to `user:<user.id>` and use `user.name` as the searchable `label`. All Person writes go through `apps/web/src/lib/server/brain-person.ts`. The writer checks workspace membership and holds a Postgres transaction-scoped advisory lock for the workspace and user until the Brain write completes. Email stays in Postgres. Match calendar attendees against the database during ingestion.
+- **Person:** Set `canonical.value` to `user:<user.id>` and store `user.name` in `label`. Brain keyword search uses the workspace-scoped Note label index, so renaming a Person updates the name that matches search. All Person writes go through `apps/web/src/lib/server/brain-person.ts`. The writer checks workspace membership and holds a Postgres transaction-scoped advisory lock for the workspace and user until the Brain write completes. Email stays in Postgres. Match calendar attendees against the database during ingestion.
 - **Team:** Use `team.id` as the source id, `team.name` as the searchable `label`, and `team.description` as searchable `body`. Links connect Teams to members and tasks.
 - **Project:** Declare the type. Do not create a copy in C2.
 - **Task:** Use `issue.id` as the source id. Map `issue.title` to the searchable `label`, `issue.description` to searchable `body`, and `issue.status` to `taskStatus`. Map `issue.assignee_id` to `assigneeAgentId` only when `issue.assignee_type` is `agent`. Links connect the Task to its Team, parent Task, Project, and human assignee.

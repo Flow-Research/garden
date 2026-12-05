@@ -48,6 +48,7 @@ export const QUERY = {
   read: 'brain.read',
   listFiles: 'brain.list_files',
   ensureIndexes: 'brain.ensure_indexes',
+  ensureNoteLabelIndex: 'brain.ensure_note_label_index',
   indexStatus: 'brain.index_status',
   search: 'brain.search',
   textSearch: 'brain.text_search',
