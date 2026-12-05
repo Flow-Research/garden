@@ -1099,7 +1099,12 @@ export function AutomationsPage({
             </span>
           ) : null}
         </div>
-        <Button size="sm" variant="outline" onClick={() => openCreate()}>
+        <Button
+          data-tour="workflows-new"
+          size="sm"
+          variant="outline"
+          onClick={() => openCreate()}
+        >
           <Plus className="mr-1 size-3.5" />
           New automation
         </Button>

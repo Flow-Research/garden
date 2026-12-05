@@ -105,9 +105,15 @@ export function AppSidebar({
       <nav className="flex-1 overflow-y-auto px-4 py-4" aria-label="Surfaces">
         <ul className="flex flex-col gap-1">
           {items.map((item) => {
-            const active = item.id === activeId
             const hasChildren = !collapsed && (item.children?.length ?? 0) > 0
             const expanded = hasChildren && expandedIds.includes(item.id)
+            // A visible active child takes the highlight; the parent keeps it
+            // only while that child is hidden (collapsed sidebar or group).
+            const childShowsActive =
+              expanded &&
+              (item.children?.some((child) => child.id === activeChildId) ??
+                false)
+            const active = item.id === activeId && !childShowsActive
             const navTarget = (
               <NavTarget
                 href={item.href}
@@ -147,6 +153,7 @@ export function AppSidebar({
             return (
               <li key={item.id}>
                 <div
+                  data-nav-id={item.id}
                   className={cn(
                     'flex h-10 w-full items-center rounded-sm transition-colors',
                     active
