@@ -6,6 +6,7 @@ import { Brain, RRF_K } from '../src/services/Brain.ts'
 import { Kind, WorkspaceId } from '../src/domain/items.ts'
 import type { NewBrainItem } from '../src/domain/items.ts'
 import { BrainLive } from '../src/layers.ts'
+import { upsertPerson } from '../src/services/person.ts'
 import { withTestConfig } from './helpers.ts'
 
 const workspaceId = WorkspaceId.make(`ws-brain-${crypto.randomUUID()}`)
@@ -90,6 +91,32 @@ layer(BrainTestLive, { excludeTestServices: true })('brain', (it) => {
         )
         expect(second.id).toBe(first.id)
         expect(second.tenantId).toBe(first.tenantId)
+      }),
+  )
+
+  it.effect.skipIf(skipHelixIntegration)(
+    'upserts one workspace-visible Person and updates its name in place',
+    () =>
+      Effect.gen(function* () {
+        const input = {
+          workspaceId: WorkspaceId.make(`ws-person-${crypto.randomUUID()}`),
+          userId: crypto.randomUUID(),
+        }
+        const first = yield* upsertPerson({ ...input, name: 'Ada' })
+        expect(first).toMatchObject({
+          tenantId: input.workspaceId,
+          kind: 'note',
+          type: 'person',
+          label: 'Ada',
+          canonical: { type: 'user', value: `user:${input.userId}` },
+          scope: { kind: 'org' },
+          origin: { actor: { _tag: 'Human', userId: input.userId } },
+        })
+        expect(first.body).toBeUndefined()
+
+        const renamed = yield* upsertPerson({ ...input, name: 'Ada Lovelace' })
+        expect(renamed.id).toBe(first.id)
+        expect(renamed.label).toBe('Ada Lovelace')
       }),
   )
 
