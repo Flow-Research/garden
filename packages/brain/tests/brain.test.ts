@@ -344,12 +344,13 @@ layer(BrainTestLive, { excludeTestServices: true })('brain', (it) => {
           body: 'The solarpunk roadmap includes a rooftop garden.',
           canonical: { type: 'note', value: 'scope-test-note' },
         }
-        const added = yield* brain.addText({
-          ...fields,
-          actor,
-          scope: membersScope(['u1', 'u2']),
-        })
-        expect(added.scope).toEqual(membersScope(['u1', 'u2']))
+        const scope = membersScope([
+          'u1',
+          'u2',
+          ...Array.from({ length: 498 }, (_, index) => `member-${index}`),
+        ])
+        const added = yield* brain.addText({ ...fields, actor, scope })
+        expect(added.scope).toEqual(scope)
 
         for (const userId of ['u1', 'u2', 'u3', undefined]) {
           const findHit = (query: string) =>

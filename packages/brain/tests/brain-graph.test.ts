@@ -561,7 +561,7 @@ it.effect(
         body: 'Body',
         scope: {
           kind: 'members' as const,
-          userIds: Array.from({ length: 51 }, (_, index) => `u${index}`),
+          userIds: Array.from({ length: 501 }, (_, index) => `u${index}`),
         },
       }
       const actor = { _tag: 'Human' as const, userId: 'test-user' }
