@@ -49,6 +49,7 @@ vi.mock('@garden/brain/services/web', async () => {
           linkSections: unused,
           sectionsOf: unused,
           observeMention: () => Effect.die('unused observeMention'),
+          unlinkItems: () => Effect.die('unused unlinkItems'),
           linkItems: () => Effect.die('unused linkItems'),
           neighborhood: () => Effect.die('unused neighborhood'),
           readFile: () => Effect.die('unused readFile'),
