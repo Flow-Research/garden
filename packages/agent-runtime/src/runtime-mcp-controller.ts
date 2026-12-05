@@ -218,9 +218,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-/** Adds the plain outcome to a returned failure without touching its diagnostics. */
+/**
+ * Adds the plain outcome to a returned failure, including content-only
+ * envelopes, and keeps the raw message for diagnostics.
+ */
 function withPlainFailureMessage(value: unknown, failure: ExecutorToolFailure) {
-  if (!isRecord(value) || !isRecord(value.structuredContent)) return value
+  if (!isRecord(value)) return value
+  const structured = isRecord(value.structuredContent)
+    ? value.structuredContent
+    : null
+  const structuredError = structured?.error
+  const hasRawMessage =
+    typeof structuredError === 'string'
+      ? structuredError.trim().length > 0
+      : isRecord(structuredError) &&
+        typeof structuredError.message === 'string' &&
+        structuredError.message.trim().length > 0
   const content = Array.isArray(value.content) ? value.content : null
   return {
     ...value,
@@ -232,8 +245,16 @@ function withPlainFailureMessage(value: unknown, failure: ExecutorToolFailure) {
         )
       : [{ type: 'text', text: failure.userMessage }],
     structuredContent: {
-      ...value.structuredContent,
+      ...(structured ?? {}),
       userMessage: failure.userMessage,
+      ...(hasRawMessage
+        ? {}
+        : {
+            error: {
+              ...(isRecord(structuredError) ? structuredError : {}),
+              message: failure.message,
+            },
+          }),
     },
   }
 }
@@ -720,6 +741,7 @@ export class RuntimeMcpController {
             toModelOutput: ({ input, output }) => {
               const failure = extractExecutorToolFailure({
                 output,
+                toolName: tool.name,
                 toolInput: input,
               })
               return failure
