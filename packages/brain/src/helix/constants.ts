@@ -64,6 +64,7 @@ export const QUERY = {
   updateIndexStatus: 'brain.update_index_status',
   replaceFileContent: 'brain.replace_file_content',
   deleteFile: 'brain.delete_file',
+  deleteMeeting: 'brain.delete_meeting',
   neighborhood: 'brain.neighborhood',
   countNodes: 'brain.count_nodes',
 } as const

@@ -1,0 +1,501 @@
+import { randomUUID } from 'node:crypto'
+import { ItemId, WorkspaceId } from '@garden/brain/domain'
+import { membersScope } from '@garden/brain/domain/scope'
+import { LABELS, PROPS, SOURCE_KEY_PROP } from '@garden/brain/helix'
+import { Brain } from '@garden/brain/services/brain'
+import { EMBEDDING_DIM } from '@garden/brain/services/embeddings'
+import { personSourceKey } from '@garden/brain/services/person'
+import { makeWorkerBrainLive } from '@garden/brain/services/worker'
+import {
+  calendarEventLink,
+  member,
+  organization,
+  user,
+} from '@garden/db/schema'
+import { startTestDb, type TestDb } from '@garden/db/testing'
+import { eq } from 'drizzle-orm'
+import { Effect } from 'effect'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import type { Db } from '../db'
+import type { GoogleCalendarEvent } from '../google-calendar-reader'
+import { planMeeting } from './plan'
+import { writeMeeting } from './write-meeting'
+
+const helixUrl = 'http://localhost:6968'
+
+// Inspect every matching Note row, since a canonical lookup can hide duplicates.
+async function workspaceNotes(workspaceId: WorkspaceId) {
+  const equals = (property: string, value: string) => ({
+    eq: { left: { property }, right: { constant: { string: value } } },
+  })
+  const predicate = {
+    and: {
+      predicates: [
+        equals('$label', LABELS.Note),
+        equals(PROPS.tenantId, workspaceId),
+      ],
+    },
+  }
+  const response = await fetch(`${helixUrl}/v2/query`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      request_type: 'read',
+      query_name: 'brain.test_calendar_meetings',
+      query: {
+        read: {
+          entries: [
+            {
+              query: {
+                name: 'notes',
+                root: {
+                  value_map: {
+                    input: { nodes_where: { predicate } },
+                    properties: [
+                      ...Object.values(PROPS),
+                      SOURCE_KEY_PROP,
+                      '$id',
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+          returns: ['notes'],
+        },
+      },
+    }),
+  })
+  if (!response.ok) {
+    throw new Error(
+      `Helix query failed (${response.status}): ${await response.text()}`,
+    )
+  }
+  return z
+    .object({ notes: z.array(z.record(z.string(), z.unknown())) })
+    .parse(await response.json()).notes
+}
+
+async function setup(db: Db, extraMembers = 0) {
+  const workspaceId = WorkspaceId.make(randomUUID())
+  const members = [
+    { id: randomUUID(), name: 'Ada', email: `ada-${workspaceId}@example.test` },
+    {
+      id: randomUUID(),
+      name: 'Tunde',
+      email: `tunde-${workspaceId}@example.test`,
+    },
+    {
+      id: randomUUID(),
+      name: 'Third member',
+      email: `third-${workspaceId}@example.test`,
+    },
+    ...Array.from({ length: extraMembers }, (_, index) => ({
+      id: randomUUID(),
+      name: `Member ${index + 4}`,
+      email: `member-${index + 4}@example.test`,
+    })),
+  ] as const
+  const [ada, tunde, third] = members
+  await db
+    .insert(organization)
+    .values({ id: workspaceId, name: 'Workspace', slug: workspaceId })
+  await db.insert(user).values([...members])
+  await db
+    .insert(member)
+    .values(
+      members.map(({ id }) => ({ organizationId: workspaceId, userId: id })),
+    )
+
+  const embedQuery = vi.fn(async () => ({
+    data: [Array.from({ length: EMBEDDING_DIM }, () => 1)],
+  }))
+  const brain = await Effect.runPromise(
+    Brain.pipe(
+      Effect.provide(
+        makeWorkerBrainLive({
+          baseUrl: helixUrl,
+          ai: { run: embedQuery },
+          files: { get: () => Promise.reject(new Error('unused files')) },
+        }),
+      ),
+    ),
+  )
+  await Effect.runPromise(brain.ensureIndexes())
+
+  const membersByEmail = new Map(
+    members.map(({ email, ...value }) => [email, value]),
+  )
+  const uid = randomUUID()
+  const event = (userId: string): GoogleCalendarEvent => ({
+    id: userId === ada.id ? 'ada-copy' : 'tunde-copy',
+    iCalUID: uid,
+    summary: `Calendar sync planning for ${ada.email}`,
+    status: 'confirmed',
+    eventType: 'default',
+    start: { dateTime: '2026-11-27T14:00:00Z' },
+    organizer: { email: ada.email, self: userId === ada.id },
+    attendees: [
+      { email: ada.email, self: userId === ada.id, responseStatus: 'accepted' },
+      {
+        email: tunde.email,
+        self: userId === tunde.id,
+        responseStatus: 'accepted',
+      },
+      { email: 'jane@example.test', displayName: 'Jane Doe' },
+      { email: 'unnamed@example.test', displayName: 'unnamed@example.test' },
+    ],
+  })
+  const write = async (userId: string, copy = event(userId)) => {
+    const plan = planMeeting(copy, userId, membersByEmail)
+    await Effect.runPromise(
+      writeMeeting({
+        db,
+        brain,
+        workspaceId,
+        userId,
+        googleEventId: copy.id,
+        plan,
+      }),
+    )
+  }
+  const links = () =>
+    db
+      .select()
+      .from(calendarEventLink)
+      .where(eq(calendarEventLink.workspaceId, workspaceId))
+  const attendeeKeys = async (meetingItemId: string) => {
+    const { items, edges } = await Effect.runPromise(
+      brain.neighborhood({
+        tenantId: workspaceId,
+        itemId: ItemId.make(meetingItemId),
+        edge: 'ATTENDED_BY',
+        direction: 'outgoing',
+        viewer: null,
+      }),
+    )
+    return edges
+      .map(
+        (edge) => items.find((item) => item.id === edge.to)?.canonical?.value,
+      )
+      .sort()
+  }
+  const read = (itemId: string, viewer?: string) =>
+    Effect.runPromise(
+      brain.read(
+        ItemId.make(itemId),
+        workspaceId,
+        viewer === undefined ? null : { userId: viewer, teamIds: new Set() },
+      ),
+    )
+  const search = (query: string, userId: string) =>
+    Effect.runPromise(
+      brain.search({
+        tenantId: workspaceId,
+        query,
+        k: 10,
+        viewer: { userId, teamIds: new Set() },
+      }),
+    )
+  return {
+    workspaceId,
+    brain,
+    ada,
+    tunde,
+    third,
+    members,
+    uid,
+    write,
+    event,
+    links,
+    read,
+    search,
+    embedQuery,
+    attendeeKeys,
+  }
+}
+
+describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
+  'calendar Meeting writes',
+  () => {
+    let testDb: TestDb
+    beforeAll(async () => {
+      testDb = await startTestDb()
+    })
+    afterAll(async () => {
+      await testDb?.cleanup()
+    })
+
+    it.each(['sequential', 'concurrent'] as const)(
+      'writes one Meeting from %s copies and limits reads to attendees',
+      async (mode) => {
+        const { db } = testDb
+        const {
+          workspaceId,
+          brain,
+          ada,
+          tunde,
+          third,
+          uid,
+          write,
+          links,
+          read,
+          search,
+          embedQuery,
+          attendeeKeys,
+        } = await setup(db)
+        if (mode === 'sequential') {
+          await write(ada.id)
+          await write(tunde.id)
+        } else {
+          await Promise.all(
+            [ada, tunde, ada, tunde, ada].map(({ id }) => write(id)),
+          )
+        }
+
+        const notes = await workspaceNotes(workspaceId)
+        expect(
+          notes.filter((note) => note[SOURCE_KEY_PROP] === `gcal:${uid}`),
+        ).toHaveLength(1)
+        const eventLinks = await links()
+        expect(eventLinks).toHaveLength(2)
+        const meetingIds = [
+          ...new Set(eventLinks.map(({ meetingItemId }) => meetingItemId)),
+        ]
+        expect(meetingIds).toHaveLength(1)
+        const [meetingItemId] = meetingIds
+        if (meetingItemId === undefined)
+          throw new Error('Missing calendar link')
+
+        const expectedScope = membersScope([ada.id, tunde.id])
+        await expect(read(meetingItemId, ada.id)).resolves.toMatchObject({
+          type: 'meeting',
+          scope: expectedScope,
+        })
+        await expect(read(meetingItemId, tunde.id)).resolves.toMatchObject({
+          type: 'meeting',
+          scope: expectedScope,
+        })
+        await expect(read(meetingItemId, third.id)).resolves.toBeNull()
+        await expect(
+          Effect.runPromise(
+            brain.read(ItemId.make(meetingItemId), workspaceId),
+          ),
+        ).resolves.toBeNull()
+        await expect(
+          Effect.runPromise(
+            brain.neighborhood({
+              tenantId: workspaceId,
+              itemId: ItemId.make(meetingItemId),
+              edge: 'ATTENDED_BY',
+              direction: 'outgoing',
+            }),
+          ),
+        ).rejects.toThrow('item not found')
+        await expect(attendeeKeys(meetingItemId)).resolves.toEqual(
+          [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
+        )
+        expect(embedQuery).not.toHaveBeenCalled()
+        const keywordHit = expect.objectContaining({
+          item: expect.objectContaining({ id: meetingItemId }),
+          bm25Score: expect.any(Number),
+        })
+        await expect(
+          search('Calendar sync planning', ada.id),
+        ).resolves.toContainEqual(keywordHit)
+        await expect(search('Jane Doe', tunde.id)).resolves.toContainEqual(
+          keywordHit,
+        )
+        await expect(
+          search('Calendar sync planning', third.id),
+        ).resolves.toEqual([])
+        expect(JSON.stringify(notes)).not.toContain('@')
+      },
+    )
+
+    it('revokes the ATTENDED_BY link and scope for a declined attendee', async () => {
+      const { db } = testDb
+      const { ada, tunde, write, links, event, read, search, attendeeKeys } =
+        await setup(db)
+      await write(ada.id)
+      const [link] = await links()
+      if (link === undefined) throw new Error('Missing calendar link')
+
+      const before = event(ada.id)
+      await write(ada.id, {
+        ...before,
+        attendees: before.attendees?.map((attendee) =>
+          attendee.email === tunde.email
+            ? { ...attendee, responseStatus: 'declined' }
+            : attendee,
+        ),
+      })
+
+      await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
+      await expect(search('Calendar sync planning', tunde.id)).resolves.toEqual(
+        [],
+      )
+      await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
+        scope: membersScope([ada.id]),
+      })
+      await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual([
+        personSourceKey(ada.id),
+      ])
+    })
+
+    it('reconciles a decline from the syncing member’s copy without an existing event link', async () => {
+      const { db } = testDb
+      const { ada, tunde, write, links, event, read, attendeeKeys } =
+        await setup(db)
+      await write(ada.id)
+      const [link] = await links()
+      if (link === undefined) throw new Error('Missing calendar link')
+
+      const declined = event(tunde.id)
+      await write(tunde.id, {
+        ...declined,
+        attendees: declined.attendees?.map((attendee) =>
+          attendee.self
+            ? { ...attendee, responseStatus: 'declined' }
+            : attendee,
+        ),
+      })
+
+      await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
+      await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
+        scope: membersScope([ada.id]),
+      })
+      await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual([
+        personSourceKey(ada.id),
+      ])
+    })
+
+    it('reconciles an existing Meeting when the organizer removes the last guest', async () => {
+      const { db } = testDb
+      const { ada, tunde, write, links, event, read, attendeeKeys } =
+        await setup(db)
+      await write(ada.id)
+      const [link] = await links()
+      if (link === undefined) throw new Error('Missing calendar link')
+
+      const copy = event(ada.id)
+      await write(ada.id, {
+        ...copy,
+        attendees: copy.attendees?.filter((attendee) => attendee.self),
+      })
+
+      await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
+      await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
+        scope: membersScope([ada.id]),
+        body: expect.stringContaining('Attendees: Ada'),
+      })
+      await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual([
+        personSourceKey(ada.id),
+      ])
+      const item = await read(link.meetingItemId)
+      expect(item?.body).not.toContain('Tunde')
+    })
+
+    it('deletes the Meeting and its event links when no eligible members remain', async () => {
+      const { db } = testDb
+      const { workspaceId, ada, write, links, event, read } = await setup(db)
+      const copy = event(ada.id)
+      const organizer = { email: 'external@example.test' }
+      await write(ada.id, {
+        ...copy,
+        organizer,
+        attendees: [{ email: ada.email, self: true }],
+      })
+      const [link] = await links()
+      if (link === undefined) throw new Error('Missing calendar link')
+
+      await write(ada.id, {
+        ...copy,
+        organizer,
+        attendees: [
+          { email: ada.email, self: true, responseStatus: 'declined' },
+        ],
+      })
+
+      await expect(read(link.meetingItemId)).resolves.toBeNull()
+      await expect(links()).resolves.toEqual([])
+      expect(
+        (await workspaceNotes(workspaceId)).map((row) => row[SOURCE_KEY_PROP]),
+      ).toEqual([personSourceKey(ada.id)])
+    })
+
+    it('reconciles every ATTENDED_BY link at the 50-member limit', async () => {
+      const { db } = testDb
+      const { ada, write, links, members, event, attendeeKeys } = await setup(
+        db,
+        47,
+      )
+      const copy = {
+        ...event(ada.id),
+        attendees: members.map(({ email, id }) => ({
+          email,
+          self: id === ada.id,
+        })),
+      }
+      await write(ada.id, copy)
+      const [link] = await links()
+      if (link === undefined) throw new Error('Missing calendar link')
+      await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual(
+        members.map(({ id }) => personSourceKey(id)).sort(),
+      )
+
+      await write(ada.id, { ...copy, attendees: copy.attendees.slice(0, -1) })
+      await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual(
+        members
+          .slice(0, -1)
+          .map(({ id }) => personSourceKey(id))
+          .sort(),
+      )
+    })
+
+    it('keeps a cancelled Meeting and marks its body once when Google only sends the id', async () => {
+      const { db } = testDb
+      const { ada, tunde, write, links, event, read, attendeeKeys } =
+        await setup(db)
+      await write(ada.id)
+      const [link] = await links()
+      if (link === undefined) throw new Error('Missing calendar link')
+      const original = await read(link.meetingItemId)
+      const cancellation = { id: event(ada.id).id, status: 'cancelled' }
+      await write(ada.id, cancellation)
+      await write(ada.id, cancellation)
+      await expect(read(link.meetingItemId)).resolves.toMatchObject({
+        ...original,
+        summary: 'Cancelled',
+        body: `Status: cancelled\n${original?.body}`,
+      })
+      await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual(
+        [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
+      )
+    })
+
+    it('writes separate Meetings for separate occurrences', async () => {
+      const { db } = testDb
+      const { workspaceId, ada, uid, write, event } = await setup(db)
+      const dates = ['2026-11-20T14:00:00Z', '2026-11-27T14:00:00Z']
+      for (const dateTime of dates) {
+        await write(ada.id, {
+          ...event(ada.id),
+          id: `occurrence-${dateTime}`,
+          recurringEventId: 'recurring-master',
+          start: { dateTime },
+          originalStartTime: { dateTime },
+        })
+      }
+
+      const notes = await workspaceNotes(workspaceId)
+      expect(
+        notes
+          .filter((note) => note[PROPS.type] === 'meeting')
+          .map((note) => note[SOURCE_KEY_PROP])
+          .sort(),
+      ).toEqual(dates.map((dateTime) => `gcal:${uid}:${dateTime}`))
+    })
+  },
+)

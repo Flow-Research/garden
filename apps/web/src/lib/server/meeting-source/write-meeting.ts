@@ -1,0 +1,252 @@
+import { ItemId, Kind, type WorkspaceId } from '@garden/brain/domain'
+import { membersScope } from '@garden/brain/domain/scope'
+import type { HelixError, WriteConflict } from '@garden/brain/errors'
+import type { BrainShape } from '@garden/brain/services/brain'
+import { calendarEventLink } from '@garden/db/schema'
+import { and, eq, sql } from 'drizzle-orm'
+import { DateTime, Effect, Exit, Schema } from 'effect'
+import { writeBrainPerson } from '../brain-person'
+import type { Db } from '../db'
+import type { MeetingPlan } from './plan'
+
+/** Reports a failure to look up an event link or complete the Meeting transaction. */
+export class BrainMeetingDatabaseError extends Schema.TaggedError<BrainMeetingDatabaseError>()(
+  'BrainMeetingDatabaseError',
+  { message: Schema.String, cause: Schema.Defect() },
+) {}
+
+type MeetingWrite = {
+  db: Db
+  brain: BrainShape
+  workspaceId: WorkspaceId
+  userId: string
+  googleEventId: string
+  plan: MeetingPlan
+}
+
+type MeetingTransaction = Parameters<Parameters<Db['transaction']>[0]>[0]
+
+const meetingDatabaseError = (cause: unknown) =>
+  new BrainMeetingDatabaseError({
+    message: 'Failed to persist the calendar Meeting.',
+    cause,
+  })
+
+const withMeetingLock = Effect.fn('BrainMeeting.withLock')(function* (
+  { db, workspaceId }: MeetingWrite,
+  meetingKey: string,
+  write: (
+    tx: MeetingTransaction,
+  ) => Promise<Exit.Exit<void, HelixError | WriteConflict>>,
+) {
+  const result = yield* Effect.tryPromise({
+    try: () =>
+      db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.brain-meeting', workspaceId, meetingKey])}, 0))`,
+        )
+        return await write(tx)
+      }),
+    catch: meetingDatabaseError,
+  })
+  return yield* result
+})
+
+const eventLinkKey = ({
+  workspaceId,
+  userId,
+  googleEventId,
+}: MeetingWrite) => ({
+  workspaceId,
+  userId,
+  googleEventId,
+})
+
+const CANCELLED_BODY_LINE = 'Status: cancelled'
+const ATTENDED_BY = 'ATTENDED_BY'
+
+const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
+  input: MeetingWrite,
+  googleEventId: string,
+) {
+  const { db, brain, workspaceId, userId } = input
+  const [link] = yield* Effect.tryPromise({
+    try: () =>
+      db
+        .select()
+        .from(calendarEventLink)
+        .where(
+          and(
+            eq(calendarEventLink.workspaceId, workspaceId),
+            eq(calendarEventLink.userId, userId),
+            eq(calendarEventLink.googleEventId, googleEventId),
+          ),
+        )
+        .limit(1),
+    catch: meetingDatabaseError,
+  })
+  if (link === undefined) return
+
+  yield* withMeetingLock(input, link.meetingKey, () =>
+    Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const item = yield* brain.read(
+          ItemId.make(link.meetingItemId),
+          workspaceId,
+          null,
+        )
+        if (
+          item?.type !== 'meeting' ||
+          item.canonical?.value !== link.meetingKey
+        )
+          return
+
+        const body = item.body ?? ''
+        yield* brain.addItem(
+          {
+            ...item,
+            summary: 'Cancelled',
+            body:
+              body === CANCELLED_BODY_LINE ||
+              body.startsWith(`${CANCELLED_BODY_LINE}\n`)
+                ? body
+                : [CANCELLED_BODY_LINE, body].filter(Boolean).join('\n'),
+          },
+          'update',
+        )
+      }),
+    ),
+  )
+})
+
+/** Persists a Meeting and reconciles its links under the source-key lock. */
+export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
+  input: MeetingWrite,
+) {
+  const { db, brain, workspaceId, userId, plan } = input
+  if (plan.kind === 'cancel')
+    return yield* cancelMeeting(input, plan.googleEventId)
+  const candidate =
+    plan.kind === 'meeting'
+      ? plan
+      : 'reconcile' in plan
+        ? plan.reconcile
+        : undefined
+  if (candidate === undefined) return
+
+  // Each Person takes its own lock. Release all of them before locking the Meeting.
+  const people = yield* Effect.forEach(candidate.memberUserIds, (memberId) =>
+    writeBrainPerson({ db, brain, workspaceId, userId: memberId }).pipe(
+      Effect.map((outcome) => ({ memberId, outcome })),
+    ),
+  )
+  const attendees = people.flatMap(({ memberId, outcome }) =>
+    outcome.kind === 'written'
+      ? [{ memberId, personId: outcome.person.id }]
+      : [],
+  )
+  if (plan.kind === 'meeting' && attendees.length === 0) return
+
+  yield* withMeetingLock(input, candidate.key, async (tx) => {
+    if (plan.kind === 'skip') {
+      const match = and(
+        eq(calendarEventLink.workspaceId, workspaceId),
+        eq(calendarEventLink.meetingKey, candidate.key),
+      )
+      const [link] = await tx
+        .select()
+        .from(calendarEventLink)
+        .where(match)
+        .limit(1)
+      if (link === undefined) return Exit.succeed(undefined)
+
+      const itemId = ItemId.make(link.meetingItemId)
+      if (attendees.length === 0) {
+        const deleted = await Effect.runPromiseExit(
+          brain.deleteMeeting({ tenantId: workspaceId, itemId }),
+        )
+        if (Exit.isSuccess(deleted))
+          await tx.delete(calendarEventLink).where(match)
+        return deleted
+      }
+
+      const existing = await Effect.runPromiseExit(
+        brain.read(itemId, workspaceId, null),
+      )
+      if (Exit.isFailure(existing)) return existing
+      if (
+        existing.value?.type !== 'meeting' ||
+        existing.value.canonical?.value !== candidate.key
+      ) {
+        return Exit.succeed(undefined)
+      }
+    }
+
+    const result = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const actor = { _tag: 'Human' as const, userId }
+        const at = yield* DateTime.now
+        const meeting = yield* brain.addItem(
+          {
+            tenantId: workspaceId,
+            kind: Kind.make('note'),
+            type: 'meeting',
+            label: candidate.title || '(No title)',
+            summary: '',
+            body: candidate.body,
+            occurredAt: DateTime.makeUnsafe(candidate.occurredAt),
+            canonical: { type: 'gcal', value: candidate.key },
+            scope: membersScope(attendees.map(({ memberId }) => memberId)),
+            origin: { actor, at },
+          },
+          'update',
+        )
+        const { edges } = yield* brain.neighborhood({
+          tenantId: workspaceId,
+          itemId: meeting.id,
+          edge: ATTENDED_BY,
+          direction: 'outgoing',
+          viewer: null,
+        })
+        const currentIds = new Set(edges.map((edge) => edge.to))
+        const attendeeIds = new Set(attendees.map(({ personId }) => personId))
+        for (const to of currentIds) {
+          if (attendeeIds.has(to)) continue
+          yield* brain.unlinkItems({
+            tenantId: workspaceId,
+            from: meeting.id,
+            to,
+            edge: ATTENDED_BY,
+          })
+        }
+        for (const to of attendeeIds) {
+          if (currentIds.has(to)) continue
+          yield* brain.linkItems({
+            tenantId: workspaceId,
+            from: meeting.id,
+            to,
+            edge: ATTENDED_BY,
+            actor,
+          })
+        }
+        return meeting.id
+      }),
+    )
+    if (Exit.isFailure(result)) return result
+    if (plan.kind === 'skip') return Exit.succeed(undefined)
+
+    const values = { meetingKey: candidate.key, meetingItemId: result.value }
+    await tx
+      .insert(calendarEventLink)
+      .values({ ...eventLinkKey(input), ...values })
+      .onConflictDoUpdate({
+        target: [
+          calendarEventLink.workspaceId,
+          calendarEventLink.userId,
+          calendarEventLink.googleEventId,
+        ],
+        set: values,
+      })
+    return Exit.succeed(undefined)
+  })
+})

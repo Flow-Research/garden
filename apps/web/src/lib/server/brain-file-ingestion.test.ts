@@ -77,6 +77,7 @@ const makeTestBrain = (overrides: Partial<BrainShape> = {}) =>
         return indexedItem
       }),
     deleteFile: unused,
+    deleteMeeting: unused,
     read: unused,
     search: unused,
     linkSections: unused,

@@ -56,6 +56,7 @@ import {
 } from '../domain/relationships.ts'
 import {
   BrainScope,
+  MAX_MEMBERS_SCOPE_USER_IDS,
   canViewScope,
   MembersScope,
   orgScope,
@@ -123,6 +124,11 @@ export type BrainShape = {
     itemId: ItemId,
     tenantId: WorkspaceId,
   ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
+  /** Removes a Meeting and its incident links within the specified workspace. */
+  readonly deleteMeeting: (input: {
+    tenantId: WorkspaceId
+    itemId: ItemId
+  }) => Effect.Effect<void, HelixError | WriteConflict>
   /**
    * Updates agent-authored structure without changing source content. Static
    * ingestion previously had no way to replace the mechanical `file` kind and
@@ -142,10 +148,11 @@ export type BrainShape = {
     BrainItem,
     HelixError | WriteConflict | EmbedError | ExtractError
   >
+  /** Pass null only for trusted server reads that operate across item scopes. */
   readonly read: (
     id: ItemId,
     tenantId: WorkspaceId,
-    viewer?: ScopeViewer,
+    viewer?: ScopeViewer | null,
   ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
   /**
    * Reads only a file storage node inside the specified workspace.
@@ -220,6 +227,7 @@ export type BrainShape = {
   /**
    * Reads a bounded neighborhood, optionally filtered to one edge and direction.
    * Filtered reads use one hop; unfiltered reads support one or two hops.
+   * Pass a null viewer only for trusted server reads across item scopes.
    */
   readonly neighborhood: (input: {
     tenantId: WorkspaceId
@@ -227,7 +235,7 @@ export type BrainShape = {
     depth?: number
     edge?: string
     direction?: 'incoming' | 'outgoing'
-    viewer?: ScopeViewer
+    viewer?: ScopeViewer | null
   }) => Effect.Effect<BrainNeighborhood, HelixError | WriteConflict>
   readonly readFile: (
     itemId: ItemId,
@@ -1228,7 +1236,7 @@ export const makeBrain = Effect.gen(function* () {
     depth?: number
     edge?: string
     direction?: 'incoming' | 'outgoing'
-    viewer?: ScopeViewer
+    viewer?: ScopeViewer | null
   }) {
     const depth = input.depth ?? 1
     if (!Number.isInteger(depth) || depth < 1 || depth > 2) {
@@ -1250,7 +1258,8 @@ export const makeBrain = Effect.gen(function* () {
         }),
       )
     }
-    const viewer = input.viewer ?? noViewer
+    const canView = (item: BrainItem) =>
+      input.viewer === null || visibleTo(item, input.viewer ?? noViewer)
     const firstHop = g().n(NodeRef.var('root'))
     const hopTraversal =
       input.edge === undefined
@@ -1339,7 +1348,7 @@ export const makeBrain = Effect.gen(function* () {
       )
     }
     const rootItem = yield* decodeRow(rootRow)
-    if (!visibleTo(rootItem, viewer)) {
+    if (!canView(rootItem)) {
       return yield* Effect.fail(
         new HelixError({ message: `item not found: ${input.itemId}` }),
       )
@@ -1348,12 +1357,17 @@ export const makeBrain = Effect.gen(function* () {
       [rootRow, ...rows(result, 'hop_1_items'), ...rows(result, 'hop_2_items')],
       decodeRow,
     )
+    // A filtered attendee traversal needs a slot for the Meeting itself.
+    const maxItems =
+      input.edge === 'ATTENDED_BY' && input.direction === 'outgoing'
+        ? MAX_MEMBERS_SCOPE_USER_IDS + 1
+        : NEIGHBORHOOD_MAX_ITEMS
     const items = EffectArray.dedupeWith(
       decodedItems.filter(
-        (item) => item.tenantId === input.tenantId && visibleTo(item, viewer),
+        (item) => item.tenantId === input.tenantId && canView(item),
       ),
       (left, right) => left.id === right.id,
-    ).slice(0, NEIGHBORHOOD_MAX_ITEMS)
+    ).slice(0, maxItems)
     const decodedEdges = yield* Effect.forEach(
       [...rows(result, 'hop_1_edges'), ...rows(result, 'hop_2_edges')],
       rowToBrainEdge,
@@ -1573,6 +1587,31 @@ export const makeBrain = Effect.gen(function* () {
     yield* retryWriteConflict(helix.run(fileRequest, { awaitDurability: true }))
 
     return item
+  })
+
+  const deleteMeeting = Effect.fn('Brain.deleteMeeting')(function* (input: {
+    tenantId: WorkspaceId
+    itemId: ItemId
+  }) {
+    // Helix v0.0.4 cannot drop a partitioned Note without a vector while it
+    // has the tenant property. Remove indexed text first in the same write.
+    // https://github.com/HelixDB/helix-db/issues/1327
+    const request = writeBatch()
+      .varAs(
+        'meeting',
+        g()
+          .n([nodeId(input.itemId)])
+          .where(Predicate.eq('$label', LABELS.Note))
+          .where(Predicate.eq(PROPS.tenantId, input.tenantId))
+          .where(Predicate.eq(PROPS.type, 'meeting'))
+          .removeProperty(PROPS.label)
+          .removeProperty(PROPS.body)
+          .removeProperty(PROPS.tenantId)
+          .drop(),
+      )
+      .returning(['meeting'])
+      .toQueryRequest({ queryName: QUERY.deleteMeeting })
+    yield* retryWriteConflict(helix.run(request, { awaitDurability: true }))
   })
 
   return Brain.of({
@@ -1908,6 +1947,7 @@ export const makeBrain = Effect.gen(function* () {
     updateIndexStatus,
     replaceFileContent,
     deleteFile,
+    deleteMeeting,
     index: (itemId, tenantId) =>
       Effect.gen(function* () {
         const item = yield* readItem(helix, itemId, tenantId).pipe(
@@ -2131,7 +2171,9 @@ export const makeBrain = Effect.gen(function* () {
         if (row === undefined) return null
         if (row.workspace_id !== tenantId) return null
         const item = yield* decodeRow(row)
-        return visibleTo(item, viewer ?? noViewer) ? item : null
+        return viewer === null || visibleTo(item, viewer ?? noViewer)
+          ? item
+          : null
       }),
     readFileItem: (id, tenantId, viewer) =>
       Effect.gen(function* () {
