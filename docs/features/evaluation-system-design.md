@@ -13,9 +13,9 @@ Garden needs repeatable evidence that an agent can complete a real workspace
 task. Each eval starts from a controlled state, records the evidence available
 for that task, and grades the result. The system measures the combined
 product: the model, prompts, routing, tools, connectors, permissions,
-Workflows, storage, and user-visible output. The current suite collects
-issue-run status, chat response, thread-scoped Decide records, and workbook
-contents. It does not collect a complete model and tool trace yet.
+Workflows, storage, and user-visible output. The current suite checks issue-run
+status and a chat response based on an uploaded project brief. It does not
+collect a complete model and tool trace yet.
 
 Promptfoo is the open-source evaluation runner. It schedules cases and writes
 the result report. Garden's TypeScript package owns versioned task data,
@@ -23,9 +23,9 @@ synthetic fixtures, execution through Garden's user-facing APIs, evidence, and
 deterministic graders. The custom Promptfoo provider connects the two. It does
 not create a second agent runtime or move Garden's task rules into YAML.
 
-The current suite checks one issue-run status task, one Decide CSV-to-workbook
-task, and one general chat task that answers from an uploaded brief. The chat
-tasks use synthetic files and run against a configured Garden deployment.
+The current suite has two tasks: one issue-run status task and one chat task
+that answers from an uploaded project brief. The chat task uses a synthetic
+file and runs against a configured Garden deployment.
 
 ## Decision
 
@@ -92,7 +92,7 @@ uses.
 | ---------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Unit test        | Does one code contract work?              | Does `selectIntegrationRoute` select a structured-data route for a CSV file?                                         |
 | Integration test | Do connected components work?             | Can Executor call a simulated Model Context Protocol (MCP) server and return a typed result?                         |
-| Eval             | Does Garden complete the user's task?     | Does Garden select a capable data tool, analyze the CSV once, create the requested workbook, and explain the result? |
+| Eval             | Does Garden complete the user's task?     | Does Garden answer from the uploaded project brief with the correct owner and launch date?                       |
 | Monitoring       | What happens in a deployed environment?   | How many analysis runs time out, fail, or create duplicate work?                                                     |
 | User research    | Does the result solve the user's problem? | Can a user understand the analysis and use the workbook without extra repair?                                        |
 
@@ -187,11 +187,10 @@ sequenceDiagram
   R->>R: Save JSON and Markdown reports outside Garden
 ```
 
-### Chat and Decide trial
+### Chat trial
 
 The chat runner uses Garden's public thread and document APIs, then sends the
-same chat request frame as the Garden web client. It reads Decide status from
-the new thread. For the Decide task, it downloads and inspects the workbook.
+same chat request frame as the Garden web client.
 
 ```mermaid
 sequenceDiagram
@@ -201,7 +200,6 @@ sequenceDiagram
   participant T as Task registry
   participant A as Garden API
   participant C as ChatSubAgent
-  participant D as Decide
   participant G as Graders
 
   P->>R: Run static task ID
@@ -209,14 +207,7 @@ sequenceDiagram
   R->>A: Create thread with trial ID
   R->>A: Upload synthetic fixture
   R->>C: Send normal Garden chat request
-  opt Decide task
-    C->>D: Analyze fixture and create workbook
-  end
   C-->>R: Assistant response completes
-  R->>A: Read thread-scoped Decide status
-  opt Decide task
-    R->>D: Download workbook from allowed output host
-  end
   R->>G: Check response and task evidence
   G-->>R: passed, failed, or invalid report
   R-->>P: Response and safe report metadata
@@ -242,7 +233,8 @@ record the cookie or raw API responses.
 The deadline is the total trial budget. Each API request uses the remaining
 budget. A live run at the deadline is invalid. The runner requests cancellation
 through the public API and keeps the run ID for follow-up. The cancellation
-request for an issue uses one poll interval. If a chat trial fails or leaves an active analysis, the runner checks the trial thread for active Decide analyses. It requests cancellation for each active analysis it finds. Each cleanup step uses one poll interval. If Garden cannot confirm cleanup, the report records that error. If the chat turn did not end cleanly, the report identifies the thread for follow-up. A cancellation request does not establish that the run stopped.
+request for an issue uses one poll interval. If the chat turn does not end
+cleanly, the report identifies the thread for follow-up.
 
 The first evidence adapter stores the run ID, issue ID, workspace ID, status,
 timestamps, and safe usage fields. Garden returns events and work products
@@ -461,26 +453,24 @@ OAuth token.
 
 ### What each source can prove
 
-| Source                                 | What it can prove                                                      | Limit                                                                 |
-| -------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `issue_run`                            | The run's stored status and result fields.                             | It cannot prove every tool call or external side effect.              |
-| `issue_run_event`                      | Which ordered events Garden stored for this run.                       | A missing event is inconclusive because event writes can fail.        |
-| `chat_thread` and `decide_analysis`    | A Decide run and its status belong to one specific chat thread.        | It proves the Decide path ran, not every tool call in that thread.    |
-| `decide_workbook`                      | The generated workbook opens and matches the synthetic fixture checks. | It does not prove that a workbook was downloaded or used by the user. |
-| `tool_call_audit` and `invocation_log` | That a diagnostic row exists.                                          | The row cannot be assigned safely to one issue run.                   |
-| Trial-scoped simulator receipt         | Whether a simulated external action happened and how many times.       | It proves only actions sent through that simulator.                   |
+| Source                                 | What it can prove                                                | Limit                                                          |
+| -------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------- |
+| `issue_run`                            | The run's stored status and result fields.                       | It cannot prove every tool call or external side effect.       |
+| `issue_run_event`                      | Which ordered events Garden stored for this run.                 | A missing event is inconclusive because event writes can fail. |
+| `chat_thread`                          | A chat thread belongs to one specific trial.                     | It does not prove every tool call or action in that thread.    |
+| `tool_call_audit` and `invocation_log` | That a diagnostic row exists.                                    | The row cannot be assigned safely to one issue run.            |
+| Trial-scoped simulator receipt         | Whether a simulated external action happened and how many times. | It proves only actions sent through that simulator.            |
 
 `issue_work_product.run_id` is nullable. The evidence adapter must exclude a
 work product with no run ID from a run-scoped bundle. If a task needs that
 work product, the adapter reports incomplete evidence.
 
-This sets a limit for the task bank. The chat eval can grade whether Decide
-ran because Garden stores Decide analyses by thread. It cannot grade unrelated
-tool calls or approval order from that record. A task that needs those checks
-requires another correlated evidence source. To grade that an external action
-did not happen, a simulator must record every action and confirm that the
-receipt query returned the full trial log. Otherwise, a missing receipt is
-inconclusive.
+This sets a limit for the task bank. The chat eval grades the response against
+facts in the uploaded brief. It cannot grade tool calls or approval order from
+the thread record. A task that needs those checks requires another correlated
+evidence source. To grade that an external action did not happen, a simulator
+must record every action and confirm that the receipt query returned the full
+trial log. Otherwise, a missing receipt is inconclusive.
 
 ## Package shape
 
@@ -492,24 +482,21 @@ packages/evals/
     promptfoo/garden-provider.ts  Promptfoo adapter for Garden chat
     runner/garden-api.ts          authenticated Garden API client
     runner/issue-run.ts           issue creation, run start, and polling
-    runner/chat-task.ts           thread, upload, chat, and Decide evidence
+    runner/chat-task.ts           thread, upload, chat, and response evidence
     runner/chat-socket.ts         Agents SDK WebSocket request adapter
-    graders/                      issue-run, chat, and workbook graders
+    graders/                      issue-run and chat graders
     promptfooconfig.yaml          static task IDs and serial eval settings
     scripts/eval-promptfoo.mjs    JSON report output
   package.json
 ```
 
 The issue-run CLI creates an issue for each trial through Garden's public API.
-The Promptfoo provider creates a thread for each chat trial, uploads a
-synthetic fixture, and sends the chat request used by Garden's UI. For the
-Decide task, it reads the thread's Decide status and generated workbook. The
-workbook download accepts only the Decide output host and `.xlsx` output path.
-The report stores IDs, status, sheet names, and hashes. It drops file bytes,
-document text, assistant text, and Decide URLs from the Garden trial report.
-Promptfoo's JSON result also stores the assistant response as the case output.
-The current suite uses synthetic data only, and Promptfoo latest-result storage
-is disabled.
+The Promptfoo provider creates a thread for the chat trial, uploads a synthetic
+brief, and sends the chat request used by Garden's UI. The report stores trial
+IDs and a hash of the assistant response. It drops document text and assistant
+text from the Garden trial report. Promptfoo's JSON result also stores the
+assistant response as the case output. The current suite uses synthetic data
+only, and Promptfoo latest-result storage is disabled.
 
 Promptfoo YAML contains static task IDs and evaluation settings. The
 TypeScript task registry owns each prompt, fixture, capability, and grader
@@ -604,10 +591,10 @@ Each `EvidenceBundle` stores the identifiers created for that trial. Evidence
 readers query by those identifiers. They do not use time windows or "latest
 row" queries because concurrent trials make those queries ambiguous.
 
-The current runners do not delete Garden records or Decide outputs. The
-operator must review and remove old eval issues, threads, documents, and Decide
-analyses from the dedicated environment. CI must not schedule these tasks
-until the owner sets a retention period and implements cleanup for that period.
+The current runners do not delete Garden records. The operator must review and
+remove old eval issues, threads, and documents from the dedicated environment.
+CI must not schedule these tasks until the owner sets a retention period and
+implements cleanup for that period.
 
 ## Reproducibility record
 
@@ -855,17 +842,12 @@ Run `pnpm --filter @garden/evals eval:issue-run`. The CLI writes one JSON
 report and one Markdown report under `.artifacts/evals/<evaluation-id>/`.
 It exits with code `0` for `passed`, `1` for `failed`, and `2` for `invalid`.
 
-#### Run chat and Decide tasks
+#### Run the uploaded-brief chat task
 
-Promptfoo runs two chat cases in series. The first asks Garden to analyze a
-small synthetic CSV through Decide and create a workbook. The eval checks the
-Decide run, opens the workbook, checks all source rows, checks the target row
-and region list, and checks that `ast` and its proposed correction remain
-separate. The second asks Garden to answer from a synthetic project brief. It
-checks the owner and date and confirms that the chat did not start a Decide
-run.
+Promptfoo runs one chat case. It asks Garden to answer from a synthetic
+project brief, then checks the owner and launch date in the response.
 
-The uploaded-brief task is version 2. Its fact grader matches text values
+The uploaded-brief task is version 3. Its fact grader matches text values
 case-insensitively. Expected ISO calendar dates also accept equivalent English
 month-name dates, including `December 14, 2026`, `14 Dec 2026`, and ordinal
 days such as `December 14th, 2026`. Date matching uses UTC and whole tokens;
@@ -874,9 +856,7 @@ Version 1 required the literal ISO date even though the prompt did not ask
 for that format. Run grader regressions with `pnpm --filter @garden/evals test`.
 
 Use the dev deployment and a dedicated eval workspace and agent. Each Promptfoo
-run creates two threads and uploads two synthetic files. The Decide case also
-starts one Decide analysis and creates its workbook. Do not use a user's CSV:
-Decide may retain input and usage data in its own systems.
+run creates one thread and uploads one synthetic file.
 
 Set the same `GARDEN_EVAL_*` values above in the root `.env` file or export them
 in the shell. Keep `GARDEN_EVAL_SESSION_COOKIE` out of committed files and

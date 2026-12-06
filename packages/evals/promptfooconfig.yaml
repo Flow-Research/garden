@@ -1,4 +1,4 @@
-description: Garden chat and Decide agent behavior
+description: Garden agent behavior
 
 prompts:
   - '{{taskId}}'
@@ -7,10 +7,6 @@ providers:
   - id: file://./src/promptfoo/garden-provider.ts
 
 tests:
-  - description: Analyze a CSV and return a faithful workbook
-    vars:
-      taskId: artifacts.decide-csv-workbook
-
   - description: Answer a question from an uploaded project brief
     vars:
       taskId: answers.uploaded-brief-facts

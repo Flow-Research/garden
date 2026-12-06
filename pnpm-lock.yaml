@@ -1063,9 +1063,6 @@ importers:
       better-result:
         specifier: ^2.9.2
         version: 2.9.2
-      exceljs:
-        specifier: 'catalog:'
-        version: 4.4.0
       ws:
         specifier: 8.23.1
         version: 8.23.1

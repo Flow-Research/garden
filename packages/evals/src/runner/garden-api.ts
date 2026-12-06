@@ -73,34 +73,6 @@ const chatDocumentUploadResponseSchema = z.object({
   version_number: z.number().int().positive(),
 })
 
-const decideAnalysisStatusSchema = z.enum([
-  'queued',
-  'running',
-  'cancel_requested',
-  'completed',
-  'failed',
-  'cancelled',
-])
-
-const decideAnalysesResponseSchema = z.object({
-  runs: z.array(
-    z.object({
-      runId: z.string().uuid(),
-      status: decideAnalysisStatusSchema,
-      files: z.array(
-        z.object({
-          name: z.string().min(1),
-          url: z.url(),
-        }),
-      ),
-    }),
-  ),
-})
-
-export type GardenDecideAnalysesResponse = z.infer<
-  typeof decideAnalysesResponseSchema
->
-
 type IssueResponse = z.infer<typeof issueResponseSchema>
 export type GardenIssueRunStartResponse = z.infer<typeof runStartResponseSchema>
 export type GardenIssueRunResponse = z.infer<typeof runResponseSchema>
@@ -111,8 +83,6 @@ type GardenApiConfig = {
   fetch?: typeof fetch
 }
 
-const maxDecideWorkbookBytes = 100 * 1024 * 1024
-
 type JsonRequest<TSchema extends z.ZodType> = {
   operation:
     | 'create_issue'
@@ -120,11 +90,9 @@ type JsonRequest<TSchema extends z.ZodType> = {
     | 'read_issue_run'
     | 'create_chat_thread'
     | 'upload_chat_document'
-    | 'read_decide_analyses'
     | 'read_eval_workspaces'
     | 'read_eval_agents'
     | 'cancel_issue_run'
-    | 'cancel_decide_analysis'
   stage: GardenEvalError['stage']
   invalidReason: GardenEvalError['invalidReason']
   issueId?: string
@@ -480,35 +448,6 @@ export function createGardenApiClient(config: GardenApiConfig) {
       )
     },
 
-    /** Requests cancellation of a live Decide analysis. */
-    cancelDecideAnalysis(input: { runId: string; deadlineAt: number }) {
-      return requestJson(
-        {
-          operation: 'cancel_decide_analysis',
-          stage: 'garden_execution',
-          invalidReason: 'garden_execution_failed',
-          runId: input.runId,
-          url: new URL(
-            `/api/decide-analyses/${encodeURIComponent(input.runId)}`,
-            baseUrl,
-          ),
-          deadlineAt: input.deadlineAt,
-          schema: z
-            .object({ status: decideAnalysisStatusSchema })
-            .passthrough(),
-          init: {
-            method: 'POST',
-            headers: {
-              cookie: config.sessionCookie,
-              'content-type': 'application/json',
-            },
-            body: JSON.stringify({ action: 'cancel' }),
-          },
-        },
-        fetcher,
-      )
-    },
-
     /**
      * Uploads the task fixture through the thread document API used by chat.
      * Before this method, chat evals could not exercise document routing.
@@ -551,195 +490,5 @@ export function createGardenApiClient(config: GardenApiConfig) {
       )
     },
 
-    /**
-     * Reads the Decide runs owned by one new thread. A fresh thread makes this
-     * list a direct record of whether Garden selected the Decide tool.
-     * Reference: `GET /api/chat/threads/$threadId/decide-analyses`.
-     */
-    listDecideAnalyses(input: {
-      threadId: string
-      deadlineAt: number
-    }): Promise<
-      Result<z.infer<typeof decideAnalysesResponseSchema>, GardenEvalError>
-    > {
-      return requestJson(
-        {
-          operation: 'read_decide_analyses',
-          stage: 'evidence_collection',
-          invalidReason: 'required_evidence_unavailable',
-          threadId: input.threadId,
-          url: new URL(
-            `/api/chat/threads/${encodeURIComponent(input.threadId)}/decide-analyses`,
-            baseUrl,
-          ),
-          deadlineAt: input.deadlineAt,
-          schema: decideAnalysesResponseSchema,
-          init: { headers: { cookie: config.sessionCookie } },
-        },
-        fetcher,
-      )
-    },
-
-    /**
-     * Downloads only workbook links from Decide's documented output host.
-     * Before this method, the eval could check a file name but not open its
-     * workbook. References: `decideGeneratedFiles` and its output URL fixtures.
-     */
-    downloadDecideWorkbook(input: {
-      url: string
-      deadlineAt: number
-      runId: string
-    }): Promise<Result<Uint8Array, GardenEvalError>> {
-      return Result.gen(async function* () {
-        const parsedUrl = z
-          .url()
-          .refine((value) => {
-            const url = new URL(value)
-            return (
-              url.protocol === 'https:' &&
-              url.hostname === 'api.trydecide.co' &&
-              url.pathname.startsWith('/uploads/agent-sessions/') &&
-              url.pathname.includes('/outputs/') &&
-              url.pathname.toLowerCase().endsWith('.xlsx') &&
-              !url.username &&
-              !url.password
-            )
-          })
-          .safeParse(input.url)
-        if (!parsedUrl.success) {
-          return Result.err(
-            new GardenEvalError({
-              stage: 'evidence_collection',
-              code: 'unsupported_artifact_url',
-              message:
-                'Decide returned a workbook URL outside its output host.',
-              invalidReason: 'required_evidence_unavailable',
-              runId: input.runId,
-            }),
-          )
-        }
-
-        const remainingMs = input.deadlineAt - Date.now()
-        if (remainingMs <= 0) {
-          return Result.err(
-            new GardenEvalError({
-              stage: 'evidence_collection',
-              code: 'deadline_reached',
-              message:
-                'The eval deadline expired before the workbook download.',
-              invalidReason: 'required_evidence_unavailable',
-              runId: input.runId,
-            }),
-          )
-        }
-
-        const response = yield* Result.await(
-          Result.tryPromise({
-            try: () =>
-              fetcher(parsedUrl.data, {
-                redirect: 'error',
-                signal: AbortSignal.timeout(remainingMs),
-              }),
-            catch: (cause) =>
-              new GardenEvalError({
-                stage: 'evidence_collection',
-                code: 'workbook_download_failed',
-                message: 'The Decide workbook could not be downloaded.',
-                invalidReason: 'required_evidence_unavailable',
-                runId: input.runId,
-                cause,
-              }),
-          }),
-        )
-
-        if (!response.ok) {
-          return Result.err(
-            new GardenEvalError({
-              stage: 'evidence_collection',
-              code: 'workbook_http_error',
-              message: `Decide workbook returned HTTP ${response.status}.`,
-              invalidReason: 'required_evidence_unavailable',
-              runId: input.runId,
-            }),
-          )
-        }
-
-        const contentLength = Number(response.headers.get('content-length'))
-        if (
-          Number.isFinite(contentLength) &&
-          contentLength > maxDecideWorkbookBytes
-        ) {
-          return Result.err(
-            new GardenEvalError({
-              stage: 'evidence_collection',
-              code: 'workbook_too_large',
-              message:
-                'The Decide workbook exceeds Garden’s 100 MB upload limit.',
-              invalidReason: 'required_evidence_unavailable',
-              runId: input.runId,
-            }),
-          )
-        }
-
-        const reader = response.body?.getReader()
-        if (!reader) {
-          return Result.err(
-            new GardenEvalError({
-              stage: 'evidence_collection',
-              code: 'workbook_read_failed',
-              message: 'The Decide workbook response has no readable body.',
-              invalidReason: 'required_evidence_unavailable',
-              runId: input.runId,
-            }),
-          )
-        }
-
-        const chunks: Uint8Array[] = []
-        let totalBytes = 0
-        while (true) {
-          const chunk = yield* Result.await(
-            Result.tryPromise({
-              try: () => reader.read(),
-              catch: (cause) =>
-                new GardenEvalError({
-                  stage: 'evidence_collection',
-                  code: 'workbook_read_failed',
-                  message: 'The Decide workbook response could not be read.',
-                  invalidReason: 'required_evidence_unavailable',
-                  runId: input.runId,
-                  cause,
-                }),
-            }),
-          )
-          if (chunk.done) break
-          totalBytes += chunk.value.byteLength
-          if (totalBytes > maxDecideWorkbookBytes) {
-            void reader.cancel().then(
-              () => undefined,
-              () => undefined,
-            )
-            return Result.err(
-              new GardenEvalError({
-                stage: 'evidence_collection',
-                code: 'workbook_too_large',
-                message:
-                  'The Decide workbook exceeds Garden’s 100 MB upload limit.',
-                invalidReason: 'required_evidence_unavailable',
-                runId: input.runId,
-              }),
-            )
-          }
-          chunks.push(chunk.value)
-        }
-
-        const bytes = new Uint8Array(totalBytes)
-        let offset = 0
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset)
-          offset += chunk.byteLength
-        }
-        return Result.ok(bytes)
-      })
-    },
   }
 }

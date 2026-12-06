@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { setTimeout as sleep } from 'node:timers/promises'
 import { Result } from 'better-result'
 import {
   chatTaskEvidenceSchema,
@@ -11,22 +10,9 @@ import {
   type TrialIdentity,
 } from '../index.ts'
 import type { ChatEvalTask } from '../examples/chat-tasks.ts'
-import { gradeChatTask, decideWorkbookEvidence } from '../graders/chat-task.ts'
-import {
-  inspectDecideWorkbook,
-  type DecideWorkbookInspection,
-} from '../graders/decide-workbook.ts'
-import {
-  cancelTrialAnalyses,
-  hasLiveDecideRuns,
-  recordDecideRuns,
-  type ObservedDecideRuns,
-} from './decide-cleanup.ts'
+import { gradeChatTask } from '../graders/chat-task.ts'
 import { GardenEvalError } from './errors.ts'
-import {
-  createGardenApiClient,
-  type GardenDecideAnalysesResponse,
-} from './garden-api.ts'
+import { createGardenApiClient } from './garden-api.ts'
 import { sendGardenChatTurn } from './chat-socket.ts'
 import { createTrialIdentity } from './issue-run.ts'
 
@@ -43,7 +29,7 @@ export type ChatTaskRunResult = {
 /**
  * Runs one chat task through thread creation, document upload, and the normal
  * Agents chat request. Before this runner, evals only covered issue runs.
- * References: Garden's thread, document, WebSocket, and Decide status routes.
+ * References: Garden's thread, document, and WebSocket routes.
  */
 export async function runChatTask(input: {
   task: ChatEvalTask
@@ -110,9 +96,6 @@ export async function runChatTask(input: {
     fetch: input.config.fetch,
   })
 
-  const observedRuns: ObservedDecideRuns = new Map()
-  let trialThread: string | undefined
-  let turnFinished = false
   const result = await Result.gen(async function* () {
     yield* Result.await(
       api.verifyEvalTarget({
@@ -160,7 +143,6 @@ export async function runChatTask(input: {
       'The user uploaded this workspace document for the current turn. Use the internal document handle only in document tool calls. Do not mention its handle or ID.',
       `- handle: ${uploaded.document_id}; filename: ${uploaded.filename} (V${uploaded.version_number})`,
     ].join('\n')
-    trialThread = thread.id
     const turn = yield* Result.await(
       sendGardenChatTurn({
         baseUrl: configuration.baseUrl,
@@ -174,31 +156,14 @@ export async function runChatTask(input: {
       }),
     )
 
-    turnFinished = true
-    const expectsDecide =
-      input.task.definition.capabilities.connectors.includes('decide')
-    const decideAnalysis = yield* Result.await(
-      collectDecideEvidence({
-        api,
-        threadId: thread.id,
-        deadlineAt,
-        pollIntervalMs: configuration.pollIntervalMs,
-        waitForTerminal: expectsDecide,
-        downloadWorkbook: expectsDecide,
-        observedRuns,
-      }),
-    )
-
     const evidence: ChatTaskEvidence = chatTaskEvidenceSchema.parse({
       threadId: thread.id,
       assistantResponseDigest: responseDigest(turn.text),
-      decideAnalysis,
     })
     const checks = yield* gradeChatTask({
       task: input.task.definition,
       threadId: thread.id,
       response: turn.text,
-      decideAnalysis,
     })
     const outcome = checks.every((check) => check.passed) ? 'passed' : 'failed'
     const report = chatTrialReportSchema.safeParse({
@@ -229,39 +194,6 @@ export async function runChatTask(input: {
 
     return Result.ok({ report: report.data, response: turn.text })
   })
-  if (trialThread && (result.isErr() || hasLiveDecideRuns(observedRuns))) {
-    const cleanup = await cancelTrialAnalyses(
-      api,
-      trialThread,
-      observedRuns,
-      configuration.pollIntervalMs,
-    )
-    if (result.isErr()) {
-      const error = result.error
-      const [knownRunId] = observedRuns.keys()
-      const runId =
-        error.runId ??
-        (cleanup.isErr() ? cleanup.error.runId : undefined) ??
-        (observedRuns.size === 1 ? knownRunId : undefined)
-      const cleanupNotes = [
-        cleanup.isErr() ? cleanup.error.message : undefined,
-        !turnFinished
-          ? 'Garden did not confirm that the chat turn ended. Check the thread for later analyses.'
-          : undefined,
-      ].filter(Boolean)
-      return Result.err(
-        new GardenEvalError({
-          stage: error.stage,
-          code: error.code,
-          message: [error.message, ...cleanupNotes].join(' '),
-          invalidReason: error.invalidReason,
-          threadId: trialThread,
-          ...(runId ? { runId } : {}),
-        }),
-      )
-    }
-    if (cleanup.isErr()) return cleanup
-  }
   return result
 }
 
@@ -291,119 +223,6 @@ export function createInvalidChatTrialReport(input: {
       code: input.error.code,
       message: input.error.message.slice(0, 300),
     },
-  })
-}
-
-/** Waits for a thread's Decide run and returns its latest public snapshot. */
-function collectDecideEvidence(input: {
-  api: ReturnType<typeof createGardenApiClient>
-  threadId: string
-  deadlineAt: number
-  pollIntervalMs: number
-  waitForTerminal: boolean
-  downloadWorkbook: boolean
-  observedRuns: ObservedDecideRuns
-}): Promise<Result<ChatTaskEvidence['decideAnalysis'], GardenEvalError>> {
-  return Result.gen(async function* () {
-    let latest: GardenDecideAnalysesResponse = yield* Result.await(
-      input.api.listDecideAnalyses({
-        threadId: input.threadId,
-        deadlineAt: input.deadlineAt,
-      }),
-    )
-    recordDecideRuns(input.observedRuns, latest)
-    let observedAbsent = false
-    let absenceConfirmed = false
-    while (Date.now() < input.deadlineAt) {
-      const onlyRun = latest.runs.length === 1 ? latest.runs[0] : undefined
-      if (
-        latest.runs.length > 1 ||
-        (onlyRun !== undefined &&
-          (!input.waitForTerminal ||
-            ['completed', 'failed', 'cancelled'].includes(onlyRun.status))) ||
-        (!input.waitForTerminal && absenceConfirmed)
-      ) {
-        break
-      }
-      observedAbsent = latest.runs.length === 0
-      const remainingMs = input.deadlineAt - Date.now()
-      if (remainingMs <= 0) break
-      yield* Result.await(
-        sleep(Math.min(input.pollIntervalMs, remainingMs)).then(() =>
-          Result.ok(undefined),
-        ),
-      )
-      if (Date.now() >= input.deadlineAt) break
-      latest = yield* Result.await(
-        input.api.listDecideAnalyses({
-          threadId: input.threadId,
-          deadlineAt: input.deadlineAt,
-        }),
-      )
-      recordDecideRuns(input.observedRuns, latest)
-      absenceConfirmed = observedAbsent && latest.runs.length === 0
-    }
-
-    const liveRun = latest.runs.length === 1 ? latest.runs[0] : undefined
-    if (
-      input.waitForTerminal &&
-      (!liveRun ||
-        !['completed', 'failed', 'cancelled'].includes(liveRun.status)) &&
-      Date.now() >= input.deadlineAt
-    ) {
-      return Result.err(
-        new GardenEvalError({
-          stage: 'evidence_collection',
-          code: 'deadline_reached',
-          message:
-            'The Decide analysis did not reach a terminal state before the eval deadline.',
-          invalidReason: 'required_evidence_unavailable',
-          threadId: input.threadId,
-        }),
-      )
-    }
-    if (
-      !input.waitForTerminal &&
-      !absenceConfirmed &&
-      latest.runs.length === 0
-    ) {
-      return Result.err(
-        new GardenEvalError({
-          stage: 'evidence_collection',
-          code: 'deadline_reached',
-          message:
-            'The eval deadline expired before a second Decide absence check.',
-          invalidReason: 'required_evidence_unavailable',
-          threadId: input.threadId,
-        }),
-      )
-    }
-
-    const run = latest.runs.length === 1 ? latest.runs[0] : undefined
-    const fileNames = run?.files.map((file) => file.name) ?? []
-    const workbookLink = run?.files.find((file) =>
-      file.name.toLowerCase().endsWith('.xlsx'),
-    )
-    let inspection: DecideWorkbookInspection | null = null
-    if (input.downloadWorkbook && workbookLink && run) {
-      const bytes = yield* Result.await(
-        input.api.downloadDecideWorkbook({
-          url: workbookLink.url,
-          deadlineAt: input.deadlineAt,
-          runId: run.runId,
-        }),
-      )
-      inspection = await inspectDecideWorkbook(bytes)
-    }
-
-    const state = decideWorkbookEvidence({
-      runId: run?.runId ?? '',
-      observedRunCount: latest.runs.length,
-      status: run?.status ?? null,
-      fileNames,
-      inspection,
-    })
-    return Result.ok(state)
   })
 }
 

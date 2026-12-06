@@ -41,40 +41,6 @@ it('limits authenticated eval targets to local or Garden dev origins', () => {
   }
 })
 
-it('keeps the session cookie off workbook requests and rejects other hosts', async () => {
-  const requests: Array<{ url: string; cookie: string | undefined }> = []
-  const client = createGardenApiClient({
-    baseUrl: 'http://localhost:3000/',
-    sessionCookie: 'session=secret',
-    fetch: async (url, init) => {
-      requests.push({
-        url: String(url),
-        cookie: new Headers(init?.headers).get('cookie') ?? undefined,
-      })
-      return new Response(new Uint8Array([1, 2, 3]))
-    },
-  })
-  const valid = await client.downloadDecideWorkbook({
-    url: 'https://api.trydecide.co/uploads/agent-sessions/test/outputs/book.xlsx',
-    deadlineAt: Date.now() + 1000,
-    runId: agentId,
-  })
-  assert.equal(valid.isOk(), true)
-  assert.deepEqual(requests, [
-    {
-      url: 'https://api.trydecide.co/uploads/agent-sessions/test/outputs/book.xlsx',
-      cookie: undefined,
-    },
-  ])
-  const invalid = await client.downloadDecideWorkbook({
-    url: 'https://api.trydecide.co.evil.test/uploads/agent-sessions/test/outputs/book.xlsx',
-    deadlineAt: Date.now() + 1000,
-    runId: agentId,
-  })
-  assert.equal(invalid.isErr(), true)
-  assert.equal(requests.length, 1)
-})
-
 it('rejects a non-eval workspace before a write', async () => {
   const requests: string[] = []
   const client = createGardenApiClient({

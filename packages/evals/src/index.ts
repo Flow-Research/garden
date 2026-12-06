@@ -7,8 +7,6 @@ const taskEvidenceSourceSchema = z.enum([
   'connector_receipts',
   'chat_thread',
   'assistant_response',
-  'decide_analysis',
-  'decide_workbook',
 ])
 
 const taskSuiteSchema = z.enum([
@@ -466,46 +464,13 @@ export const trialReportSchema = z
     }
   })
 
-const chatWorkbookEvidenceSchema = z
-  .object({
-    name: z.string().min(1),
-    digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
-    sheetNames: z.array(z.string().min(1)),
-    opened: z.boolean(),
-    rawDataPreserved: z.boolean(),
-    verificationMatches: z.boolean(),
-    analysisKeepsCorrectionSeparate: z.boolean(),
-  })
-  .strict()
-
-const decideAnalysisEvidenceSchema = z
-  .object({
-    observedRunCount: z.number().int().nonnegative(),
-    runId: z.string().uuid().nullable(),
-    status: z
-      .enum([
-        'queued',
-        'running',
-        'cancel_requested',
-        'completed',
-        'failed',
-        'cancelled',
-      ])
-      .nullable(),
-    fileNames: z.array(z.string().min(1)),
-    workbook: chatWorkbookEvidenceSchema.nullable(),
-  })
-  .strict()
-
 /**
- * Keeps chat evidence small and safe. It stores hashes and public lifecycle
- * fields, not the uploaded document, workbook bytes, or Decide URLs.
+ * Keeps chat evidence small and safe. It stores hashes, not uploaded content.
  */
 export const chatTaskEvidenceSchema = z
   .object({
     threadId: z.string().uuid(),
     assistantResponseDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
-    decideAnalysis: decideAnalysisEvidenceSchema.nullable(),
   })
   .strict()
 
@@ -577,21 +542,6 @@ export const chatTrialReportSchema = z
         code: 'custom',
         path: ['evidence', 'threadId'],
         message: 'Chat evidence threadId must match the report threadId.',
-      })
-    }
-    const decide = report.evidence.decideAnalysis
-    if (decide && decide.observedRunCount === 1 && !decide.runId) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['evidence', 'decideAnalysis', 'runId'],
-        message: 'One observed Decide run must have its run ID.',
-      })
-    }
-    if (decide && decide.observedRunCount !== 1 && decide.runId) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['evidence', 'decideAnalysis', 'runId'],
-        message: 'A run ID is only valid when exactly one Decide run exists.',
       })
     }
   })

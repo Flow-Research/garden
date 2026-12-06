@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { uploadedBriefTask } from '../examples/chat-tasks.ts'
-import { decideWorkbookEvidence, gradeChatTask } from './chat-task.ts'
+import { gradeChatTask } from './chat-task.ts'
 
 /** Exercises the public grader so date matching still requires every brief fact. */
 function checkAnswer(response: string, task = uploadedBriefTask): boolean {
@@ -9,13 +9,6 @@ function checkAnswer(response: string, task = uploadedBriefTask): boolean {
     task,
     threadId: 'brief-date-regression',
     response,
-    decideAnalysis: decideWorkbookEvidence({
-      runId: '',
-      observedRunCount: 0,
-      status: null,
-      fileNames: [],
-      inspection: null,
-    }),
   }).match({
     ok: (checks) => {
       const answer = checks.find(
