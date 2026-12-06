@@ -3,7 +3,7 @@ title: Brain item types
 description: How Brain uses semantic item types beside its storage labels.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 ---
 
 ## What the feature does
@@ -40,7 +40,7 @@ Out of scope:
 - **Team:** Use `team.id` as the source id, `team.name` as the searchable `label`, and `team.description` as searchable `body`. Links connect Teams to members and tasks.
 - **Project:** Declare the type. Do not create a copy in C2.
 - **Task:** Use `issue.id` as the source id. Map `issue.title` to the searchable `label`, `issue.description` to searchable `body`, and `issue.status` to `taskStatus`. Map `issue.assignee_id` to `assigneeAgentId` only when `issue.assignee_type` is `agent`. Links connect the Task to its Team, parent Task, Project, and human assignee.
-- **Meeting:** Use the calendar source and event id in `canonical`. Put the title in `label`, the event time in `occurredAt`, and the title, time, and attendee names in searchable `body`. Keep notes in a linked Document through `HAS_NOTES`.
+- **Meeting:** Set `canonical.type` to `gcal` and use `gcal:<iCalUID>` for a single event or `gcal:<iCalUID>:<originalStartTime>` for one recurring occurrence. Set `members` scope to the invited workspace members who have not declined. Put the title in `label`, the event time in `occurredAt`, and the title, time, and attendee names in searchable `body`. See [Google Calendar meeting source](./meeting-source.md).
 - **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as the searchable `label` and text as searchable `body`. Garden uploads use their existing canonical key as the source id and their existing Brain file route for the link. Do not add a URL field in C2. Drive sync will store the provider's own link. Uploads do not use the chat `document` table.
 - **Decision:** Use the decision statement as the searchable title and supporting text as the searchable body. Create the item only after approval. Set `origin.actor` and `origin.at` to the approver and approval time.
 
@@ -84,4 +84,4 @@ After the Garden-dev apply completes, set the production Helix values. Run the s
 ## Gaps and follow-up
 
 - Type-filtered search needs SDK 4.1.0 `textSearchWith` and server support. The pinned server v0.0.4 is unverified. Track this as separate work.
-- Native thin-copy sync, calendar ingestion, Google Drive sync, and approved decision extraction remain separate work.
+- Native thin-copy sync, Google Drive sync, and approved decision extraction remain separate work.

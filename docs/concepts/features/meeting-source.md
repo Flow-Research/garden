@@ -1,0 +1,59 @@
+---
+title: Google Calendar meeting source
+description: How Garden brings events from a personal Google Calendar into the Brain for invited workspace members.
+status: current
+owner: '@devrapture'
+last_reviewed: 2026-12-06
+---
+
+Related issue [#512](https://github.com/Flow-Research/garden/issues/512).
+
+## What the feature does
+
+Connect your Google Calendar under **Connections** to bring qualifying events from your primary calendar into the Brain. In Chat, ask an agent with Brain access to search by the meeting title or attendee names. Each invited workspace member who has not declined can find the same Meeting.
+
+## Why it works this way
+
+Each member authorizes their own Calendar connection so Garden only reads calendars their owners opted to share. The sync uses the member's existing Executor connection and allows only the Google Calendar `events.list` and `events.get` operations.
+
+Garden uses `gcal:<iCalUID>` for a one-off event and `gcal:<iCalUID>:<originalStartTime>` for a recurring occurrence. These keys deduplicate copies across calendars and stay the same when a recurring occurrence moves. The Google event ID is stored in a per-calendar lookup so Garden can identify a cancellation that arrives with just the ID and status.
+
+## Scope
+
+An event qualifies when its type is `default` or omitted, its syncing member has not declined, and the invite lists another person or includes Gemini notes. An attachment counts as Gemini notes when it is a Google Doc whose title starts with `Notes by Gemini`. This signal lets solo events qualify when the organizer shared the meeting link by hand.
+
+Only the organizer and attendees on the invite count. Garden excludes room resources. Events with more than 50 eligible workspace members are skipped.
+
+## What the user sees
+
+1. Connecting Google Calendar starts a sync. If you connected before Calendar sync was available, reconnect to start it.
+2. The first sync reads events starting 90 days ago, with no upper time limit. Each occurrence of a recurring event is read separately.
+3. Every 10 minutes, Garden checks for changes on connected calendars. Incremental reads use the saved sync token, and Garden filters events against the saved lower time bound. A sync saves its next token after processing every page. If Google expires the token, Garden starts another full sync from 90 days ago.
+4. When an attendee declines or is removed, the sync removes their Brain link and access. If an existing Meeting has no eligible members left, Garden deletes it.
+5. A cancelled event leaves its Meeting available to the existing audience. The stored summary reads `Cancelled` and the body starts with `Status: cancelled`.
+6. If Google requires new authorization, reconnect Google Calendar in **Connections**.
+
+## Where it lives
+
+`apps/web/src/calendar-sync-workflow.ts` runs the sync after OAuth or a scheduled trigger. The reader calls Executor under the member's workspace and user identity. Postgres stores the window and sync token in `calendar_sync_state`, and event-to-Meeting mappings in `calendar_event_link`. A transaction-scoped advisory lock serializes writes of the same Meeting across calendars. See [Connectors](../architecture/connectors.md) and [Brain](../architecture/brain.md).
+
+## Data and permissions
+
+The Brain stores the title, event time and attendee names. Garden matches invite emails to workspace members by exact, case-insensitive equality, preserving Gmail dots and plus tags. The syncing member is included unless they declined. Accepted, tentative and unanswered invitations all count. A matched member appears by their Garden name. External guests appear by display name marked as external, or add to the guest count when unnamed. Invite emails are used for matching and event descriptions are omitted.
+
+The Meeting's `members` scope lists the eligible workspace user IDs. A member or an agent reading with that member's Brain scope must be in the list. The sync uses the shared Person writer for member items and connects them with `ATTENDED_BY` via `linkItems`. External guests have no Person item.
+
+## How to verify it
+
+Follow the [Calendar meeting verification path](../../../.agents/skills/verify/features/meeting-source.md). It checks that two members find one shared Meeting by keyword, a third member cannot find it, and a decline revokes access on the next sync.
+
+## Gaps and follow-up
+
+- Disconnecting Calendar or leaving the workspace does not reconcile existing Meeting links, scopes or sync records.
+- Fetching the attached Gemini notes and prompting for Google Drive are C7 part 4. Approval and workspace sharing are C7 part 5.
+- Meetings match by keyword. Semantic search needs Meeting embeddings.
+- Brain checks scope after ranking. A restricted Meeting can use a ranked result slot even when the viewer cannot see that Meeting.
+- A calendar email that differs from a Garden email does not match that member on other people's invites. Support for extra member emails is separate work.
+- An event that grows past 50 eligible workspace members is skipped. Any Meeting from an earlier sync retains its previous scope and links.
+- Google can report the deletion of a single calendar's copy as `cancelled`. A matching deletion can mark the shared Meeting as cancelled until an active copy syncs. [Google Calendar event status](https://developers.google.com/workspace/calendar/api/v3/reference/events#status)
+- Local browser verification with two authorized calendars remains pending. The local Google OAuth client ID and secret were empty during verification.
