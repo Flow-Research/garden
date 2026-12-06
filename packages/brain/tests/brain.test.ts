@@ -2,10 +2,22 @@ import { NodeFileSystem } from '@effect/platform-node'
 import { DateTime, Effect, Layer } from 'effect'
 import { FileSystem } from 'effect/FileSystem'
 import { expect, layer } from '@effect/vitest'
+import { g, Predicate, readBatch } from '@helix-db/helix-db'
 import { Brain, RRF_K } from '../src/services/Brain.ts'
 import { Kind, WorkspaceId } from '../src/domain/items.ts'
 import type { NewBrainItem } from '../src/domain/items.ts'
+import {
+  membersScope,
+  orgScope,
+  teamScope,
+  userScope,
+} from '../src/domain/scope.ts'
+import { PROPS } from '../src/helix/constants.ts'
 import { BrainLive } from '../src/layers.ts'
+import {
+  HelixClient,
+  makeHelixClientLayer,
+} from '../src/services/HelixClient.ts'
 import { upsertPerson } from '../src/services/person.ts'
 import { withTestConfig } from './helpers.ts'
 
@@ -315,6 +327,207 @@ layer(BrainTestLive, { excludeTestServices: true })('brain', (it) => {
           added.id,
         )
       }),
+  )
+
+  it.effect.skipIf(skipHelixIntegration)(
+    'limits note search and graph reads to listed members and updates access in place',
+    () =>
+      Effect.gen(function* () {
+        const brain = yield* Brain
+        const helix = yield* HelixClient
+        yield* brain.ensureIndexes()
+        const tenantId = WorkspaceId.make(`ws-members-${crypto.randomUUID()}`)
+        const actor = { _tag: 'Human' as const, userId: 'u1' }
+        const viewer = (userId: string | undefined) => ({
+          teamIds: new Set<string>(),
+          userId,
+        })
+        const fields = {
+          tenantId,
+          kind: Kind.make('note'),
+          label: 'Kestrel',
+          body: 'The solarpunk roadmap includes a rooftop garden.',
+          canonical: { type: 'note', value: 'scope-test-note' },
+        }
+        const scope = membersScope([
+          'u1',
+          'u2',
+          ...Array.from({ length: 48 }, (_, index) => `member-${index}`),
+        ])
+        const added = yield* brain.addText({ ...fields, actor, scope })
+        expect(added.scope).toEqual(scope)
+
+        for (const userId of ['u1', 'u2', 'u3', undefined]) {
+          const findHit = (query: string) =>
+            brain
+              .search({ tenantId, query, k: 5, viewer: viewer(userId) })
+              .pipe(
+                Effect.map((hits) =>
+                  hits.find((hit) => hit.item.id === added.id),
+                ),
+              )
+          const bodyHit = yield* findHit('solarpunk roadmap')
+          const labelHit = yield* findHit('Kestrel')
+          const isMember = userId === 'u1' || userId === 'u2'
+          const expectedId = isMember ? added.id : undefined
+          expect(bodyHit?.item.id).toBe(expectedId)
+          expect(labelHit?.item.id).toBe(expectedId)
+          // The label-only term matches both the semantic and label lists.
+          expect(labelHit?.score ?? 0).toBeCloseTo(
+            isMember ? 2 / (RRF_K + 1) : 0,
+            8,
+          )
+        }
+        expect(yield* brain.read(added.id, tenantId, viewer('u3'))).toBeNull()
+
+        const orgItem = yield* brain.addItem(
+          note({ tenantId, scope: orgScope() }),
+        )
+        const edge = 'RELATED_TO'
+        yield* brain.linkItems({
+          tenantId,
+          from: orgItem.id,
+          to: added.id,
+          edge,
+          actor,
+        })
+        const readNeighborhood = (userId: string) =>
+          brain.neighborhood({
+            tenantId,
+            itemId: orgItem.id,
+            viewer: viewer(userId),
+          })
+        const memberGraph = yield* readNeighborhood('u1')
+        expect(memberGraph.items.map((item) => item.id)).toEqual([
+          orgItem.id,
+          added.id,
+        ])
+        expect(memberGraph.edges).toMatchObject([
+          { from: orgItem.id, to: added.id, edge },
+        ])
+        const otherGraph = yield* readNeighborhood('u3')
+        expect(otherGraph.items.map((item) => item.id)).toEqual([orgItem.id])
+        expect(otherGraph.edges).toEqual([])
+
+        const narrowed = yield* brain.addItem({
+          ...fields,
+          origin: { actor, at },
+          scope: membersScope(['u2']),
+        })
+        expect(narrowed.id).toBe(added.id)
+        expect(yield* brain.read(added.id, tenantId, viewer('u1'))).toBeNull()
+        expect((yield* brain.read(added.id, tenantId, viewer('u2')))?.id).toBe(
+          added.id,
+        )
+
+        const shared = yield* brain.addItem({
+          ...fields,
+          origin: { actor, at },
+          scope: orgScope(),
+        })
+        expect(shared.id).toBe(added.id)
+        for (const userId of ['u1', 'u2', 'u3', undefined]) {
+          expect(
+            (yield* brain.read(added.id, tenantId, viewer(userId)))?.id,
+          ).toBe(added.id)
+        }
+
+        const raw = yield* helix.run(
+          readBatch()
+            .varAs(
+              'note',
+              g()
+                .n([Number(added.id)])
+                .where(Predicate.eq(PROPS.tenantId, tenantId))
+                .valueMap([PROPS.scopeKind, PROPS.scopeUserIds]),
+            )
+            .returning(['note'])
+            .toQueryRequest(),
+        )
+        expect(raw.note).toStrictEqual([{ scope_kind: 'org' }])
+      }).pipe(
+        Effect.provide(
+          makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+        ),
+      ),
+  )
+
+  it.effect.skipIf(skipHelixIntegration)(
+    'applies file scope changes to every indexed section without reindexing',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const brain = yield* Brain
+          const fs = yield* FileSystem
+          yield* brain.ensureIndexes()
+          const tenantId = WorkspaceId.make(
+            `ws-file-scope-${crypto.randomUUID()}`,
+          )
+          const path = yield* fs.makeTempFileScoped({
+            prefix: 'garden-brain-members-',
+            suffix: '.md',
+          })
+          yield* fs.writeFileString(
+            path,
+            '## First section\nShared project notes.\n## Second section\nShared project decisions.',
+          )
+          const item = note({
+            tenantId,
+            label: 'Scoped file',
+            canonical: { type: 'file', value: path },
+            scope: membersScope(['u1', 'u2']),
+          })
+          const file = yield* brain.addItem(item)
+          yield* brain.index(file.id, tenantId)
+          const viewers = [
+            { teamIds: new Set<string>(), userId: 'u1' },
+            { teamIds: new Set<string>(), userId: 'u2' },
+            { teamIds: new Set(['t1']), userId: 'u3' },
+          ]
+          const sections = yield* brain.sectionsOf(
+            file.id,
+            tenantId,
+            viewers[0],
+          )
+          expect(sections.map((section) => section.scope)).toEqual([
+            item.scope,
+            item.scope,
+          ])
+          const ids = sections.map((section) => section.id)
+          const transitions = [
+            { scope: teamScope('t1'), allowed: ['u3'] },
+            { scope: userScope('u1'), allowed: ['u1'] },
+            { scope: orgScope(), allowed: ['u1', 'u2', 'u3'] },
+            { scope: membersScope(['u2']), allowed: ['u2'] },
+          ]
+          for (const { scope, allowed } of transitions) {
+            const updated = yield* brain.addItem({ ...item, scope })
+            expect(updated).toMatchObject({ id: file.id, scope })
+            for (const viewer of viewers) {
+              const canRead = allowed.includes(viewer.userId)
+              const linked = yield* brain.sectionsOf(file.id, tenantId, viewer)
+              expect(linked.map((section) => section.id).sort()).toEqual(
+                canRead ? [...ids].sort() : [],
+              )
+              expect(linked.map((section) => section.scope)).toEqual(
+                canRead ? ids.map(() => scope) : [],
+              )
+              const hits = yield* brain.search({
+                tenantId,
+                viewer,
+                query: 'shared project',
+                k: 5,
+              })
+              expect(
+                hits
+                  .filter((hit) => ids.includes(hit.item.id))
+                  .map((hit) => hit.item.id)
+                  .sort(),
+              ).toEqual(canRead ? [...ids].sort() : [])
+            }
+          }
+        }),
+      ),
   )
 
   it.effect.skipIf(skipHelixIntegration)(

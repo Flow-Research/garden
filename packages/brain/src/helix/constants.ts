@@ -24,6 +24,7 @@ export const PROPS = {
   body: 'body',
   scopeKind: 'scope_kind',
   scopeId: 'scope_id',
+  scopeUserIds: 'scope_user_ids',
   occurredAt: 'occurred_at',
 } as const
 
