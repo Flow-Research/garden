@@ -12,7 +12,7 @@ import {
   extractExecutorToolRefs,
   extractExecutorToolRefsForCopy,
 } from '@garden/connectors/capabilities'
-import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
+import { executorFailureUserMessage } from '@garden/agent-runtime/src/executor-codemode'
 import { isToolStateActive } from './chat-tool-state'
 import {
   normalizeGardenArtifact,
@@ -291,7 +291,7 @@ export function getToolActivityItem(args: {
     typeof record.errorText === 'string'
       ? record.errorText
       : undefined
-  const mcpFailure = extractMcpFailure(output)
+  const mcpFailure = extractMcpFailure(output, toolName)
   const mcpFailureDetail = mcpFailure
     ? [
         mcpFailure.stage ? `error — ${mcpFailure.stage}` : 'error',
@@ -346,9 +346,10 @@ export function getToolActivityItem(args: {
  * use `errorText`. The UI must show both shapes instead of treating the MCP
  * envelope as a completed tool call. Only error text is read, never file data.
  */
-export function extractMcpFailure(output: unknown) {
+export function extractMcpFailure(output: unknown, toolName = '') {
   if (!output || typeof output !== 'object') return null
   const record = output as Record<string, unknown>
+  const isExecutorTool = toolName.includes('executor')
   const structured =
     record.structuredContent && typeof record.structuredContent === 'object'
       ? (record.structuredContent as Record<string, unknown>)
@@ -381,11 +382,20 @@ export function extractMcpFailure(output: unknown) {
     (structured?.details && typeof structured.details === 'object'
       ? (structured.details as Record<string, unknown>)
       : null)
+  const userMessage =
+    typeof structured?.userMessage === 'string' && structured.userMessage.trim()
+      ? structured.userMessage.trim()
+      : typeof record.userMessage === 'string' && record.userMessage.trim()
+        ? record.userMessage.trim()
+        : undefined
+  // A completed Executor run's return value is data, even when it looks like
+  // `{ ok: false, error }`. Native tools still report their own failures there.
   const failed =
     record.isError === true ||
-    record.ok === false ||
+    record.status === 'error' ||
     structured?.status === 'error' ||
-    executionResult?.ok === false
+    userMessage !== undefined ||
+    (!isExecutorTool && record.ok === false)
   if (!failed) return null
   const contentText = Array.isArray(record.content)
     ? record.content
@@ -432,12 +442,6 @@ export function extractMcpFailure(output: unknown) {
       ? structured.failureStage
       : typeof record.failureStage === 'string'
         ? record.failureStage
-        : undefined
-  const userMessage =
-    typeof structured?.userMessage === 'string' && structured.userMessage.trim()
-      ? structured.userMessage.trim()
-      : typeof record.userMessage === 'string' && record.userMessage.trim()
-        ? record.userMessage.trim()
         : undefined
   return {
     message,
@@ -547,19 +551,8 @@ function failedActivityLabel(toolName: string, input: unknown): string {
       : null
   if (record && typeof record.code === 'string') {
     const refs = extractExecutorToolRefsForCopy(record.code)
-    const [ref] = refs
-    if (refs.length === 1 && ref !== undefined) {
-      const slugLabel = ref.executorSlug
-        .split(/[_-]/)
-        .map((word) =>
-          word === 'google'
-            ? 'Google'
-            : `${word[0]?.toUpperCase() ?? ''}${word.slice(1)}`,
-        )
-        .join(' ')
-      const label =
-        getConnectorByExecutorSlug(ref.executorSlug)?.label ?? slugLabel
-      return `Couldn't use ${label}.`
+    if (refs.length === 1) {
+      return executorFailureUserMessage({ refs, toolName })
     }
   }
   if (toolName.includes('executor')) {

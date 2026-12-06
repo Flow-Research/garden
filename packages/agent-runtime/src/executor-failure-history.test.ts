@@ -120,7 +120,7 @@ describe('saved Executor failure history', () => {
       content: [
         {
           output: {
-            type: 'text',
+            type: 'error-text',
             value: expect.stringContaining("Couldn't create calendar event."),
           },
         },
@@ -128,11 +128,10 @@ describe('saved Executor failure history', () => {
     })
   })
 
-  it('keeps the SDK truncation limit for older saved failures', () => {
-    const longError = 'x'.repeat(8_000)
+  it('keeps diagnostics when Think left the saved result intact', () => {
     const ui = [
-      ...uiMessages(savedFailure(longError)),
-      ...Array.from({ length: 4 }, (_, index) => ({
+      ...uiMessages(savedFailure()),
+      ...Array.from({ length: 8 }, (_, index) => ({
         id: `recent-${index}`,
         role: 'user' as const,
         parts: [{ type: 'text' as const, text: `recent ${index}` }],
@@ -142,16 +141,46 @@ describe('saved Executor failure history', () => {
       modelMessages: modelMessages(),
       uiMessages: ui,
     })
-    if (!message || message.role !== 'tool') {
-      throw new Error('expected a tool message')
-    }
-    const [part] = message.content
-    if (!part || part.type !== 'tool-result' || part.output.type !== 'text') {
-      throw new Error('expected a text tool result')
-    }
 
-    expect(part.output.value.length).toBeLessThanOrEqual(500)
-    expect(part.output.value).toContain('[truncated')
+    expect(JSON.stringify(message)).toContain('Diagnostic:')
+  })
+
+  it('drops diagnostics Think already truncated from an older result', () => {
+    const longError = 'x'.repeat(8_000)
+    const truncated = modelMessages().map((message) =>
+      message.role === 'tool'
+        ? {
+            ...message,
+            content: message.content.map((part) =>
+              part.type === 'tool-result'
+                ? {
+                    ...part,
+                    output: {
+                      type: 'text' as const,
+                      value: `... [truncated ${longError.length} chars]`,
+                    },
+                  }
+                : part,
+            ),
+          }
+        : message,
+    )
+
+    const [message] = redactSavedExecutorFailures({
+      modelMessages: truncated,
+      uiMessages: uiMessages(savedFailure(longError)),
+    })
+
+    expect(message).toMatchObject({
+      content: [
+        {
+          output: {
+            type: 'text',
+            value: "Couldn't create calendar event.",
+          },
+        },
+      ],
+    })
   })
 
   it('leaves a completed result whose return value is ok:false unchanged', () => {

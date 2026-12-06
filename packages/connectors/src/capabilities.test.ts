@@ -88,6 +88,39 @@ describe('connector capability helpers', () => {
     ])
   })
 
+  it('reads a backtick-quoted discovery path', () => {
+    expect(
+      extractExecutorToolRefsForCopy(
+        'await tools.describe.tool({ path: `google_calendar.user.calendar.calendar.events.insert` })',
+      ),
+    ).toEqual([
+      {
+        executorSlug: 'google_calendar',
+        owner: 'user',
+        connection: 'calendar',
+        tool: 'calendar.events.insert',
+      },
+    ])
+  })
+
+  it('reads a discovery path held in a string variable', () => {
+    expect(
+      extractExecutorToolRefsForCopy(
+        [
+          "const path = 'google_calendar.user.calendar.calendar.events.insert'",
+          'await tools.describe.tool({ path })',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      {
+        executorSlug: 'google_calendar',
+        owner: 'user',
+        connection: 'calendar',
+        tool: 'calendar.events.insert',
+      },
+    ])
+  })
+
   it('ignores describe.tool paths that are not direct tool addresses', () => {
     expect(
       extractExecutorToolRefsForCopy(

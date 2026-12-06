@@ -78,23 +78,40 @@ describe('chat integration tool presentation', () => {
     })
   })
 
-  it('shows a provider error nested in a completed Executor result', () => {
+  it('leaves a completed object error return value as normal data', () => {
     expect(
       extractMcpFailure({
         structuredContent: {
           status: 'completed',
           result: {
             ok: false,
-            error: {
-              code: 'mcp_tool_error',
-              message: 'Not enough Decide credits to run this request.',
-            },
+            error: { code: 'channel_not_found' },
           },
         },
       }),
+    ).toBeNull()
+  })
+
+  it('ignores ok:false in a completed Executor return value', () => {
+    expect(
+      extractMcpFailure(
+        { ok: false, error: 'not_in_channel' },
+        'tool_executor_execute',
+      ),
+    ).toBeNull()
+  })
+
+  it('shows a runtime-written plain outcome without an error flag', () => {
+    expect(
+      extractMcpFailure({
+        structuredContent: {
+          userMessage: "Couldn't use Slack.",
+        },
+      }),
     ).toEqual({
-      message: 'Not enough Decide credits to run this request.',
+      message: 'The integration returned an error.',
       stage: undefined,
+      userMessage: "Couldn't use Slack.",
     })
   })
 
@@ -191,7 +208,7 @@ describe('failed tool activity', () => {
       part: legacy,
     })
 
-    expect(item?.label).toBe("Couldn't use Google Calendar.")
+    expect(item?.label).toBe("Couldn't create calendar event.")
     expect(item?.detail).toBeNull()
     expect(`${item?.label} ${item?.detail ?? ''}`).not.toContain(rawError)
   })

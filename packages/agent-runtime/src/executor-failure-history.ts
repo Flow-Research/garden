@@ -9,20 +9,19 @@ type SavedToolOutput = {
   input: unknown
   output: unknown
   error: unknown
-  truncated: boolean
 }
 
-// Defaults from `truncateOlderMessages` in agents/experimental/memory/utils.
-const TRUNCATE_KEEP_RECENT = 4
-const MAX_OLD_TOOL_OUTPUT_CHARS = 500
+const THINK_TRUNCATION_MARKER = /\.\.\. \[truncated \d+ chars\]/
+
+/** Think marks the older tool results it cut with a fixed suffix. */
+function wasTruncatedByThink(output: unknown) {
+  return THINK_TRUNCATION_MARKER.test(JSON.stringify(output ?? ''))
+}
 
 /** Indexes the raw Executor outputs that Think already converted into history. */
 function savedToolOutputs(messages: UIMessage[]) {
   const outputs = new Map<string, SavedToolOutput>()
-  for (const [index, message] of messages.entries()) {
-    const truncated =
-      messages.length > TRUNCATE_KEEP_RECENT &&
-      index < messages.length - TRUNCATE_KEEP_RECENT
+  for (const message of messages) {
     for (const part of message.parts) {
       if (!isToolUIPart(part)) continue
       if (part.state === 'output-available') {
@@ -30,14 +29,12 @@ function savedToolOutputs(messages: UIMessage[]) {
           input: part.input,
           output: part.output,
           error: undefined,
-          truncated,
         })
       } else if (part.state === 'output-error') {
         outputs.set(part.toolCallId, {
           input: part.input,
           output: undefined,
           error: part.errorText,
-          truncated,
         })
       }
     }
@@ -45,17 +42,16 @@ function savedToolOutputs(messages: UIMessage[]) {
   return outputs
 }
 
-/** Matches the string truncation marker and bound used by Think. */
-function truncateOldToolOutput(value: string) {
-  if (value.length <= MAX_OLD_TOOL_OUTPUT_CHARS) return value
-  const suffix = `... [truncated ${value.length} chars]`
-  return `${value.slice(0, MAX_OLD_TOOL_OUTPUT_CHARS - suffix.length)}${suffix}`
-}
-
 /**
  * Re-applies the plain-language failure copy to model history. Think converts
- * saved messages before `beforeTurn`, using the raw MCP tools that have no
+ * saved messages before `beforeTurn`, using raw MCP tools that have no
  * `toModelOutput`; without this the next turn would see the raw exception.
+ *
+ * Think's `includeMcpTools = false` path is not usable here: it requires the
+ * wrapped MCP tools in `getTools()`, but Garden prepares and filters MCP tools
+ * per turn in `beforeTurn`, after Think assembles history. Instead, keep the
+ * diagnostic only when Think already left that result intact, and fall back to
+ * the plain sentence for a result Think truncated.
  */
 export function redactSavedExecutorFailures(input: {
   modelMessages: ModelMessage[]
@@ -94,12 +90,19 @@ export function redactSavedExecutorFailures(input: {
         continue
       }
       contentChanged = true
-      const value = executorFailureModelOutput(failure)
+      const value = wasTruncatedByThink(part.output)
+        ? failure.userMessage
+        : executorFailureModelOutput(failure)
       content.push({
         ...part,
         output: {
-          type: 'text',
-          value: savedOutput.truncated ? truncateOldToolOutput(value) : value,
+          // Keep the provider's error flag for saved output-error results.
+          type:
+            part.output.type === 'error-text' ||
+            part.output.type === 'error-json'
+              ? part.output.type
+              : 'text',
+          value,
         },
       })
     }

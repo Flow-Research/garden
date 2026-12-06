@@ -88,7 +88,16 @@ export const EXECUTOR_TOOL_REF_PATTERN =
   /tools\.([A-Za-z0-9_-]+)\.(org|user)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_.$-]+?)\s*\(/g
 
 export const EXECUTOR_DESCRIBE_TOOL_PATTERN =
-  /tools\.describe\.tool\s*\(\s*\{[^}]*?\bpath\s*:\s*(['"])([^'"]+)\1/g
+  /tools\.describe\.tool\s*\(\s*\{[^}]*?\bpath\s*:\s*(['"`])([^'"`]+)\1/g
+
+const STRING_ASSIGNMENT_PATTERN =
+  /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(['"`])([^'"`]+)\2/g
+
+const EXECUTOR_DESCRIBE_VARIABLE_PATTERN =
+  /tools\.describe\.tool\s*\(\s*\{[^}]*?\bpath\s*:\s*([A-Za-z_$][\w$]*)\s*[,}]/g
+
+const EXECUTOR_DESCRIBE_SHORTHAND_PATTERN =
+  /tools\.describe\.tool\s*\(\s*\{[^}]*?\bpath\s*[,}]/g
 
 /** Parses an Executor tool path such as `google_calendar.user.calendar.events.insert`. */
 function executorRefFromPath(path: string): ExecutorToolRef | null {
@@ -130,6 +139,16 @@ function collectExecutorToolRefs(
   if (includeDiscovery) {
     for (const match of code.matchAll(EXECUTOR_DESCRIBE_TOOL_PATTERN)) {
       add(executorRefFromPath(match[2] ?? ''))
+    }
+    const literalVariables = new Map<string, string>()
+    for (const match of code.matchAll(STRING_ASSIGNMENT_PATTERN)) {
+      if (match[1] && match[3]) literalVariables.set(match[1], match[3])
+    }
+    for (const match of code.matchAll(EXECUTOR_DESCRIBE_VARIABLE_PATTERN)) {
+      add(executorRefFromPath(literalVariables.get(match[1] ?? '') ?? ''))
+    }
+    if (code.match(EXECUTOR_DESCRIBE_SHORTHAND_PATTERN)) {
+      add(executorRefFromPath(literalVariables.get('path') ?? ''))
     }
   }
   return refs

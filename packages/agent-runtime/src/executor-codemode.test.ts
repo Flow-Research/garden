@@ -192,7 +192,7 @@ describe('extractExecutorToolRefs', () => {
     })
   })
 
-  it('extracts a provider error nested in a completed execution result', () => {
+  it('leaves a completed object error return value unchanged', () => {
     expect(
       extractExecutorToolFailure({
         output: {
@@ -200,26 +200,53 @@ describe('extractExecutorToolRefs', () => {
             status: 'completed',
             result: {
               ok: false,
-              error: {
-                code: 'mcp_tool_error',
-                message: 'Not enough Decide credits to run this request.',
-              },
+              error: { code: 'channel_not_found' },
             },
           },
         },
         toolName: 'executor_execute',
         toolInput: {
-          code: 'await tools.decide.user.decide.analyze({ data: csv })',
+          code: 'return await tools.slack.user.slack.chat.postMessage({})',
         },
       }),
-    ).toEqual({
-      code: 'mcp_tool_error',
-      message: 'Not enough Decide credits to run this request.',
-      userMessage: "Couldn't analyze your data.",
-      kind: 'provider_error',
-      retryable: false,
-      userAction: 'none',
-      stage: 'decide_analysis',
+    ).toBeNull()
+  })
+
+  it('offers reconnect for 401 and a permission explanation for 403', () => {
+    const output = (status: number) => ({
+      isError: true,
+      structuredContent: {
+        status: 'error',
+        error: { message: `Google returned ${status}.` },
+        details: { status },
+      },
+    })
+    const toolInput = {
+      code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+    }
+
+    expect(
+      extractExecutorToolFailure({
+        output: output(401),
+        toolName: 'executor_execute',
+        toolInput,
+      }),
+    ).toMatchObject({
+      kind: 'authentication',
+      userAction: 'reconnect',
+      userMessage: 'Reconnect Google Calendar to continue.',
+    })
+    expect(
+      extractExecutorToolFailure({
+        output: output(403),
+        toolName: 'executor_execute',
+        toolInput,
+      }),
+    ).toMatchObject({
+      kind: 'permission',
+      userAction: 'permission',
+      userMessage:
+        "Garden doesn't have permission to do that in Google Calendar.",
     })
   })
 

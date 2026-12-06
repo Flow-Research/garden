@@ -25,6 +25,7 @@ export type ExecutorFailureStage =
 
 export type ExecutorFailureKind =
   | 'authentication'
+  | 'permission'
   | 'insufficient_credits'
   | 'transport'
   | 'transport_timeout'
@@ -36,8 +37,8 @@ export type ExecutorFailureAction =
   | 'none'
   | 'retry'
   | 'reconnect'
+  | 'permission'
   | 'add_credits'
-  | 'select_file'
   | 'start_new_session'
   | 'contact_support'
 
@@ -159,7 +160,10 @@ function failureAction(input: {
   transportKind?: ExecutorToolFailure['transportKind']
 }): ExecutorFailureAction {
   if (input.code === 'insufficient_credits') return 'add_credits'
-  if (input.status === 401 || input.status === 403) return 'reconnect'
+  if (input.status === 401) return 'reconnect'
+  // Google returns 403 for missing scope and usage limits, so reconnecting
+  // would not fix it. Name the permission problem instead.
+  if (input.status === 403) return 'permission'
   if (input.transportKind === 'dns' || input.transportKind === 'tls') {
     return 'contact_support'
   }
@@ -178,7 +182,8 @@ function failureKind(input: {
   transportFailure?: boolean
 }): ExecutorFailureKind {
   if (input.code === 'insufficient_credits') return 'insufficient_credits'
-  if (input.status === 401 || input.status === 403) return 'authentication'
+  if (input.status === 401) return 'authentication'
+  if (input.status === 403) return 'permission'
   if (input.transportFailure || input.transportKind) {
     return input.transportKind === 'timeout' ? 'transport_timeout' : 'transport'
   }
@@ -284,11 +289,13 @@ export function executorFailureUserMessage(input: {
       ? `Reconnect ${connectorLabel} to continue.`
       : 'Reconnect the integration to continue.'
   }
+  if (input.userAction === 'permission') {
+    return connectorLabel
+      ? `Garden doesn't have permission to do that in ${connectorLabel}.`
+      : "Garden doesn't have permission to do that."
+  }
   if (input.userAction === 'contact_support') {
     return 'The integration is unavailable. Contact support if it keeps failing.'
-  }
-  if (input.userAction === 'select_file') {
-    return 'Choose a different file and try again.'
   }
   if (tool.endsWith('readdocument') || tool.includes('read_document')) {
     return "Couldn't read the document. Try a smaller file or a narrower request."
@@ -399,13 +406,12 @@ export function extractExecutorToolFailure(input: {
     recordValue(thrownData?.details) ??
     recordValue(thrownCause?.details) ??
     recordValue(thrownError?.details)
-  const nestedProviderError =
-    executionResult?.ok === false && recordValue(executionResult.error) !== null
+  // A completed run's return value is model data, even when it looks like
+  // `{ ok: false, error }`. Only the Executor envelope can say the call failed.
   const failedEnvelope =
     outputRecord?.isError === true ||
-    outputRecord?.ok === false ||
-    structured?.status === 'error' ||
-    nestedProviderError
+    outputRecord?.status === 'error' ||
+    structured?.status === 'error'
   const message =
     (failedEnvelope ? errorMessage(structured?.error) : null) ??
     (failedEnvelope ? errorMessage(outputRecord?.error) : null) ??
