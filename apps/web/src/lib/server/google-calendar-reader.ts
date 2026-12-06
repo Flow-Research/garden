@@ -1,0 +1,243 @@
+import { Effect, Option, Schema } from 'effect'
+import {
+  ConnectionNotFoundError,
+  CredentialResolutionError,
+  ElicitationDeclinedError,
+  IntegrationSlug,
+  isToolResult,
+  ToolBlockedError,
+  ToolInvocationError,
+  ToolNotFoundError,
+  type ToolError,
+} from '@executor-js/sdk/core'
+import { OpenApiInvocationError } from '@executor-js/plugin-openapi/core'
+import { createGardenLogger } from '@garden/observability/logger'
+import { z } from 'zod'
+import type { GardenExecutor } from './executor-runtime'
+
+const integration = IntegrationSlug.make('google_calendar')
+const listTool = 'calendar.events.list'
+const getTool = 'calendar.events.get'
+const logger = createGardenLogger({
+  service: 'garden-web',
+  component: 'google-calendar-reader',
+})
+let loggedCalendarTools = false
+
+const eventTimeSchema = z.object({
+  dateTime: z.iso.datetime({ offset: true }).optional(),
+  date: z.iso.date().optional(),
+})
+
+const eventSchema = z.object({
+  id: z.string().min(1),
+  status: z.string().optional(),
+  iCalUID: z.string().min(1).optional(),
+  eventType: z.string().optional(),
+  summary: z.string().optional(),
+  start: eventTimeSchema.optional(),
+  end: eventTimeSchema.optional(),
+  originalStartTime: eventTimeSchema.optional(),
+  recurringEventId: z.string().optional(),
+  organizer: z
+    .object({
+      email: z.string().optional(),
+      self: z.boolean().optional(),
+    })
+    .optional(),
+  attendees: z
+    .array(
+      z.object({
+        email: z.string().optional(),
+        displayName: z.string().optional(),
+        responseStatus: z.string().optional(),
+        self: z.boolean().optional(),
+        resource: z.boolean().optional(),
+      }),
+    )
+    .optional(),
+  attachments: z
+    .array(
+      z.object({
+        fileId: z.string().optional(),
+        title: z.string().optional(),
+        mimeType: z.string().optional(),
+      }),
+    )
+    .optional(),
+})
+
+const pageSchema = z.object({
+  items: z.array(eventSchema).default([]),
+  nextPageToken: z.string().min(1).optional(),
+  nextSyncToken: z.string().min(1).optional(),
+})
+
+export type GoogleCalendarEvent = z.output<typeof eventSchema>
+export type GoogleCalendarPage = z.output<typeof pageSchema>
+export type GoogleCalendarCursor = { readonly pageToken?: string } & (
+  | { readonly syncToken: string; readonly timeMin?: never }
+  | { readonly timeMin: string; readonly syncToken?: never }
+)
+
+export class GoogleCalendarReadError extends Schema.Error<GoogleCalendarReadError>(
+  'GoogleCalendarReadError',
+)({ message: Schema.String }) {}
+
+export type CalendarReadOutcome<A> =
+  | { readonly kind: 'ok'; readonly value: A }
+  | { readonly kind: 'needs_reconnect' }
+  | { readonly kind: 'sync_token_expired' }
+
+type CalendarExecutor = Pick<GardenExecutor, 'execute'> & {
+  readonly tools: Pick<GardenExecutor['tools'], 'list'>
+}
+
+const needsReconnect = { kind: 'needs_reconnect' } as const
+const syncTokenExpired = { kind: 'sync_token_expired' } as const
+const failed = (message: string) =>
+  Effect.fail(new GoogleCalendarReadError({ message }))
+
+const mapExecuteError = (
+  error: unknown,
+): Effect.Effect<CalendarReadOutcome<never>, GoogleCalendarReadError> => {
+  if (
+    error instanceof ConnectionNotFoundError ||
+    error instanceof ElicitationDeclinedError ||
+    (error instanceof CredentialResolutionError && error.reauthRequired)
+  ) {
+    return Effect.succeed(needsReconnect)
+  }
+  if (error instanceof ToolBlockedError) {
+    return failed('Workspace policy blocks Google Calendar access.')
+  }
+  if (error instanceof ToolNotFoundError) {
+    return failed('Google Calendar read operation is unavailable.')
+  }
+  if (
+    error instanceof ToolInvocationError &&
+    error.cause instanceof OpenApiInvocationError &&
+    Option.getOrUndefined(error.cause.statusCode) === 410
+  ) {
+    return Effect.succeed(syncTokenExpired)
+  }
+  return failed('Google Calendar request failed.')
+}
+
+const mapProviderError = (
+  error: ToolError,
+): Effect.Effect<CalendarReadOutcome<never>, GoogleCalendarReadError> => {
+  if (error.status === 410) return Effect.succeed(syncTokenExpired)
+  if (
+    error.code === 'oauth_connection_missing' ||
+    error.code === 'oauth_scope_insufficient' ||
+    (error.code === 'connection_rejected' && error.status === 401)
+  ) {
+    return Effect.succeed(needsReconnect)
+  }
+  return failed('Google Calendar request failed.')
+}
+
+const unwrapEnvelope = (
+  value: unknown,
+): Effect.Effect<CalendarReadOutcome<unknown>, GoogleCalendarReadError> => {
+  if (isToolResult(value)) {
+    return value.ok
+      ? Effect.succeed({ kind: 'ok', value: value.data })
+      : mapProviderError(value.error)
+  }
+  if (value && typeof value === 'object' && 'ok' in value) {
+    return failed('Google Calendar returned an invalid tool result.')
+  }
+  return Effect.succeed({ kind: 'ok', value })
+}
+
+/** Runs only the two approved read operations on a member's Calendar connection. */
+export const callGoogleCalendarReadTool = Effect.fn('GoogleCalendar.read')(
+  function* (
+    executor: CalendarExecutor,
+    toolName: string,
+    args: unknown,
+    development = false,
+  ) {
+    if (toolName !== listTool && toolName !== getTool) {
+      return yield* failed(
+        'Google Calendar operation is outside the read allow-list.',
+      )
+    }
+    const tools = yield* executor.tools
+      .list({ integration, owner: 'user', includeBlocked: true })
+      .pipe(
+        Effect.mapError(
+          () =>
+            new GoogleCalendarReadError({
+              message: 'Google Calendar tools could not be listed.',
+            }),
+        ),
+      )
+    const calendarTools = tools.filter(
+      (tool) => tool.integration === integration && tool.owner === 'user',
+    )
+    if (development && !loggedCalendarTools && calendarTools.length > 0) {
+      loggedCalendarTools = true
+      logger.info('calendar_sync.executor_tools', {
+        toolNames: [
+          ...new Set(calendarTools.map((tool) => String(tool.name))),
+        ].sort(),
+      })
+    }
+    if (calendarTools.length === 0) return needsReconnect
+    const tool = calendarTools.find((tool) => String(tool.name) === toolName)
+    if (!tool)
+      return yield* failed('Google Calendar read operation is unavailable.')
+    return yield* executor.execute(tool.address, args).pipe(
+      Effect.matchEffect({
+        onFailure: mapExecuteError,
+        onSuccess: unwrapEnvelope,
+      }),
+    )
+  },
+)
+
+/** Reads the primary Calendar via a member-scoped Executor session. */
+export function makeGoogleCalendarReader(
+  executor: CalendarExecutor,
+  options: { readonly development?: boolean } = {},
+) {
+  const read = <T extends z.ZodType>(name: string, args: unknown, schema: T) =>
+    Effect.gen(function* () {
+      const outcome = yield* callGoogleCalendarReadTool(
+        executor,
+        name,
+        args,
+        options.development,
+      )
+      if (outcome.kind !== 'ok') return outcome
+      const parsed = schema.safeParse(outcome.value)
+      if (!parsed.success) {
+        return yield* failed('Google Calendar returned an unexpected response.')
+      }
+      return { kind: 'ok', value: parsed.data } as const
+    })
+
+  return {
+    listEvents: (cursor: GoogleCalendarCursor) =>
+      read(
+        listTool,
+        {
+          calendarId: 'primary',
+          singleEvents: true,
+          maxResults: 250,
+          ...(cursor.pageToken === undefined
+            ? {}
+            : { pageToken: cursor.pageToken }),
+          ...(cursor.syncToken === undefined
+            ? { timeMin: cursor.timeMin }
+            : { syncToken: cursor.syncToken }),
+        },
+        pageSchema,
+      ),
+    getEvent: (eventId: string) =>
+      read(getTool, { calendarId: 'primary', eventId }, eventSchema),
+  }
+}
