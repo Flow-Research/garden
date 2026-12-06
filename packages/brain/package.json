@@ -13,6 +13,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./domain": "./src/domain/items.ts",
+    "./domain/relationships": "./src/domain/relationships.ts",
     "./domain/scope": "./src/domain/scope.ts",
     "./errors": "./src/errors.ts",
     "./helix": "./src/helix/constants.ts",
@@ -46,7 +47,7 @@
     "@garden/tsconfig": "workspace:*",
     "@types/node": "catalog:",
     "@typescript/native": "catalog:",
-    "@vitest/coverage-v8": "4.1.4",
+    "@vitest/coverage-v8": "4.1.12",
     "vitest": "catalog:"
   }
 }

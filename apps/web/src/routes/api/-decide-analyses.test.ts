@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { Result } from 'better-result'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DecideAnalysisSnapshot } from '@garden/agent-runtime/src/decide-analysis-types'

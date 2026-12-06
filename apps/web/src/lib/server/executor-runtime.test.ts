@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { Effect } from 'effect'
 import { Subject, Tenant, createExecutor } from '@executor-js/sdk/core'

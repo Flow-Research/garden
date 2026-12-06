@@ -51,6 +51,7 @@ import {
 import {
   COMPOSER_WIDTH_CLASS_NAME,
   Composer,
+  ComposerConnectApps,
   ComposerSuggestions,
   EMPTY_INTRO_EASE,
   createFileList,
@@ -888,6 +889,7 @@ export function ConnectedChatPanelInteraction({
                   onRemove={handleRemoveQueuedMessage}
                 />
               }
+              tray={<ComposerConnectApps />}
             />
             <AnimatePresence initial={false}>
               {showEmptyChatState && dismissedForSession !== sessionId ? (
