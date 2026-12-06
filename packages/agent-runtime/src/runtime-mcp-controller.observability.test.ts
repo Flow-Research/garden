@@ -10,13 +10,17 @@ const EXECUTOR_TOOL = 'execute'
 function makeLoggingController(
   execute: () => Promise<unknown>,
   callTool: McpHost['mcp']['callTool'] = async () => await execute(),
+  toolName = EXECUTOR_TOOL,
 ) {
-  const rawToolKey = buildMcpAiToolKey('executor', EXECUTOR_TOOL)
+  const rawToolKey = buildMcpAiToolKey('executor', toolName)
   const rawTools = {
     [rawToolKey]: {
-      name: EXECUTOR_TOOL,
+      name: toolName,
       description: 'probe executor tool',
-      inputSchema: z.object({}),
+      inputSchema: z.object({
+        code: z.string().optional(),
+        question: z.string().optional(),
+      }),
       execute,
     },
   } as unknown as ToolSet
@@ -28,7 +32,7 @@ function makeLoggingController(
       getAITools: () => rawTools,
       listTools: () => [
         {
-          name: EXECUTOR_TOOL,
+          name: toolName,
           serverId: 'executor',
           description: 'Run code against connected integrations.',
           inputSchema: z.object({}),
@@ -156,10 +160,11 @@ describe('executor tool lifecycle logging', () => {
       ),
     ).resolves.toMatchObject({
       isError: true,
-      content: [{ type: 'text', text: failure.message }],
+      content: [{ type: 'text', text: "Couldn't analyze your data." }],
       structuredContent: {
         status: 'error',
         failureStage: 'decide_analysis',
+        userMessage: "Couldn't analyze your data.",
         error: { message: failure.message },
       },
     })
@@ -172,5 +177,214 @@ describe('executor tool lifecycle logging', () => {
         }),
       ]),
     )
+  })
+
+  it('normalizes a returned failure and hides raw details from the model', async () => {
+    const rawError = 'insert.typeScriptDefinitions?.slice is not a function'
+    const returned = {
+      isError: true,
+      content: [{ type: 'text', text: rawError }],
+      structuredContent: {
+        status: 'error',
+        failureStage: 'mcp_handoff',
+        error: { message: rawError },
+      },
+    }
+    const { controller, rawToolKey } = makeLoggingController(
+      async () => returned,
+    )
+    const wrapped = controller.wrapGetAITools(() => ({
+      [rawToolKey]: {
+        name: EXECUTOR_TOOL,
+        description: 'probe executor tool',
+        inputSchema: z.object({ code: z.string() }),
+        execute: async () => returned,
+      },
+    }))
+    const tool = wrapped[rawToolKey]
+    if (
+      !tool ||
+      !('execute' in tool) ||
+      !('toModelOutput' in tool) ||
+      typeof tool.execute !== 'function' ||
+      typeof tool.toModelOutput !== 'function'
+    ) {
+      throw new Error('expected a wrapped executor tool')
+    }
+    const input = {
+      code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+    }
+    const execute = tool.execute as (
+      input: unknown,
+      options: unknown,
+    ) => Promise<unknown>
+    const output = await execute(input, { toolCallId: 'call-returned' })
+
+    expect(output).toMatchObject({
+      isError: true,
+      content: [{ type: 'text', text: "Couldn't create calendar event." }],
+      structuredContent: {
+        status: 'error',
+        failureStage: 'mcp_handoff',
+        userMessage: "Couldn't create calendar event.",
+        error: { message: rawError },
+      },
+    })
+    expect(
+      await tool.toModelOutput({
+        toolCallId: 'call-returned',
+        input,
+        output: output as {},
+      }),
+    ).toEqual({
+      type: 'text',
+      value:
+        'Couldn\'t create calendar event.\n\nDiagnostic: {"kind":"provider_error","userAction":"none","message":"insert.typeScriptDefinitions?.slice is not a function"}',
+    })
+  })
+
+  it('normalizes a content-only failure and keeps its raw text', async () => {
+    const rawError = 'insert.typeScriptDefinitions?.slice is not a function'
+    const returned = {
+      isError: true,
+      content: [{ type: 'text', text: rawError }],
+    }
+    const { controller, rawToolKey } = makeLoggingController(
+      async () => returned,
+    )
+    const wrapped = controller.wrapGetAITools(() => ({
+      [rawToolKey]: {
+        name: EXECUTOR_TOOL,
+        description: 'probe executor tool',
+        inputSchema: z.object({ code: z.string() }),
+        execute: async () => returned,
+      },
+    }))
+    const tool = wrapped[rawToolKey]
+    if (!tool || !('execute' in tool) || typeof tool.execute !== 'function') {
+      throw new Error('expected a wrapped executor tool')
+    }
+    const input = {
+      code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+    }
+    const execute = tool.execute as (
+      input: unknown,
+      options: unknown,
+    ) => Promise<unknown>
+    const output = await execute(input, { toolCallId: 'call-content' })
+
+    expect(output).toMatchObject({
+      isError: true,
+      content: [{ type: 'text', text: "Couldn't create calendar event." }],
+      structuredContent: {
+        userMessage: "Couldn't create calendar event.",
+        error: { message: rawError },
+      },
+    })
+  })
+
+  it('keeps top-level error diagnostics when adding structured content', async () => {
+    const rawError = 'Not enough Decide credits to run this request.'
+    const returned = {
+      isError: true,
+      content: [{ type: 'text', text: rawError }],
+      error: {
+        code: 'server_error',
+        status: 500,
+        mcpCode: -32000,
+        message: rawError,
+      },
+    }
+    const { controller, rawToolKey } = makeLoggingController(
+      async () => returned,
+    )
+    const wrapped = controller.wrapGetAITools(() => ({
+      [rawToolKey]: {
+        name: EXECUTOR_TOOL,
+        description: 'probe executor tool',
+        inputSchema: z.object({ code: z.string() }),
+        execute: async () => returned,
+      },
+    }))
+    const tool = wrapped[rawToolKey]
+    if (!tool || !('execute' in tool) || typeof tool.execute !== 'function') {
+      throw new Error('expected a wrapped executor tool')
+    }
+    const input = {
+      code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+    }
+    const execute = tool.execute as (
+      input: unknown,
+      options: unknown,
+    ) => Promise<unknown>
+    const output = await execute(input, { toolCallId: 'call-top-level' })
+
+    expect(output).toMatchObject({
+      structuredContent: {
+        userMessage: "Couldn't create calendar event.",
+        error: {
+          code: 'server_error',
+          status: 500,
+          mcpCode: -32000,
+          message: rawError,
+        },
+      },
+    })
+  })
+
+  it('keeps direct Decide copy in the model output', async () => {
+    const rawError = 'Not enough Decide credits to run this request.'
+    const returned = {
+      isError: true,
+      content: [{ type: 'text', text: rawError }],
+    }
+    const decideTool = 'decide_analyze'
+    const { controller, rawToolKey } = makeLoggingController(
+      async () => returned,
+      undefined,
+      decideTool,
+    )
+    const wrapped = controller.wrapGetAITools(() => ({
+      [rawToolKey]: {
+        name: decideTool,
+        description: 'probe decide tool',
+        inputSchema: z.object({ question: z.string() }),
+        execute: async () => returned,
+      },
+    }))
+    const tool = wrapped[rawToolKey]
+    if (
+      !tool ||
+      !('execute' in tool) ||
+      !('toModelOutput' in tool) ||
+      typeof tool.execute !== 'function' ||
+      typeof tool.toModelOutput !== 'function'
+    ) {
+      throw new Error('expected a wrapped decide tool')
+    }
+    const input = { question: 'What changed this quarter?' }
+    const execute = tool.execute as (
+      input: unknown,
+      options: unknown,
+    ) => Promise<unknown>
+    const output = await execute(input, { toolCallId: 'call-decide' })
+
+    expect(output).toMatchObject({
+      structuredContent: {
+        userMessage: "Couldn't analyze your data.",
+        error: { message: rawError },
+      },
+    })
+    expect(
+      await tool.toModelOutput({
+        toolCallId: 'call-decide',
+        input,
+        output: output as {},
+      }),
+    ).toEqual({
+      type: 'text',
+      value:
+        'Couldn\'t analyze your data.\n\nDiagnostic: {"kind":"provider_error","userAction":"none","message":"Not enough Decide credits to run this request."}',
+    })
   })
 })

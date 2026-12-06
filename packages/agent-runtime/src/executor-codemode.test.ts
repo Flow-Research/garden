@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  executorFailureModelOutput,
   extractExecutorToolFailure,
   extractExecutorToolRefs,
   extractExecutorToolRefsFromInput,
@@ -66,6 +67,36 @@ describe('extractExecutorToolRefs', () => {
     expect(extractExecutorToolRefsFromInput(null)).toEqual([])
   })
 
+  it('extracts double-quoted discovery paths before serialization', () => {
+    expect(
+      extractExecutorToolFailure({
+        output: {
+          isError: true,
+          structuredContent: {
+            status: 'error',
+            error: {
+              message: 'insert.typeScriptDefinitions?.slice is not a function',
+            },
+          },
+        },
+        toolName: 'executor_execute',
+        toolInput: {
+          code: `await tools.describe.tool({ path: "google_calendar.user.calendar.calendar.events.insert" })`,
+        },
+      }),
+    ).toMatchObject({
+      userMessage: "Couldn't create calendar event.",
+    })
+  })
+
+  it('keeps discovery paths out of execution approval input refs', () => {
+    expect(
+      extractExecutorToolRefsFromInput({
+        code: `await tools.describe.tool({ path: "google_calendar.user.calendar.calendar.events.insert" })`,
+      }),
+    ).toEqual([])
+  })
+
   it('flags tool mentions without parseable references', () => {
     expect(
       mentionsUnparsedExecutorTools(
@@ -106,6 +137,8 @@ describe('extractExecutorToolRefs', () => {
     ).toEqual({
       code: 'insufficient_credits',
       message: 'Not enough Decide credits to run this request.',
+      userMessage:
+        "You're out of credits to run this analysis. Add credits, then try again.",
       kind: 'insufficient_credits',
       retryable: false,
       userAction: 'add_credits',
@@ -129,6 +162,7 @@ describe('extractExecutorToolRefs', () => {
       }),
     ).toEqual({
       message: 'Not enough Decide credits to run this request.',
+      userMessage: "Couldn't analyze your data.",
       kind: 'provider_error',
       retryable: false,
       userAction: 'none',
@@ -150,6 +184,7 @@ describe('extractExecutorToolRefs', () => {
       }),
     ).toEqual({
       message: 'First failure detail.\nSecond failure detail.',
+      userMessage: "Couldn't complete that action.",
       kind: 'provider_error',
       retryable: false,
       userAction: 'none',
@@ -157,7 +192,7 @@ describe('extractExecutorToolRefs', () => {
     })
   })
 
-  it('extracts a provider error nested in a completed execution result', () => {
+  it('leaves a completed object error return value unchanged', () => {
     expect(
       extractExecutorToolFailure({
         output: {
@@ -165,26 +200,134 @@ describe('extractExecutorToolRefs', () => {
             status: 'completed',
             result: {
               ok: false,
-              error: {
-                code: 'mcp_tool_error',
-                message: 'Not enough Decide credits to run this request.',
-              },
+              error: { code: 'channel_not_found' },
             },
           },
         },
         toolName: 'executor_execute',
         toolInput: {
-          code: 'await tools.decide.user.decide.analyze({ data: csv })',
+          code: 'return await tools.slack.user.slack.chat.postMessage({})',
         },
       }),
-    ).toEqual({
-      code: 'mcp_tool_error',
-      message: 'Not enough Decide credits to run this request.',
-      kind: 'provider_error',
-      retryable: false,
-      userAction: 'none',
-      stage: 'decide_analysis',
+    ).toBeNull()
+  })
+
+  it('offers reconnect for 401 and a permission explanation for 403', () => {
+    const output = (status: number) => ({
+      isError: true,
+      structuredContent: {
+        status: 'error',
+        error: { message: `Google returned ${status}.` },
+        details: { status },
+      },
     })
+    const toolInput = {
+      code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+    }
+
+    expect(
+      extractExecutorToolFailure({
+        output: output(401),
+        toolName: 'executor_execute',
+        toolInput,
+      }),
+    ).toMatchObject({
+      kind: 'authentication',
+      userAction: 'reconnect',
+      userMessage: 'Reconnect Google Calendar to continue.',
+    })
+    expect(
+      extractExecutorToolFailure({
+        output: output(403),
+        toolName: 'executor_execute',
+        toolInput,
+      }),
+    ).toMatchObject({
+      kind: 'permission',
+      userAction: 'permission',
+      userMessage:
+        "Garden doesn't have permission to do that in Google Calendar.",
+    })
+  })
+
+  it('sends typed recovery diagnostics without the raw provider text', () => {
+    const failure = extractExecutorToolFailure({
+      output: {
+        isError: true,
+        structuredContent: {
+          status: 'error',
+          errorCode: 'insufficient_credits',
+          error: { message: 'Not enough Decide credits to run this request.' },
+        },
+      },
+      toolName: 'tool_executor_decide_analyze',
+    })
+    if (!failure) throw new Error('expected a failure')
+    expect(executorFailureModelOutput(failure)).toBe(
+      'You\'re out of credits to run this analysis. Add credits, then try again.\n\nDiagnostic: {"kind":"insufficient_credits","userAction":"add_credits"}',
+    )
+  })
+
+  it('names the reconnect step for an authentication failure', () => {
+    expect(
+      extractExecutorToolFailure({
+        output: {
+          isError: true,
+          structuredContent: {
+            status: 'error',
+            error: { message: 'Unauthorized', status: 401 },
+          },
+        },
+        toolName: 'executor_execute',
+        toolInput: {
+          code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+        },
+      }),
+    ).toMatchObject({
+      userMessage: 'Reconnect Google Calendar to continue.',
+      kind: 'authentication',
+      userAction: 'reconnect',
+    })
+  })
+
+  it('names the action from a describe.tool discovery path', () => {
+    expect(
+      extractExecutorToolFailure({
+        output: {
+          isError: true,
+          structuredContent: {
+            status: 'error',
+            error: {
+              message: 'insert.typeScriptDefinitions?.slice is not a function',
+            },
+          },
+        },
+        toolName: 'executor_execute',
+        toolInput: {
+          code: `await tools.describe.tool({ path: 'google_calendar.user.calendar.calendar.events.insert' })`,
+        },
+      }),
+    ).toMatchObject({
+      userMessage: "Couldn't create calendar event.",
+      stage: 'mcp_handoff',
+    })
+  })
+
+  it('leaves a completed result whose return value is ok:false unchanged', () => {
+    expect(
+      extractExecutorToolFailure({
+        output: {
+          structuredContent: {
+            status: 'completed',
+            result: { ok: false, error: 'not_in_channel' },
+          },
+        },
+        toolName: 'executor_execute',
+        toolInput: {
+          code: 'return await tools.slack.user.slack.chat.postMessage({})',
+        },
+      }),
+    ).toBeNull()
   })
 
   it('classifies file-read and transport timeout failures', () => {
@@ -236,6 +379,7 @@ describe('extractExecutorToolRefs', () => {
     ).toEqual({
       code: 'mcp_tool_error',
       message: 'MCP transport returned HTTP 502.',
+      userMessage: "Couldn't use Decide.",
       kind: 'transport',
       status: 502,
       transportFailure: true,
@@ -287,5 +431,52 @@ describe('extractExecutorToolRefs', () => {
       message: 'MCP request timed out.',
       stage: 'transport_timeout',
     })
+  })
+
+  it('names a failed calendar event write without leaking the exception', () => {
+    expect(
+      extractExecutorToolFailure({
+        output: {
+          isError: true,
+          structuredContent: {
+            status: 'error',
+            failureStage: 'mcp_handoff',
+            error: {
+              message: 'insert.typeScriptDefinitions?.slice is not a function',
+            },
+          },
+        },
+        toolName: 'executor_execute',
+        toolInput: {
+          code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+        },
+      }),
+    ).toMatchObject({
+      userMessage: "Couldn't create calendar event.",
+      stage: 'mcp_handoff',
+    })
+  })
+
+  it('does not guess which action failed when a snippet has several refs', () => {
+    expect(
+      extractExecutorToolFailure({
+        output: {
+          isError: true,
+          structuredContent: {
+            status: 'error',
+            error: {
+              message: 'insert.typeScriptDefinitions?.slice is not a function',
+            },
+          },
+        },
+        toolName: 'executor_execute',
+        toolInput: {
+          code: [
+            'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+            'await tools.google_calendar.user.calendar.calendar.events.delete({})',
+          ].join('\n'),
+        },
+      }),
+    ).toMatchObject({ userMessage: "Couldn't complete that action." })
   })
 })

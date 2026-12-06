@@ -102,6 +102,7 @@ import {
   extractExecutorToolRefsFromInput,
   type ExecutorToolFailure,
 } from './executor-codemode'
+import { redactSavedExecutorFailures } from './executor-failure-history'
 import {
   renderIntegrationRouteDirective,
   isIntegrationToolAllowed,
@@ -2257,8 +2258,9 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       : renderIntegrationRouteDirective(routeDecision)
     // A selected Decide call is the requested source of truth for this turn.
     // Stop the AI SDK loop after a failed tool result so the model cannot
-    // continue with a local analysis. The failed tool output remains in the
-    // UI, where the chat model renders its exact error and stage.
+    // continue with a local analysis. The failed tool output stays in the UI,
+    // where the chat model shows the plain-language outcome and keeps the
+    // raw error in debug details.
     const stopAfterSelectedDecideFailure =
       routeDecision.status === 'selected' &&
       routeDecision.routes[0]?.slug === 'decide'
@@ -2370,6 +2372,10 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       }),
       maxRetries: THINK_TURN_MAX_RETRIES,
       sendReasoning: true,
+      messages: redactSavedExecutorFailures({
+        modelMessages: ctx.messages,
+        uiMessages: this.messages,
+      }),
       ...(systemAdditions
         ? { system: `${ctx.system}\n\n${systemAdditions}` }
         : {}),
@@ -2407,11 +2413,7 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     if (selectedRoute && this.currentIntegrationFailure) {
       return {
         action: 'block',
-        reason: [
-          `The selected ${selectedRoute.name} call failed at ${this.currentIntegrationFailure.stage}.`,
-          this.currentIntegrationFailure.message,
-          'Do not retry the integration or replace it with local analysis. Report the failure to the user and ask for a narrower request or a smaller file.',
-        ].join(' '),
+        reason: `${this.currentIntegrationFailure.userMessage} Report the outcome plainly and give one useful next step. Do not retry the integration or replace it with local analysis.`,
       } as const
     }
     if (
