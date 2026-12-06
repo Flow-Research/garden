@@ -94,6 +94,15 @@ const decideAnalysisWorkflow = Cloudflare.WorkflowResource(
   },
 )
 
+const calendarSyncWorkflow = Cloudflare.WorkflowResource(
+  deployTarget.calendarSyncWorkflowId,
+  {
+    workflowName: deployTarget.calendarSyncWorkflowName,
+    className: 'CalendarSyncWorkflow',
+    scriptName: deployTarget.workerName,
+  },
+)
+
 const githubRepoImportWorkflow = Cloudflare.WorkflowResource(
   deployTarget.githubRepoImportWorkflowId,
   {
@@ -175,8 +184,8 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     },
   },
   // Must match `triggers.crons` in apps/web/wrangler.jsonc: the 12-hour
-  // issue-run reconciler and the daily model health check.
-  crons: ['0 */12 * * *', '0 8 * * *'],
+  // issue-run reconciler, daily model health check, and ten-minute Calendar sync.
+  crons: ['0 */12 * * *', '0 8 * * *', '*/10 * * * *'],
   // Use the stable script name here. Passing the Worker declaration can
   // resolve to `undefined` while Alchemy plans another direct resource.
   tailConsumers: [deployTarget.tailWorkerName],
@@ -334,6 +343,19 @@ export default Alchemy.Stack(
           name: 'DECIDE_ANALYSIS_WORKFLOW',
           workflowName: deployedDecideAnalysisWorkflow.workflowName,
           className: 'DecideAnalysisWorkflow',
+        },
+      ],
+    })
+    const deployedCalendarSyncWorkflow = yield* calendarSyncWorkflow.pipe(
+      Effect.provide(Cloudflare.Workflows.WorkflowProvider()),
+    )
+    yield* deployed.bind(deployTarget.calendarSyncWorkflowId, {
+      bindings: [
+        {
+          type: 'workflow',
+          name: 'CALENDAR_SYNC_WORKFLOW',
+          workflowName: deployedCalendarSyncWorkflow.workflowName,
+          className: 'CalendarSyncWorkflow',
         },
       ],
     })

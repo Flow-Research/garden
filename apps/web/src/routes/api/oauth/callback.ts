@@ -8,6 +8,8 @@ import {
 } from '@/lib/server/control-plane'
 import { syncCapabilities } from '@/lib/server/capability-sync'
 import { mirrorExecutorConnection } from '@/lib/server/executor-engine/connection-mirror'
+import { appEnv } from '@/lib/server/env'
+import { startCalendarSync } from '@/lib/server/meeting-source/schedule'
 import { executorProgram } from '@/lib/server/executor-runtime'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 
@@ -85,7 +87,20 @@ export const settleOAuthCallback = Effect.fn('ExecutorOAuth.settleCallback')(
           }),
         )
       } else if (Option.isSome(mirrorResult.success)) {
-        const connectorId = mirrorResult.success.value
+        const { connectorId, mirroredAt } = mirrorResult.success.value
+        if (String(connection.integration) === 'google_calendar') {
+          yield* Effect.promise(() =>
+            startCalendarSync(
+              appEnv,
+              {
+                workspaceId: input.identity.tenant,
+                userId: input.identity.subject,
+              },
+              { kind: 'connect', mirroredAt },
+            ),
+          )
+        }
+        if (connectorId === undefined) return { ok: true as const }
         const syncResult = yield* Effect.result(
           syncCapabilities(
             connectorId,

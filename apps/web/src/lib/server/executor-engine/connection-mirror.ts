@@ -13,8 +13,11 @@ export class ConnectionMirrorError extends Schema.TaggedError<ConnectionMirrorEr
   },
 ) {}
 
-const mirrorProviderId = (executorSlug: string, connectionName: string) =>
-  `executor:${executorSlug}:${connectionName}`
+/** Formats the provider identifier used by Executor account mirrors. */
+export const mirrorProviderId = (
+  executorSlug: string,
+  connectionName: string,
+) => `executor:${executorSlug}:${connectionName}`
 
 export type MirrorConnectionInput = {
   executorSlug: string
@@ -49,7 +52,12 @@ export function mirrorRowValues(
 export const mirrorExecutorConnection = Effect.fn('ConnectionMirror.mirror')(
   function* (input: MirrorConnectionInput) {
     const connector = getConnectorByExecutorSlug(input.executorSlug)
-    if (!connector) return Option.none()
+    const connectorType =
+      connector?.id ??
+      (input.executorSlug === 'google_calendar'
+        ? input.executorSlug
+        : undefined)
+    if (connectorType === undefined) return Option.none()
     const db = yield* Effect.tryPromise({
       try: async () => getDb(appEnv),
       catch: (cause) =>
@@ -60,7 +68,7 @@ export const mirrorExecutorConnection = Effect.fn('ConnectionMirror.mirror')(
         }),
     })
     const now = new Date()
-    const values = mirrorRowValues(input, connector.id, now)
+    const values = mirrorRowValues(input, connectorType, now)
     const updated = yield* Effect.tryPromise({
       try: async () =>
         db
@@ -88,7 +96,8 @@ export const mirrorExecutorConnection = Effect.fn('ConnectionMirror.mirror')(
           cause,
         }),
     })
-    if (updated.length > 0) return Option.some(connector.id)
+    const mirrored = { connectorId: connector?.id, mirroredAt: now.getTime() }
+    if (updated.length > 0) return Option.some(mirrored)
     yield* Effect.tryPromise({
       try: async () => db.insert(schema.account).values(values),
       catch: (cause) =>
@@ -98,7 +107,7 @@ export const mirrorExecutorConnection = Effect.fn('ConnectionMirror.mirror')(
           cause,
         }),
     })
-    return Option.some(connector.id)
+    return Option.some(mirrored)
   },
 )
 
