@@ -9,6 +9,11 @@ export const user = pgTable('user', {
   name: text('name').notNull().default(''),
   emailVerified: boolean('email_verified').notNull().default(false),
   avatarUrl: text('avatar_url'),
+  /** Set once the user finishes or dismisses the product tour; null means show it. */
+  productTourCompletedAt: timestamp('product_tour_completed_at', {
+    withTimezone: true,
+    mode: 'date',
+  }),
   createdAt: timestamp('created_at', {
     withTimezone: true,
     mode: 'date',

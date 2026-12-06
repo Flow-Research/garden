@@ -1,4 +1,5 @@
 export * from './domain/items.ts'
+export * from './domain/relationships.ts'
 export * from './domain/scope.ts'
 export * from './errors.ts'
 export * from './helix/constants.ts'
@@ -11,6 +12,7 @@ export * from './services/RawFileStore.ts'
 
 export * from './services/selection.ts'
 export * from './services/freshness.ts'
+export * from './services/person.ts'
 export * from './services/write-back.ts'
 
 export {

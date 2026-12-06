@@ -11,6 +11,28 @@ export default defineConfig({
     tsconfigPaths: true,
     alias: [
       {
+        find: 'tanstack-start-manifest:v',
+        replacement: fileURLToPath(
+          new URL('./src/test/start-security/manifest.ts', import.meta.url),
+        ),
+      },
+      {
+        find: '#tanstack-router-entry',
+        replacement: fileURLToPath(
+          new URL('./src/test/start-security/router.ts', import.meta.url),
+        ),
+      },
+      {
+        find: '#tanstack-start-entry',
+        replacement: fileURLToPath(new URL('./src/start.ts', import.meta.url)),
+      },
+      {
+        find: '#tanstack-start-server-fn-resolver',
+        replacement: fileURLToPath(
+          new URL('./src/test/start-security/resolver.ts', import.meta.url),
+        ),
+      },
+      {
         find: 'cloudflare:workers',
         replacement: fileURLToPath(
           new URL('./src/test/cloudflare-workers-mock.ts', import.meta.url),
@@ -29,9 +51,10 @@ export default defineConfig({
   },
   plugins: [viteReact()],
   test: {
-    environment: 'jsdom',
+    server: {
+      deps: { inline: [/@tanstack\/(react-start|start-server-core)/] },
+    },
     globals: true,
-    setupFiles: ['./vitest.setup.ts'],
     css: false,
     // Large development hosts otherwise start enough jsdom forks to starve
     // Vitest's worker handshake and report unrelated suite timeouts.
@@ -39,5 +62,23 @@ export default defineConfig({
     testTimeout: 120_000,
     hookTimeout: 120_000,
     exclude: ['**/node_modules/**', '**/dist/**'],
+    // jsdom adds setup time to every file it runs, so only component tests
+    // (.tsx) get it. A .ts file that needs browser globals opts in with a
+    // `// @vitest-environment jsdom` comment.
+    projects: [
+      {
+        extends: true,
+        test: { name: 'node', environment: 'node', include: ['**/*.test.ts'] },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'jsdom',
+          environment: 'jsdom',
+          include: ['**/*.test.tsx'],
+          setupFiles: ['./vitest.setup.ts'],
+        },
+      },
+    ],
   },
 })
