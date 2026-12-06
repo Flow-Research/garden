@@ -506,7 +506,7 @@ criterion. This avoids two copies of each task definition.
 
 Task files contain data. The grader registry owns executable checks. This task
 shows the fields in the current schema. The issue-run runner supports its
-status fixture. The chat runner supports the two chat tasks in the registry.
+status fixture. The chat runner supports the chat task in the registry.
 
 ```ts
 import type { TaskDefinition } from '@garden/evals'
@@ -883,7 +883,7 @@ check. It is not a release gate or a broad measure of agent quality.
 
 ### Phase 3: build the first task bank
 
-The starter suite has one issue-run status task and two chat tasks. Expand it
+The starter suite has one issue-run status task and one chat task. Expand it
 to cover more Garden agent tasks and add deterministic connector simulators.
 Run three trials for tasks with variable outcomes. Add a calibrated model
 grader only for groundedness, coverage, and response quality.
