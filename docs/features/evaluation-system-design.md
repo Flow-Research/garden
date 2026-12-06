@@ -554,14 +554,15 @@ references. It does not store raw event payloads or work-product text.
 Every trial gets a unique identity. The issue-run task creates a unique issue.
 Each chat task creates a unique thread and uploads its fixture to that thread.
 The current runners use one configured workspace and agent. They do not create
-a separate workspace or Decide account for every trial.
+a separate workspace or service account for every trial.
 Before writing, both runners list the session's workspaces and the workspace's
 agents. The workspace slug must start with `garden-eval`, and the active agent
 name must start with `Garden Eval`. The agent must belong to that workspace.
 The chat runner sends `workspace_id` when it creates a thread and checks the
 returned workspace and agent IDs before it uploads a file or sends a message.
 These checks do not prove the agent's effective connector grants. The operator
-must inspect those grants and use an isolated account and Decide environment.
+must inspect those grants and use an isolated account and environment for
+external services.
 
 ```mermaid
 flowchart TB

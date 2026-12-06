@@ -489,6 +489,5 @@ export function createGardenApiClient(config: GardenApiConfig) {
         fetcher,
       )
     },
-
   }
 }
