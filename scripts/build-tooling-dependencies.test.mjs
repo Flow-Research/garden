@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { PassThrough, Readable } from 'node:stream'
 import { test } from 'node:test'
 import { crc32, deflateSync } from 'node:zlib'
 
@@ -86,10 +87,10 @@ test('the glob owners still read files and return from nested brace patterns', (
   const archiveGlob = archiverUtilsRequire('glob')
   const testcontainersGlob = testcontainersArchiveUtilsRequire('glob')
   const typeormGlob = typeormRequire('glob')
-  assert.deepEqual(archiveGlob.sync('{package,turbo}.json', { cwd: root }), [
-    'package.json',
-    'turbo.json',
-  ])
+  assert.deepEqual(
+    archiveGlob.sync('{package,turbo}.json', { cwd: root }).sort(),
+    ['package.json', 'turbo.json'],
+  )
   assert.deepEqual(
     testcontainersGlob.sync('{package,turbo}.json', { cwd: root }).sort(),
     ['package.json', 'turbo.json'],
@@ -100,8 +101,24 @@ test('the glob owners still read files and return from nested brace patterns', (
   )
   const [, pattern] = nestedPatterns[1]
   assert.deepEqual(typeormGlob.globSync(pattern, { cwd: root }), [])
-  // glob 7 returns an unmatched pattern that has no glob characters left.
-  assert.ok(archiveGlob.sync(pattern, { cwd: root }).length <= 1)
+  assert.deepEqual(archiveGlob.sync(pattern, { cwd: root }), [])
+})
+
+test('ExcelJS streams rows through its installed ZIP reader', async () => {
+  const ExcelJS = exceljsRequire('exceljs')
+  const stream = new PassThrough()
+  const chunks = []
+  stream.on('data', (chunk) => chunks.push(chunk))
+  const writer = new ExcelJS.stream.xlsx.WorkbookWriter({ stream })
+  writer.addWorksheet('Example').addRow(['name', 42]).commit()
+  await writer.commit()
+  const bytes = Buffer.concat(chunks)
+  const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([bytes]))
+  const rows = []
+  for await (const sheet of reader) {
+    for await (const row of sheet) rows.push(row.values.slice(1))
+  }
+  assert.deepEqual(rows, [['name', 42]])
 })
 
 test('the Think skill runner resolves its Bash peer for workspace globs', async () => {
