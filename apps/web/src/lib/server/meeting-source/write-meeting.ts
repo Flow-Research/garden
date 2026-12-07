@@ -99,6 +99,7 @@ const eventLinkColumns = [
   calendarEventLink.googleEventId,
 ]
 
+const CANCELLED_SUMMARY = 'Cancelled'
 const CANCELLED_BODY_LINE = 'Status: cancelled'
 const ATTENDED_BY = 'ATTENDED_BY'
 
@@ -209,7 +210,7 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
         yield* brain.addItem(
           {
             ...item,
-            summary: 'Cancelled',
+            summary: CANCELLED_SUMMARY,
             body:
               body === CANCELLED_BODY_LINE ||
               body.startsWith(`${CANCELLED_BODY_LINE}\n`)
@@ -295,6 +296,20 @@ async function confirmMembers(
   if (details?.key !== key || details.isOrganizer !== isOrganizer) return []
   if (isOrganizer) return details.memberUserIds
   return own?.kind === 'meeting' ? [userId] : []
+}
+
+/** Checks that Google still has the syncing member's copy of this Meeting. */
+async function hasActiveCopy(
+  { userId, googleEventId, cursor, readCopy }: MeetingWrite,
+  key: string,
+  isOrganizer: boolean,
+) {
+  const copy = await readCopy(userId, cursor.calendarKey, googleEventId)
+  return (
+    copy !== null &&
+    copyDetails(copy)?.key === key &&
+    (isOrganizer || copy.kind === 'meeting')
+  )
 }
 
 const withoutCancelledLine = (body: string) =>
@@ -440,13 +455,19 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
     const included = audience.includes(userId)
     const ownsDetails =
       isOrganizer || stored === null || (included && audience.length === 1)
+    // A listed page can predate the cancellation, so clearing it needs a fresh read.
+    const staysCancelled =
+      stored?.summary === CANCELLED_SUMMARY &&
+      (isOrganizer || included) &&
+      !(await hasActiveCopy(input, key, isOrganizer))
+    const reactivates = included && !staysCancelled
     const scope = membersScope(audience)
     const result = await Effect.runPromiseExit(
       Effect.gen(function* () {
         const actor = { _tag: 'Human' as const, userId }
         const at = yield* DateTime.now
         const storedBody = stored?.body ?? ''
-        const keptBody = included
+        const keptBody = reactivates
           ? withoutCancelledLine(storedBody)
           : storedBody
         const meeting = yield* brain.addItem(
@@ -456,8 +477,10 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
                 kind: Kind.make('note'),
                 type: 'meeting',
                 label: candidate.title || '(No title)',
-                summary: '',
-                body: candidate.body,
+                summary: staysCancelled ? CANCELLED_SUMMARY : '',
+                body: staysCancelled
+                  ? `${CANCELLED_BODY_LINE}\n${candidate.body}`
+                  : candidate.body,
                 occurredAt: DateTime.makeUnsafe(candidate.occurredAt),
                 canonical: { type: 'gcal', value: candidate.key },
                 scope,
@@ -468,7 +491,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
               }
             : {
                 ...stored,
-                summary: included ? '' : stored.summary,
+                summary: reactivates ? '' : stored.summary,
                 body: candidate.guestsHidden
                   ? keptBody.replace(/\nAttendees: [^\n]*$/, '')
                   : keptBody,
@@ -514,7 +537,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       }),
     )
     if (Exit.isFailure(result)) return result
-    if (plan.kind === 'skip') return Exit.succeed(undefined)
+    if (plan.kind === 'skip' || staysCancelled) return Exit.succeed(undefined)
     if (!included) {
       await tx
         .update(calendarEventLink)

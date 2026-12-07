@@ -975,6 +975,48 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       )
     })
 
+    it.each(['organizer', 'guest'] as const)(
+      'clears a cancellation from the %s page only when the copy is still active',
+      async (role) => {
+        const { ada, tunde, write, event, links, read, readCopy } = await setup(
+          testDb.db,
+        )
+        await write(ada.id)
+        const [link] = await links()
+        if (link?.meetingItemId == null)
+          throw new Error('Missing calendar link')
+        const copy = event(ada.id)
+        await write(ada.id, { id: copy.id, status: 'cancelled' })
+        const syncing = role === 'organizer' ? ada : tunde
+        const meeting = () => read(link.meetingItemId ?? '', tunde.id)
+
+        for (const stale of [
+          { kind: 'cancel' as const, googleEventId: event(syncing.id).id },
+          null,
+        ]) {
+          readCopy.mockResolvedValueOnce(stale)
+          await write(syncing.id)
+          await expect(meeting()).resolves.toMatchObject({
+            summary: 'Cancelled',
+            body: expect.stringMatching(
+              /^Status: cancelled\n(?!Status: cancelled)/,
+            ),
+          })
+          expect(
+            (await links()).filter(
+              (row) => row.meetingItemId !== null && !row.cancelled,
+            ),
+          ).toEqual([])
+        }
+
+        await write(syncing.id)
+        await expect(meeting()).resolves.toMatchObject({
+          summary: '',
+          body: expect.not.stringContaining('Status: cancelled'),
+        })
+      },
+    )
+
     it('writes separate Meetings for separate occurrences', async () => {
       const { db } = testDb
       const { workspaceId, ada, uid, write, event } = await setup(db)
