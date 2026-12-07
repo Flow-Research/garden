@@ -807,6 +807,37 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       },
     )
 
+    it.each(['accepted', 'declined'])(
+      'keeps the guest list hidden from an outdated guest page after the organizer %s',
+      async (responseStatus) => {
+        const { ada, tunde, write, links, event, read, attendeeKeys } =
+          await setup(testDb.db)
+        await write(ada.id)
+        const [link] = await links()
+        if (link?.meetingItemId == null)
+          throw new Error('Missing calendar link')
+        const itemId = link.meetingItemId
+        const copy = event(ada.id)
+        await write(ada.id, {
+          ...copy,
+          guestsCanSeeOtherGuests: false,
+          attendees: copy.attendees?.map((guest) =>
+            guest.self ? { ...guest, responseStatus } : guest,
+          ),
+        })
+
+        await write(tunde.id)
+        expect((await read(itemId, tunde.id))?.body).not.toContain('Attendees')
+        await expect(attendeeKeys(itemId)).resolves.toEqual([])
+
+        await write(ada.id)
+        expect((await read(itemId, tunde.id))?.body).toContain('Attendees')
+        await expect(attendeeKeys(itemId)).resolves.toEqual(
+          [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
+        )
+      },
+    )
+
     it('removes a previously synced Meeting when its invite grows past the member cap', async () => {
       const { db } = testDb
       const { workspaceId, ada, tunde, members, write, links, event, read } =

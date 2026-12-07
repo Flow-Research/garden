@@ -50,7 +50,7 @@ A guest's copy can be edited privately or show only part of the guest list. If a
 
 To add someone to an existing or previously deleted Meeting, Garden reads a current Calendar copy. The organizer's copy decides when Garden can read it. Otherwise the new member's own active copy is enough. Access stays withheld until one of them confirms it.
 
-When the organizer hides the guest list, the Meeting stores no attendee names or `ATTENDED_BY` links. The `members` scope still controls who can read it.
+When the organizer hides the guest list, the Meeting stores no attendee names or `ATTENDED_BY` links. Outdated guest copies cannot bring them back. Once a Meeting is shared, only the organizer's copy can show the list again. The `members` scope still controls who can read it.
 
 If Google denies access to a copy or cannot find it, Garden treats it as unavailable. A temporary read error makes the Workflow retry the page. If retries run out, Garden marks the sync failed and keeps the previous sync token so the next run can process the page again.
 

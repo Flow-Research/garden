@@ -102,6 +102,7 @@ const eventLinkColumns = [
 const CANCELLED_SUMMARY = 'Cancelled'
 const CANCELLED_BODY_LINE = 'Status: cancelled'
 const ATTENDED_BY = 'ATTENDED_BY'
+const ATTENDEES_LINE = /\nAttendees: [^\n]*$/
 
 const meetingLinksFilter = (workspaceId: WorkspaceId, key: string) =>
   and(
@@ -346,7 +347,7 @@ function restoreSharedDetails(
   const body = storedBody ?? ''
   const cancelled =
     withoutCancelledLine(body) === body ? '' : `${CANCELLED_BODY_LINE}\n`
-  const attendees = /\nAttendees: [^\n]*$/.exec(body)?.[0] ?? ''
+  const attendees = ATTENDEES_LINE.exec(body)?.[0] ?? ''
   return {
     label: title || '(No title)',
     occurredAt: DateTime.makeUnsafe(start),
@@ -520,6 +521,20 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       stored === null || shared === undefined
         ? undefined
         : restoreSharedDetails(stored, shared)
+    // A body without attendees records that the list is hidden. Only a guest who
+    // created the Meeting and reads it alone can unhide it without the organizer.
+    const ownsVisibility =
+      ownsDetails &&
+      (isOrganizer ||
+        stored === null ||
+        (stored.origin.actor._tag === 'Human' &&
+          stored.origin.actor.userId === userId))
+    const guestsHidden =
+      candidate.guestsHidden ||
+      (!ownsVisibility && !ATTENDEES_LINE.test(stored?.body ?? ''))
+    const candidateBody = guestsHidden
+      ? candidate.body.replace(ATTENDEES_LINE, '')
+      : candidate.body
     const scope = membersScope(audience)
     const result = await Effect.runPromiseExit(
       Effect.gen(function* () {
@@ -538,8 +553,8 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
                 label: candidate.title || '(No title)',
                 summary: staysCancelled ? CANCELLED_SUMMARY : '',
                 body: staysCancelled
-                  ? `${CANCELLED_BODY_LINE}\n${candidate.body}`
-                  : candidate.body,
+                  ? `${CANCELLED_BODY_LINE}\n${candidateBody}`
+                  : candidateBody,
                 occurredAt: DateTime.makeUnsafe(candidate.occurredAt),
                 canonical: { type: 'gcal', value: candidate.key },
                 scope,
@@ -552,8 +567,8 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
                 ...stored,
                 ...restored,
                 summary: reactivates ? '' : stored.summary,
-                body: candidate.guestsHidden
-                  ? keptBody.replace(/\nAttendees: [^\n]*$/, '')
+                body: guestsHidden
+                  ? keptBody.replace(ATTENDEES_LINE, '')
                   : keptBody,
                 scope,
               },
@@ -573,7 +588,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
           else attendeeIds.delete(personId)
         }
         // Links would show guests who else is invited.
-        if (candidate.guestsHidden) attendeeIds.clear()
+        if (guestsHidden) attendeeIds.clear()
         for (const to of currentIds) {
           if (attendeeIds.has(to)) continue
           yield* brain.unlinkItems({
