@@ -533,6 +533,13 @@
       "when": 1796647290594,
       "tag": "0075_calendar_copy_cancellation",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796648593882,
+      "tag": "0076_calendar_pending_meeting_link",
+      "breakpoints": true
     }
   ]
 }

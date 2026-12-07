@@ -124,23 +124,24 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
 
     const result = await Effect.runPromiseExit(
       Effect.gen(function* () {
-        const item = yield* brain.read(
-          ItemId.make(copy.meetingItemId),
-          workspaceId,
-          null,
-        )
+        const item = yield* copy.meetingItemId === null
+          ? brain.readMeetingByCanonicalKey(workspaceId, copy.meetingKey)
+          : brain.read(ItemId.make(copy.meetingItemId), workspaceId, null)
         if (
-          item?.type !== 'meeting' ||
+          item?.tenantId !== workspaceId ||
+          item.type !== 'meeting' ||
           item.canonical?.value !== copy.meetingKey
         )
           return
-
         const otherMembers =
           item.scope?.kind === 'members'
             ? item.scope.userIds.filter((id) => id !== userId)
             : []
         const anotherCopyIsActive = copies.some(
-          (row) => !row.cancelled && otherMembers.includes(row.userId),
+          (row) =>
+            row.meetingItemId !== null &&
+            !row.cancelled &&
+            otherMembers.includes(row.userId),
         )
         if (anotherCopyIsActive) {
           yield* brain.addItem(
@@ -169,6 +170,12 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
           }
           return
         }
+        if (
+          copy.meetingItemId === null &&
+          item.scope?.kind === 'members' &&
+          !item.scope.userIds.includes(userId)
+        )
+          return
 
         const body = item.body ?? ''
         yield* brain.addItem(
@@ -232,6 +239,27 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
   )
   if (plan.kind === 'meeting' && matchedAttendees.length === 0) return processed
 
+  if (plan.kind === 'meeting') {
+    // Commit the key before Helix can persist a Meeting without its Postgres link.
+    const reserved = yield* withMeetingLock(input, key, async (tx) => {
+      const pending = { meetingKey: key, meetingItemId: null }
+      await tx
+        .insert(calendarEventLink)
+        .values({ ...eventLinkKey(input), ...pending })
+        .onConflictDoUpdate({
+          target: [
+            calendarEventLink.workspaceId,
+            calendarEventLink.userId,
+            calendarEventLink.googleEventId,
+          ],
+          set: { ...pending, cancelled: false },
+          setWhere: sql`${calendarEventLink.meetingKey} <> ${key}`,
+        })
+      return Exit.succeed(undefined)
+    })
+    if (reserved.kind === 'superseded') return reserved
+  }
+
   return yield* withMeetingLock(input, key, async (tx) => {
     const existing = await Effect.runPromiseExit(
       brain.readMeetingByCanonicalKey(workspaceId, key),
@@ -243,7 +271,9 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
     const match = meetingLinksFilter(workspaceId, key)
     const copies = await tx.select().from(calendarEventLink).where(match)
     const activeMembers = new Set(
-      copies.filter((row) => !row.cancelled).map((row) => row.userId),
+      copies
+        .filter((row) => row.meetingItemId !== null && !row.cancelled)
+        .map((row) => row.userId),
     )
     const cancelledMembers = new Set(
       copies
@@ -276,7 +306,10 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
           .limit(1)
         if (membership !== undefined) {
           const organizerCopy = copies.find(
-            (row) => row.userId === organizer.userId && !row.cancelled,
+            (row) =>
+              row.userId === organizer.userId &&
+              row.meetingItemId !== null &&
+              !row.cancelled,
           )
           const eventId =
             organizer.userId === userId

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { ItemId, WorkspaceId } from '@garden/brain/domain'
 import { membersScope } from '@garden/brain/domain/scope'
+import { HelixError } from '@garden/brain/errors'
 import { LABELS, PROPS, SOURCE_KEY_PROP } from '@garden/brain/helix'
 import { Brain } from '@garden/brain/services/brain'
 import { EMBEDDING_DIM } from '@garden/brain/services/embeddings'
@@ -161,12 +162,12 @@ async function setup(db: Db, extraMembers = 0) {
     ada.id,
     tunde.id,
   ])
-  const write = (userId: string, copy = event(userId)) => {
+  const write = (userId: string, copy = event(userId), writer = brain) => {
     const plan = planMeeting(copy, userId, membersByEmail)
     return Effect.runPromise(
       writeMeeting({
         db,
-        brain,
+        brain: writer,
         workspaceId,
         userId,
         googleEventId: copy.id,
@@ -250,7 +251,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         await setup(db)
       await write(ada.id)
       const [link] = await links()
-      if (link === undefined) throw new Error('Missing calendar link')
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
       const owner = { workspaceId, userId: ada.id }
       const claimedCursor = await beginCalendarSync(
         db,
@@ -348,8 +349,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         ]
         expect(meetingIds).toHaveLength(1)
         const [meetingItemId] = meetingIds
-        if (meetingItemId === undefined)
-          throw new Error('Missing calendar link')
+        if (meetingItemId == null) throw new Error('Missing calendar link')
 
         const expectedScope = membersScope([ada.id, tunde.id])
         await expect(read(meetingItemId, ada.id)).resolves.toMatchObject({
@@ -412,7 +412,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       } = await setup(db)
       await write(ada.id)
       const [link] = await links()
-      if (link === undefined) throw new Error('Missing calendar link')
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
 
       const before = event(ada.id)
       await write(ada.id, {
@@ -489,7 +489,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
       await write(ada.id)
       const [link] = await links()
-      if (link === undefined) throw new Error('Missing calendar link')
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
       await db
         .delete(calendarEventLink)
         .where(eq(calendarEventLink.workspaceId, workspaceId))
@@ -524,7 +524,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         await setup(db)
       await write(ada.id)
       const [link] = await links()
-      if (link === undefined) throw new Error('Missing calendar link')
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
 
       const copy = event(ada.id)
       await write(ada.id, {
@@ -555,7 +555,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         attendees: [{ email: ada.email, self: true }],
       })
       const [link] = await links()
-      if (link === undefined) throw new Error('Missing calendar link')
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
 
       await write(ada.id, {
         ...copy,
@@ -581,7 +581,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const eventLinks = await links()
       expect(eventLinks).toHaveLength(2)
       const [link] = eventLinks
-      if (link === undefined) throw new Error('Missing calendar link')
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
       await expect(read(link.meetingItemId, tunde.id)).resolves.not.toBeNull()
 
       const oversized = {
@@ -619,7 +619,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       }
       await write(ada.id, copy)
       const [link] = await links()
-      if (link === undefined) throw new Error('Missing calendar link')
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
       await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual(
         members.map(({ id }) => personSourceKey(id)).sort(),
       )
@@ -640,7 +640,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await write(ada.id)
       await write(tunde.id)
       const [link] = await links()
-      if (link === undefined) throw new Error('Missing calendar link')
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
       const meetingId = link.meetingItemId
       const cancellation = { id: event(tunde.id).id, status: 'cancelled' }
 
@@ -677,13 +677,54 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ])
     })
 
+    it('recovers an ID-only cancellation after the initial Helix write partially completes', async () => {
+      const { db } = testDb
+      const { ada, brain, workspaceId, uid, event, write, links } =
+        await setup(db)
+      const copy = event(ada.id)
+      const key = `gcal:${uid}`
+      const interrupted = {
+        ...brain,
+        addItem: (...args: Parameters<typeof brain.addItem>) =>
+          args[0].type !== 'meeting'
+            ? brain.addItem(...args)
+            : Effect.gen(function* () {
+                const pending = yield* Effect.promise(() => links())
+                expect(pending).toMatchObject([
+                  {
+                    googleEventId: copy.id,
+                    meetingKey: key,
+                    meetingItemId: null,
+                  },
+                ])
+                yield* brain.addItem(...args)
+                return yield* Effect.fail(
+                  new HelixError({
+                    message: 'interrupted after durable write',
+                  }),
+                )
+              }),
+      }
+      await expect(write(ada.id, copy, interrupted)).rejects.toThrow(
+        'interrupted after durable write',
+      )
+      await expect(links()).resolves.toMatchObject([
+        { meetingKey: key, meetingItemId: null, cancelled: false },
+      ])
+      await write(ada.id, { id: copy.id, status: 'cancelled' })
+      await expect(
+        Effect.runPromise(brain.readMeetingByCanonicalKey(workspaceId, key)),
+      ).resolves.toMatchObject({ summary: 'Cancelled' })
+      await expect(links()).resolves.toMatchObject([{ cancelled: true }])
+    })
+
     it('keeps a cancelled Meeting and marks its body once when Google only sends the id', async () => {
       const { db } = testDb
       const { ada, tunde, write, links, event, read, attendeeKeys } =
         await setup(db)
       await write(ada.id)
       const [link] = await links()
-      if (link === undefined) throw new Error('Missing calendar link')
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
       const original = await read(link.meetingItemId)
       const cancellation = { id: event(ada.id).id, status: 'cancelled' }
       await write(ada.id, cancellation)

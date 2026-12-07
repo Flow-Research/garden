@@ -16,7 +16,7 @@ Connect your Google Calendar under **Connections** to bring qualifying events fr
 
 Each member authorizes their own Calendar connection so Garden only reads calendars their owners opted to share. The sync uses the member's existing Executor connection and allows only the Google Calendar `events.list` and `events.get` operations.
 
-Garden uses `gcal:<iCalUID>` for a one-off event and `gcal:<iCalUID>:<originalStartTime>` for a recurring occurrence. The recurring key uses the original start in UTC for timed events and the calendar date for all-day events. These keys deduplicate copies across calendars and stay the same when a recurring occurrence moves. The Google event ID is stored in a per-calendar lookup so Garden can identify a cancellation that arrives with just the ID and status.
+Garden uses `gcal:<iCalUID>` for a one-off event and `gcal:<iCalUID>:<originalStartTime>` for a recurring occurrence. The recurring key uses the original start in UTC for timed events and the calendar date for all-day events. These keys deduplicate copies across calendars and stay the same when a recurring occurrence moves. Garden saves the Google event ID and canonical key before writing the Meeting. An ID-only cancellation can use that key even if the Meeting write stopped before saving its item ID.
 
 ## Scope
 

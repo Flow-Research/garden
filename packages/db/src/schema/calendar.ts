@@ -64,7 +64,7 @@ export const calendarEventLink = pgTable(
       .references(() => user.id, { onDelete: 'cascade' }),
     googleEventId: text('google_event_id').notNull(),
     meetingKey: text('meeting_key').notNull(),
-    meetingItemId: text('meeting_item_id').notNull(),
+    meetingItemId: text('meeting_item_id'),
     cancelled: boolean('cancelled').notNull().default(false),
   },
   (table) => [

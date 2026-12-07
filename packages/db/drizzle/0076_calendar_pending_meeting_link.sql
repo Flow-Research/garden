@@ -1,0 +1,1 @@
+ALTER TABLE "calendar_event_link" ALTER COLUMN "meeting_item_id" DROP NOT NULL;
