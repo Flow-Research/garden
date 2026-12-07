@@ -660,7 +660,9 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const cancellation = { id: event(tunde.id).id, status: 'cancelled' }
 
       await write(tunde.id, cancellation)
-      expect((await read(meetingId, ada.id))?.summary).not.toBe('Cancelled')
+      const meeting = await read(meetingId, ada.id)
+      expect(meeting).toMatchObject({ scope: membersScope([ada.id]) })
+      expect(meeting).not.toMatchObject({ summary: 'Cancelled' })
       await expect(read(meetingId, tunde.id)).resolves.toBeNull()
       await expect(attendeeKeys(meetingId)).resolves.toEqual([
         personSourceKey(ada.id),
