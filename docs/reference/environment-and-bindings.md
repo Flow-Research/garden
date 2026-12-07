@@ -30,7 +30,7 @@ Durable Object migrations run from tag `v1` to `v11` in `apps/web/wrangler.jsonc
 | `RUN_WORKFLOW`             | `RunWorkflow`            | `garden-run-workflow-local`              | Durable execution for issue and automation runs. | `packages/server/src/issues/run-service.ts`, `packages/server/src/automations/run-service.ts` |
 | `DECIDE_ANALYSIS_WORKFLOW` | `DecideAnalysisWorkflow` | `garden-decide-analysis-workflow-local`  | Durable Decide analysis runs.                   | `apps/web/src/lib/server/decide-analysis/service.ts`                             |
 | `GITHUB_REPO_IMPORT_WORKFLOW` | `GitHubRepoImportWorkflow` | `garden-github-repo-import-workflow-local` | Imports a linked repository's open GitHub issues onto a Team board. | `apps/web/src/lib/server/team-repositories.ts` |
-| `CALENDAR_SYNC_WORKFLOW` | `CalendarSyncWorkflow` | `garden-calendar-sync-workflow-local` | Reads a member's primary Google Calendar and writes Meetings to the Brain. | `apps/web/src/calendar-sync-workflow.ts` |
+| `CALENDAR_SYNC_WORKFLOW` | `CalendarSyncWorkflow` | `garden-calendar-sync-workflow-local` | Reads a member's primary Google Calendar and writes Meetings to the Brain. | `apps/web/src/lib/server/meeting-source/schedule.ts` |
 
 Deployed Workflow names come from `workflowName`, `decideAnalysisWorkflowName`, `githubRepoImportWorkflowName`, and `calendarSyncWorkflowName` in `deploy-targets.mjs`.
 
