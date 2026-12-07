@@ -169,7 +169,14 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             (await isWorkflowRunning(this.env, runId))
           )
             return 'already_running' as const
-          return beginCalendarSync(db, owner, event.instanceId, new Date())
+          const claimed = await beginCalendarSync(
+            db,
+            owner,
+            event.instanceId,
+            new Date(),
+            runId,
+          )
+          return claimed ?? ('already_running' as const)
         }),
       )
       if (typeof begun === 'string') return { status: begun }

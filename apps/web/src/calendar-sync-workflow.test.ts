@@ -182,6 +182,18 @@ const seedCursor = (
     windowStart: savedWindow,
   })
 
+async function claim(runId: string, now: Date, endedRunId?: string) {
+  const cursor = await beginCalendarSync(
+    database.db,
+    { workspaceId, userId },
+    runId,
+    now,
+    endedRunId,
+  )
+  if (cursor === null) throw new Error(`${runId} could not claim the calendar`)
+  return cursor
+}
+
 describe('Calendar sync', () => {
   it.each(['queued', 'running', 'waiting', 'paused'])(
     'leaves a %s sync in control of its cursor',
@@ -230,6 +242,41 @@ describe('Calendar sync', () => {
       })
     },
   )
+
+  it('yields when another run replaces the ended run first', async () => {
+    await seedCursor('existing')
+    await claim('dead-run', new Date())
+    getInstance.mockResolvedValueOnce({
+      status: async () => {
+        await claim('other-run', new Date(), 'dead-run')
+        return { status: 'errored' }
+      },
+    })
+    await expect(runWorkflow()).resolves.toEqual({ status: 'already_running' })
+    expect(await state()).toMatchObject({
+      runId: 'other-run',
+      status: 'syncing',
+    })
+    expect(reader).not.toHaveBeenCalled()
+  })
+
+  it('gives a first claim to exactly one run and lets that run retry', async () => {
+    const runs = ['first-run', 'second-run']
+    const claims = await Promise.all(
+      runs.map((runId) =>
+        beginCalendarSync(
+          database.db,
+          { workspaceId, userId },
+          runId,
+          savedWindow,
+        ),
+      ),
+    )
+    const [winner, ...others] = claims.filter((claimed) => claimed !== null)
+    expect(others).toEqual([])
+    if (winner === undefined) throw new Error('No run claimed the calendar')
+    await expect(claim(winner.runId, new Date())).resolves.toEqual(winner)
+  })
 
   it('cancels linked events that a full sync no longer lists', async () => {
     await seedCursor('expired')
@@ -506,12 +553,7 @@ describe('Calendar sync', () => {
   it('reuses the committed calendar binding only for the run that owns it', async () => {
     const { db } = database
     const owner = { workspaceId, userId }
-    const initial = await beginCalendarSync(
-      db,
-      owner,
-      'calendar-run',
-      savedWindow,
-    )
+    const initial = await claim('calendar-run', savedWindow)
     const boundAt = new Date('2026-12-07T14:00:00.000Z')
     const retriedAt = new Date('2026-12-07T14:01:00.000Z')
     const bound = await bindCalendarSource(
@@ -534,7 +576,7 @@ describe('Calendar sync', () => {
       windowStart: bound?.windowStart,
     })
 
-    await beginCalendarSync(db, owner, 'newer-run', retriedAt)
+    await claim('newer-run', retriedAt, 'calendar-run')
     await expect(
       bindCalendarSource(db, owner, initial, primary.key, retriedAt),
     ).resolves.toBeNull()
@@ -592,12 +634,7 @@ describe('Calendar sync', () => {
     await seedCursor('existing')
     reader.mockImplementationOnce(() =>
       Effect.promise(async () => {
-        await beginCalendarSync(
-          database.db,
-          { workspaceId, userId },
-          'newer-run',
-          new Date(),
-        )
+        await claim('newer-run', new Date(), 'calendar-run')
         return {
           kind: 'ok' as const,
           value: {
@@ -656,12 +693,7 @@ describe('Calendar sync', () => {
 
   it('compares and sets even a null token, with exactly one winner under concurrency', async () => {
     const owner = { workspaceId, userId }
-    const cursor = await beginCalendarSync(
-      database.db,
-      owner,
-      'calendar-run',
-      new Date(),
-    )
+    const cursor = await claim('calendar-run', new Date())
     const outcomes = await Promise.all(
       ['first', 'second'].map((syncToken) =>
         compareAndSetCalendarSync(database.db, owner, cursor, { syncToken }),

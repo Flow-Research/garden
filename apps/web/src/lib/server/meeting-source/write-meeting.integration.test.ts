@@ -316,7 +316,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             db,
             brain: { ...brain, addItem },
             googleEventId: copy.id,
-            cursor: { ...claimedCursor, calendarKey: cursor.calendarKey },
+            cursor: { ...cursor, runId: 'new-run' },
             plan: { kind: 'cancel', googleEventId: copy.id },
             readCopy: () => Promise.resolve(null),
           }),

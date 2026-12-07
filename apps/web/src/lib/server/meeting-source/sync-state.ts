@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, ne, or, sql } from 'drizzle-orm'
 import type { Db } from '@garden/db/runtime'
 import { calendarSyncState as state } from '@garden/db/schema'
 import { calendarSyncStateSelectSchema } from '@garden/db/validation'
@@ -56,12 +56,16 @@ export async function unfinishedCalendarRun(db: Db, owner: CalendarOwner) {
   return row?.runId ?? null
 }
 
-/** Claims the member's calendar cursor for this Workflow without resetting the window. */
+/**
+ * Claims the member's calendar cursor for this Workflow without resetting the window.
+ * Returns null when a run other than `endedRunId` holds an unfinished claim.
+ */
 export async function beginCalendarSync(
   db: Db,
   owner: CalendarOwner,
   runId: string,
   now: Date,
+  endedRunId: string | null = null,
 ) {
   const [row] = await db
     .insert(state)
@@ -74,8 +78,14 @@ export async function beginCalendarSync(
     .onConflictDoUpdate({
       target: [state.workspaceId, state.userId],
       set: { runId, status: 'syncing', lastError: null },
+      setWhere: or(
+        ne(state.status, 'syncing'),
+        eq(state.runId, runId),
+        sql`${state.runId} is not distinct from ${endedRunId}`,
+      ),
     })
     .returning()
+  if (row === undefined) return null
   const { calendarKey, syncToken, windowStart } =
     calendarSyncStateSelectSchema.parse(row)
   return { runId, calendarKey, syncToken, windowStart }
