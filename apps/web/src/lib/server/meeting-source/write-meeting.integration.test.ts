@@ -562,7 +562,10 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           .filter((note) => note[PROPS.type] === 'meeting')
           .map((note) => note[SOURCE_KEY_PROP])
           .sort(),
-      ).toEqual(dates.map((dateTime) => `gcal:${uid}:${dateTime}`))
+      ).toEqual([
+        `gcal:${uid}:2026-11-20T14:00:00.000Z`,
+        `gcal:${uid}:2026-11-27T14:00:00.000Z`,
+      ])
     })
   },
 )

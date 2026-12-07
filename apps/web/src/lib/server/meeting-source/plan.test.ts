@@ -91,7 +91,7 @@ describe('planMeeting', () => {
     }
     expect(planMeeting(occurrence, ada.id, members)).toMatchObject({
       kind: 'meeting',
-      key: `gcal:calendar-uid@google.com:${start}`,
+      key: 'gcal:calendar-uid@google.com:2026-12-01T13:30:00.000Z',
       occurredAt: start,
     })
     expect(
@@ -106,7 +106,7 @@ describe('planMeeting', () => {
       ),
     ).toMatchObject({
       kind: 'meeting',
-      key: `gcal:calendar-uid@google.com:${start}`,
+      key: 'gcal:calendar-uid@google.com:2026-12-01T13:30:00.000Z',
       occurredAt: '2026-12-01T16:00:00+01:00',
     })
     expect(
@@ -123,6 +123,22 @@ describe('planMeeting', () => {
       kind: 'meeting',
       key: 'gcal:calendar-uid@google.com:2026-12-08',
     })
+  })
+
+  it('uses the same recurring key for the same instant in different offsets', () => {
+    const occurrence = { ...baseEvent, recurringEventId: 'series' }
+    for (const dateTime of [start, '2026-12-01T08:30:00-05:00']) {
+      expect(
+        planMeeting(
+          { ...occurrence, originalStartTime: { dateTime } },
+          ada.id,
+          members,
+        ),
+      ).toMatchObject({
+        kind: 'meeting',
+        key: 'gcal:calendar-uid@google.com:2026-12-01T13:30:00.000Z',
+      })
+    }
   })
 
   it('requires source identity and a start time for active events', () => {

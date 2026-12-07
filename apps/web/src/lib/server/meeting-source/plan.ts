@@ -78,7 +78,11 @@ export function planMeeting(
     return { kind: 'skip', reason: 'unsupported_event_type' }
   }
 
-  const originalStart = eventTime(event.originalStartTime)
+  const originalStartTime = event.originalStartTime
+  const originalStart =
+    originalStartTime?.dateTime === undefined
+      ? originalStartTime?.date
+      : new Date(originalStartTime.dateTime).toISOString()
   if (!event.iCalUID || (event.recurringEventId && !originalStart)) {
     return { kind: 'skip', reason: 'missing_identity' }
   }
