@@ -87,14 +87,27 @@ export async function bindCalendarSource(
     windowStart: calendarWindowStart(now),
     lastSyncedAt: null,
   }
-  return (await compareAndSetCalendarSync(db, owner, cursor, updated))
-    ? {
-        runId: cursor.runId,
-        calendarKey,
-        syncToken: null,
-        windowStart: updated.windowStart,
-      }
-    : null
+  if (await compareAndSetCalendarSync(db, owner, cursor, updated)) {
+    return {
+      runId: cursor.runId,
+      calendarKey,
+      syncToken: null,
+      windowStart: updated.windowStart,
+    }
+  }
+
+  // The binding can commit before the Workflow records the step result.
+  const [bound] = await db
+    .select({ syncToken: state.syncToken, windowStart: state.windowStart })
+    .from(state)
+    .where(
+      and(
+        ownerFilter(owner),
+        eq(state.runId, cursor.runId),
+        eq(state.calendarKey, calendarKey),
+      ),
+    )
+  return bound ? { runId: cursor.runId, calendarKey, ...bound } : null
 }
 
 /** Checks whether this run's cursor still owns the page it is processing. */

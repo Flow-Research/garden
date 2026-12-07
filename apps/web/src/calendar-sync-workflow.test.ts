@@ -31,6 +31,7 @@ import { scheduleCalendarSyncs } from '@/lib/server/meeting-source/schedule'
 import type { writeMeeting as writeMeetingEffect } from '@/lib/server/meeting-source/write-meeting'
 import {
   beginCalendarSync,
+  bindCalendarSource,
   compareAndSetCalendarSync,
 } from '@/lib/server/meeting-source/sync-state'
 
@@ -320,6 +321,44 @@ describe('Calendar sync', () => {
       )
     },
   )
+
+  it('reuses the committed calendar binding only for the run that owns it', async () => {
+    const { db } = database
+    const owner = { workspaceId, userId }
+    const initial = await beginCalendarSync(
+      db,
+      owner,
+      'calendar-run',
+      savedWindow,
+    )
+    const boundAt = new Date('2026-12-07T14:00:00.000Z')
+    const retriedAt = new Date('2026-12-07T14:01:00.000Z')
+    const bound = await bindCalendarSource(
+      db,
+      owner,
+      initial,
+      primary.key,
+      boundAt,
+    )
+    expect(bound).toMatchObject({
+      runId: initial.runId,
+      calendarKey: primary.key,
+      syncToken: null,
+    })
+
+    await expect(
+      bindCalendarSource(db, owner, initial, primary.key, retriedAt),
+    ).resolves.toEqual(bound)
+    await expect(state()).resolves.toMatchObject({
+      windowStart: bound?.windowStart,
+    })
+
+    await beginCalendarSync(db, owner, 'newer-run', retriedAt)
+    await expect(
+      bindCalendarSource(db, owner, initial, primary.key, retriedAt),
+    ).resolves.toBeNull()
+    await expect(state()).resolves.toMatchObject({ runId: 'newer-run' })
+  })
 
   it('marks reconnect without advancing the sync token', async () => {
     await seedCursor('existing')
