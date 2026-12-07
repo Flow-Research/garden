@@ -672,8 +672,16 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
     it('revokes a cancelled copy while another copy is active and preserves the last audience', async () => {
       const { db } = testDb
-      const { ada, tunde, write, links, event, read, attendeeKeys } =
-        await setup(db)
+      const {
+        ada,
+        tunde,
+        write,
+        links,
+        event,
+        read,
+        attendeeKeys,
+        confirmAttendees,
+      } = await setup(db)
       await write(ada.id)
       await write(tunde.id)
       const [link] = await links()
@@ -696,10 +704,24 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         personSourceKey(ada.id),
       ])
 
+      confirmAttendees.mockResolvedValueOnce([])
       await write(tunde.id)
+      expect(
+        (await links()).find(({ userId }) => userId === tunde.id),
+      ).toMatchObject({
+        cancelled: false,
+        meetingItemId: meetingId,
+      })
+      await expect(read(meetingId, tunde.id)).resolves.toBeNull()
+      await expect(attendeeKeys(meetingId)).resolves.toEqual([
+        personSourceKey(ada.id),
+      ])
+
+      await write(ada.id)
       await expect(read(meetingId, tunde.id)).resolves.toMatchObject({
         scope: membersScope([ada.id, tunde.id]),
       })
+      expect(confirmAttendees).toHaveBeenCalledTimes(2)
       await expect(attendeeKeys(meetingId)).resolves.toEqual(
         [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
       )

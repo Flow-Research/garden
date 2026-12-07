@@ -395,11 +395,22 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       }),
     )
     if (Exit.isFailure(result)) return result
-    if (
-      plan.kind === 'skip' ||
-      !attendees.some(({ memberId }) => memberId === userId)
-    )
+    if (plan.kind === 'skip') return Exit.succeed(undefined)
+    if (!attendees.some(({ memberId }) => memberId === userId)) {
+      await tx
+        .update(calendarEventLink)
+        .set({ cancelled: false })
+        .where(
+          and(
+            match,
+            eq(calendarEventLink.userId, userId),
+            eq(calendarEventLink.calendarKey, input.cursor.calendarKey),
+            eq(calendarEventLink.googleEventId, input.googleEventId),
+            eq(calendarEventLink.cancelled, true),
+          ),
+        )
       return Exit.succeed(undefined)
+    }
 
     const values = {
       meetingKey: candidate.key,
