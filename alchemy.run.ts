@@ -183,9 +183,11 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       persist: true,
     },
   },
-  // Must match `triggers.crons` in apps/web/wrangler.jsonc: the 12-hour
-  // issue-run reconciler, daily model health check, and ten-minute Calendar sync.
-  crons: ['0 */12 * * *', '0 8 * * *', '*/10 * * * *'],
+  // Keep the base list aligned with `triggers.crons` in apps/web/wrangler.jsonc.
+  // Preview shares staging Postgres but uses a separate Executor credential store.
+  crons: ['0 */12 * * *', '0 8 * * *', '*/10 * * * *'].filter(
+    (cron) => deployTarget.key !== 'preview' || cron !== '*/10 * * * *',
+  ),
   // Use the stable script name here. Passing the Worker declaration can
   // resolve to `undefined` while Alchemy plans another direct resource.
   tailConsumers: [deployTarget.tailWorkerName],
