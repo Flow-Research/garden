@@ -207,7 +207,8 @@ export function createBrainWriteBackTools(
               files: dependencies.files,
             })
       if (layer !== undefined) {
-        if ((await dependencies.getContext('brain_search')) === null)
+        const searchContext = await dependencies.getContext('brain_search')
+        if (searchContext === null)
           return { ok: false, error: 'Brain read is not permitted.' }
         const duplicateCheck = await Effect.runPromise(
           Effect.flatMap(Brain, (brain) =>
@@ -221,7 +222,7 @@ export function createBrainWriteBackTools(
                 ? {
                     viewer: {
                       userId: context.userId,
-                      teamIds: new Set(context.teamIds ?? []),
+                      teamIds: new Set(searchContext.teamIds ?? []),
                     },
                   }
                 : {}),
