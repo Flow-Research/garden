@@ -157,6 +157,10 @@ async function setup(db: Db, extraMembers = 0) {
       { email: 'unnamed@example.test', displayName: 'unnamed@example.test' },
     ],
   })
+  const confirmAttendees = vi.fn(async (_eventId: string, _key: string) => [
+    ada.id,
+    tunde.id,
+  ])
   const write = (userId: string, copy = event(userId)) => {
     const plan = planMeeting(copy, userId, membersByEmail)
     return Effect.runPromise(
@@ -168,6 +172,7 @@ async function setup(db: Db, extraMembers = 0) {
         googleEventId: copy.id,
         cursor,
         plan,
+        organizer: { userId: ada.id, confirmAttendees },
       }),
     )
   }
@@ -224,6 +229,7 @@ async function setup(db: Db, extraMembers = 0) {
     search,
     embedQuery,
     attendeeKeys,
+    confirmAttendees,
   }
 }
 
@@ -393,8 +399,17 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
     it('revokes the ATTENDED_BY link and scope for a declined attendee', async () => {
       const { db } = testDb
-      const { ada, tunde, write, links, event, read, search, attendeeKeys } =
-        await setup(db)
+      const {
+        ada,
+        tunde,
+        write,
+        links,
+        event,
+        read,
+        search,
+        attendeeKeys,
+        confirmAttendees,
+      } = await setup(db)
       await write(ada.id)
       const [link] = await links()
       if (link === undefined) throw new Error('Missing calendar link')
@@ -419,6 +434,27 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual([
         personSourceKey(ada.id),
       ])
+
+      confirmAttendees.mockResolvedValueOnce([]).mockResolvedValueOnce([ada.id])
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await write(tunde.id)
+        await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
+        await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual([
+          personSourceKey(ada.id),
+        ])
+      }
+      expect(confirmAttendees).toHaveBeenLastCalledWith(
+        before.id,
+        link.meetingKey,
+      )
+
+      await write(ada.id, before)
+      await expect(read(link.meetingItemId, tunde.id)).resolves.toMatchObject({
+        scope: membersScope([ada.id, tunde.id]),
+      })
+      await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual(
+        [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
+      )
     })
 
     it('reconciles declines by canonical key when Calendar links are missing', async () => {

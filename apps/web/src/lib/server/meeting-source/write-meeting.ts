@@ -3,7 +3,7 @@ import { membersScope } from '@garden/brain/domain/scope'
 import type { HelixError, WriteConflict } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { personSourceKey } from '@garden/brain/services/person'
-import { calendarEventLink } from '@garden/db/schema'
+import { calendarEventLink, member } from '@garden/db/schema'
 import { and, eq, sql } from 'drizzle-orm'
 import { DateTime, Effect, Exit, Schema } from 'effect'
 import { writeBrainPerson } from '../brain-person'
@@ -25,6 +25,13 @@ type MeetingWrite = {
   googleEventId: string
   cursor: CalendarCursor
   plan: MeetingPlan
+  organizer?: {
+    userId: string
+    confirmAttendees: (
+      eventId: string,
+      key: string,
+    ) => Promise<readonly string[]>
+  }
 }
 
 type MeetingTransaction = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -198,7 +205,7 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
 export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
   input: MeetingWrite,
 ) {
-  const { db, brain, workspaceId, userId, plan } = input
+  const { db, brain, workspaceId, userId, plan, organizer } = input
   if (plan.kind === 'cancel')
     return yield* cancelMeeting(input, plan.googleEventId)
   const candidate =
@@ -226,6 +233,13 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
   if (plan.kind === 'meeting' && matchedAttendees.length === 0) return processed
 
   return yield* withMeetingLock(input, key, async (tx) => {
+    const existing = await Effect.runPromiseExit(
+      brain.readMeetingByCanonicalKey(workspaceId, key),
+    )
+    if (Exit.isFailure(existing)) return existing
+    const stored = existing.value
+    if (plan.kind === 'skip' && stored === null) return Exit.succeed(undefined)
+
     const match = meetingLinksFilter(workspaceId, key)
     const copies = await tx.select().from(calendarEventLink).where(match)
     const activeMembers = new Set(
@@ -236,37 +250,57 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
         .filter((row) => row.cancelled && !activeMembers.has(row.userId))
         .map((row) => row.userId),
     )
-    const attendees = matchedAttendees.filter(
+    let attendees = matchedAttendees.filter(
       ({ memberId }) =>
         !cancelledMembers.has(memberId) ||
         (plan.kind === 'meeting' && memberId === userId),
     )
-    if (candidate === undefined || plan.kind === 'skip') {
-      const [link] = copies
-      const existing = await Effect.runPromiseExit(
-        link === undefined
-          ? brain.readMeetingByCanonicalKey(workspaceId, key)
-          : brain.read(ItemId.make(link.meetingItemId), workspaceId, null),
+    const currentMembers = new Set(
+      stored?.scope?.kind === 'members' ? stored.scope.userIds : [],
+    )
+    if (
+      stored !== null &&
+      attendees.some(({ memberId }) => !currentMembers.has(memberId))
+    ) {
+      let confirmed: readonly string[] = []
+      if (organizer !== undefined) {
+        const [membership] = await tx
+          .select({ userId: member.userId })
+          .from(member)
+          .where(
+            and(
+              eq(member.organizationId, workspaceId),
+              eq(member.userId, organizer.userId),
+            ),
+          )
+          .limit(1)
+        if (membership !== undefined) {
+          const organizerCopy = copies.find(
+            (row) => row.userId === organizer.userId && !row.cancelled,
+          )
+          const eventId =
+            organizer.userId === userId
+              ? input.googleEventId
+              : organizerCopy?.googleEventId
+          if (eventId !== undefined)
+            confirmed = await organizer.confirmAttendees(eventId, key)
+        }
+      }
+      attendees = attendees.filter(
+        ({ memberId }) =>
+          currentMembers.has(memberId) || confirmed.includes(memberId),
       )
-      if (Exit.isFailure(existing)) return existing
-      if (
-        existing.value?.tenantId !== workspaceId ||
-        existing.value.type !== 'meeting' ||
-        existing.value.canonical?.value !== key
-      ) {
+    }
+
+    if (candidate === undefined || attendees.length === 0) {
+      if (plan.kind === 'meeting' || stored === null)
         return Exit.succeed(undefined)
-      }
-      if (candidate === undefined || attendees.length === 0) {
-        const deleted = await Effect.runPromiseExit(
-          brain.deleteMeeting({
-            tenantId: workspaceId,
-            itemId: existing.value.id,
-          }),
-        )
-        if (Exit.isSuccess(deleted))
-          await tx.delete(calendarEventLink).where(match)
-        return deleted
-      }
+      const deleted = await Effect.runPromiseExit(
+        brain.deleteMeeting({ tenantId: workspaceId, itemId: stored.id }),
+      )
+      if (Exit.isSuccess(deleted))
+        await tx.delete(calendarEventLink).where(match)
+      return deleted
     }
 
     const result = await Effect.runPromiseExit(
@@ -320,7 +354,11 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       }),
     )
     if (Exit.isFailure(result)) return result
-    if (plan.kind === 'skip') return Exit.succeed(undefined)
+    if (
+      plan.kind === 'skip' ||
+      !attendees.some(({ memberId }) => memberId === userId)
+    )
+      return Exit.succeed(undefined)
 
     const values = {
       meetingKey: candidate.key,

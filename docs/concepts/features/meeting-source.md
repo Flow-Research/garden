@@ -43,6 +43,8 @@ The Brain stores the title, event time and attendee names. Garden matches invite
 
 The Meeting's `members` scope lists the eligible workspace user IDs. A member or an agent reading with that member's Brain scope must be in the list. The sync uses the shared Person writer for member items and connects them with `ATTENDED_BY` via `linkItems`. External guests have no Person item.
 
+To add someone to an existing Meeting's audience, Garden checks the organizer's current Calendar copy. If Garden cannot read that copy or confirm the invitation, access stays withheld.
+
 ## How to verify it
 
 Follow the [Calendar meeting verification path](../../../.agents/skills/verify/features/meeting-source.md). It checks that two members find one shared Meeting by keyword, a third member cannot find it, and a decline revokes access on the next sync.

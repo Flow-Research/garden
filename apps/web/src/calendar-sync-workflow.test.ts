@@ -24,9 +24,11 @@ import type { AppEnv } from '@/lib/server/env'
 import type {
   CalendarReadOutcome,
   GoogleCalendarCursor,
+  GoogleCalendarEvent,
   GoogleCalendarPage,
 } from '@/lib/server/google-calendar-reader'
 import { scheduleCalendarSyncs } from '@/lib/server/meeting-source/schedule'
+import type { writeMeeting as writeMeetingEffect } from '@/lib/server/meeting-source/write-meeting'
 import {
   beginCalendarSync,
   compareAndSetCalendarSync,
@@ -40,9 +42,16 @@ const reader = vi.hoisted(() =>
   >(),
 )
 const writeMeeting = vi.hoisted(() =>
-  vi.fn<() => Effect.Effect<{ kind: 'processed' | 'superseded' }>>(() =>
-    Effect.succeed({ kind: 'processed' }),
-  ),
+  vi.fn<
+    (
+      input: Parameters<typeof writeMeetingEffect>[0],
+    ) => Effect.Effect<{ kind: 'processed' | 'superseded' }>
+  >(() => Effect.succeed({ kind: 'processed' })),
+)
+const getEvent = vi.hoisted(() =>
+  vi.fn<
+    (id: string) => Effect.Effect<CalendarReadOutcome<GoogleCalendarEvent>>
+  >(),
 )
 
 vi.mock('cloudflare:workers', () => ({ WorkflowEntrypoint: class {} }))
@@ -54,7 +63,7 @@ vi.mock('@/lib/server/executor-runtime', () => ({
   ) => Effect.runPromise(program()),
 }))
 vi.mock('@/lib/server/google-calendar-reader', () => ({
-  makeGoogleCalendarReader: () => ({ listEvents: reader }),
+  makeGoogleCalendarReader: () => ({ listEvents: reader, getEvent }),
 }))
 vi.mock('@/lib/server/meeting-source/write-meeting', () => ({
   writeMeeting,
@@ -135,6 +144,32 @@ const seedCursor = (syncToken: string) =>
     .values({ workspaceId, userId, syncToken, windowStart: savedWindow })
 
 describe('Calendar sync', () => {
+  it('confirms membership from the organizer’s current copy of the same Meeting', async () => {
+    const invite = {
+      id: 'event',
+      iCalUID: 'meeting',
+      start: { dateTime: new Date().toISOString() },
+      organizer: { self: true },
+      attendees: [{ email: 'guest@example.test' }],
+    }
+    reader.mockReturnValueOnce(page({ items: [invite], nextSyncToken: 'next' }))
+    getEvent.mockReturnValue(Effect.succeed({ kind: 'ok', value: invite }))
+    writeMeeting.mockImplementationOnce(({ organizer }) =>
+      Effect.promise(async () => {
+        expect(organizer?.userId).toBe(userId)
+        await expect(
+          organizer?.confirmAttendees('organizer-copy', 'gcal:meeting'),
+        ).resolves.toEqual([userId])
+        await expect(
+          organizer?.confirmAttendees('organizer-copy', 'gcal:different'),
+        ).resolves.toEqual([])
+        return { kind: 'processed' }
+      }),
+    )
+    await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+    expect(getEvent).toHaveBeenCalledWith('organizer-copy')
+  })
+
   it('paginates a full sync with one window and saves the last token only after writing', async () => {
     reader
       .mockReturnValueOnce(

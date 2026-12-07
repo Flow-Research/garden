@@ -217,6 +217,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             files: this.env.BRAIN_FILES,
           })
           const workspaceId = WorkspaceId.make(owner.workspaceId)
+          const env = this.env
           const pageStatus = await Effect.runPromise(
             Effect.gen(function* () {
               const brain = yield* Brain
@@ -227,6 +228,13 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                 )
                   continue
                 const plan = planMeeting(event, owner.userId, membersByEmail)
+                const organizerEmail = event.organizer?.email?.toLowerCase()
+                const organizerId =
+                  event.organizer?.self === true
+                    ? owner.userId
+                    : organizerEmail === undefined
+                      ? undefined
+                      : membersByEmail.get(organizerEmail)?.id
                 if (
                   plan.kind === 'skip' &&
                   plan.reason === 'too_many_members'
@@ -243,6 +251,43 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                   googleEventId: event.id,
                   cursor,
                   plan,
+                  organizer:
+                    organizerId === undefined
+                      ? undefined
+                      : {
+                          userId: organizerId,
+                          confirmAttendees: async (eventId, key) => {
+                            const checked = await Result.tryPromise(() =>
+                              runExecutorForEnv(
+                                env,
+                                {
+                                  tenant: owner.workspaceId,
+                                  subject: organizerId,
+                                },
+                                (executor) =>
+                                  makeGoogleCalendarReader(executor).getEvent(
+                                    eventId,
+                                  ),
+                              ),
+                            )
+                            if (checked.isErr()) return []
+                            const invite = checked.value
+                            if (
+                              invite.kind !== 'ok' ||
+                              invite.value.organizer?.self !== true
+                            )
+                              return []
+                            const confirmed = planMeeting(
+                              invite.value,
+                              organizerId,
+                              membersByEmail,
+                            )
+                            return confirmed.kind === 'meeting' &&
+                              confirmed.key === key
+                              ? confirmed.memberUserIds
+                              : []
+                          },
+                        },
                 })
                 if (outcome.kind === 'superseded') return outcome.kind
               }
