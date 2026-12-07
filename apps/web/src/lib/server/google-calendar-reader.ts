@@ -92,12 +92,16 @@ export type CalendarReadOutcome<A> =
   | { readonly kind: 'ok'; readonly value: A }
   | { readonly kind: 'needs_reconnect' }
   | { readonly kind: 'sync_token_expired' }
+  | { readonly kind: 'not_found' }
+  | { readonly kind: 'access_denied' }
 
 type CalendarExecutor = Pick<GardenExecutor, 'execute'> & {
   readonly tools: Pick<GardenExecutor['tools'], 'list'>
 }
 
 const needsReconnect = { kind: 'needs_reconnect' } as const
+const notFound = { kind: 'not_found' } as const
+const accessDenied = { kind: 'access_denied' } as const
 const syncTokenExpired = { kind: 'sync_token_expired' } as const
 const failed = (message: string) =>
   Effect.fail(new GoogleCalendarReadError({ message }))
@@ -112,11 +116,8 @@ const mapExecuteError = (
   ) {
     return Effect.succeed(needsReconnect)
   }
-  if (error instanceof ToolBlockedError) {
-    return failed('Workspace policy blocks Google Calendar access.')
-  }
-  if (error instanceof ToolNotFoundError) {
-    return failed('Google Calendar read operation is unavailable.')
+  if (error instanceof ToolBlockedError || error instanceof ToolNotFoundError) {
+    return Effect.succeed(accessDenied)
   }
   if (
     error instanceof ToolInvocationError &&
@@ -139,6 +140,15 @@ const mapProviderError = (
   ) {
     return Effect.succeed(needsReconnect)
   }
+  if (error.status === 404) return Effect.succeed(notFound)
+  // Google also reports exhausted quotas as 403, and those clear by themselves.
+  // https://developers.google.com/workspace/calendar/api/guides/errors
+  if (
+    error.status === 403 &&
+    !/LimitExceeded|quotaExceeded/.test(JSON.stringify(error.details) ?? '')
+  ) {
+    return Effect.succeed(accessDenied)
+  }
   return failed('Google Calendar request failed.')
 }
 
@@ -156,13 +166,36 @@ const unwrapEnvelope = (
   return Effect.succeed({ kind: 'ok', value })
 }
 
+const listCalendarTools = (executor: CalendarExecutor) =>
+  executor.tools
+    .list({ integration, owner: 'user', includeBlocked: true })
+    .pipe(
+      Effect.map((tools) =>
+        tools.filter(
+          (tool) => tool.integration === integration && tool.owner === 'user',
+        ),
+      ),
+      Effect.mapError(
+        () =>
+          new GoogleCalendarReadError({
+            message: 'Google Calendar tools could not be listed.',
+          }),
+      ),
+    )
+
+type ReaderOptions = {
+  /** Limits reads to one of the member's Calendar connections. */
+  readonly connection?: string
+  readonly development?: boolean
+}
+
 /** Runs only the approved read operations on a member's Calendar connection. */
 export const callGoogleCalendarReadTool = Effect.fn('GoogleCalendar.read')(
   function* (
     executor: CalendarExecutor,
     toolName: string,
     args: unknown,
-    development = false,
+    { connection, development = false }: ReaderOptions = {},
   ) {
     if (
       toolName !== calendarTool &&
@@ -173,18 +206,9 @@ export const callGoogleCalendarReadTool = Effect.fn('GoogleCalendar.read')(
         'Google Calendar operation is outside the read allow-list.',
       )
     }
-    const tools = yield* executor.tools
-      .list({ integration, owner: 'user', includeBlocked: true })
-      .pipe(
-        Effect.mapError(
-          () =>
-            new GoogleCalendarReadError({
-              message: 'Google Calendar tools could not be listed.',
-            }),
-        ),
-      )
-    const calendarTools = tools.filter(
-      (tool) => tool.integration === integration && tool.owner === 'user',
+    const calendarTools = (yield* listCalendarTools(executor)).filter(
+      (tool) =>
+        connection === undefined || String(tool.connection) === connection,
     )
     if (development && !loggedCalendarTools && calendarTools.length > 0) {
       loggedCalendarTools = true
@@ -196,8 +220,7 @@ export const callGoogleCalendarReadTool = Effect.fn('GoogleCalendar.read')(
     }
     if (calendarTools.length === 0) return needsReconnect
     const tool = calendarTools.find((tool) => String(tool.name) === toolName)
-    if (!tool)
-      return yield* failed('Google Calendar read operation is unavailable.')
+    if (!tool) return accessDenied
     return yield* executor.execute(tool.address, args).pipe(
       Effect.matchEffect({
         onFailure: mapExecuteError,
@@ -210,7 +233,7 @@ export const callGoogleCalendarReadTool = Effect.fn('GoogleCalendar.read')(
 /** Resolves the primary Calendar and reads its events via a member-scoped Executor session. */
 export function makeGoogleCalendarReader(
   executor: CalendarExecutor,
-  options: { readonly development?: boolean } = {},
+  options: ReaderOptions = {},
 ) {
   const read = <T extends z.ZodType>(name: string, args: unknown, schema: T) =>
     Effect.gen(function* () {
@@ -218,7 +241,7 @@ export function makeGoogleCalendarReader(
         executor,
         name,
         args,
-        options.development,
+        options,
       )
       if (outcome.kind !== 'ok') return outcome
       const parsed = schema.safeParse(outcome.value)
@@ -271,3 +294,38 @@ export function makeGoogleCalendarReader(
       read(getTool, { calendarId, eventId }, eventSchema),
   }
 }
+
+/**
+ * Finds the member's connection to a known calendar. An unknown or replaced
+ * calendar resolves to the first connection by name. When a connection cannot
+ * be read, it may be the known one, so the search reports that instead of
+ * moving to another calendar.
+ */
+export const findGoogleCalendar = Effect.fn('GoogleCalendar.find')(function* (
+  executor: CalendarExecutor,
+  calendarKey: string | null,
+) {
+  const tools = yield* listCalendarTools(executor)
+  const connections = [
+    ...new Set(tools.map((tool) => String(tool.connection))),
+  ].sort()
+  const readable: { id: string; key: string; connection: string }[] = []
+  const unreadable: CalendarReadOutcome<never>[] = []
+  for (const connection of connections) {
+    const outcome = yield* makeGoogleCalendarReader(executor, {
+      connection,
+    }).getPrimaryCalendar()
+    if (outcome.kind !== 'ok') {
+      unreadable.push(outcome)
+      continue
+    }
+    const calendar = { ...outcome.value, connection }
+    if (calendar.key === calendarKey)
+      return { kind: 'ok', value: calendar } as const
+    readable.push(calendar)
+  }
+  const [first] = readable
+  if (first !== undefined && (calendarKey === null || unreadable.length === 0))
+    return { kind: 'ok', value: first } as const
+  return unreadable[0] ?? needsReconnect
+})

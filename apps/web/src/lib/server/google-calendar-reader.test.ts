@@ -17,6 +17,7 @@ import { OpenApiInvocationError } from '@executor-js/plugin-openapi/core'
 import { describe, expect, it, vi } from 'vitest'
 import {
   callGoogleCalendarReadTool,
+  findGoogleCalendar,
   makeGoogleCalendarReader,
 } from './google-calendar-reader'
 
@@ -28,11 +29,12 @@ const tool = (
   name: string,
   owner: Tool['owner'] = 'user',
   toolIntegration = integration,
+  toolConnection = connection,
 ): Tool => ({
   address: ToolAddress.make(
-    `tools.${toolIntegration}.${owner}.${connection}.${name}`,
+    `tools.${toolIntegration}.${owner}.${toolConnection}.${name}`,
   ),
-  connection,
+  connection: toolConnection,
   description: '',
   integration: toolIntegration,
   name: ToolName.make(name),
@@ -267,7 +269,7 @@ describe('Google Calendar reader', () => {
           timeMin: windowStart,
         }),
       ),
-    ).rejects.toThrow('Workspace policy blocks Google Calendar access.')
+    ).resolves.toEqual({ kind: 'access_denied' })
     await expect(
       Effect.runPromise(
         makeGoogleCalendarReader(malformed).listEvents(calendarId, {
@@ -275,5 +277,98 @@ describe('Google Calendar reader', () => {
         }),
       ),
     ).rejects.toThrow('Google Calendar returned an unexpected response.')
+  })
+
+  it.each([
+    [404, 'notFound', { kind: 'not_found' }],
+    [403, 'forbidden', { kind: 'access_denied' }],
+    [403, 'rateLimitExceeded', undefined],
+    [403, 'quotaExceeded', undefined],
+    [429, 'rateLimitExceeded', undefined],
+  ])(
+    'separates permanent from temporary errors: %s %s',
+    async (status, reason, expected) => {
+      const executor = fakeExecutor(
+        Effect.succeed(
+          ToolResult.fail({
+            code:
+              status === 403 ? 'connection_rejected' : 'upstream_http_error',
+            status,
+            message: 'Refused',
+            details: {
+              upstream: { details: { error: { errors: [{ reason }] } } },
+            },
+          }),
+        ),
+      )
+      const outcome = Effect.runPromise(
+        makeGoogleCalendarReader(executor).getEvent(calendarId, 'event'),
+      )
+      await (expected === undefined
+        ? expect(outcome).rejects.toThrow('Google Calendar request failed.')
+        : expect(outcome).resolves.toEqual(expected))
+    },
+  )
+
+  describe('with several connections', () => {
+    const hash = (id: string) => createHash('sha256').update(id).digest('hex')
+    const tools = ['work', 'home'].flatMap((name) =>
+      [calendar, list].map((base) =>
+        tool(base.name, 'user', integration, ConnectionName.make(name)),
+      ),
+    )
+    const executorFor = (broken?: string) => ({
+      tools: { list: vi.fn(() => Effect.succeed(tools)) },
+      execute: vi.fn((address: ToolAddress, _args: unknown) => {
+        const name = String(address).includes('.work.') ? 'work' : 'home'
+        return Effect.succeed(
+          name === broken
+            ? ToolResult.fail({
+                code: 'connection_rejected',
+                status: 401,
+                message: 'Rejected',
+              })
+            : ToolResult.ok({ id: name, nextSyncToken: 'next' }),
+        )
+      }),
+    })
+    const find = (key: string | null, broken?: string) =>
+      Effect.runPromise(findGoogleCalendar(executorFor(broken), key))
+
+    it('keeps the known calendar whatever the tool order', async () => {
+      for (const connection of ['home', 'work']) {
+        const value = { id: connection, key: hash(connection), connection }
+        await expect(find(value.key)).resolves.toEqual({ kind: 'ok', value })
+      }
+      await expect(find(null)).resolves.toMatchObject({
+        value: { connection: 'home' },
+      })
+      await expect(find(null, 'home')).resolves.toMatchObject({
+        value: { connection: 'work' },
+      })
+      await expect(find(hash('replaced'))).resolves.toMatchObject({
+        value: { connection: 'home' },
+      })
+    })
+
+    it('asks to reconnect instead of switching calendars', async () => {
+      await expect(find(hash('work'), 'work')).resolves.toEqual({
+        kind: 'needs_reconnect',
+      })
+    })
+
+    it('reads events through the chosen connection', async () => {
+      const executor = executorFor()
+      await Effect.runPromise(
+        makeGoogleCalendarReader(executor, { connection: 'home' }).listEvents(
+          'home',
+          { timeMin: windowStart },
+        ),
+      )
+      expect(executor.execute).toHaveBeenCalledExactlyOnceWith(
+        tools[3]?.address,
+        expect.anything(),
+      )
+    })
   })
 })

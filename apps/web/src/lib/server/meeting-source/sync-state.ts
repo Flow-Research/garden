@@ -47,6 +47,15 @@ function cursorFilter(owner: CalendarOwner, expected: CalendarCursor) {
   )
 }
 
+/** Returns the Workflow that last claimed this member's sync and has not finished it. */
+export async function unfinishedCalendarRun(db: Db, owner: CalendarOwner) {
+  const [row] = await db
+    .select({ runId: state.runId })
+    .from(state)
+    .where(and(ownerFilter(owner), eq(state.status, 'syncing')))
+  return row?.runId ?? null
+}
+
 /** Claims the member's calendar cursor for this Workflow without resetting the window. */
 export async function beginCalendarSync(
   db: Db,

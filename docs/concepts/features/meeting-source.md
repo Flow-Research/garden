@@ -28,14 +28,15 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 
 1. Connecting Google Calendar starts a sync. If you connected before Calendar sync was available, reconnect to start it.
 2. The first sync reads events starting 90 days ago, with no upper time limit. Each occurrence of a recurring event is read separately.
-3. Every 10 minutes, Garden checks for changes on connected calendars. Incremental reads use the saved sync token for that primary calendar, and Garden filters events against the saved lower time bound. A sync saves its next token after processing every page. If Google expires the token or the member connects a different primary calendar, Garden starts another full sync from 90 days ago.
+3. Every 10 minutes, Garden checks for changes on connected calendars. A member's running sync finishes before another one starts. Incremental reads use the saved sync token for that primary calendar, and Garden filters events against the saved lower time bound. A sync saves its next token after processing every page. If Google expires the token or the member connects a different primary calendar, Garden starts another full sync from 90 days ago. A full sync also rereads each linked event that Google did not list, and treats a deleted one as cancelled.
 4. The organizer's copy sets the title, time and whole audience. A guest's copy changes only that guest's access, so a decline removes their own Brain link and access. If an existing Meeting has no eligible members left, Garden deletes it and keeps the event links, so an outdated page cannot bring back revoked access.
 5. When a member's calendar copy is cancelled, Garden needs a saved event link for that copy to record the cancellation. Without that link, the member keeps access while another synced copy still lists them as eligible. If Garden has the link and knows another eligible copy is active, it removes the first member's access and attendee link. Garden remembers the cancellation until the first calendar reports an active copy again. When Garden records the cancellation of the last known active eligible copy, the Meeting stays available to its remaining audience. The summary reads `Cancelled` and the body starts with `Status: cancelled`.
 6. If Google requires new authorization, reconnect Google Calendar in **Connections**.
+7. With several Google Calendar connections, Garden syncs one calendar and stays on it. To sync another, disconnect the first.
 
 ## Where it lives
 
-`apps/web/src/calendar-sync-workflow.ts` runs the sync after OAuth or a scheduled trigger. The reader calls Executor under the member's workspace and user identity. Postgres stores the active run ID, window and sync token in `calendar_sync_state`, and event-to-Meeting mappings in `calendar_event_link`. If the Workflow retries after saving a new calendar binding, it reuses the saved window and token for that calendar while it still owns the row. A decline can reconcile an existing Meeting by its canonical key when the event links are missing. A transaction-scoped advisory lock serializes writes of the same Meeting across calendars. Meeting writes check the active run ID and cursor under a row lock. When another Workflow claims that member's row, the old run can no longer write Meetings or update the cursor. See [Connectors](../architecture/connectors.md) and [Brain](../architecture/brain.md).
+`apps/web/src/calendar-sync-workflow.ts` runs the sync after OAuth or a scheduled trigger. The reader calls Executor under the member's workspace and user identity. Postgres stores the active run ID, window and sync token in `calendar_sync_state`, and event-to-Meeting mappings in `calendar_event_link`. If the Workflow retries after saving a new calendar binding, it reuses the saved window and token for that calendar while it still owns the row. A decline can reconcile an existing Meeting by its canonical key when the event links are missing. A transaction-scoped advisory lock serializes writes of the same Meeting across calendars. Meeting writes check the active run ID and cursor under a row lock. A Workflow claims a member's row only when the previous run has ended. When another Workflow claims that row, the old run can no longer write Meetings or update the cursor. See [Connectors](../architecture/connectors.md) and [Brain](../architecture/brain.md).
 
 ## Data and permissions
 
@@ -49,7 +50,7 @@ To add someone to an existing or previously deleted Meeting, Garden reads a curr
 
 When the organizer hides the guest list, the Meeting stores no attendee names or `ATTENDED_BY` links. The `members` scope still controls who can read it.
 
-A recoverable organizer read error makes the Workflow retry the page. If retries run out, Garden marks the sync failed and keeps the previous sync token so the next run can process the page again.
+If Google denies access to a copy or cannot find it, Garden treats it as unavailable. A temporary read error makes the Workflow retry the page. If retries run out, Garden marks the sync failed and keeps the previous sync token so the next run can process the page again.
 
 ## How to verify it
 

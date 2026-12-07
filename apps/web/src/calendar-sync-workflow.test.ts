@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   account,
+  calendarEventLink,
   calendarSyncState,
   member,
   organization,
@@ -60,7 +61,10 @@ const getEvent = vi.hoisted(() =>
 )
 const getPrimaryCalendar = vi.hoisted(() =>
   vi.fn<
-    () => Effect.Effect<CalendarReadOutcome<{ id: string; key: string }>, Error>
+    () => Effect.Effect<
+      CalendarReadOutcome<{ id: string; key: string; connection: string }>,
+      Error
+    >
   >(),
 )
 
@@ -73,8 +77,8 @@ vi.mock('@/lib/server/executor-runtime', () => ({
   ) => Effect.runPromise(program()),
 }))
 vi.mock('@/lib/server/google-calendar-reader', () => ({
+  findGoogleCalendar: getPrimaryCalendar,
   makeGoogleCalendarReader: () => ({
-    getPrimaryCalendar,
     listEvents: reader,
     getEvent,
   }),
@@ -90,7 +94,12 @@ vi.mock('@garden/brain/services/web', () => ({
 let database: TestDb
 let workspaceId: string
 let userId: string
-const primary = { id: 'primary-owner@example.test', key: 'a'.repeat(64) }
+const primary = {
+  id: 'primary-owner@example.test',
+  key: 'a'.repeat(64),
+  connection: 'primary',
+}
+const getInstance = vi.fn()
 
 beforeAll(async () => {
   database = await startTestDb()
@@ -131,6 +140,7 @@ async function runWorkflow() {
   const workflow = Object.create(CalendarSyncWorkflow.prototype) as {
     env: Pick<AppEnv, 'HELIX_URL'> & {
       HYPERDRIVE: { connectionString: string }
+      CALENDAR_SYNC_WORKFLOW: { get: typeof getInstance }
     }
     run: (
       event: {
@@ -145,6 +155,7 @@ async function runWorkflow() {
   workflow.env = {
     HELIX_URL: 'http://unused.test',
     HYPERDRIVE: { connectionString: database.databaseUrl },
+    CALENDAR_SYNC_WORKFLOW: { get: getInstance },
   }
   return workflow.run(
     { instanceId: 'calendar-run', payload: { workspaceId, userId } },
@@ -169,6 +180,133 @@ const seedCursor = (
   })
 
 describe('Calendar sync', () => {
+  it.each(['queued', 'running', 'waiting', 'paused'])(
+    'leaves a %s sync in control of its cursor',
+    async (status) => {
+      await seedCursor('existing')
+      await beginCalendarSync(
+        database.db,
+        { workspaceId, userId },
+        'long-run',
+        new Date(),
+      )
+      getInstance.mockResolvedValueOnce({ status: async () => ({ status }) })
+      await expect(runWorkflow()).resolves.toEqual({
+        status: 'already_running',
+      })
+      expect(getInstance).toHaveBeenCalledExactlyOnceWith('long-run')
+      expect(await state()).toMatchObject({
+        runId: 'long-run',
+        status: 'syncing',
+      })
+      expect(reader).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['errored', 'terminated', 'complete', 'missing'])(
+    'takes over from a %s sync',
+    async (status) => {
+      await seedCursor('existing')
+      await beginCalendarSync(
+        database.db,
+        { workspaceId, userId },
+        'dead-run',
+        new Date(),
+      )
+      if (status === 'missing')
+        getInstance.mockRejectedValueOnce(
+          new Error('(instance.not_found) Instance not found'),
+        )
+      else
+        getInstance.mockResolvedValueOnce({ status: async () => ({ status }) })
+      reader.mockReturnValueOnce(page({ items: [], nextSyncToken: 'next' }))
+      await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+      expect(await state()).toMatchObject({
+        runId: 'calendar-run',
+        syncToken: 'next',
+      })
+    },
+  )
+
+  it('cancels linked events that a full sync no longer lists', async () => {
+    await seedCursor('expired')
+    const link = { workspaceId, userId, calendarKey: primary.key }
+    await database.db.insert(calendarEventLink).values(
+      ['listed', 'removed', 'purged', 'old'].map((googleEventId) => ({
+        ...link,
+        googleEventId,
+        meetingKey: `gcal:${googleEventId}`,
+      })),
+    )
+    await database.db.insert(calendarEventLink).values([
+      {
+        ...link,
+        googleEventId: 'done',
+        meetingKey: 'gcal:done',
+        cancelled: true,
+      },
+      {
+        ...link,
+        calendarKey: 'b'.repeat(64),
+        googleEventId: 'other-calendar',
+        meetingKey: 'gcal:other',
+      },
+    ])
+    reader
+      .mockReturnValueOnce(Effect.succeed({ kind: 'sync_token_expired' }))
+      .mockReturnValueOnce(page({ items: [], nextPageToken: 'second' }))
+      .mockReturnValueOnce(
+        page({
+          items: [{ id: 'listed', status: 'confirmed' }],
+          nextSyncToken: 'fresh',
+        }),
+      )
+    getEvent.mockImplementation((_calendarId, id) =>
+      Effect.succeed(
+        id === 'purged'
+          ? { kind: 'not_found' }
+          : {
+              kind: 'ok',
+              value: {
+                id,
+                status: id === 'removed' ? 'cancelled' : 'confirmed',
+                start: { date: '2020-01-01' },
+              },
+            },
+      ),
+    )
+    await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+    expect(getEvent.mock.calls.map(([, id]) => id)).toEqual([
+      'old',
+      'purged',
+      'removed',
+    ])
+    expect(
+      writeMeeting.mock.calls
+        .filter(([{ plan }]) => plan.kind === 'cancel')
+        .map(([{ googleEventId }]) => googleEventId),
+    ).toEqual(['purged', 'removed'])
+    expect(await state()).toMatchObject({ syncToken: 'fresh' })
+  })
+
+  it('keeps the full sync pending when a missing event cannot be read', async () => {
+    await seedCursor('expired')
+    await database.db.insert(calendarEventLink).values({
+      workspaceId,
+      userId,
+      calendarKey: primary.key,
+      googleEventId: 'missing',
+      meetingKey: 'gcal:missing',
+    })
+    reader
+      .mockReturnValueOnce(Effect.succeed({ kind: 'sync_token_expired' }))
+      .mockReturnValueOnce(page({ items: [], nextSyncToken: 'fresh' }))
+    getEvent.mockReturnValueOnce(Effect.fail(new Error('Temporary')))
+    await expect(runWorkflow()).resolves.toEqual({ status: 'failed' })
+    expect(await state()).toMatchObject({ status: 'failed', syncToken: null })
+    expect(writeMeeting).not.toHaveBeenCalled()
+  })
+
   it('reads a current copy only from the calendar that the link recorded', async () => {
     const invite = {
       id: 'event',
@@ -193,17 +331,21 @@ describe('Calendar sync', () => {
         await expect(
           readCopy(userId, 'b'.repeat(64), 'organizer-copy'),
         ).resolves.toBeNull()
-        getEvent.mockReturnValueOnce(
-          Effect.succeed({ kind: 'needs_reconnect' }),
-        )
-        await expect(
-          readCopy(userId, primary.key, 'organizer-copy'),
-        ).resolves.toBeNull()
+        for (const kind of [
+          'needs_reconnect',
+          'not_found',
+          'access_denied',
+        ] as const) {
+          getEvent.mockReturnValueOnce(Effect.succeed({ kind }))
+          await expect(
+            readCopy(userId, primary.key, 'organizer-copy'),
+          ).resolves.toBeNull()
+        }
         return { kind: 'processed' }
       }),
     )
     await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
-    expect(getEvent).toHaveBeenCalledTimes(2)
+    expect(getEvent).toHaveBeenCalledTimes(4)
     expect(getEvent).toHaveBeenCalledWith(primary.id, 'organizer-copy')
   })
 
