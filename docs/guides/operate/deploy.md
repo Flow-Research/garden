@@ -1,9 +1,9 @@
 ---
 title: Deploy Garden
-description: Deploy Garden to preview, dev, or staging with the repository scripts, and tear down a preview when you finish.
+description: Deploy Garden to preview, dev, staging, or eval with the repository scripts, and tear down a preview when you finish.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-10
+last_reviewed: 2026-12-07
 ---
 
 Garden deploys through Alchemy package scripts. Do not run `wrangler deploy` and do not write an ad hoc Wrangler config. For the full list of targets, resources, and triggers, see [Deploy targets](../../reference/deploy-targets.md).
@@ -13,6 +13,7 @@ Garden deploys through Alchemy package scripts. Do not run `wrangler deploy` and
 - To test a change on a remote Worker, deploy `preview`. Use it unless you were asked to deploy dev or staging.
 - To update `garden-dev`, merge to `dev`. Workers Builds deploys it.
 - To update `garden-staging`, merge `dev` into `main`. Workers Builds deploys it and runs migrations.
+- To update `garden-eval`, run the **Evals** workflow in GitHub Actions. Workers Builds never deploys eval.
 
 Run the manual commands below only when the automatic deploy is not enough.
 
@@ -56,6 +57,25 @@ NODE_OPTIONS=--max-old-space-size=8192 pnpm run deploy:dev
 ```
 
 Set `DEV_DATABASE_URL` to the dev Neon branch first. The script typechecks, applies pending migrations to that database, and then deploys `garden-dev`. If `DEV_DATABASE_URL` is unset or a migration fails, the script stops before Alchemy deploys code. Leave dev running.
+
+## Deploy eval
+
+The **Evals** GitHub Actions workflow deploys the current `dev` commit to `garden-eval` from the `eval` environment, which holds every eval secret. Start it from the Actions tab with **Run workflow**. Set `reset` to `false` to deploy and check health only.
+
+To deploy eval from a shell instead, set `EVAL_DATABASE_URL`, `EVAL_HELIX_URL` and `EVAL_HELIX_API_KEY`, then run:
+
+```bash
+NODE_OPTIONS=--max-old-space-size=8192 pnpm run deploy:eval
+```
+
+Before it migrates anything, `scripts/deploy-eval.mjs` refuses to continue when:
+
+- any of the three eval values is unset;
+- `EVAL_HELIX_URL` points at the shared dev and staging gateway, `brain-api.flowresearch.tech`;
+- `EVAL_DATABASE_URL` is not one of the pinned eval Neon hosts with database `garden-eval` and `sslmode=require` or stronger, or it carries a query option such as `host` or `options`, or a `PG*` variable such as `PGHOST` is set;
+- the database holds a workspace whose slug does not start with `garden-eval`.
+
+The database checks run in `packages/eval-fixtures/src/check-database.ts`, which the deploy script starts with `node --import tsx`. See [Eval environment](../../concepts/features/eval-environment.md).
 
 ## Deploy staging manually
 

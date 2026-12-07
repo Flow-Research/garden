@@ -1,7 +1,7 @@
 # Spec: an `eval` deploy target for Garden's evals
 
-Status: open as PR #520 for review.
-Line numbers refer to `origin/dev` at `694b6b9e`, which includes PR #263. No cited file changed between `840c62da` and `694b6b9e`, and PR #263's files have the same lines on dev as at `4bbdf1f8`.
+Status: merged as PR #520. Phase 1 is being built; corrections found during the build are made here in the same PR.
+Line numbers refer to `origin/dev` at `694b6b9e`, which includes PR #263. No cited file changed between `840c62da` and `694b6b9e`, and PR #263's files have the same lines on dev as at `4bbdf1f8`. Build corrections were checked on `dbb9bd58`.
 
 ## Summary
 
@@ -183,8 +183,10 @@ Add `scripts/deploy-eval.mjs`, modelled on `deploy-dev.mjs`. It:
    Dev and staging use other hosts, so their URLs always fail here.
 3. Fails if the host of `EVAL_HELIX_URL` is `brain-api.flowresearch.tech`, the shared gateway.
 4. Copies the eval values onto `DATABASE_URL`, `HELIX_URL` and `HELIX_API_KEY` for its child processes only.
-5. Runs the reset's database check, `pnpm --filter @garden/eval-fixtures check-db`, against `EVAL_DATABASE_URL`. It fails unless every `organization` slug starts with `garden-eval`. This is a second guard behind step 2, and the same function as reset guard 5. An empty database passes, so the first deploy works. A dev or staging database fails, because it holds real workspaces.
+5. Runs the reset's database check against `EVAL_DATABASE_URL`. It fails unless every `organization` slug starts with `garden-eval`. This is a second guard behind step 2, and the same function as reset guard 5. An empty database passes, so the first deploy works. A dev or staging database fails, because it holds real workspaces.
 6. Runs `deploy:migrate`, then `deploy:eval:alchemy`. Both database checks run before the migration, so a wrong URL is caught before any schema change.
+
+Steps 2 and 5 run in one child process. A root script cannot import a workspace package: `import('@garden/db')` from `scripts/` fails with `ERR_MODULE_NOT_FOUND`, because the repo's hoisted install puts only `@garden/connectors` in the root `node_modules/@garden`. So `deploy-eval.mjs` starts `node --import tsx packages/eval-fixtures/src/check-database.ts`, which runs `checkEvalDatabaseUrl` and then the workspace check, and exits 0 to accept or 2 to refuse. The reset calls the same functions directly. Both were proven by running them on `dbb9bd58`. If the organization table does not exist yet, the database has no workspaces, so the check passes before the first migration.
 
 Add two scripts to the root `package.json`:
 
@@ -193,7 +195,7 @@ Add two scripts to the root `package.json`:
 
 `deploy-ci.mjs` does not change. `eval.branch` is `null`, so Workers Builds still skips it.
 
-Files: `scripts/deploy-eval.mjs`, `package.json`. The URL parser comes from `packages/eval-fixtures/src/database-identity.ts`.
+Files: `scripts/deploy-eval.mjs`, `package.json`. The checks live in `packages/eval-fixtures/src/database-identity.ts`, `workspace-guard.ts` and `check-database.ts`, which the deploy script starts as a child process.
 
 ### 3. The test company (phase 2)
 
@@ -229,7 +231,7 @@ Files: `packages/eval-fixtures/**`.
 
 ### 4. The reset-and-seed script (phase 1, except the company seed)
 
-Add the script to `packages/eval-fixtures` as `src/reset.ts`, with a root alias `pnpm eval:reset` and a `--dry-run` flag. It must live in a workspace package that lists `@garden/brain` and `@garden/db` as dependencies. A file under the root `scripts/` folder cannot import `@garden/brain`: in Claude Code's import experiment, Node, tsx and vitest failed with `ERR_MODULE_NOT_FOUND` or a failed import. That experiment is not in the repo. From `packages/agent-runtime`, which depends on both packages, `@garden/brain` and `@garden/db` load under `node --import tsx`. Plain `node --experimental-strip-types` cannot load `@garden/db` (part 6). It runs in GitHub Actions, not in the Worker. It reaches the eval Neon branch through Drizzle, eval Helix through `@garden/brain`'s Helix client, and the eval R2 buckets through R2's S3-compatible API. No Worker code changes.
+Add the script to `packages/eval-fixtures` as `src/reset.ts`, with a root alias `pnpm eval:reset` and a `--dry-run` flag. It must live in a workspace package that lists `@garden/brain` and `@garden/db` as dependencies. A file under the root `scripts/` folder cannot import `@garden/brain`: in Claude Code's import experiment, Node, tsx and vitest failed with `ERR_MODULE_NOT_FOUND` or a failed import. That experiment is not in the repo. From `packages/agent-runtime`, which depends on both packages, `@garden/brain` and `@garden/db` load under `node --import tsx`. Plain `node --experimental-strip-types` cannot load `@garden/db` (part 6). It runs in GitHub Actions, not in the Worker. It reaches the eval Neon branch through Drizzle, eval Helix through `@garden/brain`'s Helix client, and the eval R2 buckets through R2's S3-compatible API with `@aws-sdk/client-s3`, which lists and bulk-deletes objects. It runs only in GitHub Actions, never in the Worker. No Worker code changes.
 
 #### Guards (phase 1)
 
@@ -248,21 +250,24 @@ Then it wipes. Every store here belongs to eval alone, so the wipe is not scoped
 
 Postgres: it deletes every workspace whose slug starts with `garden-eval`, not one fixed ID. That includes any workspace someone made by hand with that prefix, such as `garden-eval-test`. Guard 5 has already checked that every workspace has such a slug. It first deletes rows that would block the cascade, for all of those workspaces. These are the rows in the two `brain-telemetry` tables that reference the workspace without `ON DELETE CASCADE` (`packages/db/src/schema/brain-telemetry.ts:27,85`). They also include every `document_version` row of the workspaces' documents, because `document_version.document_id` references `document` without `ON DELETE CASCADE` (`packages/db/src/schema/documents.ts:75–77`), while `document` itself cascades from the workspace (`documents.ts:23–25`). Then it deletes the `organization` rows, which cascade to the rest. The eval user's `auth_user` and `auth_account` rows stay.
 
-Helix: it drops every edge, then every `file`, `section` and `note` node, like the whole-bucket R2 wipe. It does not filter by `workspace_id`. The `eval_target` marker node from guard 6 has a different label, so the node drops never select it. `@garden/brain` has no query for this, and it should not get one. `@garden/brain` ships in the Worker on every target, so a delete-everything function there could be called against dev or staging Helix by mistake. The wipe lives in `packages/eval-fixtures/src/helix-wipe.ts` as `dropAllHelix(client)`. It uses the Helix client package `@helix-db/helix-db` directly, at the same catalog version `@garden/brain` uses (`packages/brain/package.json:38`). It imports only the label and property names from `@garden/brain/helix` (`packages/brain/package.json:19`), which are constants and delete nothing. It follows the query style of `deleteFile` (`Brain.ts:1537–1576`). It first reads the IDs of every edge and deletes them with the Helix client's `dropEdgeById` operation. It waits for that write to finish before it drops nodes. It then runs one node write per label, so each query stays simple, like `deleteFile`:
+Helix: it drops every edge, then every `file`, `section` and `note` node, like the whole-bucket R2 wipe. It does not filter by `workspace_id`. The `eval_target` marker node from guard 6 has a different label, so the node drops never select it. `@garden/brain` has no query for this, and it should not get one. `@garden/brain` ships in the Worker on every target, so a delete-everything function there could be called against dev or staging Helix by mistake. The wipe lives in `packages/eval-fixtures/src/helix-wipe.ts` as `dropAllHelix(client)`. It uses the Helix client package `@helix-db/helix-db` directly, at the same catalog version `@garden/brain` uses (`packages/brain/package.json:38`). It imports only the label and property names from `@garden/brain/helix` (`packages/brain/package.json:19`), which are constants and delete nothing. It follows the query style of `deleteFile` (`Brain.ts:1537–1576`). It first drops edges, one write per edge label, with `eWithLabel(label).drop()` (`node_modules/@helix-db/helix-db/dist/dsl.d.ts:523`). The labels are the three in `EDGES` (`packages/brain/src/helix/constants.ts:41–45`) and every `name` in `CORE_RELATIONSHIPS` (`packages/brain/src/domain/relationships.ts:13`), both imported from `@garden/brain`. The query language has no single selection for every edge, so the wipe then checks, with `nWithLabel(label).outE()` for each node label, that no edge is left. If one is, the wipe fails, so a new edge label cannot be missed silently. It waits for the edge writes to finish before it drops nodes. It then runs one node write per label, so each query stays simple, like `deleteFile`:
 
 ```ts
-yield* dropAllEdges(client) // Read every edge ID and delete them with dropEdgeById.
-
+// The @helix-db/helix-db Client returns promises (dist/index.d.ts:88).
+// The wipe wraps each write in better-result, not Effect.
 for (const label of [LABELS.Section, LABELS.Note, LABELS.File]) {
   const request = writeBatch()
     .varAs('dropped', g().nWithLabel(label).drop())
     .returning(['dropped'])
     .toQueryRequest({ queryName: 'eval.drop_all' })
-  yield* retryOnWriteConflict(client.run(request, { awaitDurability: true }))
+  const dropped = await retryOnWriteConflict(() =>
+    client.run(request, { awaitDurability: true }),
+  )
+  if (dropped.isErr()) return dropped
 }
 ```
 
-The query name `'eval.drop_all'` and the small write-conflict retry are local to `helix-wipe.ts`. Nothing is added to `@garden/brain`. The dry run reads the same edge and node selections with `.count()` in a `readBatch` instead of deleting them. The client's type definitions declare both `nWithLabel(label)` and `dropEdgeById(...)` (`node_modules/@helix-db/helix-db/dist/dsl.d.ts:515,610`). I have not run them. The integration test confirms both, and the all-edges selection, against local Helix before anything relies on them.
+The query name `'eval.drop_all'` and the small write-conflict retry are local to `helix-wipe.ts`. Nothing is added to `@garden/brain`. The dry run reads the same edge and node selections with `.count()` in a `readBatch` instead of deleting them. The client's type definitions declare `nWithLabel(label)`, `eWithLabel(label)` and `outE()` (`node_modules/@helix-db/helix-db/dist/dsl.d.ts:515,523,552`). The integration test runs them against local Helix and proves that no edge or node is left.
 
 R2: after guard 4 confirms the bucket names, it empties all three eval buckets completely: `garden-files-eval`, `org-brain-eval` and `harnessy-connectors-blobs-eval`. It does not delete by prefix. The buckets belong to eval alone, and some keys hold no workspace ID (see "R2 keys"). Emptying them whole removes every kind of key, including large files from chat, issue-run and automation facets.
 
@@ -274,7 +279,7 @@ The dry run executes every guard and every read. It prints what it would delete,
 
 Durable Object state is not wiped by default. See open decision 8.
 
-Files: `packages/eval-fixtures/src/reset.ts`, `packages/eval-fixtures/src/reset-guards.ts`, `packages/eval-fixtures/src/reset-guards.test.ts`, `packages/eval-fixtures/src/helix-wipe.ts`, `packages/eval-fixtures/src/database-identity.ts` (the URL parser shared with the deploy script), `packages/eval-fixtures/package.json` (depends on `@garden/brain` for constants, `@garden/db` and `@helix-db/helix-db`; new direct dev dependency `tsx`, the reset's loader, at the version already in the lockfile; `"test": "vitest run"`), root `package.json` (`eval:reset` alias). No file in `packages/brain` changes.
+Files: `packages/eval-fixtures/src/reset.ts`, `packages/eval-fixtures/src/reset-guards.ts`, `packages/eval-fixtures/src/reset-guards.test.ts`, `packages/eval-fixtures/src/helix-wipe.ts`, `packages/eval-fixtures/src/database-identity.ts` (the URL parser shared with the deploy script), `packages/eval-fixtures/package.json` (depends on `@garden/brain` for constants, `@garden/db`, `@helix-db/helix-db` and `@aws-sdk/client-s3`; new direct dev dependency `tsx`, the reset's loader, at the version already in the lockfile; `"test": "vitest run"`), root `package.json` (`eval:reset` alias). No file in `packages/brain` changes.
 
 ### 5. Script sign-in (phase 1)
 
@@ -335,7 +340,7 @@ The provider then:
 
 1. Reads `vars.agentId` and `vars.workspaceId` instead of `GARDEN_EVAL_AGENT_ID` and `GARDEN_EVAL_WORKSPACE_ID` (today `garden-provider.ts:18–19,72–73`).
 2. If `vars.resetError` is set, returns an `invalid` report with that message, and makes no Garden call.
-3. Signs in (part 5) within `EVAL_SIGN_IN_DEADLINE_MS`, runs the task, and signs out within `EVAL_SIGN_OUT_DEADLINE_MS`. Each deadline is enforced with `AbortSignal.timeout` combined with the step's abort signal through `AbortSignal.any`. Promptfoo passes that signal to the provider as `callApiOptions.abortSignal` and aborts it when the step times out (`evaluator-BxCmvGtv.js:6438`, abort at `9652`). The task runner also gets the step's signal, so a step timeout stops sign-in, the trial and sign-out.
+3. Signs in (part 5) within `EVAL_SIGN_IN_DEADLINE_MS`, runs the task, and signs out within `EVAL_SIGN_OUT_DEADLINE_MS`. Each deadline is enforced with `AbortSignal.timeout` combined with the step's abort signal through `AbortSignal.any`. Promptfoo builds the step's signal at `evaluator-BxCmvGtv.js:9631–9633`, aborts it when the step times out (`9652`), and passes a signal to the provider as `callApiOptions.abortSignal` (`7767–7779`). An earlier version of this spec cited line 6438, which is a red-team fetch, not the provider call. Whether the step's signal is the one that reaches the provider is not proven by reading; the phase 1 nightly-run PR proves it with a test. The task runner also gets the step's signal, so a step timeout stops sign-in, the trial and sign-out.
 4. Adds `agentId`, `workspaceId`, `resetStartedAt` and `resetMs` to the report in `metadata.garden`.
 
 Provider calls after a step timeout. Promptfoo stops waiting when a step times out, but the provider's code can still be running, for example a request that ignores the abort. The provider writes a file, `provider-active`, in the run's output folder when it starts and deletes it when it returns. The next trial's hook checks for that file (hook step 4). If it is there, the hook treats it like a reset whose cleanup cannot be confirmed: it poisons the run, and every later trial is `invalid` with no reset and no Garden call. A provider call that is still running could still write to the stores the next reset would wipe.
@@ -359,7 +364,7 @@ Docs:
 - Add `eval` to every table in `docs/reference/deploy-targets.md`.
 - Add a "Deploy eval" section to `docs/guides/operate/deploy.md`.
 - Add the new variables to `docs/reference/environment-and-bindings.md`.
-- Add a feature doc at `docs/features/eval-environment.md`.
+- Add a feature doc at `docs/concepts/features/eval-environment.md` and a dated record in `docs/decisions/`, as `docs/README.md:48,52` requires.
 - If `docs/diagrams/manifest.json` lists the deploy files, update that diagram too.
 
 ## What Samuel must do by hand
@@ -385,12 +390,14 @@ Samuel does the setup and every manual step below, not Michael. These steps need
   - `VITE_PUBLIC_POSTHOG_HOST`
   - `GARDEN_EVAL_EMAIL`
   - `GARDEN_EVAL_PASSWORD`
+
+  Also add one environment variable, not a secret: `GARDEN_EVAL_BASE_URL`, the `garden-eval` Worker URL, `https://garden-eval.<account subdomain>.workers.dev`. The account's `workers.dev` subdomain is shown in the Cloudflare dashboard before the first deploy. The workflow's health check calls it.
 - **M6. Run the first deploy** from the Actions tab with `workflow_dispatch` and `reset` set to `false`. This creates the Worker and the eval buckets.
 - **M3. Create an R2 API token** limited to Object Read & Write on `garden-files-eval`, `org-brain-eval` and `harnessy-connectors-blobs-eval`. The buckets exist now, after M6. Add two more secrets to the `eval` environment:
   - `EVAL_R2_ACCESS_KEY_ID`
   - `EVAL_R2_SECRET_ACCESS_KEY`
 - **M7. Create the eval account.** Sign up once on the eval Worker's URL with `GARDEN_EVAL_EMAIL` and `GARDEN_EVAL_PASSWORD`. Use an address you control that no other Garden copy uses. Do not create a workspace in the UI after signing up. The reset script creates each trial's `garden-eval-<short id>` workspace and agent and adds this user as owner. Every reset deletes every workspace whose slug starts with `garden-eval`, including one made by hand such as `garden-eval-test`. A workspace without that prefix makes the reset guard refuse.
-- **M8. Run the full workflow** once by hand with `reset` set to `true`, and read the report.
+- **M8. Run the full workflow** once by hand. First run the reset with `--dry-run` against the real eval stores and read its plan, because the Helix proofs ran only against local Helix. Then run the workflow with `reset` set to `true`, and read the report.
 
 `alchemy.run.ts` also requires `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, the PostHog values and `RESEND_API_KEY` (lines 204, 223–232, 245). Open decision 6 covers whether eval reuses dev's values.
 
@@ -435,7 +442,7 @@ The guards get unit tests that need no network. They use a fake environment, a f
 - Helix with no `eval_target` marker, or with two: refuses;
 - all checks pass: returns the plan.
 
-An integration test runs the full reset twice against local Postgres and local Helix from `pnpm offline:up`. It checks that the counts match. It checks that `dropAllHelix` deletes every edge before the files, sections and notes, leaves no edge or node behind, and leaves the `eval_target` marker. A second test runs the reset against a local Helix with no marker and checks that it refuses and deletes nothing.
+An integration test runs the full reset twice. It follows the repo's test patterns: Postgres comes from `@garden/db/testing` (a Testcontainers Postgres, which CI runs), and Helix is the `pnpm offline:up` Helix, gated by `GARDEN_ITEST_HELIX=1` like `packages/brain/tests/ingest.test.ts:10`. CI does not run the Helix tests, so each PR says that its Helix proofs ran only locally. It checks that the counts match. It checks that `dropAllHelix` deletes every edge before the files, sections and notes, leaves no edge or node behind, and leaves the `eval_target` marker. A second test runs the reset against a local Helix with no marker and checks that it refuses and deletes nothing.
 
 The dry run on the real eval copy prints a plan and writes nothing. The shape below is illustrative. The table names and counts will come from the real schema and fixtures.
 
