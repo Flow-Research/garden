@@ -70,7 +70,8 @@ describe('planMeeting', () => {
       key: 'gcal:calendar-uid@google.com',
       memberUserIds: [ada.id, tunde.id],
     })
-    expect(guestCopy).toEqual(organizerCopy)
+    expect(organizerCopy).toMatchObject({ isOrganizer: true })
+    expect(guestCopy).toEqual({ ...organizerCopy, isOrganizer: false })
   })
 
   it('uses the all-day date without shifting it', () => {
@@ -432,6 +433,41 @@ describe('planMeeting', () => {
       reason: 'too_many_members',
       memberCount: 51,
       key: 'gcal:calendar-uid@google.com',
+      isOrganizer: true,
+    })
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          organizer: { email: 'external@example.test' },
+          attendees: [
+            ...attendees,
+            { email: 'member-50@example.test' },
+            {
+              email: 'ada@example.test',
+              self: true,
+              responseStatus: 'declined',
+            },
+          ],
+        },
+        ada.id,
+        everyone.set('member-50@example.test', { id: 'm50', name: 'M50' }),
+      ),
+    ).toMatchObject({ kind: 'skip', reason: 'syncing_member_declined' })
+  })
+
+  it('omits attendee names when the organizer hides the guest list', () => {
+    expect(
+      planMeeting(
+        { ...baseEvent, guestsCanSeeOtherGuests: false },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({
+      kind: 'meeting',
+      guestsHidden: true,
+      memberUserIds: [ada.id, tunde.id],
+      body: `Roadmap\nTime: ${start}`,
     })
   })
 })

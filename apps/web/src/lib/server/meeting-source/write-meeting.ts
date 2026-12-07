@@ -1,5 +1,13 @@
-import { ItemId, Kind, type WorkspaceId } from '@garden/brain/domain'
-import { membersScope } from '@garden/brain/domain/scope'
+import {
+  ItemId,
+  Kind,
+  type BrainItem,
+  type WorkspaceId,
+} from '@garden/brain/domain'
+import {
+  MAX_MEMBERS_SCOPE_USER_IDS,
+  membersScope,
+} from '@garden/brain/domain/scope'
 import type { HelixError, WriteConflict } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { personSourceKey } from '@garden/brain/services/person'
@@ -25,14 +33,14 @@ type MeetingWrite = {
   googleEventId: string
   cursor: CalendarSourceCursor
   plan: MeetingPlan
-  organizer?: {
-    userId: string
-    confirmAttendees: (
-      calendarKey: string,
-      eventId: string,
-      key: string,
-    ) => Promise<readonly string[]>
-  }
+  /** The workspace member that the syncing copy names as organizer. */
+  organizerUserId?: string
+  /** Reads a member's current Calendar copy, or null when it is unavailable. */
+  readCopy: (
+    userId: string,
+    calendarKey: string,
+    eventId: string,
+  ) => Promise<MeetingPlan | null>
 }
 
 type MeetingTransaction = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -219,40 +227,135 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
   })
 })
 
-/** Persists a Meeting and reconciles its links under the source-key lock. */
+const copyDetails = (plan: MeetingPlan) =>
+  plan.kind === 'meeting'
+    ? plan
+    : 'reconcile' in plan
+      ? plan.reconcile
+      : undefined
+
+/**
+ * Returns the members that current Calendar copies allow into a known Meeting.
+ * A listed page can predate a revocation, so additions need a fresh read. A
+ * readable organizer copy decides. Without one, a guest vouches for themselves.
+ */
+async function confirmMembers(
+  tx: MeetingTransaction,
+  input: MeetingWrite,
+  key: string,
+  isOrganizer: boolean,
+  stored: BrainItem | null,
+  copies: readonly (typeof calendarEventLink.$inferSelect)[],
+): Promise<readonly string[]> {
+  const { workspaceId, userId, organizerUserId, readCopy } = input
+  if (!isOrganizer) {
+    // A guest's copy can name any organizer, so ask the Meeting's author first.
+    const author =
+      stored?.origin.actor._tag === 'Human'
+        ? stored.origin.actor.userId
+        : undefined
+    for (const id of new Set([author, organizerUserId])) {
+      const copy = copies.find(
+        (row) => row.userId === id && id !== userId && !row.cancelled,
+      )
+      if (copy === undefined) continue
+      const [membership] = await tx
+        .select({ userId: member.userId })
+        .from(member)
+        .where(
+          and(
+            eq(member.organizationId, workspaceId),
+            eq(member.userId, copy.userId),
+          ),
+        )
+        .limit(1)
+      if (membership === undefined) continue
+      const plan = await readCopy(
+        copy.userId,
+        copy.calendarKey,
+        copy.googleEventId,
+      )
+      if (plan === null) continue
+      if ('key' in plan && plan.kind === 'skip') {
+        if (plan.key === key && plan.isOrganizer) return []
+        continue
+      }
+      const details = copyDetails(plan)
+      if (details?.key === key && details.isOrganizer)
+        return details.memberUserIds
+    }
+  }
+
+  const own = await readCopy(
+    userId,
+    input.cursor.calendarKey,
+    input.googleEventId,
+  )
+  const details = own === null ? undefined : copyDetails(own)
+  if (details?.key !== key || details.isOrganizer !== isOrganizer) return []
+  if (isOrganizer) return details.memberUserIds
+  return own?.kind === 'meeting' ? [userId] : []
+}
+
+const withoutCancelledLine = (body: string) =>
+  body === CANCELLED_BODY_LINE
+    ? ''
+    : body.startsWith(`${CANCELLED_BODY_LINE}\n`)
+      ? body.slice(CANCELLED_BODY_LINE.length + 1)
+      : body
+
+/**
+ * Persists a Meeting and reconciles its links under the source-key lock. The
+ * organizer's copy sets the details and whole audience. A guest's copy changes
+ * only that guest's access, plus the details while nobody else can read them.
+ */
 export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
   input: MeetingWrite,
 ) {
-  const { db, brain, workspaceId, userId, plan, organizer } = input
+  const { db, brain, workspaceId, userId, plan } = input
   if (plan.kind === 'cancel')
     return yield* cancelMeeting(input, plan.googleEventId)
-  const candidate =
-    plan.kind === 'meeting'
-      ? plan
-      : 'reconcile' in plan
-        ? plan.reconcile
-        : undefined
+  const candidate = copyDetails(plan)
   const key = 'key' in plan ? plan.key : candidate?.key
   if (key === undefined) return processed
+  const isOrganizer =
+    'isOrganizer' in plan ? plan.isOrganizer : candidate?.isOrganizer === true
+  if (
+    !isOrganizer &&
+    plan.kind === 'skip' &&
+    plan.reason !== 'syncing_member_declined'
+  )
+    return processed
 
   // Each Person takes its own lock. Release all of them before locking the Meeting.
   const people = yield* Effect.forEach(
-    candidate?.memberUserIds ?? [],
+    isOrganizer ? (candidate?.memberUserIds ?? []) : [userId],
     (memberId) =>
       writeBrainPerson({ db, brain, workspaceId, userId: memberId }).pipe(
         Effect.map((outcome) => ({ memberId, outcome })),
       ),
   )
-  const matchedAttendees = people.flatMap(({ memberId, outcome }) =>
-    outcome.kind === 'written'
-      ? [{ memberId, personId: outcome.person.id }]
-      : [],
+  const personIds = new Map(
+    people.flatMap(({ memberId, outcome }) =>
+      outcome.kind === 'written'
+        ? [[memberId, outcome.person.id] as const]
+        : [],
+    ),
   )
-  if (plan.kind === 'meeting' && matchedAttendees.length === 0) return processed
+  if (personIds.size === 0 && (!isOrganizer || plan.kind === 'meeting'))
+    return processed
 
+  let seenBefore = false
   if (plan.kind === 'meeting') {
     // Commit the key before Helix can persist a Meeting without its Postgres link.
     const reserved = yield* withMeetingLock(input, key, async (tx) => {
+      // Links outlive a deleted Meeting so that recreating it needs confirmation.
+      const known = await tx
+        .select({ userId: calendarEventLink.userId })
+        .from(calendarEventLink)
+        .where(meetingLinksFilter(workspaceId, key))
+        .limit(1)
+      seenBefore = known.length > 0
       const pending = { meetingKey: key, meetingItemId: null }
       await tx
         .insert(calendarEventLink)
@@ -287,80 +390,90 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
         .filter((row) => row.cancelled && !activeMembers.has(row.userId))
         .map((row) => row.userId),
     )
-    let attendees = matchedAttendees.filter(
-      ({ memberId }) =>
-        !cancelledMembers.has(memberId) ||
-        (plan.kind === 'meeting' && memberId === userId),
-    )
     const currentMembers = new Set(
       stored?.scope?.kind === 'members' ? stored.scope.userIds : [],
     )
+    const isCurrent = (id: string) => currentMembers.has(id)
+    let audience: readonly string[]
+    if (isOrganizer) {
+      audience = [...personIds.keys()].filter(
+        (id) =>
+          !cancelledMembers.has(id) ||
+          (plan.kind === 'meeting' && id === userId),
+      )
+    } else {
+      const others = [...currentMembers].filter((id) => id !== userId)
+      audience = plan.kind === 'meeting' ? [...others, userId] : others
+    }
     if (
-      stored !== null &&
-      attendees.some(({ memberId }) => !currentMembers.has(memberId))
+      (stored !== null || seenBefore) &&
+      audience.some((id) => !isCurrent(id))
     ) {
-      let confirmed: readonly string[] = []
-      if (organizer !== undefined) {
-        const [membership] = await tx
-          .select({ userId: member.userId })
-          .from(member)
-          .where(
-            and(
-              eq(member.organizationId, workspaceId),
-              eq(member.userId, organizer.userId),
-            ),
-          )
-          .limit(1)
-        if (membership !== undefined) {
-          const organizerCopy = copies.find(
-            (row) =>
-              row.userId === organizer.userId &&
-              row.meetingItemId !== null &&
-              !row.cancelled,
-          )
-          const source =
-            organizer.userId === userId ? eventLinkKey(input) : organizerCopy
-          if (source !== undefined)
-            confirmed = await organizer.confirmAttendees(
-              source.calendarKey,
-              source.googleEventId,
-              key,
-            )
-        }
-      }
-      attendees = attendees.filter(
-        ({ memberId }) =>
-          currentMembers.has(memberId) || confirmed.includes(memberId),
+      const confirmed = await confirmMembers(
+        tx,
+        input,
+        key,
+        isOrganizer,
+        stored,
+        copies,
+      )
+      audience = audience.filter(
+        (id) => isCurrent(id) || confirmed.includes(id),
       )
     }
+    if (audience.length > MAX_MEMBERS_SCOPE_USER_IDS)
+      audience = audience.filter(isCurrent)
 
-    if (candidate === undefined || attendees.length === 0) {
+    if (candidate === undefined || audience.length === 0) {
       if (stored === null) return Exit.succeed(undefined)
       const deleted = await Effect.runPromiseExit(
         brain.deleteMeeting({ tenantId: workspaceId, itemId: stored.id }),
       )
       if (Exit.isSuccess(deleted))
-        await tx.delete(calendarEventLink).where(match)
+        await tx
+          .update(calendarEventLink)
+          .set({ meetingItemId: null })
+          .where(match)
       return deleted
     }
 
+    const included = audience.includes(userId)
+    const ownsDetails =
+      isOrganizer || stored === null || (included && audience.length === 1)
+    const scope = membersScope(audience)
     const result = await Effect.runPromiseExit(
       Effect.gen(function* () {
         const actor = { _tag: 'Human' as const, userId }
         const at = yield* DateTime.now
+        const storedBody = stored?.body ?? ''
+        const keptBody = included
+          ? withoutCancelledLine(storedBody)
+          : storedBody
         const meeting = yield* brain.addItem(
-          {
-            tenantId: workspaceId,
-            kind: Kind.make('note'),
-            type: 'meeting',
-            label: candidate.title || '(No title)',
-            summary: '',
-            body: candidate.body,
-            occurredAt: DateTime.makeUnsafe(candidate.occurredAt),
-            canonical: { type: 'gcal', value: candidate.key },
-            scope: membersScope(attendees.map(({ memberId }) => memberId)),
-            origin: { actor, at },
-          },
+          ownsDetails
+            ? {
+                tenantId: workspaceId,
+                kind: Kind.make('note'),
+                type: 'meeting',
+                label: candidate.title || '(No title)',
+                summary: '',
+                body: candidate.body,
+                occurredAt: DateTime.makeUnsafe(candidate.occurredAt),
+                canonical: { type: 'gcal', value: candidate.key },
+                scope,
+                origin:
+                  stored !== null && !isOrganizer
+                    ? stored.origin
+                    : { actor, at },
+              }
+            : {
+                ...stored,
+                summary: included ? '' : stored.summary,
+                body: candidate.guestsHidden
+                  ? keptBody.replace(/\nAttendees: [^\n]*$/, '')
+                  : keptBody,
+                scope,
+              },
           'update',
         )
         const { edges } = yield* brain.neighborhood({
@@ -371,7 +484,13 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
           viewer: null,
         })
         const currentIds = new Set(edges.map((edge) => edge.to))
-        const attendeeIds = new Set(attendees.map(({ personId }) => personId))
+        const attendeeIds = new Set(isOrganizer ? [] : currentIds)
+        for (const [memberId, personId] of personIds) {
+          if (audience.includes(memberId)) attendeeIds.add(personId)
+          else attendeeIds.delete(personId)
+        }
+        // Links would show guests who else is invited.
+        if (candidate.guestsHidden) attendeeIds.clear()
         for (const to of currentIds) {
           if (attendeeIds.has(to)) continue
           yield* brain.unlinkItems({
@@ -396,7 +515,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
     )
     if (Exit.isFailure(result)) return result
     if (plan.kind === 'skip') return Exit.succeed(undefined)
-    if (!attendees.some(({ memberId }) => memberId === userId)) {
+    if (!included) {
       await tx
         .update(calendarEventLink)
         .set({ cancelled: false })

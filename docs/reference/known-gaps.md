@@ -3,7 +3,7 @@ title: Known gaps
 description: The register of open Garden gaps, with the tracking issue, priority, and code evidence for each one.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 ---
 
 This register lists gaps that are open in the code today. Each row names the code that shows the gap. Ideas that are not scheduled are on the [roadmap](../concepts/product/roadmap.md), not here.
@@ -30,6 +30,7 @@ FLO ids are Linear issues. The GitHub issues that tracked some of these gaps (#2
 | Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | Calendar sync detects Gemini attachments. Notes fetch and Drive onboarding are part 4. Approval and workspace sharing are part 5. | Planned | [Google Calendar meeting source](../concepts/features/meeting-source.md) | 2026-12-06 |
 | Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | Meetings match by keyword. Scope filtering after ranking lets restricted Meetings occupy result slots for viewers who cannot see them. | Medium | `packages/brain/src/services/Brain.ts`, [Google Calendar meeting source](../concepts/features/meeting-source.md) | 2026-12-06 |
 | Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | Calendar addresses that differ from Garden email are not matched on other members' invites. | Low | [Google Calendar meeting source](../concepts/features/meeting-source.md) | 2026-12-06 |
+| Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | If the organizer has not synced, a Meeting shared by several guests keeps the first guest's title and time after a reschedule. | Medium | `ownsDetails` in `apps/web/src/lib/server/meeting-source/write-meeting.ts` | 2026-12-07 |
 | Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | Google can report a single deleted calendar copy as cancelled. The mapped change marks the shared Meeting cancelled until an active copy syncs. | Medium | [Google Calendar event status](https://developers.google.com/workspace/calendar/api/v3/reference/events#status) | 2026-12-06 |
 | Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | End-to-end proof of Google OAuth, Calendar sync and attendee-only search needs two authorized test calendars. | Medium | [Calendar meeting verification path](../../.agents/skills/verify/features/meeting-source.md) | 2026-12-06 |
 | Connectors | None | Scoped Executor MCP sessions phases 2 to 4 are not done: transport proof, connector cleanup, and the Executor v2 evaluation. See [the decision record](../decisions/2026-10-scoped-executor-mcp-sessions.md). | High | `apps/web/src/lib/server/executor-engine/mcp.ts` | 2026-11-03 |

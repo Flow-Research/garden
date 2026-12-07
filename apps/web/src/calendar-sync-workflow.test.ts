@@ -169,7 +169,7 @@ const seedCursor = (
   })
 
 describe('Calendar sync', () => {
-  it('confirms membership from the organizer’s current copy of the same Meeting', async () => {
+  it('reads a current copy only from the calendar that the link recorded', async () => {
     const invite = {
       id: 'event',
       iCalUID: 'meeting',
@@ -179,48 +179,31 @@ describe('Calendar sync', () => {
     }
     reader.mockReturnValueOnce(page({ items: [invite], nextSyncToken: 'next' }))
     getEvent.mockReturnValue(Effect.succeed({ kind: 'ok', value: invite }))
-    writeMeeting.mockImplementationOnce(({ organizer }) =>
+    writeMeeting.mockImplementationOnce(({ organizerUserId, readCopy }) =>
       Effect.promise(async () => {
-        expect(organizer?.userId).toBe(userId)
+        expect(organizerUserId).toBe(userId)
         await expect(
-          organizer?.confirmAttendees(
-            primary.key,
-            'organizer-copy',
-            'gcal:meeting',
-          ),
-        ).resolves.toEqual([userId])
+          readCopy(userId, primary.key, 'organizer-copy'),
+        ).resolves.toMatchObject({
+          kind: 'meeting',
+          key: 'gcal:meeting',
+          isOrganizer: true,
+          memberUserIds: [userId],
+        })
         await expect(
-          organizer?.confirmAttendees(
-            primary.key,
-            'organizer-copy',
-            'gcal:different',
-          ),
-        ).resolves.toEqual([])
-        await expect(
-          organizer?.confirmAttendees(
-            'b'.repeat(64),
-            'organizer-copy',
-            'gcal:meeting',
-          ),
-        ).resolves.toEqual([])
+          readCopy(userId, 'b'.repeat(64), 'organizer-copy'),
+        ).resolves.toBeNull()
         getEvent.mockReturnValueOnce(
-          Effect.succeed({
-            kind: 'ok',
-            value: { ...invite, organizer: { self: false } },
-          }),
+          Effect.succeed({ kind: 'needs_reconnect' }),
         )
         await expect(
-          organizer?.confirmAttendees(
-            primary.key,
-            'organizer-copy',
-            'gcal:meeting',
-          ),
-        ).resolves.toEqual([])
+          readCopy(userId, primary.key, 'organizer-copy'),
+        ).resolves.toBeNull()
         return { kind: 'processed' }
       }),
     )
     await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
-    expect(getEvent).toHaveBeenCalledTimes(3)
+    expect(getEvent).toHaveBeenCalledTimes(2)
     expect(getEvent).toHaveBeenCalledWith(primary.id, 'organizer-copy')
   })
 
@@ -248,14 +231,9 @@ describe('Calendar sync', () => {
       } else {
         getEvent.mockReturnValueOnce(failure)
       }
-      writeMeeting.mockImplementationOnce(({ organizer }) =>
+      writeMeeting.mockImplementationOnce(({ readCopy }) =>
         Effect.promise(async () => {
-          expect(organizer?.userId).toBe(userId)
-          await organizer?.confirmAttendees(
-            primary.key,
-            'organizer-copy',
-            'gcal:meeting',
-          )
+          await readCopy(userId, primary.key, 'organizer-copy')
           return { kind: 'processed' }
         }),
       )

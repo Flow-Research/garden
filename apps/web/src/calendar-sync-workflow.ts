@@ -300,56 +300,30 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                   googleEventId: event.id,
                   cursor,
                   plan,
-                  organizer:
-                    organizerId === undefined
-                      ? undefined
-                      : {
-                          userId: organizerId,
-                          confirmAttendees: async (
-                            expectedCalendarKey,
+                  organizerUserId: organizerId,
+                  readCopy: async (copyUserId, calendarKey, eventId) => {
+                    const copy = await runExecutorForEnv(
+                      env,
+                      { tenant: owner.workspaceId, subject: copyUserId },
+                      (executor) =>
+                        Effect.gen(function* () {
+                          const reader = makeGoogleCalendarReader(executor)
+                          const source = yield* reader.getPrimaryCalendar()
+                          if (
+                            source.kind !== 'ok' ||
+                            source.value.key !== calendarKey
+                          )
+                            return null
+                          return yield* reader.getEvent(
+                            source.value.id,
                             eventId,
-                            key,
-                          ) => {
-                            const invite = await runExecutorForEnv(
-                              env,
-                              {
-                                tenant: owner.workspaceId,
-                                subject: organizerId,
-                              },
-                              (executor) =>
-                                Effect.gen(function* () {
-                                  const reader =
-                                    makeGoogleCalendarReader(executor)
-                                  const organizerSource =
-                                    yield* reader.getPrimaryCalendar()
-                                  if (
-                                    organizerSource.kind !== 'ok' ||
-                                    organizerSource.value.key !==
-                                      expectedCalendarKey
-                                  )
-                                    return null
-                                  return yield* reader.getEvent(
-                                    organizerSource.value.id,
-                                    eventId,
-                                  )
-                                }),
-                            )
-                            if (
-                              invite?.kind !== 'ok' ||
-                              invite.value.organizer?.self !== true
-                            )
-                              return []
-                            const confirmed = planMeeting(
-                              invite.value,
-                              organizerId,
-                              membersByEmail,
-                            )
-                            return confirmed.kind === 'meeting' &&
-                              confirmed.key === key
-                              ? confirmed.memberUserIds
-                              : []
-                          },
-                        },
+                          )
+                        }),
+                    )
+                    return copy?.kind === 'ok'
+                      ? planMeeting(copy.value, copyUserId, membersByEmail)
+                      : null
+                  },
                 })
                 if (outcome.kind === 'superseded') return outcome.kind
               }

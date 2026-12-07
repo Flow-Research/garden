@@ -165,11 +165,10 @@ async function setup(db: Db, extraMembers = 0) {
       { email: 'unnamed@example.test', displayName: 'unnamed@example.test' },
     ],
   })
-  const confirmAttendees = vi.fn(
-    async (_calendarKey: string, _eventId: string, _key: string) => [
-      ada.id,
-      tunde.id,
-    ],
+  const planCopy = (copy: GoogleCalendarEvent, userId: string) =>
+    planMeeting(copy, userId, membersByEmail)
+  const readCopy = vi.fn<Parameters<typeof writeMeeting>[0]['readCopy']>(
+    async (userId) => planCopy(event(userId), userId),
   )
   const write = (
     userId: string,
@@ -177,7 +176,7 @@ async function setup(db: Db, extraMembers = 0) {
     writer = brain,
     source = cursorFor(userId),
   ) => {
-    const plan = planMeeting(copy, userId, membersByEmail)
+    const plan = planCopy(copy, userId)
     return Effect.runPromise(
       writeMeeting({
         db,
@@ -187,7 +186,9 @@ async function setup(db: Db, extraMembers = 0) {
         googleEventId: copy.id,
         cursor: source,
         plan,
-        organizer: { userId: ada.id, confirmAttendees },
+        organizerUserId:
+          copy.organizer?.email === ada.email ? ada.id : undefined,
+        readCopy,
       }),
     )
   }
@@ -244,7 +245,8 @@ async function setup(db: Db, extraMembers = 0) {
     search,
     embedQuery,
     attendeeKeys,
-    confirmAttendees,
+    planCopy,
+    readCopy,
   }
 }
 
@@ -316,6 +318,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             googleEventId: copy.id,
             cursor: { ...claimedCursor, calendarKey: cursor.calendarKey },
             plan: { kind: 'cancel', googleEventId: copy.id },
+            readCopy: () => Promise.resolve(null),
           }),
         ),
       ).resolves.toEqual({ kind: 'processed' })
@@ -422,21 +425,23 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         read,
         search,
         attendeeKeys,
-        confirmAttendees,
+        planCopy,
+        readCopy,
       } = await setup(db)
       await write(ada.id)
       const [link] = await links()
       if (link?.meetingItemId == null) throw new Error('Missing calendar link')
 
       const before = event(ada.id)
-      await write(ada.id, {
+      const declined = {
         ...before,
         attendees: before.attendees?.map((attendee) =>
           attendee.email === tunde.email
             ? { ...attendee, responseStatus: 'declined' }
             : attendee,
         ),
-      })
+      }
+      await write(ada.id, declined)
 
       await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
       await expect(search('Calendar sync planning', tunde.id)).resolves.toEqual(
@@ -449,7 +454,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         personSourceKey(ada.id),
       ])
 
-      confirmAttendees.mockResolvedValueOnce([]).mockResolvedValueOnce([ada.id])
+      const refusal = planCopy(declined, ada.id)
+      readCopy.mockResolvedValueOnce(refusal).mockResolvedValueOnce(refusal)
       for (let attempt = 0; attempt < 2; attempt += 1) {
         await write(tunde.id)
         await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
@@ -457,11 +463,20 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           personSourceKey(ada.id),
         ])
       }
-      expect(confirmAttendees).toHaveBeenLastCalledWith(
+      expect(readCopy).toHaveBeenCalledTimes(2)
+      expect(readCopy).toHaveBeenLastCalledWith(
+        ada.id,
         cursor.calendarKey,
         before.id,
-        link.meetingKey,
       )
+
+      // A copy naming another organizer cannot bypass the synced organizer.
+      readCopy.mockResolvedValueOnce(refusal)
+      await write(tunde.id, {
+        ...event(tunde.id),
+        organizer: { email: 'external@example.test' },
+      })
+      await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
 
       await write(ada.id, before)
       await expect(read(link.meetingItemId, tunde.id)).resolves.toMatchObject({
@@ -559,43 +574,64 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(item?.body).not.toContain('Tunde')
     })
 
-    it('deletes the Meeting and its event links when no eligible members remain', async () => {
+    it('keeps a deleted Meeting revoked until a current copy confirms access', async () => {
       const { db } = testDb
-      const { workspaceId, ada, write, links, event, read } = await setup(db)
+      const {
+        workspaceId,
+        ada,
+        brain,
+        write,
+        links,
+        event,
+        read,
+        planCopy,
+        readCopy,
+      } = await setup(db)
       const copy = event(ada.id)
       const organizer = { email: 'external@example.test' }
-      await write(ada.id, {
+      const accepted = {
         ...copy,
         organizer,
         attendees: [{ email: ada.email, self: true }],
-      })
+      }
+      await write(ada.id, accepted)
       const [link] = await links()
       if (link?.meetingItemId == null) throw new Error('Missing calendar link')
 
-      await write(ada.id, {
+      const declined = {
         ...copy,
         organizer,
         attendees: [
           { email: ada.email, self: true, responseStatus: 'declined' },
         ],
-      })
+      }
+      await write(ada.id, declined)
 
       await expect(read(link.meetingItemId)).resolves.toBeNull()
-      await expect(links()).resolves.toEqual([])
+      await expect(links()).resolves.toMatchObject([{ meetingItemId: null }])
+
+      readCopy.mockResolvedValueOnce(planCopy(declined, ada.id))
+      await write(ada.id, accepted)
       expect(
         (await workspaceNotes(workspaceId)).map((row) => row[SOURCE_KEY_PROP]),
       ).toEqual([personSourceKey(ada.id)])
+
+      readCopy.mockResolvedValueOnce(planCopy(accepted, ada.id))
+      await write(ada.id, accepted)
+      await expect(
+        Effect.runPromise(
+          brain.readMeetingByCanonicalKey(workspaceId, link.meetingKey),
+        ),
+      ).resolves.toMatchObject({ scope: membersScope([ada.id]) })
     })
 
-    it('deletes the Meeting when its old attendees are ineligible and a new attendee is unconfirmed', async () => {
+    it('ignores what a guest copy says about other members', async () => {
       const { db } = testDb
-      const { ada, third, write, links, event, read, confirmAttendees } =
-        await setup(db)
+      const { ada, tunde, third, write, links, event, read } = await setup(db)
       await write(ada.id)
       const [link] = await links()
       if (link?.meetingItemId == null) throw new Error('Missing calendar link')
 
-      confirmAttendees.mockResolvedValueOnce([])
       await write(third.id, {
         ...event(third.id),
         attendees: [
@@ -604,10 +640,96 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         ],
       })
 
-      expect(confirmAttendees).toHaveBeenCalledOnce()
-      await expect(read(link.meetingItemId)).resolves.toBeNull()
-      await expect(links()).resolves.toEqual([])
+      await expect(read(link.meetingItemId)).resolves.toMatchObject({
+        scope: membersScope([ada.id, tunde.id]),
+      })
     })
+
+    it('lets external-organizer guests join, leave and rejoin by their own copies', async () => {
+      const { db } = testDb
+      const {
+        ada,
+        tunde,
+        write,
+        links,
+        event,
+        read,
+        attendeeKeys,
+        planCopy,
+        readCopy,
+      } = await setup(db)
+      // Each guest sees only themselves and the organizer.
+      const copyFor = (
+        { id, email }: { id: string; email: string },
+        responseStatus = 'accepted',
+      ) => ({
+        ...event(id),
+        organizer: { email: 'external@example.test' },
+        attendees: [{ email, self: true, responseStatus }],
+      })
+      readCopy.mockImplementation(async (id) =>
+        planCopy(copyFor(id === ada.id ? ada : tunde), id),
+      )
+      await write(ada.id, copyFor(ada))
+      const [link] = await links()
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
+      const audience = async (...users: { id: string }[]) => {
+        await expect(read(link.meetingItemId ?? '')).resolves.toMatchObject({
+          scope: membersScope(users.map(({ id }) => id)),
+        })
+        await expect(attendeeKeys(link.meetingItemId ?? '')).resolves.toEqual(
+          users.map(({ id }) => personSourceKey(id)).sort(),
+        )
+      }
+      await audience(ada)
+      await write(tunde.id, copyFor(tunde))
+      await audience(ada, tunde)
+      await write(tunde.id, copyFor(tunde, 'declined'))
+      await audience(ada)
+      await write(tunde.id, copyFor(tunde))
+      await audience(ada, tunde)
+    })
+
+    it('keeps a guest’s private title and time edits out of the shared Meeting', async () => {
+      const { db } = testDb
+      const { ada, tunde, write, links, event, read } = await setup(db)
+      await write(ada.id)
+      const [link] = await links()
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
+      const original = await read(link.meetingItemId)
+      await write(tunde.id, {
+        ...event(tunde.id),
+        summary: 'Private nickname',
+        start: { dateTime: '2026-11-28T09:00:00Z' },
+      })
+      await expect(read(link.meetingItemId)).resolves.toEqual(original)
+
+      await write(ada.id, { ...event(ada.id), summary: 'Organizer rename' })
+      await expect(read(link.meetingItemId)).resolves.toMatchObject({
+        label: 'Organizer rename',
+      })
+    })
+
+    it.each(['organizer', 'guest'] as const)(
+      'removes guest names and links when a %s copy hides the guest list',
+      async (source) => {
+        const { db } = testDb
+        const { ada, tunde, write, links, event, read, attendeeKeys } =
+          await setup(db)
+        await write(ada.id)
+        const [link] = await links()
+        if (link?.meetingItemId == null)
+          throw new Error('Missing calendar link')
+        const id = source === 'organizer' ? ada.id : tunde.id
+        await write(id, { ...event(id), guestsCanSeeOtherGuests: false })
+        const meeting = await read(link.meetingItemId, tunde.id)
+        expect(meeting).toMatchObject({
+          scope: membersScope([ada.id, tunde.id]),
+        })
+        expect(meeting?.body).not.toMatch(/Attendees|Ada|Tunde|Jane/)
+        await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual([])
+      },
+    )
 
     it('removes a previously synced Meeting when its invite grows past the member cap', async () => {
       const { db } = testDb
@@ -631,7 +753,9 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       }
       await write(ada.id, oversized)
       await expect(read(link.meetingItemId)).resolves.toBeNull()
-      await expect(links()).resolves.toEqual([])
+      expect((await links()).map(({ meetingItemId }) => meetingItemId)).toEqual(
+        [null, null],
+      )
 
       await write(ada.id, oversized)
       expect(
@@ -680,7 +804,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         event,
         read,
         attendeeKeys,
-        confirmAttendees,
+        planCopy,
+        readCopy,
       } = await setup(db)
       await write(ada.id)
       await write(tunde.id)
@@ -704,7 +829,18 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         personSourceKey(ada.id),
       ])
 
-      confirmAttendees.mockResolvedValueOnce([])
+      const organizerCopy = event(ada.id)
+      readCopy.mockResolvedValueOnce(
+        planCopy(
+          {
+            ...organizerCopy,
+            attendees: organizerCopy.attendees?.filter(
+              ({ email }) => email !== tunde.email,
+            ),
+          },
+          ada.id,
+        ),
+      )
       await write(tunde.id)
       expect(
         (await links()).find(({ userId }) => userId === tunde.id),
@@ -721,7 +857,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(read(meetingId, tunde.id)).resolves.toMatchObject({
         scope: membersScope([ada.id, tunde.id]),
       })
-      expect(confirmAttendees).toHaveBeenCalledTimes(2)
+      expect(readCopy).toHaveBeenCalledTimes(2)
       await expect(attendeeKeys(meetingId)).resolves.toEqual(
         [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
       )

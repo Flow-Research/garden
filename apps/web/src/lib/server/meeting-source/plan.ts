@@ -12,6 +12,10 @@ type MeetingDetails = {
   readonly externalNames: readonly string[]
   readonly externalCount: number
   readonly hasGeminiNotes: boolean
+  /** Only the organizer's copy may decide other members' access. */
+  readonly isOrganizer: boolean
+  /** The organizer does not let guests see who else is invited. */
+  readonly guestsHidden: boolean
   readonly body: string
 }
 
@@ -35,6 +39,7 @@ export type MeetingPlan =
       readonly reason: 'too_many_members'
       readonly memberCount: number
       readonly key: string
+      readonly isOrganizer: boolean
     }
 
 const googleDocMimeType = 'application/vnd.google-apps.document'
@@ -136,12 +141,19 @@ export function planMeeting(
     memberNames.set(syncingUserId, syncingMember?.name ?? '')
   }
   for (const id of declinedMemberIds) memberNames.delete(id)
-  if (memberNames.size > MAX_MEMBERS_SCOPE_USER_IDS) {
+  const isOrganizer = event.organizer?.self === true
+  const declined = declinedMemberIds.has(syncingUserId)
+  // A guest's own decline must revoke access even when the invite is oversized.
+  if (
+    memberNames.size > MAX_MEMBERS_SCOPE_USER_IDS &&
+    (isOrganizer || !declined)
+  ) {
     return {
       kind: 'skip',
       reason: 'too_many_members',
       memberCount: memberNames.size,
       key,
+      isOrganizer,
     }
   }
 
@@ -165,6 +177,8 @@ export function planMeeting(
       ? [`+ ${externalCount} external guest${externalCount === 1 ? '' : 's'}`]
       : []),
   ]
+  const guestsHidden = event.guestsCanSeeOtherGuests === false
+  const heading = `${title || '(No title)'}\nTime: ${occurredAt}`
   const meeting: MeetingDetails = {
     key,
     title,
@@ -173,10 +187,14 @@ export function planMeeting(
     externalNames,
     externalCount,
     hasGeminiNotes,
-    body: `${title || '(No title)'}\nTime: ${occurredAt}\nAttendees: ${attendees.join(', ')}`,
+    isOrganizer,
+    guestsHidden,
+    body: guestsHidden
+      ? heading
+      : `${heading}\nAttendees: ${attendees.join(', ')}`,
   }
 
-  if (declinedMemberIds.has(syncingUserId)) {
+  if (declined) {
     return {
       kind: 'skip',
       reason: 'syncing_member_declined',
