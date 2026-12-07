@@ -2,6 +2,7 @@ import { ItemId, Kind, type WorkspaceId } from '@garden/brain/domain'
 import { membersScope } from '@garden/brain/domain/scope'
 import type { HelixError, WriteConflict } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
+import { personSourceKey } from '@garden/brain/services/person'
 import { calendarEventLink } from '@garden/db/schema'
 import { and, eq, sql } from 'drizzle-orm'
 import { DateTime, Effect, Exit, Schema } from 'effect'
@@ -76,6 +77,12 @@ const eventLinkKey = ({
 const CANCELLED_BODY_LINE = 'Status: cancelled'
 const ATTENDED_BY = 'ATTENDED_BY'
 
+const meetingLinksFilter = (workspaceId: WorkspaceId, key: string) =>
+  and(
+    eq(calendarEventLink.workspaceId, workspaceId),
+    eq(calendarEventLink.meetingKey, key),
+  )
+
 const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
   input: MeetingWrite,
   googleEventId: string,
@@ -98,19 +105,63 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
   })
   if (link === undefined) return processed
 
-  return yield* withMeetingLock(input, link.meetingKey, () =>
-    Effect.runPromiseExit(
+  return yield* withMeetingLock(input, link.meetingKey, async (tx) => {
+    const copies = await tx
+      .select()
+      .from(calendarEventLink)
+      .where(meetingLinksFilter(workspaceId, link.meetingKey))
+    const copy = copies.find(
+      (row) => row.userId === userId && row.googleEventId === googleEventId,
+    )
+    if (copy === undefined || copy.cancelled) return Exit.succeed(undefined)
+
+    const result = await Effect.runPromiseExit(
       Effect.gen(function* () {
         const item = yield* brain.read(
-          ItemId.make(link.meetingItemId),
+          ItemId.make(copy.meetingItemId),
           workspaceId,
           null,
         )
         if (
           item?.type !== 'meeting' ||
-          item.canonical?.value !== link.meetingKey
+          item.canonical?.value !== copy.meetingKey
         )
           return
+
+        const otherMembers =
+          item.scope?.kind === 'members'
+            ? item.scope.userIds.filter((id) => id !== userId)
+            : []
+        const anotherCopyIsActive = copies.some(
+          (row) => !row.cancelled && otherMembers.includes(row.userId),
+        )
+        if (anotherCopyIsActive) {
+          yield* brain.addItem(
+            { ...item, scope: membersScope(otherMembers) },
+            'update',
+          )
+          const { items, edges } = yield* brain.neighborhood({
+            tenantId: workspaceId,
+            itemId: item.id,
+            edge: ATTENDED_BY,
+            direction: 'outgoing',
+            viewer: null,
+          })
+          const person = items.find(
+            (target) =>
+              target.type === 'person' &&
+              target.canonical?.value === personSourceKey(userId),
+          )
+          if (person && edges.some((edge) => edge.to === person.id)) {
+            yield* brain.unlinkItems({
+              tenantId: workspaceId,
+              from: item.id,
+              to: person.id,
+              edge: ATTENDED_BY,
+            })
+          }
+          return
+        }
 
         const body = item.body ?? ''
         yield* brain.addItem(
@@ -126,8 +177,21 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
           'update',
         )
       }),
-    ),
-  )
+    )
+    if (Exit.isSuccess(result)) {
+      await tx
+        .update(calendarEventLink)
+        .set({ cancelled: true })
+        .where(
+          and(
+            eq(calendarEventLink.workspaceId, workspaceId),
+            eq(calendarEventLink.userId, userId),
+            eq(calendarEventLink.googleEventId, googleEventId),
+          ),
+        )
+    }
+    return result
+  })
 })
 
 /** Persists a Meeting and reconciles its links under the source-key lock. */
@@ -154,24 +218,31 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
         Effect.map((outcome) => ({ memberId, outcome })),
       ),
   )
-  const attendees = people.flatMap(({ memberId, outcome }) =>
+  const matchedAttendees = people.flatMap(({ memberId, outcome }) =>
     outcome.kind === 'written'
       ? [{ memberId, personId: outcome.person.id }]
       : [],
   )
-  if (plan.kind === 'meeting' && attendees.length === 0) return processed
+  if (plan.kind === 'meeting' && matchedAttendees.length === 0) return processed
 
   return yield* withMeetingLock(input, key, async (tx) => {
+    const match = meetingLinksFilter(workspaceId, key)
+    const copies = await tx.select().from(calendarEventLink).where(match)
+    const activeMembers = new Set(
+      copies.filter((row) => !row.cancelled).map((row) => row.userId),
+    )
+    const cancelledMembers = new Set(
+      copies
+        .filter((row) => row.cancelled && !activeMembers.has(row.userId))
+        .map((row) => row.userId),
+    )
+    const attendees = matchedAttendees.filter(
+      ({ memberId }) =>
+        !cancelledMembers.has(memberId) ||
+        (plan.kind === 'meeting' && memberId === userId),
+    )
     if (candidate === undefined || plan.kind === 'skip') {
-      const match = and(
-        eq(calendarEventLink.workspaceId, workspaceId),
-        eq(calendarEventLink.meetingKey, key),
-      )
-      const [link] = await tx
-        .select()
-        .from(calendarEventLink)
-        .where(match)
-        .limit(1)
+      const [link] = copies
       if (link === undefined) return Exit.succeed(undefined)
 
       const itemId = ItemId.make(link.meetingItemId)
@@ -249,7 +320,11 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
     if (Exit.isFailure(result)) return result
     if (plan.kind === 'skip') return Exit.succeed(undefined)
 
-    const values = { meetingKey: candidate.key, meetingItemId: result.value }
+    const values = {
+      meetingKey: candidate.key,
+      meetingItemId: result.value,
+      cancelled: false,
+    }
     await tx
       .insert(calendarEventLink)
       .values({ ...eventLinkKey(input), ...values })

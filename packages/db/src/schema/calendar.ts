@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import {
+  boolean,
   check,
   index,
   pgTable,
@@ -64,6 +65,7 @@ export const calendarEventLink = pgTable(
     googleEventId: text('google_event_id').notNull(),
     meetingKey: text('meeting_key').notNull(),
     meetingItemId: text('meeting_item_id').notNull(),
+    cancelled: boolean('cancelled').notNull().default(false),
   },
   (table) => [
     primaryKey({

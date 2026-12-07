@@ -526,6 +526,13 @@
       "when": 1796642388892,
       "tag": "0074_calendar_sync_run_id",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1796647290594,
+      "tag": "0075_calendar_copy_cancellation",
+      "breakpoints": true
     }
   ]
 }

@@ -563,6 +563,50 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       )
     })
 
+    it('revokes a cancelled copy while another copy is active and preserves the last audience', async () => {
+      const { db } = testDb
+      const { ada, tunde, write, links, event, read, attendeeKeys } =
+        await setup(db)
+      await write(ada.id)
+      await write(tunde.id)
+      const [link] = await links()
+      if (link === undefined) throw new Error('Missing calendar link')
+      const meetingId = link.meetingItemId
+      const cancellation = { id: event(tunde.id).id, status: 'cancelled' }
+
+      await write(tunde.id, cancellation)
+      expect((await read(meetingId, ada.id))?.summary).not.toBe('Cancelled')
+      await expect(read(meetingId, tunde.id)).resolves.toBeNull()
+      await expect(attendeeKeys(meetingId)).resolves.toEqual([
+        personSourceKey(ada.id),
+      ])
+
+      await write(ada.id)
+      await expect(read(meetingId, tunde.id)).resolves.toBeNull()
+      await expect(attendeeKeys(meetingId)).resolves.toEqual([
+        personSourceKey(ada.id),
+      ])
+
+      await write(tunde.id)
+      await expect(read(meetingId, tunde.id)).resolves.toMatchObject({
+        scope: membersScope([ada.id, tunde.id]),
+      })
+      await expect(attendeeKeys(meetingId)).resolves.toEqual(
+        [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
+      )
+
+      await write(tunde.id, cancellation)
+      await write(ada.id, { id: event(ada.id).id, status: 'cancelled' })
+      await expect(read(meetingId, ada.id)).resolves.toMatchObject({
+        summary: 'Cancelled',
+        scope: membersScope([ada.id]),
+      })
+      await expect(read(meetingId, tunde.id)).resolves.toBeNull()
+      await expect(attendeeKeys(meetingId)).resolves.toEqual([
+        personSourceKey(ada.id),
+      ])
+    })
+
     it('keeps a cancelled Meeting and marks its body once when Google only sends the id', async () => {
       const { db } = testDb
       const { ada, tunde, write, links, event, read, attendeeKeys } =
