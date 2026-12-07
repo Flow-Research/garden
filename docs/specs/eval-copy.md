@@ -157,10 +157,11 @@ Add `eval` to `deploy-targets.mjs`. The names follow the dev pattern:
 - `emptyBucketsOnDestroy`: `true` (the data is throwaway)
 - `helixUrlEnv`: `EVAL_HELIX_URL` (eval only)
 - `helixApiKeyEnv`: `EVAL_HELIX_API_KEY` (eval only)
-- `neonEndpointId`: `ep-billowing-mode-abiagx2w` (eval only; the Neon endpoint of the `eval` branch)
+- `neonEndpointId`: `ep-billowing-mode-abiagx2w` (eval only; the Neon endpoint of the `garden-eval` branch, region `eu-west-2`)
+- `neonHosts`: `ep-billowing-mode-abiagx2w.eu-west-2.aws.neon.tech` (direct) and `ep-billowing-mode-abiagx2w-pooler.eu-west-2.aws.neon.tech` (pooled) (eval only)
 - `neonDatabaseName`: `garden-eval` (eval only; the Postgres database name on that endpoint)
 
-The last two pin the eval database's identity in the repo (decision 15). They are not secrets: an endpoint ID and a database name do not grant access. The field is named `neonDatabaseName` because `databaseName` already names the D1 database.
+These pin the eval database's identity in the repo (decision 15). They are not secrets: host names and a database name do not grant access. The field is named `neonDatabaseName` because `databaseName` already names the D1 database.
 
 Add a `helixEnvForTarget` helper next to `databaseEnvForTarget`. Staging and dev keep reading `HELIX_URL` unchanged. `alchemy.run.ts` needs no change, because it already builds everything from the target.
 
@@ -171,7 +172,15 @@ Files: `deploy-targets.mjs`, `deploy-targets.d.mts`.
 Add `scripts/deploy-eval.mjs`, modelled on `deploy-dev.mjs`. It:
 
 1. Requires `EVAL_DATABASE_URL`, `EVAL_HELIX_URL` and `EVAL_HELIX_API_KEY`, and fails if any is unset.
-2. Parses `EVAL_DATABASE_URL` and checks it against the pinned identity in `deploymentTargets.eval`. The endpoint ID is the first label of the host, with a `-pooler` suffix removed, because Neon's pooled host is `<endpointId>-pooler.<region>…`. The database name is the URL path without its leading slash. The script fails if the endpoint ID is not `ep-billowing-mode-abiagx2w` or the database name is not `garden-eval`. It compares parsed parts, lowercased, so a different user, password or query string cannot hide a wrong database. Dev and staging have other endpoint IDs, so their URLs always fail here.
+2. Checks `EVAL_DATABASE_URL` with the shared function `checkEvalDatabaseUrl` from `packages/eval-fixtures/src/database-identity.ts`. Reset guard 2 calls the same function. It parses the URL and fails unless all of these hold:
+   - The URL names exactly one host, and that host is one of the two pinned `neonHosts`, compared in full and lowercased. A comma-separated host list fails. A host that only starts with the endpoint ID fails.
+   - The port is empty or `5432`.
+   - The path is exactly `/garden-eval`.
+   - `sslmode` is present and is `require`, `verify-ca` or `verify-full`. Neon only accepts TLS connections, so `require` is enough to refuse a plain-text connection to anything else.
+   - The query string holds only `sslmode` and `channel_binding`. Any other parameter fails, in particular `host`, `hostaddr`, `port`, `dbname`, `options` and `service`, because libpq lets each of them change where the connection goes or how it behaves.
+   - The environment does not set `PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGDATABASE`, `PGSERVICE` or `PGOPTIONS`.
+
+   Dev and staging use other hosts, so their URLs always fail here.
 3. Fails if the host of `EVAL_HELIX_URL` is `brain-api.flowresearch.tech`, the shared gateway.
 4. Copies the eval values onto `DATABASE_URL`, `HELIX_URL` and `HELIX_API_KEY` for its child processes only.
 5. Runs the reset's database check, `pnpm --filter @garden/eval-fixtures check-db`, against `EVAL_DATABASE_URL`. It fails unless every `organization` slug starts with `garden-eval`. This is a second guard behind step 2, and the same function as reset guard 5. An empty database passes, so the first deploy works. A dev or staging database fails, because it holds real workspaces.
@@ -220,24 +229,24 @@ Files: `packages/eval-fixtures/**`.
 
 ### 4. The reset-and-seed script (phase 1, except the company seed)
 
-Add the script to `packages/eval-fixtures` as `src/reset.ts`, with a root alias `pnpm eval:reset` and a `--dry-run` flag. It must live in a workspace package that lists `@garden/brain` and `@garden/db` as dependencies. A file under the root `scripts/` folder cannot import `@garden/brain`: in Claude Code's import experiment, Node, tsx and vitest failed with `ERR_MODULE_NOT_FOUND` or a failed import. That experiment is not in the repo. The same import works from `packages/agent-runtime`, which depends on `@garden/brain`, under vitest, tsx and `node --experimental-strip-types`. It runs in GitHub Actions, not in the Worker. It reaches the eval Neon branch through Drizzle, eval Helix through `@garden/brain`'s Helix client, and the eval R2 buckets through R2's S3-compatible API. No Worker code changes.
+Add the script to `packages/eval-fixtures` as `src/reset.ts`, with a root alias `pnpm eval:reset` and a `--dry-run` flag. It must live in a workspace package that lists `@garden/brain` and `@garden/db` as dependencies. A file under the root `scripts/` folder cannot import `@garden/brain`: in Claude Code's import experiment, Node, tsx and vitest failed with `ERR_MODULE_NOT_FOUND` or a failed import. That experiment is not in the repo. From `packages/agent-runtime`, which depends on both packages, `@garden/brain` and `@garden/db` load under `node --import tsx`. Plain `node --experimental-strip-types` cannot load `@garden/db` (part 6). It runs in GitHub Actions, not in the Worker. It reaches the eval Neon branch through Drizzle, eval Helix through `@garden/brain`'s Helix client, and the eval R2 buckets through R2's S3-compatible API. No Worker code changes.
 
 #### Guards (phase 1)
 
 Before it touches anything, it runs these guards in order. If any fails, it exits with code 2 and deletes nothing.
 
 1. `GARDEN_DEPLOY_TARGET` must equal `eval`.
-2. `EVAL_DATABASE_URL` must be set, and its endpoint ID and database name must equal `neonEndpointId` and `neonDatabaseName` in `deploymentTargets.eval`. It uses the same parser as the deploy script, from one shared function. The script never reads `DATABASE_URL` or `DEV_DATABASE_URL`.
+2. `EVAL_DATABASE_URL` must be set and must pass `checkEvalDatabaseUrl`, the same function as deploy step 2: one pinned host, the `garden-eval` database, `sslmode=require` or stronger, and no option that could change the target. The script never reads `DATABASE_URL` or `DEV_DATABASE_URL`.
 3. `EVAL_HELIX_URL` must be set, and its host must not be `brain-api.flowresearch.tech`.
 4. Bucket names come from `deploymentTargets.eval`, never from the environment.
-5. Every row in `organization` must have a slug that starts with `garden-eval`. A dev or staging database has real workspaces, so this check fails there even if a URL is wrong.
+5. Every row in `organization` must have a slug that starts with `garden-eval`. A dev or staging database has real workspaces, so this check fails there even if a URL is wrong. The check is a prefix check. A workspace like `garden-eval-test` passes it, and the wipe deletes it with the rest.
 6. Helix must hold exactly one marker node: label `eval_target`, with properties `target: "eval"` and `marker_id: "garden-eval-helix-v1"`. The reset never drops it, so the check still passes after a wipe that stopped halfway. Dev and staging Helix never get this node, so the reset refuses there even if `EVAL_HELIX_URL` is wrong. Step M2 creates it.
 
 #### Wipe (phase 1)
 
 Then it wipes. Every store here belongs to eval alone, so the wipe is not scoped to one workspace ID.
 
-Postgres: it deletes every workspace whose slug starts with `garden-eval`, not one fixed ID. Guard 5 has already checked that every workspace has such a slug. It first deletes rows that would block the cascade, for all of those workspaces. These are the rows in the two `brain-telemetry` tables that reference the workspace without `ON DELETE CASCADE` (`packages/db/src/schema/brain-telemetry.ts:27,85`). They also include every `document_version` row of the workspaces' documents, because `document_version.document_id` references `document` without `ON DELETE CASCADE` (`packages/db/src/schema/documents.ts:75–77`), while `document` itself cascades from the workspace (`documents.ts:23–25`). Then it deletes the `organization` rows, which cascade to the rest. The eval user's `auth_user` and `auth_account` rows stay.
+Postgres: it deletes every workspace whose slug starts with `garden-eval`, not one fixed ID. That includes any workspace someone made by hand with that prefix, such as `garden-eval-test`. Guard 5 has already checked that every workspace has such a slug. It first deletes rows that would block the cascade, for all of those workspaces. These are the rows in the two `brain-telemetry` tables that reference the workspace without `ON DELETE CASCADE` (`packages/db/src/schema/brain-telemetry.ts:27,85`). They also include every `document_version` row of the workspaces' documents, because `document_version.document_id` references `document` without `ON DELETE CASCADE` (`packages/db/src/schema/documents.ts:75–77`), while `document` itself cascades from the workspace (`documents.ts:23–25`). Then it deletes the `organization` rows, which cascade to the rest. The eval user's `auth_user` and `auth_account` rows stay.
 
 Helix: it drops every edge, then every `file`, `section` and `note` node, like the whole-bucket R2 wipe. It does not filter by `workspace_id`. The `eval_target` marker node from guard 6 has a different label, so the node drops never select it. `@garden/brain` has no query for this, and it should not get one. `@garden/brain` ships in the Worker on every target, so a delete-everything function there could be called against dev or staging Helix by mistake. The wipe lives in `packages/eval-fixtures/src/helix-wipe.ts` as `dropAllHelix(client)`. It uses the Helix client package `@helix-db/helix-db` directly, at the same catalog version `@garden/brain` uses (`packages/brain/package.json:38`). It imports only the label and property names from `@garden/brain/helix` (`packages/brain/package.json:19`), which are constants and delete nothing. It follows the query style of `deleteFile` (`Brain.ts:1537–1576`). It first reads the IDs of every edge and deletes them with the Helix client's `dropEdgeById` operation. It waits for that write to finish before it drops nodes. It then runs one node write per label, so each query stays simple, like `deleteFile`:
 
@@ -265,7 +274,7 @@ The dry run executes every guard and every read. It prints what it would delete,
 
 Durable Object state is not wiped by default. See open decision 8.
 
-Files: `packages/eval-fixtures/src/reset.ts`, `packages/eval-fixtures/src/reset-guards.ts`, `packages/eval-fixtures/src/reset-guards.test.ts`, `packages/eval-fixtures/src/helix-wipe.ts`, `packages/eval-fixtures/src/database-identity.ts` (the URL parser shared with the deploy script), `packages/eval-fixtures/package.json` (depends on `@garden/brain` for constants, `@garden/db` and `@helix-db/helix-db`; `"test": "vitest run"`), root `package.json` (`eval:reset` alias). No file in `packages/brain` changes.
+Files: `packages/eval-fixtures/src/reset.ts`, `packages/eval-fixtures/src/reset-guards.ts`, `packages/eval-fixtures/src/reset-guards.test.ts`, `packages/eval-fixtures/src/helix-wipe.ts`, `packages/eval-fixtures/src/database-identity.ts` (the URL parser shared with the deploy script), `packages/eval-fixtures/package.json` (depends on `@garden/brain` for constants, `@garden/db` and `@helix-db/helix-db`; new direct dev dependency `tsx`, the reset's loader, at the version already in the lockfile; `"test": "vitest run"`), root `package.json` (`eval:reset` alias). No file in `packages/brain` changes.
 
 ### 5. Script sign-in (phase 1)
 
@@ -305,26 +314,31 @@ On the nightly schedule, `inputs.reset` is empty, so the workflow treats it as `
 
 Promptfoo calls the hook once for each test and each repeat. The hook:
 
-1. Checks whether the run is poisoned (step 5). If it is, it returns the test with `vars.resetError` set to "run poisoned by an earlier reset that could not be stopped", and does not reset.
-2. Starts the reset with `node --experimental-strip-types packages/eval-fixtures/src/reset.ts --run-key <runKey> --task <taskId> --repeat <n>`, not through `pnpm`. `pnpm` would put its own process between the hook and the reset, and a signal to `pnpm` does not reliably reach the reset. The hook spawns the reset with `detached: true`, so the reset leads its own process group, and any process it starts joins that group. It reads the JSON line from the reset's stdout.
+1. Checks whether the run is poisoned (step 6). If it is, it returns the test with `vars.resetError` set to "run poisoned by an earlier reset that could not be stopped", and does not reset.
+2. Starts the reset with `node --import tsx packages/eval-fixtures/src/reset.ts --run-key <runKey> --task <taskId> --repeat <n>`, not through `pnpm`. Plain `node --experimental-strip-types` cannot load `@garden/db`: its schema index imports `./users.js` (`packages/db/src/schema/index.ts:1`), and only `users.ts` exists. `tsx` maps those paths. `pnpm` would put its own process between the hook and the reset, and a signal to `pnpm` does not reliably reach the reset. `node --import tsx` loads `tsx` inside the same Node process, so the hook's child is the reset itself. The hook spawns it with `detached: true`, so the reset leads its own process group, and any process it starts joins that group. It reads the JSON line from the reset's stdout.
+
+   Proof, run on `694b6b9e` with Node 24.4.1 from `packages/agent-runtime`, which depends on both packages: a one-line file, `import * as db from '@garden/db'; import * as brain from '@garden/brain'; console.log('ok', Object.keys(db).length > 0, Object.keys(brain).length > 0)`, printed `ok true true` under `node --import tsx`. The same file under `node --experimental-strip-types` failed with `ERR_MODULE_NOT_FOUND` for `packages/db/src/schema/index.js`. The file was deleted afterwards. `tsx` 4.23.15 is in the lockfile only as a transitive dependency (through `vite`), so `packages/eval-fixtures` must list it directly. The phase 1 PR repeats this proof as a test in `packages/eval-fixtures` with the exact spawn command.
 3. Gives the reset a deadline, `EVAL_RESET_DEADLINE_MS`. When it passes, the hook sends `SIGTERM` to the whole group (`process.kill(-pid, 'SIGTERM')`). If the group is still alive after a 10-second grace period, it sends `SIGKILL` to the group. It then waits up to 5 seconds for the leader's `exit` event, and checks that the group is gone (`process.kill(-pid, 0)` fails with `ESRCH`). Promptfoo cannot do this itself: on a step timeout it stops waiting, but it does not stop the hook.
-4. On success, returns the test with `vars.agentId`, `vars.workspaceId`, `vars.resetStartedAt` and `vars.resetMs` set. On a failed or expired reset whose group is confirmed gone, it returns the test with `vars.resetError` set to a short message.
-5. If cleanup cannot be confirmed, the hook marks the run poisoned. It writes a file, `reset-poisoned`, in the run's output folder under `.artifacts/evals/`, and returns the test with `vars.resetError`. A file is used instead of a variable in memory, because the hook does not rely on promptfoo keeping its module loaded between tests. Every later hook in the run finds the file in step 1, so every later trial is `invalid`, with no reset and no Garden call. A stray reset could still be writing, so no later trial can trust the stores.
+4. Checks that no provider call from an earlier trial is still running (see "Provider calls after a step timeout" below). If one is, it poisons the run as in step 5.
+5. On success, returns the test with `vars.agentId`, `vars.workspaceId`, `vars.resetStartedAt` and `vars.resetMs` set. On a failed or expired reset whose group is confirmed gone, it returns the test with `vars.resetError` set to a short message.
+6. If cleanup cannot be confirmed, the hook marks the run poisoned. It writes a file, `reset-poisoned`, in the run's output folder under `.artifacts/evals/`, and returns the test with `vars.resetError`. A file is used instead of a variable in memory, because the hook does not rely on promptfoo keeping its module loaded between tests. Every later hook in the run finds the file in step 1, so every later trial is `invalid`, with no reset and no Garden call. A stray reset could still be writing, so no later trial can trust the stores.
 
 The hook never throws. A thrown error would stop the whole promptfoo run (decision 11). It handles every failure with `better-result`, not `try/catch`, as the repo's code policy requires. `pnpm eval:reset` stays as an alias for people running the reset by hand.
 
-The deadlines fit inside promptfoo's step timeout. The step timeout is `PROMPTFOO_EVAL_TIMEOUT_MS = GARDEN_EVAL_DEADLINE_MS + margin`, and the proposed margin is 5 minutes (decision 12). The runner's own deadline covers the trial. The margin must cover the worst case before the trial starts and the sign-in and sign-out around it:
+The deadlines fit inside promptfoo's step timeout. The step timeout is `PROMPTFOO_EVAL_TIMEOUT_MS = GARDEN_EVAL_DEADLINE_MS + margin`, and the margin stays 5 minutes (decision 12). The runner's own deadline covers the trial. The margin must cover everything else in the step: the reset and its kill before the trial, sign-in and sign-out around it, and the issue-run cancellation after it. When the runner's deadline ends an issue run, the runner cancels the run and can wait up to one more poll interval to see it stop, so `GARDEN_EVAL_POLL_INTERVAL_MS` is part of the sum:
 
-`EVAL_RESET_DEADLINE_MS` + 10 s (`SIGTERM` grace) + 5 s (exit wait) + 30 s (sign-in and sign-out) ≤ margin.
+`EVAL_RESET_DEADLINE_MS` + 10 s (`SIGTERM` grace) + 5 s (exit wait) + `EVAL_SIGN_IN_DEADLINE_MS` + `EVAL_SIGN_OUT_DEADLINE_MS` + `GARDEN_EVAL_POLL_INTERVAL_MS` ≤ margin.
 
-With a 5-minute margin, that allows an `EVAL_RESET_DEADLINE_MS` of up to 255 seconds. The proposed value is 240 seconds. At start, the hook computes the margin from the two variables. If the sum does not fit, it marks the trial `invalid` and does not reset. So the hook always returns before promptfoo's timer fires.
+The margin does not grow. The poll interval is capped instead: the hook refuses a `GARDEN_EVAL_POLL_INTERVAL_MS` above 10 seconds. A longer margin would make every stuck trial cost more wall time, and a poll interval above 10 seconds adds little for a nightly run. The proposed values are a 225-second reset deadline, 15 seconds each for sign-in and sign-out, and a poll interval of at most 10 seconds. That sums to 280 seconds and leaves 20 seconds of slack. At start, the hook computes the margin from `PROMPTFOO_EVAL_TIMEOUT_MS` and `GARDEN_EVAL_DEADLINE_MS` and checks the sum and the poll cap. If either fails, it marks the trial `invalid` and does not reset. So the hook always returns before promptfoo's timer fires.
 
 The provider then:
 
 1. Reads `vars.agentId` and `vars.workspaceId` instead of `GARDEN_EVAL_AGENT_ID` and `GARDEN_EVAL_WORKSPACE_ID` (today `garden-provider.ts:18–19,72–73`).
 2. If `vars.resetError` is set, returns an `invalid` report with that message, and makes no Garden call.
-3. Signs in (part 5), runs the task, and signs out.
+3. Signs in (part 5) within `EVAL_SIGN_IN_DEADLINE_MS`, runs the task, and signs out within `EVAL_SIGN_OUT_DEADLINE_MS`. Each deadline is enforced with `AbortSignal.timeout` combined with the step's abort signal through `AbortSignal.any`. Promptfoo passes that signal to the provider as `callApiOptions.abortSignal` and aborts it when the step times out (`evaluator-BxCmvGtv.js:6438`, abort at `9652`). The task runner also gets the step's signal, so a step timeout stops sign-in, the trial and sign-out.
 4. Adds `agentId`, `workspaceId`, `resetStartedAt` and `resetMs` to the report in `metadata.garden`.
+
+Provider calls after a step timeout. Promptfoo stops waiting when a step times out, but the provider's code can still be running, for example a request that ignores the abort. The provider writes a file, `provider-active`, in the run's output folder when it starts and deletes it when it returns. The next trial's hook checks for that file (hook step 4). If it is there, the hook treats it like a reset whose cleanup cannot be confirmed: it poisons the run, and every later trial is `invalid` with no reset and no Garden call. A provider call that is still running could still write to the stores the next reset would wipe.
 
 The promptfoo JSON and HTML results are the run's summary. Each row holds one trial's outcome, agent ID and reset time.
 
@@ -353,7 +367,7 @@ Docs:
 Samuel does the setup and every manual step below, not Michael. These steps need Cloudflare, Neon, Coolify or GitHub access. I will walk Samuel through them one at a time while phase 1 is built. They are in the order to run them.
 
 - **M0. Confirm the Helix sharing.** In Cloudflare, open the `garden-staging` Worker, then Settings > Build > Variables and secrets. Check `HELIX_URL` on the production and non-production triggers. Tell me whether they match. **Done.** Samuel checked in the Cloudflare dashboard on 4 December 2026: they match, so dev and staging share one Helix.
-- **M1. Create the Neon branch.** In the Neon project, create a branch named `eval` from `main` with no data, and a database named `garden-eval` on it. Migrations run on deploy. Copy its pooled connection string for M5. Its endpoint ID, `ep-billowing-mode-abiagx2w`, is pinned in the repo in `deploy-targets.mjs` (part 1). If the branch is ever recreated, its endpoint ID changes. The deploy and the reset then refuse to run until a PR updates `neonEndpointId`.
+- **M1. Create the Neon branch.** **Done.** Samuel created branch `garden-eval` (schema only, no expiry), database `garden-eval`, endpoint `ep-billowing-mode-abiagx2w` in `eu-west-2`. Its direct and pooled host names are pinned in `deploy-targets.mjs` (part 1). Copy its pooled connection string, with `sslmode=require`, for M5. Migrations run on deploy. If the branch is ever recreated, its endpoint changes, and the pin in `deploy-targets.mjs` changes in the same PR. Until then, the deploy and the reset refuse to run.
 - **M2. Create the eval Helix stack and its marker.** In Coolify, create a second Docker Compose resource from `compose.brain.yaml`, named `garden-brain-eval`. Generate a secret with `openssl rand -hex 32` and set it as `BRAIN_API_SECRET`. Assign a domain such as `brain-eval-api.flowresearch.tech` to the `gateway` service only, port 3000. Run the `/healthz` and `/readyz` checks from `deploy-brain.md`. Then run `pnpm --filter @garden/eval-fixtures mark-helix` once from your machine, with `EVAL_HELIX_URL` and `EVAL_HELIX_API_KEY` set to the new stack's values. It refuses if the host is `brain-api.flowresearch.tech`, or if Helix already holds any `file`, `section` or `note` node, so it can only mark an empty Helix. It creates the `eval_target` node from reset guard 6 and reads it back. Running it twice is safe: it does nothing if the marker exists.
 - **M4. Create a Cloudflare API token** for the eval deploy. It needs the permissions Alchemy uses for Workers, R2, D1, Hyperdrive, Workflows, Containers and AI Gateway, plus whatever Alchemy's `Cloudflare.state()` store needs. I will confirm the exact list from the installed Alchemy source while phase 1 is built. Use a new token, not the Workers Builds one.
 - **M5. Create the GitHub environment** `eval`, limited to the `dev` branch, and add these secrets:
@@ -375,7 +389,7 @@ Samuel does the setup and every manual step below, not Michael. These steps need
 - **M3. Create an R2 API token** limited to Object Read & Write on `garden-files-eval`, `org-brain-eval` and `harnessy-connectors-blobs-eval`. The buckets exist now, after M6. Add two more secrets to the `eval` environment:
   - `EVAL_R2_ACCESS_KEY_ID`
   - `EVAL_R2_SECRET_ACCESS_KEY`
-- **M7. Create the eval account.** Sign up once on the eval Worker's URL with `GARDEN_EVAL_EMAIL` and `GARDEN_EVAL_PASSWORD`. Use an address you control that no other Garden copy uses. Do not create a workspace in the UI after signing up. The reset script creates each trial's `garden-eval-<short id>` workspace and agent and adds this user as owner. Any other workspace makes the reset guard refuse.
+- **M7. Create the eval account.** Sign up once on the eval Worker's URL with `GARDEN_EVAL_EMAIL` and `GARDEN_EVAL_PASSWORD`. Use an address you control that no other Garden copy uses. Do not create a workspace in the UI after signing up. The reset script creates each trial's `garden-eval-<short id>` workspace and agent and adds this user as owner. Every reset deletes every workspace whose slug starts with `garden-eval`, including one made by hand such as `garden-eval-test`. A workspace without that prefix makes the reset guard refuse.
 - **M8. Run the full workflow** once by hand with `reset` set to `true`, and read the report.
 
 `alchemy.run.ts` also requires `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, the PostHog values and `RESEND_API_KEY` (lines 204, 223–232, 245). Open decision 6 covers whether eval reuses dev's values.
@@ -388,7 +402,7 @@ Phase 1:
 
 1. `pnpm run verify:deploy-config` passes and lists four targets.
 2. `pnpm --filter @garden/eval-fixtures test` passes, including the refusal tests below. It runs `vitest run`, the same runner `@garden/brain` and `@garden/agent-runtime` use.
-3. `pnpm deploy:eval` exits non-zero before `deploy:migrate` in each of these cases: `EVAL_DATABASE_URL` unset; `EVAL_DATABASE_URL` with a different endpoint ID or database name; `EVAL_HELIX_URL` on the shared host; a database with a workspace slug that does not start with `garden-eval`.
+3. `pnpm deploy:eval` exits non-zero before `deploy:migrate` in each of these cases: `EVAL_DATABASE_URL` unset; `EVAL_DATABASE_URL` that fails `checkEvalDatabaseUrl` (check 14); `EVAL_HELIX_URL` on the shared host; a database with a workspace slug that does not start with `garden-eval`.
 4. After M6, the Cloudflare dashboard shows `garden-eval`, `garden-eval-tail`, the three `-eval` buckets, `garden-database-eval`, `harnessy-connectors-eval`, three `-eval` Workflows, `garden-web-sandbox-eval` and the `garden-eval` AI Gateway. No dev or staging resource changed.
 5. `curl -fsS https://garden-eval.<subdomain>.workers.dev/api/health` returns 200.
 6. Two `pnpm eval:reset` runs with the same run key, task and repeat produce the same row, node and object counts and the same IDs. Two resets that differ in any of the three produce different agent and workspace IDs. Two local resets without `--run-key` produce different IDs.
@@ -399,20 +413,23 @@ Phase 1:
 11. A reset that fails marks only its own trial `invalid`. The other trials still run and report. A test makes the hook's reset fail once and checks this.
 12. A reset that passes `EVAL_RESET_DEADLINE_MS` is killed with its whole process group, and the hook returns only after the group is gone. A test uses a reset that starts a child process and both sleep past the deadline. It checks that neither process is alive when the next trial's reset starts.
 13. If the group cannot be confirmed gone, the run is poisoned. A test uses a reset whose group survives the kill (for example, the test stubs the group check to report it alive). It checks that the hook writes `reset-poisoned`, never throws, and that every later trial in the run is `invalid` with no reset started and no Garden call made.
-14. `pnpm deploy:eval` and `pnpm eval:reset` refuse an `EVAL_DATABASE_URL` whose endpoint ID or database name differs from `deploymentTargets.eval`, including dev's URL, before `deploy:migrate` runs. They accept the pooled and direct hosts of the pinned endpoint.
-15. After a reset stopped halfway, the next reset still passes guard 6 and finishes the wipe. A test kills a reset between the edge drop and the node drops.
+14. `pnpm deploy:eval` and `pnpm eval:reset` refuse each of these `EVAL_DATABASE_URL` values before `deploy:migrate` runs: dev's URL; a host that starts with the endpoint ID but is not one of the pinned hosts; two hosts; a database other than `garden-eval`; no `sslmode` or `sslmode=prefer`; a `host`, `hostaddr` or `options` query parameter. They also refuse when `PGHOST` or `PGOPTIONS` is set. They accept the pinned direct and pooled hosts with `sslmode=require`.
+15. A test spawns the reset with the hook's exact command, `node --import tsx packages/eval-fixtures/src/reset.ts --dry-run`, and checks that it loads `@garden/db` and `@garden/brain`.
+16. If a provider call is still running when the next trial's hook starts, the run is poisoned. A test uses a provider that ignores the abort signal and outlives the step timeout. It checks that the next hook poisons the run, never throws, and that every later trial is `invalid` with no reset.
+17. The hook refuses to reset when the margin sum does not fit or `GARDEN_EVAL_POLL_INTERVAL_MS` is above 10 seconds. A sign-in or sign-out that passes its deadline, or a step abort, ends that call.
+18. After a reset stopped halfway, the next reset still passes guard 6 and finishes the wipe. A test kills a reset between the edge drop and the node drops.
 
 Phase 2:
 
-16. After a reset, the eval workspace holds exactly the fixture company's rows, Brain nodes and R2 objects, and check 6 still holds.
-17. The seed refuses fixture vectors whose stored model name is not `WORKERS_AI_MODEL`, or whose length is not `EMBEDDING_DIM`.
+19. After a reset, the eval workspace holds exactly the fixture company's rows, Brain nodes and R2 objects, and check 6 still holds.
+20. The seed refuses fixture vectors whose stored model name is not `WORKERS_AI_MODEL`, or whose length is not `EMBEDDING_DIM`.
 
 ## How to test it
 
 The guards get unit tests that need no network. They use a fake environment, a fake database reader and a fake Helix reader:
 
 - target `dev`, `staging`, `preview` or unset: refuses;
-- `EVAL_DATABASE_URL` unset, or with an endpoint ID or database name other than the pinned ones: refuses;
+- `EVAL_DATABASE_URL` unset, or failing any rule of `checkEvalDatabaseUrl` (host, database, `sslmode`, query options, `PG*` variables): refuses;
 - `EVAL_HELIX_URL` on `brain-api.flowresearch.tech`: refuses;
 - a database with any workspace slug that does not start with `garden-eval`: refuses;
 - Helix with no `eval_target` marker, or with two: refuses;
@@ -534,7 +551,7 @@ The change, in the new PR:
 - `promptfooconfig.yaml` gets a second test for `durability.issue-run-status-succeeds`. Its assertion already reads only `report.outcome`, `report.invalidReason`, `report.diagnostic` and `report.checks` (`promptfooconfig.yaml:14–23`), which the issue-run report also carries.
 - The CLI path is removed, so there is one way to run each task.
 
-The step timeout must fit issue runs. In 0.125.1 the step timeout comes from the run's `timeoutMs` option or the `PROMPTFOO_EVAL_TIMEOUT_MS` variable, and it defaults to 0, which means no timeout (`evaluator-BxCmvGtv.js:9625–9626`; `logger-CNHLbG5Y.js:307–308`). The `beforeEach` hook runs inside the step, so the timeout covers the reset as well as the trial (`evaluator-BxCmvGtv.js:9541–9555`, raced at `9643–9655`). Proposed: set `PROMPTFOO_EVAL_TIMEOUT_MS` in the workflow to `GARDEN_EVAL_DEADLINE_MS` plus 5 minutes for the reset and sign-in, and set `EVAL_RESET_DEADLINE_MS` to 240 seconds, so the reset and its kill fit in that margin (part 6). The runner's own deadline then ends a slow issue run first, and reports it with Garden's evidence. Promptfoo's timeout does not stop a stuck reset, because promptfoo gives the hook no abort signal and only stops waiting. The hook's own deadline is what stops it. The 5 minutes is a starting value. Done-when check 9 measures per-trial reset time and total nightly run time. Set the value from those measurements.
+The step timeout must fit issue runs. In 0.125.1 the step timeout comes from the run's `timeoutMs` option or the `PROMPTFOO_EVAL_TIMEOUT_MS` variable, and it defaults to 0, which means no timeout (`evaluator-BxCmvGtv.js:9625–9626`; `logger-CNHLbG5Y.js:307–308`). The `beforeEach` hook runs inside the step, so the timeout covers the reset as well as the trial (`evaluator-BxCmvGtv.js:9541–9555`, raced at `9643–9655`). Proposed: set `PROMPTFOO_EVAL_TIMEOUT_MS` in the workflow to `GARDEN_EVAL_DEADLINE_MS` plus 5 minutes for the reset and sign-in, and set `EVAL_RESET_DEADLINE_MS` to 225 seconds, sign-in and sign-out to 15 seconds each, and cap `GARDEN_EVAL_POLL_INTERVAL_MS` at 10 seconds, so everything outside the trial fits in that margin (part 6). The runner's own deadline then ends a slow issue run first, and reports it with Garden's evidence. Promptfoo's timeout does not stop a stuck reset, because promptfoo gives the hook no abort signal and only stops waiting. The hook's own deadline is what stops it. The 5 minutes is a starting value. Done-when check 9 measures per-trial reset time and total nightly run time. Set the value from those measurements.
 
 Considered, not chosen:
 
@@ -567,7 +584,7 @@ Considered, not chosen:
 - **Make the hook wait for the write-back.** Not chosen because Garden exposes no signal that a run's write-back has finished.
 
 **15. How the reset and the deploy prove they have the eval database. Decided: pin the Neon endpoint ID and database name in the repo.**
-Samuel chose to pin them in `deploymentTargets.eval` (part 1): endpoint `ep-billowing-mode-abiagx2w`, database `garden-eval`. `deploy-eval.mjs` and the reset refuse any URL whose endpoint ID or database name differs, before `deploy:migrate`. The reason: a URL comparison against `DATABASE_URL` and `DEV_DATABASE_URL` only helps when those are set, and in the `eval` GitHub environment they are not. A pinned identity needs no other URL to compare with. The check that every workspace slug starts with `garden-eval` stays as a second guard.
+Samuel chose to pin them in `deploymentTargets.eval` (part 1): endpoint `ep-billowing-mode-abiagx2w` in `eu-west-2`, its full direct and pooled host names, and database `garden-eval`. `deploy-eval.mjs` and the reset refuse, before `deploy:migrate`, any URL that names another host or database, more than one host, no `sslmode=require` or stronger, or a query option that could change the target. Checking only the first label of the host was not enough, because another host could start with the same label. The reason: a URL comparison against `DATABASE_URL` and `DEV_DATABASE_URL` only helps when those are set, and in the `eval` GitHub environment they are not. A pinned identity needs no other URL to compare with. The check that every workspace slug starts with `garden-eval` stays as a second guard.
 
 Considered, not chosen:
 
@@ -606,7 +623,7 @@ Garden's evals give Garden real tasks through its public APIs and score the resu
 - **Decision 12:** the issue-run task runs through promptfoo, like the chat task.
 - **Decision 13:** every reset empties the three eval R2 buckets. Leftover Durable Object storage is accepted for now.
 - **Decision 14:** a new workspace ID for every trial, so a late Brain write-back cannot reach the next trial.
-- **Decision 15:** the eval database's Neon endpoint ID and database name are pinned in `deploy-targets.mjs`.
+- **Decision 15:** the eval database's full Neon host names and database name are pinned in `deploy-targets.mjs`, with `sslmode=require` and no target-changing options.
 
 ### Proposed, waiting for Samuel
 
@@ -645,5 +662,5 @@ Read each decision's entry for the reason.
 2. Run one nightly workflow by hand and read promptfoo's results. Check each trial's reset time and the total nightly run time (Done-when check 9).
 3. Design the company within the sizes in part 3. Keep every date as an offset and every agent reference as `EVAL_AGENT`.
 4. Write the vector script. It calls Workers AI with `WORKERS_AI_MODEL` and stores the model name next to the vectors.
-5. Extend the seed in `packages/eval-fixtures` and meet Done-when checks 16 and 17.
+5. Extend the seed in `packages/eval-fixtures` and meet Done-when checks 19 and 20.
 6. Write the first context-system eval against that data.
