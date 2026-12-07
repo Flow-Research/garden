@@ -139,6 +139,15 @@ export type BrainShape = {
     ifRevision: string
   }) => Effect.Effect<void, HelixError | WriteConflict>
   /**
+   * Deletes every Note in one workspace with this canonical value, together
+   * with its links. Database sync uses it when a source row is gone. Returns
+   * `deleted: 0` when nothing matches, so a retry is safe.
+   */
+  readonly deleteItemByKey: (input: {
+    tenantId: WorkspaceId
+    canonicalValue: string
+  }) => Effect.Effect<{ readonly deleted: number }, HelixError | WriteConflict>
+  /**
    * Updates agent-authored structure without changing source content. Static
    * ingestion previously had no way to replace the mechanical `file` kind and
    * extracted title summary; metadata-only updates now preserve embeddings,
@@ -1654,6 +1663,35 @@ export const makeBrain = Effect.gen(function* () {
     }
   })
 
+  const deleteItemByKey = Effect.fn('Brain.deleteItemByKey')(function* (input: {
+    tenantId: WorkspaceId
+    canonicalValue: string
+  }) {
+    const request = writeBatch()
+      .varAs(
+        'matches',
+        g()
+          .nWithLabelWhere(
+            LABELS.Note,
+            SourcePredicate.eq(SOURCE_KEY_PROP, input.canonicalValue),
+          )
+          .where(Predicate.eq(PROPS.tenantId, input.tenantId)),
+      )
+      .varAs('ids', g().n(NodeRef.var('matches')).valueMap(['$id']))
+      .varAsIf(
+        'dropped',
+        BatchCondition.varNotEmpty('matches'),
+        g().n(NodeRef.var('matches')).drop(),
+      )
+      .returning(['ids'])
+      .toQueryRequest({ queryName: QUERY.deleteItemByKey })
+    const result = yield* retryWriteConflict(
+      helix.run(request, { awaitDurability: true }),
+    )
+    const ids = result.ids
+    return { deleted: Array.isArray(ids) ? ids.length : 0 }
+  })
+
   return Brain.of({
     ensureIndexes: () =>
       Effect.gen(function* () {
@@ -2017,6 +2055,7 @@ export const makeBrain = Effect.gen(function* () {
     replaceFileContent,
     deleteFile,
     deleteMeeting,
+    deleteItemByKey,
     index: (itemId, tenantId) =>
       Effect.gen(function* () {
         const item = yield* readItem(helix, itemId, tenantId).pipe(

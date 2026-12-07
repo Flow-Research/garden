@@ -2243,3 +2243,201 @@ it.effect('decodes an occurred_at timestamp from a stored row', () =>
     expect(item?.occurredAt?.pipe(String)).toContain('2026-03-01')
   }),
 )
+
+const syncedNote = (
+  tenantId: WorkspaceId,
+  type: BrainItemType,
+  canonicalType: string,
+  value: string,
+) => ({
+  tenantId,
+  kind: Kind.make('note'),
+  type,
+  label: value,
+  canonical: { type: canonicalType, value },
+  scope: orgScope(),
+  origin: {
+    at: DateTime.makeUnsafe(new Date('2026-12-07T00:00:00Z')),
+    actor: { _tag: 'Human' as const, userId: 'sync-test' },
+  },
+})
+
+it.live.skipIf(skipHelixIntegration)(
+  'deleteItemByKey removes the Note with its incoming and outgoing links',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-delete-${crypto.randomUUID()}`)
+      const actor = { _tag: 'Human' as const, userId: 'sync-test' }
+      const team = yield* brain.addItem(
+        syncedNote(tenantId, 'team', 'team', 'team:payments'),
+      )
+      const task = yield* brain.addItem(
+        syncedNote(tenantId, 'task', 'task', 'task:parent'),
+      )
+      const child = yield* brain.addItem(
+        syncedNote(tenantId, 'task', 'task', 'task:child'),
+      )
+      yield* brain.linkItems({
+        tenantId,
+        from: task.id,
+        to: team.id,
+        edge: 'BELONGS_TO',
+        actor,
+      })
+      yield* brain.linkItems({
+        tenantId,
+        from: child.id,
+        to: task.id,
+        edge: 'SUBTASK_OF',
+        actor,
+      })
+
+      expect(
+        yield* brain.deleteItemByKey({
+          tenantId,
+          canonicalValue: 'task:parent',
+        }),
+      ).toEqual({ deleted: 1 })
+
+      expect(yield* brain.read(task.id, tenantId)).toBeNull()
+      const teamLinks = yield* brain.neighborhood({
+        tenantId,
+        itemId: team.id,
+        edge: 'BELONGS_TO',
+        direction: 'incoming',
+      })
+      const childLinks = yield* brain.neighborhood({
+        tenantId,
+        itemId: child.id,
+        edge: 'SUBTASK_OF',
+        direction: 'outgoing',
+      })
+      expect(teamLinks.edges).toEqual([])
+      expect(childLinks.edges).toEqual([])
+      const strayEdges = yield* helix.run(
+        readBatch()
+          .varAs(
+            'belongs_to',
+            g()
+              .n([Number(team.id)])
+              .in('BELONGS_TO')
+              .valueMap(['$id']),
+          )
+          .varAs(
+            'subtask_of',
+            g()
+              .n([Number(child.id)])
+              .out('SUBTASK_OF')
+              .valueMap(['$id']),
+          )
+          .returning(['belongs_to', 'subtask_of'])
+          .toQueryRequest(),
+      )
+      expect(strayEdges.belongs_to).toEqual([])
+      expect(strayEdges.subtask_of).toEqual([])
+      expect(yield* brain.read(team.id, tenantId)).not.toBeNull()
+      expect(yield* brain.read(child.id, tenantId)).not.toBeNull()
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.live.skipIf(skipHelixIntegration)(
+  'deleteItemByKey returns 0 when the key is already gone',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-delete-${crypto.randomUUID()}`)
+      yield* brain.addItem(syncedNote(tenantId, 'task', 'task', 'task:once'))
+
+      const input = { tenantId, canonicalValue: 'task:once' }
+      expect(yield* brain.deleteItemByKey(input)).toEqual({ deleted: 1 })
+      expect(yield* brain.deleteItemByKey(input)).toEqual({ deleted: 0 })
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.live.skipIf(skipHelixIntegration)(
+  'deleteItemByKey leaves Files and other workspaces untouched',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-delete-${crypto.randomUUID()}`)
+      const otherTenantId = WorkspaceId.make(
+        `ws-delete-other-${crypto.randomUUID()}`,
+      )
+      const key = 'task:shared-key'
+      const note = yield* brain.addItem(
+        syncedNote(tenantId, 'task', 'task', key),
+      )
+      const otherNote = yield* brain.addItem(
+        syncedNote(otherTenantId, 'task', 'task', key),
+      )
+      const file = yield* brain.addItem({
+        tenantId,
+        kind: Kind.make('file'),
+        label: key,
+        canonical: { type: 'file', value: key },
+        origin: {
+          at: DateTime.makeUnsafe(new Date('2026-12-07T00:00:00Z')),
+          actor: { _tag: 'Human' as const, userId: 'sync-test' },
+        },
+      })
+
+      expect(
+        yield* brain.deleteItemByKey({ tenantId, canonicalValue: key }),
+      ).toEqual({ deleted: 1 })
+
+      expect(yield* brain.read(note.id, tenantId)).toBeNull()
+      expect(yield* brain.read(otherNote.id, otherTenantId)).not.toBeNull()
+      expect(yield* brain.readFileItem(file.id, tenantId)).not.toBeNull()
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.effect('rejects a reserved Note key with another canonical type', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(() => ({}), calls)
+
+    const error = yield* Effect.flip(
+      brain.addItem(syncedNote(tenantId, 'meeting', 'gcal', 'task:not-mine')),
+    )
+    expect(error).toMatchObject({
+      _tag: 'HelixError',
+      message: 'invalid brain item',
+    })
+    expect(String(error.cause)).toContain(
+      'canonical value prefix task: is reserved for canonical type task',
+    )
+    expect(calls).toEqual([])
+  }),
+)
+
+it.effect('allows a reserved Note key with its own canonical type', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(() => ({}), calls)
+
+    const error = yield* Effect.flip(
+      brain.addItem(syncedNote(tenantId, 'task', 'task', 'task:mine')),
+    )
+    expect(error.message).toBe('addItem returned no node')
+    expect(calls.length).toBe(1)
+  }),
+)
