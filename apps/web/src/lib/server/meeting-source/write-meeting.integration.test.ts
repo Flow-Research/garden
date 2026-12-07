@@ -28,6 +28,7 @@ import { writeMeeting } from './write-meeting'
 const helixUrl = 'http://localhost:6968'
 const cursor = {
   runId: 'initial-run',
+  calendarKey: 'a'.repeat(64),
   syncToken: 'initial',
   windowStart: new Date('2026-01-01'),
 }
@@ -106,6 +107,10 @@ async function setup(db: Db, extraMembers = 0) {
     })),
   ] as const
   const [ada, tunde, third] = members
+  const cursorFor = (userId: string) => ({
+    ...cursor,
+    calendarKey: userId === ada.id ? cursor.calendarKey : userId,
+  })
   await db
     .insert(organization)
     .values({ id: workspaceId, name: 'Workspace', slug: workspaceId })
@@ -117,7 +122,9 @@ async function setup(db: Db, extraMembers = 0) {
     )
   await db
     .insert(calendarSyncState)
-    .values(members.map(({ id }) => ({ workspaceId, userId: id, ...cursor })))
+    .values(
+      members.map(({ id }) => ({ workspaceId, userId: id, ...cursorFor(id) })),
+    )
 
   const embedQuery = vi.fn(async () => ({
     data: [Array.from({ length: EMBEDDING_DIM }, () => 1)],
@@ -158,11 +165,18 @@ async function setup(db: Db, extraMembers = 0) {
       { email: 'unnamed@example.test', displayName: 'unnamed@example.test' },
     ],
   })
-  const confirmAttendees = vi.fn(async (_eventId: string, _key: string) => [
-    ada.id,
-    tunde.id,
-  ])
-  const write = (userId: string, copy = event(userId), writer = brain) => {
+  const confirmAttendees = vi.fn(
+    async (_calendarKey: string, _eventId: string, _key: string) => [
+      ada.id,
+      tunde.id,
+    ],
+  )
+  const write = (
+    userId: string,
+    copy = event(userId),
+    writer = brain,
+    source = cursorFor(userId),
+  ) => {
     const plan = planMeeting(copy, userId, membersByEmail)
     return Effect.runPromise(
       writeMeeting({
@@ -171,7 +185,7 @@ async function setup(db: Db, extraMembers = 0) {
         workspaceId,
         userId,
         googleEventId: copy.id,
-        cursor,
+        cursor: source,
         plan,
         organizer: { userId: ada.id, confirmAttendees },
       }),
@@ -300,7 +314,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             db,
             brain: { ...brain, addItem },
             googleEventId: copy.id,
-            cursor: claimedCursor,
+            cursor: { ...claimedCursor, calendarKey: cursor.calendarKey },
             plan: { kind: 'cancel', googleEventId: copy.id },
           }),
         ),
@@ -444,6 +458,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         ])
       }
       expect(confirmAttendees).toHaveBeenLastCalledWith(
+        cursor.calendarKey,
         before.id,
         link.meetingKey,
       )
@@ -675,6 +690,45 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(attendeeKeys(meetingId)).resolves.toEqual([
         personSourceKey(ada.id),
       ])
+    })
+
+    it('isolates identical event IDs when a member switches primary calendars', async () => {
+      const { db } = testDb
+      const { ada, brain, workspaceId, event, write, links, read } =
+        await setup(db)
+      const copy = event(ada.id)
+      await write(ada.id, copy)
+      const [original] = await links()
+      if (original?.meetingItemId == null)
+        throw new Error('Missing calendar link')
+
+      const next = { ...cursor, calendarKey: 'b'.repeat(64) }
+      await expect(
+        compareAndSetCalendarSync(db, { workspaceId, userId: ada.id }, cursor, {
+          calendarKey: next.calendarKey,
+        }),
+      ).resolves.toBe(true)
+      const cancellation = { id: copy.id, status: 'cancelled' }
+      await write(ada.id, cancellation, brain, next)
+      await expect(links()).resolves.toMatchObject([
+        { calendarKey: cursor.calendarKey, cancelled: false },
+      ])
+
+      await write(ada.id, { ...copy, iCalUID: randomUUID() }, brain, next)
+      const switched = (await links()).find(
+        (link) => link.calendarKey === next.calendarKey,
+      )
+      if (switched?.meetingItemId == null)
+        throw new Error('Missing second calendar link')
+      expect(switched.meetingItemId).not.toBe(original.meetingItemId)
+      expect(switched.googleEventId).toBe(original.googleEventId)
+      await write(ada.id, cancellation, brain, next)
+      await expect(read(switched.meetingItemId)).resolves.toMatchObject({
+        summary: 'Cancelled',
+      })
+      await expect(read(original.meetingItemId)).resolves.toMatchObject({
+        summary: '',
+      })
     })
 
     it('recovers an ID-only cancellation after the initial Helix write partially completes', async () => {

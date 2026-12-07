@@ -7,14 +7,20 @@ type CalendarState = typeof state.$inferSelect
 type CalendarOwner = Pick<CalendarState, 'workspaceId' | 'userId'>
 export type CalendarCursor = Pick<
   CalendarState,
-  'syncToken' | 'windowStart'
+  'calendarKey' | 'syncToken' | 'windowStart'
 > & {
   runId: string
 }
+export type CalendarSourceCursor = CalendarCursor & { calendarKey: string }
 type CalendarChange = Partial<
   Pick<
     CalendarState,
-    'syncToken' | 'windowStart' | 'status' | 'lastSyncedAt' | 'lastError'
+    | 'calendarKey'
+    | 'syncToken'
+    | 'windowStart'
+    | 'status'
+    | 'lastSyncedAt'
+    | 'lastError'
   >
 >
 
@@ -35,6 +41,7 @@ function cursorFilter(owner: CalendarOwner, expected: CalendarCursor) {
   return and(
     ownerFilter(owner),
     eq(state.runId, expected.runId),
+    sql`${state.calendarKey} is not distinct from ${expected.calendarKey}`,
     sql`${state.syncToken} is not distinct from ${expected.syncToken}`,
     eq(state.windowStart, expected.windowStart),
   )
@@ -60,8 +67,34 @@ export async function beginCalendarSync(
       set: { runId, status: 'syncing', lastError: null },
     })
     .returning()
-  const { syncToken, windowStart } = calendarSyncStateSelectSchema.parse(row)
-  return { runId, syncToken, windowStart }
+  const { calendarKey, syncToken, windowStart } =
+    calendarSyncStateSelectSchema.parse(row)
+  return { runId, calendarKey, syncToken, windowStart }
+}
+
+/** Keeps a cursor for the same calendar or starts a full window for a different source. */
+export async function bindCalendarSource(
+  db: Db,
+  owner: CalendarOwner,
+  cursor: CalendarCursor,
+  calendarKey: string,
+  now: Date,
+): Promise<CalendarSourceCursor | null> {
+  if (cursor.calendarKey === calendarKey) return { ...cursor, calendarKey }
+  const updated = {
+    calendarKey,
+    syncToken: null,
+    windowStart: calendarWindowStart(now),
+    lastSyncedAt: null,
+  }
+  return (await compareAndSetCalendarSync(db, owner, cursor, updated))
+    ? {
+        runId: cursor.runId,
+        calendarKey,
+        syncToken: null,
+        windowStart: updated.windowStart,
+      }
+    : null
 }
 
 /** Checks whether this run's cursor still owns the page it is processing. */

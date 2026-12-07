@@ -28,6 +28,7 @@ export const calendarSyncState = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
+    calendarKey: text('calendar_key'),
     syncToken: text('sync_token'),
     runId: text('run_id'),
     windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
@@ -62,6 +63,8 @@ export const calendarEventLink = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
+    // Legacy links have no recorded source and cannot match a calendar fingerprint.
+    calendarKey: text('calendar_key').notNull().default('unverified'),
     googleEventId: text('google_event_id').notNull(),
     meetingKey: text('meeting_key').notNull(),
     meetingItemId: text('meeting_item_id'),
@@ -69,7 +72,13 @@ export const calendarEventLink = pgTable(
   },
   (table) => [
     primaryKey({
-      columns: [table.workspaceId, table.userId, table.googleEventId],
+      name: 'calendar_event_link_pkey',
+      columns: [
+        table.workspaceId,
+        table.userId,
+        table.calendarKey,
+        table.googleEventId,
+      ],
     }),
     index('calendar_event_link_meeting_idx').on(
       table.workspaceId,

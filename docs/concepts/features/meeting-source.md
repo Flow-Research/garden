@@ -14,9 +14,9 @@ Connect your Google Calendar under **Connections** to bring qualifying events fr
 
 ## Why it works this way
 
-Each member authorizes their own Calendar connection so Garden only reads calendars their owners opted to share. The sync uses the member's existing Executor connection and allows only the Google Calendar `events.list` and `events.get` operations.
+Each member authorizes their own Calendar connection so Garden only reads calendars their owners opted to share. The sync uses the member's existing Executor connection to resolve the primary calendar with `calendars.get` and read its events with `events.list` and `events.get`.
 
-Garden uses `gcal:<iCalUID>` for a one-off event and `gcal:<iCalUID>:<originalStartTime>` for a recurring occurrence. The recurring key uses the original start in UTC for timed events and the calendar date for all-day events. These keys deduplicate copies across calendars and stay the same when a recurring occurrence moves. Garden saves the Google event ID and canonical key before writing the Meeting. An ID-only cancellation can use that key even if the Meeting write stopped before saving its item ID.
+Garden uses `gcal:<iCalUID>` for a one-off event and `gcal:<iCalUID>:<originalStartTime>` for a recurring occurrence. The recurring key uses the original start in UTC for timed events and the calendar date for all-day events. These keys deduplicate copies across calendars and stay the same when a recurring occurrence moves. Garden saves the source calendar fingerprint, the Google event ID and the canonical key before writing the Meeting. An ID-only cancellation can use that mapping even if the Meeting write stopped before saving its item ID. Links without a recorded source are rebuilt when a full sync sees the event again.
 
 ## Scope
 
@@ -28,7 +28,7 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 
 1. Connecting Google Calendar starts a sync. If you connected before Calendar sync was available, reconnect to start it.
 2. The first sync reads events starting 90 days ago, with no upper time limit. Each occurrence of a recurring event is read separately.
-3. Every 10 minutes, Garden checks for changes on connected calendars. Incremental reads use the saved sync token, and Garden filters events against the saved lower time bound. A sync saves its next token after processing every page. If Google expires the token, Garden starts another full sync from 90 days ago.
+3. Every 10 minutes, Garden checks for changes on connected calendars. Incremental reads use the saved sync token for that primary calendar, and Garden filters events against the saved lower time bound. A sync saves its next token after processing every page. If Google expires the token or the member connects a different primary calendar, Garden starts another full sync from 90 days ago.
 4. When an attendee declines or is removed, the sync removes their Brain link and access. If an existing Meeting has no eligible members left, Garden deletes it.
 5. When a member's calendar copy is cancelled and another eligible copy is still known to be active, Garden removes the first member's access and attendee link. Garden remembers that cancellation until the first calendar reports an active copy again. When the last known active eligible copy is cancelled, the Meeting stays available to its remaining audience. The summary reads `Cancelled` and the body starts with `Status: cancelled`.
 6. If Google requires new authorization, reconnect Google Calendar in **Connections**.

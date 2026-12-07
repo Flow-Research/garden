@@ -20,9 +20,12 @@ import { planMeeting } from '@/lib/server/meeting-source/plan'
 import { writeMeeting } from '@/lib/server/meeting-source/write-meeting'
 import {
   beginCalendarSync,
+  bindCalendarSource,
   calendarCursorMatches,
   calendarWindowStart,
   compareAndSetCalendarSync,
+  type CalendarCursor,
+  type CalendarSourceCursor,
 } from '@/lib/server/meeting-source/sync-state'
 import type { CalendarSyncParams } from '@/lib/server/meeting-source/schedule'
 
@@ -39,7 +42,6 @@ async function withDb<T>(env: AppEnv, run: (db: Db) => Promise<T>) {
   return result.value
 }
 
-type Cursor = Awaited<ReturnType<typeof beginCalendarSync>>
 type Member = { id: string; email: string; name: string }
 type PageResult =
   | { kind: 'next'; pageToken: string }
@@ -64,7 +66,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     step: WorkflowStep,
   ) {
     const owner = event.payload
-    let cursor: Cursor | undefined
+    let cursor: CalendarCursor | undefined
     const execution = await Result.tryPromise(async () => {
       const begun = await step.do('begin', () =>
         withDb(this.env, async (db) => {
@@ -85,6 +87,34 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       )
       if (begun === null) return { status: 'not_member' as const }
       cursor = begun
+      const source = await step.do('identify-calendar', () =>
+        withDb(this.env, async (db) => {
+          const result = await runExecutorForEnv(
+            this.env,
+            { tenant: owner.workspaceId, subject: owner.userId },
+            (executor) =>
+              makeGoogleCalendarReader(executor).getPrimaryCalendar(),
+          )
+          if (result.kind === 'sync_token_expired')
+            throw new Error(
+              'Google Calendar refused to identify the primary calendar.',
+            )
+          if (result.kind === 'needs_reconnect') return result
+          const { id, key } = result.value
+          const bound = await bindCalendarSource(
+            db,
+            owner,
+            begun,
+            key,
+            new Date(),
+          )
+          return bound === null
+            ? { kind: 'superseded' as const }
+            : { kind: 'ok' as const, calendarId: id, cursor: bound }
+        }),
+      )
+      if (source.kind === 'superseded') return { status: 'superseded' as const }
+      if (source.kind === 'ok') cursor = source.cursor
       const members = await step.do('load-members', () =>
         withDb(this.env, (db) =>
           db
@@ -99,9 +129,23 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
         ),
       )
 
-      let result = await this.syncPages(owner, cursor, members, step, 'sync')
-      if (result.kind === 'sync_token_expired' && cursor.syncToken !== null) {
-        const cursorForReset = cursor
+      let result =
+        source.kind === 'needs_reconnect'
+          ? source
+          : await this.syncPages(
+              owner,
+              source.calendarId,
+              source.cursor,
+              members,
+              step,
+              'sync',
+            )
+      if (
+        source.kind === 'ok' &&
+        result.kind === 'sync_token_expired' &&
+        source.cursor.syncToken !== null
+      ) {
+        const cursorForReset = source.cursor
         const reset = await step.do('reset-expired-token', () =>
           withDb(this.env, async (db) => {
             const windowStart = calendarWindowStart(new Date())
@@ -124,7 +168,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
         cursor = reset
         result = await this.syncPages(
           owner,
-          cursor,
+          source.calendarId,
+          reset,
           members,
           step,
           'full-resync',
@@ -176,7 +221,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
 
   private async syncPages(
     owner: CalendarSyncParams,
-    cursor: Cursor,
+    calendarId: string,
+    cursor: CalendarSourceCursor,
     members: readonly Member[],
     step: WorkflowStep,
     phase: 'sync' | 'full-resync',
@@ -201,7 +247,10 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             (executor) =>
               makeGoogleCalendarReader(executor, {
                 development: this.env.ENVIRONMENT === 'development',
-              }).listEvents({ ...search, pageToken: requestedPageToken }),
+              }).listEvents(calendarId, {
+                ...search,
+                pageToken: requestedPageToken,
+              }),
           )
           if (result.kind !== 'ok') return result
           if (!(await calendarCursorMatches(db, owner, cursor)))
@@ -256,7 +305,11 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                       ? undefined
                       : {
                           userId: organizerId,
-                          confirmAttendees: async (eventId, key) => {
+                          confirmAttendees: async (
+                            expectedCalendarKey,
+                            eventId,
+                            key,
+                          ) => {
                             const checked = await Result.tryPromise(() =>
                               runExecutorForEnv(
                                 env,
@@ -265,15 +318,28 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                                   subject: organizerId,
                                 },
                                 (executor) =>
-                                  makeGoogleCalendarReader(executor).getEvent(
-                                    eventId,
-                                  ),
+                                  Effect.gen(function* () {
+                                    const reader =
+                                      makeGoogleCalendarReader(executor)
+                                    const organizerSource =
+                                      yield* reader.getPrimaryCalendar()
+                                    if (
+                                      organizerSource.kind !== 'ok' ||
+                                      organizerSource.value.key !==
+                                        expectedCalendarKey
+                                    )
+                                      return null
+                                    return yield* reader.getEvent(
+                                      organizerSource.value.id,
+                                      eventId,
+                                    )
+                                  }),
                               ),
                             )
                             if (checked.isErr()) return []
                             const invite = checked.value
                             if (
-                              invite.kind !== 'ok' ||
+                              invite?.kind !== 'ok' ||
                               invite.value.organizer?.self !== true
                             )
                               return []

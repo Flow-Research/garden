@@ -16,6 +16,7 @@ import { z } from 'zod'
 import type { GardenExecutor } from './executor-runtime'
 
 const integration = IntegrationSlug.make('google_calendar')
+const calendarTool = 'calendar.calendars.get'
 const listTool = 'calendar.events.list'
 const getTool = 'calendar.events.get'
 const logger = createGardenLogger({
@@ -72,6 +73,8 @@ const pageSchema = z.object({
   nextPageToken: z.string().min(1).optional(),
   nextSyncToken: z.string().min(1).optional(),
 })
+
+const calendarSchema = z.object({ id: z.string().min(1) })
 
 export type GoogleCalendarEvent = z.output<typeof eventSchema>
 export type GoogleCalendarPage = z.output<typeof pageSchema>
@@ -152,7 +155,7 @@ const unwrapEnvelope = (
   return Effect.succeed({ kind: 'ok', value })
 }
 
-/** Runs only the two approved read operations on a member's Calendar connection. */
+/** Runs only the approved read operations on a member's Calendar connection. */
 export const callGoogleCalendarReadTool = Effect.fn('GoogleCalendar.read')(
   function* (
     executor: CalendarExecutor,
@@ -160,7 +163,11 @@ export const callGoogleCalendarReadTool = Effect.fn('GoogleCalendar.read')(
     args: unknown,
     development = false,
   ) {
-    if (toolName !== listTool && toolName !== getTool) {
+    if (
+      toolName !== calendarTool &&
+      toolName !== listTool &&
+      toolName !== getTool
+    ) {
       return yield* failed(
         'Google Calendar operation is outside the read allow-list.',
       )
@@ -199,7 +206,7 @@ export const callGoogleCalendarReadTool = Effect.fn('GoogleCalendar.read')(
   },
 )
 
-/** Reads the primary Calendar via a member-scoped Executor session. */
+/** Resolves the primary Calendar and reads its events via a member-scoped Executor session. */
 export function makeGoogleCalendarReader(
   executor: CalendarExecutor,
   options: { readonly development?: boolean } = {},
@@ -221,11 +228,33 @@ export function makeGoogleCalendarReader(
     })
 
   return {
-    listEvents: (cursor: GoogleCalendarCursor) =>
+    getPrimaryCalendar: () =>
+      Effect.gen(function* () {
+        const outcome = yield* read(
+          calendarTool,
+          { calendarId: 'primary' },
+          calendarSchema,
+        )
+        if (outcome.kind !== 'ok') return outcome
+        const { id } = outcome.value
+        const digest = yield* Effect.tryPromise({
+          try: () =>
+            crypto.subtle.digest('SHA-256', new TextEncoder().encode(id)),
+          catch: () =>
+            new GoogleCalendarReadError({
+              message: 'Google Calendar ID could not be hashed.',
+            }),
+        })
+        const key = Array.from(new Uint8Array(digest), (byte) =>
+          byte.toString(16).padStart(2, '0'),
+        ).join('')
+        return { kind: 'ok', value: { id, key } } as const
+      }),
+    listEvents: (calendarId: string, cursor: GoogleCalendarCursor) =>
       read(
         listTool,
         {
-          calendarId: 'primary',
+          calendarId,
           singleEvents: true,
           maxResults: 250,
           ...(cursor.pageToken === undefined
@@ -237,7 +266,7 @@ export function makeGoogleCalendarReader(
         },
         pageSchema,
       ),
-    getEvent: (eventId: string) =>
-      read(getTool, { calendarId: 'primary', eventId }, eventSchema),
+    getEvent: (calendarId: string, eventId: string) =>
+      read(getTool, { calendarId, eventId }, eventSchema),
   }
 }

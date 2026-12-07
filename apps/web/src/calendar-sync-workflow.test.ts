@@ -37,6 +37,7 @@ import {
 const reader = vi.hoisted(() =>
   vi.fn<
     (
+      calendarId: string,
       cursor: GoogleCalendarCursor,
     ) => Effect.Effect<CalendarReadOutcome<GoogleCalendarPage>>
   >(),
@@ -50,7 +51,15 @@ const writeMeeting = vi.hoisted(() =>
 )
 const getEvent = vi.hoisted(() =>
   vi.fn<
-    (id: string) => Effect.Effect<CalendarReadOutcome<GoogleCalendarEvent>>
+    (
+      calendarId: string,
+      id: string,
+    ) => Effect.Effect<CalendarReadOutcome<GoogleCalendarEvent>>
+  >(),
+)
+const getPrimaryCalendar = vi.hoisted(() =>
+  vi.fn<
+    () => Effect.Effect<CalendarReadOutcome<{ id: string; key: string }>>
   >(),
 )
 
@@ -63,7 +72,11 @@ vi.mock('@/lib/server/executor-runtime', () => ({
   ) => Effect.runPromise(program()),
 }))
 vi.mock('@/lib/server/google-calendar-reader', () => ({
-  makeGoogleCalendarReader: () => ({ listEvents: reader, getEvent }),
+  makeGoogleCalendarReader: () => ({
+    getPrimaryCalendar,
+    listEvents: reader,
+    getEvent,
+  }),
 }))
 vi.mock('@/lib/server/meeting-source/write-meeting', () => ({
   writeMeeting,
@@ -76,6 +89,7 @@ vi.mock('@garden/brain/services/web', () => ({
 let database: TestDb
 let workspaceId: string
 let userId: string
+const primary = { id: 'primary-owner@example.test', key: 'a'.repeat(64) }
 
 beforeAll(async () => {
   database = await startTestDb()
@@ -85,6 +99,9 @@ afterAll(async () => {
 })
 beforeEach(async () => {
   vi.clearAllMocks()
+  getPrimaryCalendar.mockReturnValue(
+    Effect.succeed({ kind: 'ok', value: primary }),
+  )
   workspaceId = randomUUID()
   userId = randomUUID()
   await database.db
@@ -138,10 +155,17 @@ async function runWorkflow() {
 
 const page = (value: GoogleCalendarPage) =>
   Effect.succeed({ kind: 'ok' as const, value })
-const seedCursor = (syncToken: string) =>
-  database.db
-    .insert(calendarSyncState)
-    .values({ workspaceId, userId, syncToken, windowStart: savedWindow })
+const seedCursor = (
+  syncToken: string,
+  calendarKey: string | null = primary.key,
+) =>
+  database.db.insert(calendarSyncState).values({
+    workspaceId,
+    userId,
+    calendarKey,
+    syncToken,
+    windowStart: savedWindow,
+  })
 
 describe('Calendar sync', () => {
   it('confirms membership from the organizer’s current copy of the same Meeting', async () => {
@@ -158,16 +182,32 @@ describe('Calendar sync', () => {
       Effect.promise(async () => {
         expect(organizer?.userId).toBe(userId)
         await expect(
-          organizer?.confirmAttendees('organizer-copy', 'gcal:meeting'),
+          organizer?.confirmAttendees(
+            primary.key,
+            'organizer-copy',
+            'gcal:meeting',
+          ),
         ).resolves.toEqual([userId])
         await expect(
-          organizer?.confirmAttendees('organizer-copy', 'gcal:different'),
+          organizer?.confirmAttendees(
+            primary.key,
+            'organizer-copy',
+            'gcal:different',
+          ),
+        ).resolves.toEqual([])
+        await expect(
+          organizer?.confirmAttendees(
+            'b'.repeat(64),
+            'organizer-copy',
+            'gcal:meeting',
+          ),
         ).resolves.toEqual([])
         return { kind: 'processed' }
       }),
     )
     await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
-    expect(getEvent).toHaveBeenCalledWith('organizer-copy')
+    expect(getEvent).toHaveBeenCalledTimes(2)
+    expect(getEvent).toHaveBeenCalledWith(primary.id, 'organizer-copy')
   })
 
   it('paginates a full sync with one window and saves the last token only after writing', async () => {
@@ -210,8 +250,11 @@ describe('Calendar sync', () => {
       90 * 86_400_000,
       -4,
     )
-    expect(reader).toHaveBeenNthCalledWith(1, { timeMin })
-    expect(reader).toHaveBeenNthCalledWith(2, { timeMin, pageToken: 'page-2' })
+    expect(reader).toHaveBeenNthCalledWith(1, primary.id, { timeMin })
+    expect(reader).toHaveBeenNthCalledWith(2, primary.id, {
+      timeMin,
+      pageToken: 'page-2',
+    })
     expect(writeMeeting).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         googleEventId: 'cancelled',
@@ -238,21 +281,58 @@ describe('Calendar sync', () => {
     const row = await state()
     expect(row).toMatchObject({ status: 'idle', syncToken: 'fresh' })
     expect(row?.windowStart).not.toEqual(savedWindow)
-    expect(reader).toHaveBeenNthCalledWith(1, { syncToken: 'expired' })
-    expect(reader).toHaveBeenNthCalledWith(2, {
+    expect(reader).toHaveBeenNthCalledWith(1, primary.id, {
+      syncToken: 'expired',
+    })
+    expect(reader).toHaveBeenNthCalledWith(2, primary.id, {
       timeMin: row?.windowStart.toISOString(),
     })
   })
 
+  it.each([null, 'b'.repeat(64)])(
+    'starts a full sync when the previous calendar key is %s',
+    async (calendarKey) => {
+      await seedCursor('previous-calendar-token', calendarKey)
+      reader.mockReturnValueOnce(
+        page({
+          items: [{ id: 'event', status: 'cancelled' }],
+          nextSyncToken: 'fresh',
+        }),
+      )
+
+      await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+      const row = await state()
+      expect(row).toMatchObject({
+        calendarKey: primary.key,
+        syncToken: 'fresh',
+      })
+      expect(row?.windowStart).not.toEqual(savedWindow)
+      expect(reader).toHaveBeenCalledExactlyOnceWith(primary.id, {
+        timeMin: row?.windowStart.toISOString(),
+      })
+      expect(writeMeeting).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          cursor: expect.objectContaining({
+            calendarKey: primary.key,
+            syncToken: null,
+          }),
+        }),
+      )
+    },
+  )
+
   it('marks reconnect without advancing the sync token', async () => {
     await seedCursor('existing')
-    reader.mockReturnValueOnce(Effect.succeed({ kind: 'needs_reconnect' }))
+    getPrimaryCalendar.mockReturnValueOnce(
+      Effect.succeed({ kind: 'needs_reconnect' }),
+    )
     await expect(runWorkflow()).resolves.toEqual({ status: 'needs_reconnect' })
     expect(await state()).toMatchObject({
       status: 'needs_reconnect',
       syncToken: 'existing',
     })
     expect(writeMeeting).not.toHaveBeenCalled()
+    expect(reader).not.toHaveBeenCalled()
   })
 
   it('stops a page when the Meeting writer reports a superseded cursor', async () => {
@@ -273,6 +353,7 @@ describe('Calendar sync', () => {
           { workspaceId, userId },
           {
             runId: 'calendar-run',
+            calendarKey: primary.key,
             syncToken: 'existing',
             windowStart: savedWindow,
           },

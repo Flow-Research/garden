@@ -54,7 +54,7 @@ Two runtimes with different identities therefore never share an Executor session
 
 An agent's connector call passes Garden's trust check, then runs in the agent's own Executor session, which uses the stored credential to call the outside service.
 
-The [meeting source](../features/meeting-source.md) also uses Executor from a Workflow to read Google Calendar as the connected member. A successful personal OAuth mirror starts the first sync, and a 10-minute cron starts later syncs. The Workflow allows only Calendar event reads and writes eligible Meetings to the Brain.
+The [meeting source](../features/meeting-source.md) also uses Executor from a Workflow to read Google Calendar as the connected member. A successful personal OAuth mirror starts the first sync, and a 10-minute cron starts later syncs. The Workflow resolves the primary calendar, reads its events and writes eligible Meetings to the Brain.
 
 ## Whose GitHub access a run uses
 

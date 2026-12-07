@@ -3,13 +3,13 @@ import { membersScope } from '@garden/brain/domain/scope'
 import type { HelixError, WriteConflict } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { personSourceKey } from '@garden/brain/services/person'
-import { calendarEventLink, member } from '@garden/db/schema'
-import { and, eq, sql } from 'drizzle-orm'
+import { calendarEventLink, calendarSyncState, member } from '@garden/db/schema'
+import { and, eq, getTableColumns, sql } from 'drizzle-orm'
 import { DateTime, Effect, Exit, Schema } from 'effect'
 import { writeBrainPerson } from '../brain-person'
 import type { Db } from '../db'
 import type { MeetingPlan } from './plan'
-import { lockCalendarCursor, type CalendarCursor } from './sync-state'
+import { lockCalendarCursor, type CalendarSourceCursor } from './sync-state'
 
 /** Reports a failure to look up an event link or complete the Meeting transaction. */
 export class BrainMeetingDatabaseError extends Schema.TaggedError<BrainMeetingDatabaseError>()(
@@ -23,11 +23,12 @@ type MeetingWrite = {
   workspaceId: WorkspaceId
   userId: string
   googleEventId: string
-  cursor: CalendarCursor
+  cursor: CalendarSourceCursor
   plan: MeetingPlan
   organizer?: {
     userId: string
     confirmAttendees: (
+      calendarKey: string,
       eventId: string,
       key: string,
     ) => Promise<readonly string[]>
@@ -75,11 +76,20 @@ const eventLinkKey = ({
   workspaceId,
   userId,
   googleEventId,
+  cursor,
 }: MeetingWrite) => ({
   workspaceId,
   userId,
+  calendarKey: cursor.calendarKey,
   googleEventId,
 })
+
+const eventLinkColumns = [
+  calendarEventLink.workspaceId,
+  calendarEventLink.userId,
+  calendarEventLink.calendarKey,
+  calendarEventLink.googleEventId,
+]
 
 const CANCELLED_BODY_LINE = 'Status: cancelled'
 const ATTENDED_BY = 'ATTENDED_BY'
@@ -90,33 +100,43 @@ const meetingLinksFilter = (workspaceId: WorkspaceId, key: string) =>
     eq(calendarEventLink.meetingKey, key),
   )
 
+const currentCalendarCopies = (
+  tx: MeetingTransaction,
+  workspaceId: WorkspaceId,
+  key: string,
+) =>
+  tx
+    .select(getTableColumns(calendarEventLink))
+    .from(calendarEventLink)
+    .innerJoin(
+      calendarSyncState,
+      and(
+        eq(calendarSyncState.workspaceId, calendarEventLink.workspaceId),
+        eq(calendarSyncState.userId, calendarEventLink.userId),
+        eq(calendarSyncState.calendarKey, calendarEventLink.calendarKey),
+      ),
+    )
+    .where(meetingLinksFilter(workspaceId, key))
+
 const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
   input: MeetingWrite,
   googleEventId: string,
 ) {
-  const { db, brain, workspaceId, userId } = input
+  const { db, brain, workspaceId, userId, cursor } = input
+  const match = and(
+    eq(calendarEventLink.workspaceId, workspaceId),
+    eq(calendarEventLink.userId, userId),
+    eq(calendarEventLink.calendarKey, cursor.calendarKey),
+    eq(calendarEventLink.googleEventId, googleEventId),
+  )
   const [link] = yield* Effect.tryPromise({
-    try: () =>
-      db
-        .select()
-        .from(calendarEventLink)
-        .where(
-          and(
-            eq(calendarEventLink.workspaceId, workspaceId),
-            eq(calendarEventLink.userId, userId),
-            eq(calendarEventLink.googleEventId, googleEventId),
-          ),
-        )
-        .limit(1),
+    try: () => db.select().from(calendarEventLink).where(match).limit(1),
     catch: meetingDatabaseError,
   })
   if (link === undefined) return processed
 
   return yield* withMeetingLock(input, link.meetingKey, async (tx) => {
-    const copies = await tx
-      .select()
-      .from(calendarEventLink)
-      .where(meetingLinksFilter(workspaceId, link.meetingKey))
+    const copies = await currentCalendarCopies(tx, workspaceId, link.meetingKey)
     const copy = copies.find(
       (row) => row.userId === userId && row.googleEventId === googleEventId,
     )
@@ -193,16 +213,7 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
       }),
     )
     if (Exit.isSuccess(result)) {
-      await tx
-        .update(calendarEventLink)
-        .set({ cancelled: true })
-        .where(
-          and(
-            eq(calendarEventLink.workspaceId, workspaceId),
-            eq(calendarEventLink.userId, userId),
-            eq(calendarEventLink.googleEventId, googleEventId),
-          ),
-        )
+      await tx.update(calendarEventLink).set({ cancelled: true }).where(match)
     }
     return result
   })
@@ -247,11 +258,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
         .insert(calendarEventLink)
         .values({ ...eventLinkKey(input), ...pending })
         .onConflictDoUpdate({
-          target: [
-            calendarEventLink.workspaceId,
-            calendarEventLink.userId,
-            calendarEventLink.googleEventId,
-          ],
+          target: eventLinkColumns,
           set: { ...pending, cancelled: false },
           setWhere: sql`${calendarEventLink.meetingKey} <> ${key}`,
         })
@@ -269,7 +276,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
     if (plan.kind === 'skip' && stored === null) return Exit.succeed(undefined)
 
     const match = meetingLinksFilter(workspaceId, key)
-    const copies = await tx.select().from(calendarEventLink).where(match)
+    const copies = await currentCalendarCopies(tx, workspaceId, key)
     const activeMembers = new Set(
       copies
         .filter((row) => row.meetingItemId !== null && !row.cancelled)
@@ -311,12 +318,14 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
               row.meetingItemId !== null &&
               !row.cancelled,
           )
-          const eventId =
-            organizer.userId === userId
-              ? input.googleEventId
-              : organizerCopy?.googleEventId
-          if (eventId !== undefined)
-            confirmed = await organizer.confirmAttendees(eventId, key)
+          const source =
+            organizer.userId === userId ? eventLinkKey(input) : organizerCopy
+          if (source !== undefined)
+            confirmed = await organizer.confirmAttendees(
+              source.calendarKey,
+              source.googleEventId,
+              key,
+            )
         }
       }
       attendees = attendees.filter(
@@ -402,11 +411,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       .insert(calendarEventLink)
       .values({ ...eventLinkKey(input), ...values })
       .onConflictDoUpdate({
-        target: [
-          calendarEventLink.workspaceId,
-          calendarEventLink.userId,
-          calendarEventLink.googleEventId,
-        ],
+        target: eventLinkColumns,
         set: values,
       })
     return Exit.succeed(undefined)

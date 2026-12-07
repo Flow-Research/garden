@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { Effect, Option } from 'effect'
 import {
   ConnectionName,
@@ -21,6 +22,7 @@ import {
 
 const integration = IntegrationSlug.make('google_calendar')
 const connection = ConnectionName.make('calendar')
+const calendarId = 'primary-owner@example.test'
 const windowStart = '2026-09-07T12:00:00Z'
 const tool = (
   name: string,
@@ -38,18 +40,39 @@ const tool = (
   pluginId: 'openapi',
 })
 
+const calendar = tool('calendar.calendars.get')
 const list = tool('calendar.events.list')
 const get = tool('calendar.events.get')
 const insert = tool('calendar.events.insert')
 const fakeExecutor = (
   execution: Effect.Effect<unknown, ExecuteError>,
-  tools: readonly Tool[] = [list, get],
+  tools: readonly Tool[] = [calendar, list, get],
 ) => ({
   tools: { list: vi.fn(() => Effect.succeed(tools)) },
   execute: vi.fn(() => execution),
 })
 
 describe('Google Calendar reader', () => {
+  it('resolves the primary alias to the provider calendar ID and a stored fingerprint', async () => {
+    const executor = fakeExecutor(
+      Effect.succeed(ToolResult.ok({ id: calendarId, summary: 'Ignored' })),
+    )
+    await expect(
+      Effect.runPromise(
+        makeGoogleCalendarReader(executor).getPrimaryCalendar(),
+      ),
+    ).resolves.toEqual({
+      kind: 'ok',
+      value: {
+        id: calendarId,
+        key: createHash('sha256').update(calendarId).digest('hex'),
+      },
+    })
+    expect(executor.execute).toHaveBeenCalledExactlyOnceWith(calendar.address, {
+      calendarId: 'primary',
+    })
+  })
+
   it('refuses a write operation before looking up or executing any tool', async () => {
     const executor = fakeExecutor(Effect.succeed({}), [list, insert])
     await expect(
@@ -75,14 +98,16 @@ describe('Google Calendar reader', () => {
       ],
     )
     const outcome = await Effect.runPromise(
-      makeGoogleCalendarReader(executor).listEvents({ timeMin: windowStart }),
+      makeGoogleCalendarReader(executor).listEvents(calendarId, {
+        timeMin: windowStart,
+      }),
     )
     expect(outcome).toEqual({
       kind: 'ok',
       value: { items: [cancelled], nextPageToken: 'second' },
     })
     expect(executor.execute).toHaveBeenCalledExactlyOnceWith(list.address, {
-      calendarId: 'primary',
+      calendarId,
       singleEvents: true,
       maxResults: 250,
       timeMin: windowStart,
@@ -94,7 +119,7 @@ describe('Google Calendar reader', () => {
       Effect.succeed(ToolResult.ok({ nextSyncToken: 'new' })),
     )
     const outcome = await Effect.runPromise(
-      makeGoogleCalendarReader(executor).listEvents({
+      makeGoogleCalendarReader(executor).listEvents(calendarId, {
         pageToken: 'second',
         syncToken: 'old',
       }),
@@ -104,7 +129,7 @@ describe('Google Calendar reader', () => {
       value: { items: [], nextSyncToken: 'new' },
     })
     expect(executor.execute).toHaveBeenCalledExactlyOnceWith(list.address, {
-      calendarId: 'primary',
+      calendarId,
       singleEvents: true,
       maxResults: 250,
       pageToken: 'second',
@@ -120,10 +145,12 @@ describe('Google Calendar reader', () => {
     }
     const executor = fakeExecutor(Effect.succeed(ToolResult.ok(event)))
     await expect(
-      Effect.runPromise(makeGoogleCalendarReader(executor).getEvent(event.id)),
+      Effect.runPromise(
+        makeGoogleCalendarReader(executor).getEvent(calendarId, event.id),
+      ),
     ).resolves.toEqual({ kind: 'ok', value: event })
     expect(executor.execute).toHaveBeenCalledExactlyOnceWith(get.address, {
-      calendarId: 'primary',
+      calendarId,
       eventId: event.id,
     })
   })
@@ -164,7 +191,7 @@ describe('Google Calendar reader', () => {
     for (const executor of [disconnected, missing, revoked, rejected]) {
       await expect(
         Effect.runPromise(
-          makeGoogleCalendarReader(executor).listEvents({
+          makeGoogleCalendarReader(executor).listEvents(calendarId, {
             timeMin: windowStart,
           }),
         ),
@@ -198,7 +225,9 @@ describe('Google Calendar reader', () => {
     for (const executor of [expired, unreadable]) {
       await expect(
         Effect.runPromise(
-          makeGoogleCalendarReader(executor).listEvents({ syncToken: 'old' }),
+          makeGoogleCalendarReader(executor).listEvents(calendarId, {
+            syncToken: 'old',
+          }),
         ),
       ).resolves.toEqual({ kind: 'sync_token_expired' })
     }
@@ -216,7 +245,9 @@ describe('Google Calendar reader', () => {
     )
     await expect(
       Effect.runPromise(
-        makeGoogleCalendarReader(executor).listEvents({ timeMin: windowStart }),
+        makeGoogleCalendarReader(executor).listEvents(calendarId, {
+          timeMin: windowStart,
+        }),
       ),
     ).rejects.toMatchObject({ message: 'Google Calendar request failed.' })
   })
@@ -232,12 +263,14 @@ describe('Google Calendar reader', () => {
     )
     await expect(
       Effect.runPromise(
-        makeGoogleCalendarReader(blocked).listEvents({ timeMin: windowStart }),
+        makeGoogleCalendarReader(blocked).listEvents(calendarId, {
+          timeMin: windowStart,
+        }),
       ),
     ).rejects.toThrow('Workspace policy blocks Google Calendar access.')
     await expect(
       Effect.runPromise(
-        makeGoogleCalendarReader(malformed).listEvents({
+        makeGoogleCalendarReader(malformed).listEvents(calendarId, {
           timeMin: windowStart,
         }),
       ),
