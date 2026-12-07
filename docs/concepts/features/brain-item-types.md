@@ -3,7 +3,7 @@ title: Brain item types
 description: How Brain uses semantic item types beside its storage labels.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-05
 ---
 
 ## What the feature does
@@ -24,18 +24,19 @@ In scope:
 - Set `document` on uploaded file parents. Keep section children untyped.
 - Backfill existing file parents by setting only `type=document`.
 - Keep agents from setting a type through Brain tools, write-back, or metadata updates.
+- Define the 13 core relationship names, validate their endpoint types, and read one relationship in one direction.
 
 Out of scope:
 
 - Sync native records through an outbox.
 - Create a Project table or copy Project rows.
 - Add custom types or their registry.
-- Traverse or approve semantic links.
+- Write native Brain links from external records or approved content. Other Garden services own those writes.
 - Add a type filter to search. It needs Helix SDK 4.1.0 `textSearchWith` ([PR #968](https://github.com/HelixDB/helix-db/pull/968)) and a server that supports that operation. Support on the pinned server v0.0.4 is unverified. Keep this as separate work. Do not filter after ranking.
 
 ## Thin-copy fields
 
-- **Person:** Use `user.id` as the source id and `user.name` as the searchable `label`. Do not copy email addresses. Match calendar attendees against the database during ingestion.
+- **Person:** Set `canonical.value` to `user:<user.id>` and store `user.name` in `label`. Brain keyword search uses the workspace-scoped Note label index, so renaming a Person updates the name that matches search. All Person writes go through `apps/web/src/lib/server/brain-person.ts`. The writer checks workspace membership and holds a Postgres transaction-scoped advisory lock for the workspace and user until the Brain write completes. Email stays in Postgres. Match calendar attendees against the database during ingestion.
 - **Team:** Use `team.id` as the source id, `team.name` as the searchable `label`, and `team.description` as searchable `body`. Links connect Teams to members and tasks.
 - **Project:** Declare the type. Do not create a copy in C2.
 - **Task:** Use `issue.id` as the source id. Map `issue.title` to the searchable `label`, `issue.description` to searchable `body`, and `issue.status` to `taskStatus`. Map `issue.assignee_id` to `assigneeAgentId` only when `issue.assignee_type` is `agent`. Links connect the Task to its Team, parent Task, Project, and human assignee.
@@ -43,21 +44,31 @@ Out of scope:
 - **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as the searchable `label` and text as searchable `body`. Garden uploads use their existing canonical key as the source id and their existing Brain file route for the link. Do not add a URL field in C2. Drive sync will store the provider's own link. Uploads do not use the chat `document` table.
 - **Decision:** Use the decision statement as the searchable title and supporting text as the searchable body. Create the item only after approval. Set `origin.actor` and `origin.at` to the approver and approval time.
 
-For Documents, link `AUTHORED_BY` and `ABOUT` to the parent item. Do not link those edges to a section. `HAS_SECTION` links a Document parent to its sections. The C3 names `MEMBER_OF`, `ASSIGNED_TO`, `BELONGS_TO`, `SUBTASK_OF`, `PART_OF`, `FOLLOWS_FROM`, `MIRRORS`, `ATTENDED_BY`, `HAS_NOTES`, `AUTHORED_BY`, `ABOUT`, `DECIDED_IN`, and `DECIDED_BY` describe links, not item fields.
+`AUTHORED_BY` links a Document to a person. `ABOUT` links a meeting or decision to a project. Do not link either edge to a section. `HAS_SECTION` links a Document parent to its sections. The C3 names `MEMBER_OF`, `ASSIGNED_TO`, `BELONGS_TO`, `SUBTASK_OF`, `PART_OF`, `FOLLOWS_FROM`, `MIRRORS`, `ATTENDED_BY`, `HAS_NOTES`, `AUTHORED_BY`, `ABOUT`, `DECIDED_IN`, and `DECIDED_BY` describe links, not item fields.
+
+## Core relationships
+
+`packages/brain/src/domain/relationships.ts` defines the 13 Garden-owned relationships, their source and target types, and their origin classes. Garden services that sync database records, ingest meetings, or save approved content own those writes. C3 defines the rules and read paths. It does not write these links.
+
+`linkItems` checks the endpoint types before it writes a listed relationship. For other names, it rejects the write only when the endpoint type pair matches a listed pair in either direction. For example, an unlisted name between a project and a task is rejected because `PART_OF` covers that pair. An unlisted name between two documents remains allowed. `HAS_SECTION`, `MENTIONS`, and `SAME_AS` keep their current behavior. If an item has no core type, the service allows an unlisted name.
+
+Server code uses `unlinkItems` to remove the edge that matches the source, target, and label in a workspace. Both nodes and all other links remain intact. A retry returns `removed: false` once the edge is gone. Removal skips type validation, and agent tools have no access to this operation.
+
+Agent tools cannot write the 13 listed names. They can write an unlisted name when the endpoint type pair is not covered, or when one endpoint has no core type. `brain_neighborhood` can return one exact relationship name in one direction. It applies the same tenant and scope filters as the regular neighborhood read.
 
 Future custom types can use a registry entry with a namespaced id, version, field schema, owner, and validation rules. C2 does not add that registry.
 
 ## What the user sees
 
-There is no new user-facing type editor in C2. Existing Brain notes and sections without a type remain readable. Agents can add notes and search Brain items, but cannot set or change an item's type.
+There is no new user-facing type editor. Existing Brain notes and sections without a type remain readable. Agents can add notes, search Brain items, create allowed free-text links, and read one relationship in one direction. They cannot set or change an item's type or write a core relationship name.
 
 ## Where it lives
 
-The type lives in `packages/brain/src/domain/items.ts`. `packages/brain/src/services/Brain.ts` writes and reads the Helix property. File parents get the Document type in `apps/web/src/lib/server/brain-file-ingestion.ts` and `packages/brain/src/services/PageIndex.ts`. The standalone backfill is `scripts/backfill-brain-document-type.mjs`.
+The type lives in `packages/brain/src/domain/items.ts`. The relationship list lives beside it in `packages/brain/src/domain/relationships.ts`. `packages/brain/src/services/Brain.ts` reads and writes types and links. File parents get the Document type in `apps/web/src/lib/server/brain-file-ingestion.ts` and `packages/brain/src/services/PageIndex.ts`. The standalone backfill is `scripts/backfill-brain-document-type.mjs`.
 
 ## Data and permissions
 
-Garden code validates types on write. It rejects task-only fields on items whose type is not `task`. Reads ignore unknown type values and malformed task fields. Agent tools, write-back approval, and `updateItemMetadata` do not accept or change the type field. Indexing writes extracted body, summary, index status, index error, embedding, and indexed state on the source file. It fills the summary from the extracted title only when the stored summary is absent at the indexing write. It preserves a summary changed while extraction or embedding runs. It leaves the source file's type, task fields, kind, label, scope, and origin to their write paths. Section items come from extracted chunks and inherit the source item's scope and origin. The backfill selects every Brain node with the File storage label, whatever its `kind`, and changes only its `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
+Garden code validates types on write. It rejects task-only fields on items whose type is not `task`. Reads ignore unknown type values and malformed task fields. Agent tools, write-back approval, and `updateItemMetadata` do not accept or change the type field. Indexing writes extracted body, summary, index status, index error, embedding, and indexed state on the source file. It fills the summary from the extracted title only when the stored summary is absent at the indexing write. It preserves a summary changed while extraction or embedding runs. It leaves the source file's type, task fields, kind, label, scope, and origin to their write paths. Section items come from extracted chunks and inherit the source item's scope and origin. A file scope update changes all linked sections in the same write. Indexing checks the source scope when it saves and links sections. If the scope changed during extraction or embedding, the indexing write fails and can be retried with the current scope. The backfill selects every Brain node with the File storage label, whatever its `kind`, and changes only its `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
 
 ## How to verify it
 
