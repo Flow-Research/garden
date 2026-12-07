@@ -278,7 +278,7 @@ describe('Calendar sync', () => {
     await expect(claim(winner.runId, new Date())).resolves.toEqual(winner)
   })
 
-  it('cancels linked events that a full sync no longer lists', async () => {
+  it('rechecks linked events that a full sync no longer lists', async () => {
     await seedCursor('expired')
     const link = { workspaceId, userId, calendarKey: primary.key }
     await database.db.insert(calendarEventLink).values(
@@ -327,6 +327,7 @@ describe('Calendar sync', () => {
     )
     await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
     expect(getEvent.mock.calls.map(([, id]) => id)).toEqual([
+      'done',
       'old',
       'purged',
       'removed',
@@ -336,7 +337,44 @@ describe('Calendar sync', () => {
         .filter(([{ plan }]) => plan.kind === 'cancel')
         .map(([{ googleEventId }]) => googleEventId),
     ).toEqual(['purged', 'removed'])
+    expect(
+      writeMeeting.mock.calls.map(([{ googleEventId }]) => googleEventId),
+    ).toEqual(expect.arrayContaining(['done', 'old']))
     expect(await state()).toMatchObject({ syncToken: 'fresh' })
+  })
+
+  it('applies changes before the window only to linked events', async () => {
+    await seedCursor('existing')
+    await database.db.insert(calendarEventLink).values([
+      {
+        workspaceId,
+        userId,
+        calendarKey: primary.key,
+        googleEventId: 'linked',
+        meetingKey: 'gcal:linked',
+      },
+      {
+        workspaceId,
+        userId,
+        calendarKey: 'b'.repeat(64),
+        googleEventId: 'other-calendar',
+        meetingKey: 'gcal:other',
+      },
+    ])
+    reader.mockReturnValueOnce(
+      page({
+        items: ['linked', 'unlinked', 'other-calendar'].map((id) => ({
+          id,
+          status: 'confirmed',
+          start: { date: '2020-01-01' },
+        })),
+        nextSyncToken: 'next',
+      }),
+    )
+    await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+    expect(
+      writeMeeting.mock.calls.map(([{ googleEventId }]) => googleEventId),
+    ).toEqual(['linked'])
   })
 
   it('keeps the full sync pending when a missing event cannot be read', async () => {

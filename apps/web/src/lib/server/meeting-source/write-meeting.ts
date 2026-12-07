@@ -454,6 +454,15 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
         .filter((row) => row.cancelled && !activeMembers.has(row.userId))
         .map((row) => row.userId),
     )
+    if (plan.kind === 'meeting' && stored === null && !seenBefore) {
+      // Another sync can create and delete the Meeting after the reservation.
+      const reservations = await tx
+        .select({ userId: calendarEventLink.userId })
+        .from(calendarEventLink)
+        .where(match)
+        .limit(2)
+      seenBefore = reservations.length > 1
+    }
     const currentMembers = new Set(
       stored?.scope?.kind === 'members' ? stored.scope.userIds : [],
     )

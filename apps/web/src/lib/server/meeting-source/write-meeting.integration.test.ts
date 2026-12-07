@@ -625,6 +625,51 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ).resolves.toMatchObject({ scope: membersScope([ada.id]) })
     })
 
+    it('does not recreate a Meeting deleted after a guest reserved its first link', async () => {
+      const { db } = testDb
+      const {
+        workspaceId,
+        ada,
+        tunde,
+        brain,
+        uid,
+        write,
+        event,
+        links,
+        readCopy,
+      } = await setup(db)
+      const transaction = db.transaction.bind(db)
+      let interleaved = false
+      const spy = vi
+        .spyOn(db, 'transaction')
+        .mockImplementation(async (run, config) => {
+          const result = await transaction(run, config)
+          if (!interleaved && (await links()).length > 0) {
+            interleaved = true
+            await write(ada.id)
+            const copy = event(ada.id)
+            await write(ada.id, {
+              ...copy,
+              attendees: copy.attendees?.map((guest) => ({
+                ...guest,
+                responseStatus: 'declined',
+              })),
+            })
+          }
+          return result
+        })
+      readCopy.mockResolvedValue(null)
+      await write(tunde.id)
+      spy.mockRestore()
+      expect(interleaved).toBe(true)
+      await expect(links()).resolves.toHaveLength(2)
+      await expect(
+        Effect.runPromise(
+          brain.readMeetingByCanonicalKey(workspaceId, `gcal:${uid}`),
+        ),
+      ).resolves.toBeNull()
+    })
+
     it('ignores what a guest copy says about other members', async () => {
       const { db } = testDb
       const { ada, tunde, third, write, links, event, read } = await setup(db)

@@ -5,7 +5,7 @@ import {
 } from 'cloudflare:workers'
 import { Result } from 'better-result'
 import { Effect } from 'effect'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { Brain, WorkspaceId } from '@garden/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { createRuntimeDbClient, schema, type Db } from '@garden/db/runtime'
@@ -420,7 +420,6 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
               eq(link.workspaceId, owner.workspaceId),
               eq(link.userId, owner.userId),
               eq(link.calendarKey, cursor.calendarKey),
-              eq(link.cancelled, false),
             ),
           )
           .orderBy(link.googleEventId)
@@ -468,6 +467,30 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     events: readonly GoogleCalendarEvent[],
   ): Promise<'processed' | 'superseded'> {
     if (!(await calendarCursorMatches(db, owner, cursor))) return 'superseded'
+    const early = events.filter((event) =>
+      startsBeforeWindow(event, cursor.windowStart),
+    )
+    const link = schema.calendarEventLink
+    const linked =
+      early.length === 0
+        ? []
+        : await db
+            .select({ id: link.googleEventId })
+            .from(link)
+            .where(
+              and(
+                eq(link.workspaceId, owner.workspaceId),
+                eq(link.userId, owner.userId),
+                eq(link.calendarKey, cursor.calendarKey),
+                inArray(
+                  link.googleEventId,
+                  early.map(({ id }) => id),
+                ),
+              ),
+            )
+    // The window limits imports. Known Meetings still need their changes applied.
+    const skipped = new Set(early.map(({ id }) => id))
+    for (const { id } of linked) skipped.delete(id)
     const membersByEmail = new Map(
       members.map((member) => [member.email.toLowerCase(), member]),
     )
@@ -486,11 +509,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       Effect.gen(function* () {
         const brain = yield* Brain
         for (const event of events) {
-          if (
-            event.status !== 'cancelled' &&
-            startsBeforeWindow(event, cursor.windowStart)
-          )
-            continue
+          if (event.status !== 'cancelled' && skipped.has(event.id)) continue
           const plan = planMeeting(event, owner.userId, membersByEmail)
           const organizerEmail = event.organizer?.email?.toLowerCase()
           const organizerId =
