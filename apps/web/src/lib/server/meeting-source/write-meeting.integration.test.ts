@@ -21,11 +21,15 @@ import { z } from 'zod'
 import type { Db } from '../db'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
 import { planMeeting } from './plan'
-import { compareAndSetCalendarSync } from './sync-state'
+import { beginCalendarSync, compareAndSetCalendarSync } from './sync-state'
 import { writeMeeting } from './write-meeting'
 
 const helixUrl = 'http://localhost:6968'
-const cursor = { syncToken: 'initial', windowStart: new Date('2026-01-01') }
+const cursor = {
+  runId: 'initial-run',
+  syncToken: 'initial',
+  windowStart: new Date('2026-01-01'),
+}
 
 // Inspect every matching Note row, since a canonical lookup can hide duplicates.
 async function workspaceNotes(workspaceId: WorkspaceId) {
@@ -234,7 +238,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await testDb?.cleanup()
     })
 
-    it('protects Meeting writes with the cursor row lock and refuses a superseded cursor', async () => {
+    it('locks the cursor row during Meeting writes and rejects a superseded run with the same token', async () => {
       const { db } = testDb
       const { workspaceId, ada, brain, event, write, links, read } =
         await setup(db)
@@ -242,10 +246,16 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const [link] = await links()
       if (link === undefined) throw new Error('Missing calendar link')
       const owner = { workspaceId, userId: ada.id }
-      const updatedCursor = { ...cursor, syncToken: 'newer' }
+      const claimedCursor = await beginCalendarSync(
+        db,
+        owner,
+        'new-run',
+        new Date(),
+      )
+      expect(claimedCursor).toEqual({ ...cursor, runId: 'new-run' })
       await expect(
-        compareAndSetCalendarSync(db, owner, cursor, updatedCursor),
-      ).resolves.toBe(true)
+        compareAndSetCalendarSync(db, owner, cursor, { syncToken: 'stale' }),
+      ).resolves.toBe(false)
 
       const copy = event(ada.id)
       await expect(
@@ -283,7 +293,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             db,
             brain: { ...brain, addItem },
             googleEventId: copy.id,
-            cursor: updatedCursor,
+            cursor: claimedCursor,
             plan: { kind: 'cancel', googleEventId: copy.id },
           }),
         ),

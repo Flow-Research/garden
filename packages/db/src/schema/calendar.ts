@@ -28,6 +28,7 @@ export const calendarSyncState = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
     syncToken: text('sync_token'),
+    runId: text('run_id'),
     windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
     status: text('status', { enum: calendarSyncStatuses })
       .notNull()

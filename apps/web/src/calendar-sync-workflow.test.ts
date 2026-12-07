@@ -27,7 +27,10 @@ import type {
   GoogleCalendarPage,
 } from '@/lib/server/google-calendar-reader'
 import { scheduleCalendarSyncs } from '@/lib/server/meeting-source/schedule'
-import { compareAndSetCalendarSync } from '@/lib/server/meeting-source/sync-state'
+import {
+  beginCalendarSync,
+  compareAndSetCalendarSync,
+} from '@/lib/server/meeting-source/sync-state'
 
 const reader = vi.hoisted(() =>
   vi.fn<
@@ -103,7 +106,10 @@ async function runWorkflow() {
       HYPERDRIVE: { connectionString: string }
     }
     run: (
-      event: { payload: { workspaceId: string; userId: string } },
+      event: {
+        instanceId: string
+        payload: { workspaceId: string; userId: string }
+      },
       step: {
         do: <T>(name: string, run: () => Promise<T>) => Promise<T>
       },
@@ -114,7 +120,7 @@ async function runWorkflow() {
     HYPERDRIVE: { connectionString: database.databaseUrl },
   }
   return workflow.run(
-    { payload: { workspaceId, userId } },
+    { instanceId: 'calendar-run', payload: { workspaceId, userId } },
     {
       do: async (_name, run) => structuredClone(await run()),
     },
@@ -230,7 +236,11 @@ describe('Calendar sync', () => {
         await compareAndSetCalendarSync(
           database.db,
           { workspaceId, userId },
-          { syncToken: 'existing', windowStart: savedWindow },
+          {
+            runId: 'calendar-run',
+            syncToken: 'existing',
+            windowStart: savedWindow,
+          },
           { syncToken: 'newer', status: 'idle' },
         )
         return { kind: 'superseded' }
@@ -240,6 +250,35 @@ describe('Calendar sync', () => {
     await expect(runWorkflow()).resolves.toEqual({ status: 'superseded' })
     expect(writeMeeting).toHaveBeenCalledOnce()
     expect(await state()).toMatchObject({ status: 'idle', syncToken: 'newer' })
+  })
+
+  it('discards a fetched page when another run claims the same cursor', async () => {
+    await seedCursor('existing')
+    reader.mockImplementationOnce(() =>
+      Effect.promise(async () => {
+        await beginCalendarSync(
+          database.db,
+          { workspaceId, userId },
+          'newer-run',
+          new Date(),
+        )
+        return {
+          kind: 'ok' as const,
+          value: {
+            items: [{ id: 'stale', status: 'cancelled' }],
+            nextSyncToken: 'stale',
+          },
+        }
+      }),
+    )
+
+    await expect(runWorkflow()).resolves.toEqual({ status: 'superseded' })
+    expect(writeMeeting).not.toHaveBeenCalled()
+    expect(await state()).toMatchObject({
+      runId: 'newer-run',
+      syncToken: 'existing',
+      status: 'syncing',
+    })
   })
 
   it('retains the cursor on failure, with a sanitized last error', async () => {
@@ -256,11 +295,13 @@ describe('Calendar sync', () => {
   })
 
   it('compares and sets even a null token, with exactly one winner under concurrency', async () => {
-    await database.db
-      .insert(calendarSyncState)
-      .values({ workspaceId, userId, windowStart: savedWindow })
     const owner = { workspaceId, userId }
-    const cursor = { syncToken: null, windowStart: savedWindow }
+    const cursor = await beginCalendarSync(
+      database.db,
+      owner,
+      'calendar-run',
+      new Date(),
+    )
     const outcomes = await Promise.all(
       ['first', 'second'].map((syncToken) =>
         compareAndSetCalendarSync(database.db, owner, cursor, { syncToken }),

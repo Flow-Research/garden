@@ -80,7 +80,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             .limit(1)
           return membership === undefined
             ? null
-            : beginCalendarSync(db, owner, new Date())
+            : beginCalendarSync(db, owner, event.instanceId, new Date())
         }),
       )
       if (begun === null) return { status: 'not_member' as const }
@@ -115,7 +115,9 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                 status: 'syncing',
               },
             )
-            return applied ? { syncToken: null, windowStart } : null
+            return applied
+              ? { ...cursorForReset, syncToken: null, windowStart }
+              : null
           }),
         )
         if (reset === null) return { status: 'superseded' as const }

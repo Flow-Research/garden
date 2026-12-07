@@ -35,7 +35,7 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 
 ## Where it lives
 
-`apps/web/src/calendar-sync-workflow.ts` runs the sync after OAuth or a scheduled trigger. The reader calls Executor under the member's workspace and user identity. Postgres stores the window and sync token in `calendar_sync_state`, and event-to-Meeting mappings in `calendar_event_link`. A transaction-scoped advisory lock serializes writes of the same Meeting across calendars. Each Meeting write checks and locks the member's cursor row in that transaction, so a run stops writing once another run advances its cursor. See [Connectors](../architecture/connectors.md) and [Brain](../architecture/brain.md).
+`apps/web/src/calendar-sync-workflow.ts` runs the sync after OAuth or a scheduled trigger. The reader calls Executor under the member's workspace and user identity. Postgres stores the active run ID, window and sync token in `calendar_sync_state`, and event-to-Meeting mappings in `calendar_event_link`. A transaction-scoped advisory lock serializes writes of the same Meeting across calendars. Meeting writes check the active run ID and cursor under a row lock. When another Workflow claims that member's row, the old run can no longer write Meetings or update the cursor. See [Connectors](../architecture/connectors.md) and [Brain](../architecture/brain.md).
 
 ## Data and permissions
 

@@ -5,7 +5,12 @@ import { calendarSyncStateSelectSchema } from '@garden/db/validation'
 
 type CalendarState = typeof state.$inferSelect
 type CalendarOwner = Pick<CalendarState, 'workspaceId' | 'userId'>
-export type CalendarCursor = Pick<CalendarState, 'syncToken' | 'windowStart'>
+export type CalendarCursor = Pick<
+  CalendarState,
+  'syncToken' | 'windowStart'
+> & {
+  runId: string
+}
 type CalendarChange = Partial<
   Pick<
     CalendarState,
@@ -29,31 +34,34 @@ function ownerFilter(owner: CalendarOwner) {
 function cursorFilter(owner: CalendarOwner, expected: CalendarCursor) {
   return and(
     ownerFilter(owner),
+    eq(state.runId, expected.runId),
     sql`${state.syncToken} is not distinct from ${expected.syncToken}`,
     eq(state.windowStart, expected.windowStart),
   )
 }
 
-/** Creates or resumes a member's calendar cursor without resetting the window. */
+/** Claims the member's calendar cursor for this Workflow without resetting the window. */
 export async function beginCalendarSync(
   db: Db,
   owner: CalendarOwner,
+  runId: string,
   now: Date,
 ) {
   const [row] = await db
     .insert(state)
     .values({
       ...owner,
+      runId,
       windowStart: calendarWindowStart(now),
       status: 'syncing',
     })
     .onConflictDoUpdate({
       target: [state.workspaceId, state.userId],
-      set: { status: 'syncing', lastError: null },
+      set: { runId, status: 'syncing', lastError: null },
     })
     .returning()
   const { syncToken, windowStart } = calendarSyncStateSelectSchema.parse(row)
-  return { syncToken, windowStart }
+  return { runId, syncToken, windowStart }
 }
 
 /** Checks whether this run's cursor still owns the page it is processing. */
@@ -87,7 +95,7 @@ export async function lockCalendarCursor(
   return rows.length === 1
 }
 
-/** Commits cursor and terminal state together if a competing sync has not advanced it. */
+/** Updates the cursor and status only while this run still owns the expected cursor. */
 export async function compareAndSetCalendarSync(
   db: Db,
   owner: CalendarOwner,
