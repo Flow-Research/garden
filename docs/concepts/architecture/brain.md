@@ -71,7 +71,7 @@ The C2 field mapping and open implementation choices are in [Brain item types](.
 
 ![Brain flow](../../diagrams/brain-flow.drawio.svg)
 
-Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) writes keyword-searchable Meeting notes with an attendee-only scope. Agents read back what their workspace and scope allow.
+Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) stores Meeting titles, times and attendee names as keyword-searchable metadata with an attendee-only scope. Agents read back what their workspace and scope allow.
 
 ## Storage is local for now
 
