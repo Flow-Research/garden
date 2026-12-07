@@ -1,0 +1,85 @@
+name: Evals
+
+# Deploys dev to the isolated eval target. The nightly schedule and the eval
+# step arrive with the nightly-run PR (docs/specs/eval-copy.md, part 6).
+# There is no pull_request trigger, so fork PRs cannot start this workflow
+# or reach the eval environment's secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      reset:
+        description: Reset and run the evals after the deploy. When false, deploy and check health only.
+        type: boolean
+        default: true
+
+concurrency:
+  group: eval
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    name: Deploy eval
+    if: github.repository == 'Flow-Research/garden'
+    runs-on: ubuntu-latest
+    environment: eval
+    timeout-minutes: 60
+    steps:
+      - name: Checkout dev
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: dev
+
+      - name: Record the dev commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+
+      - name: Setup Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Deploy eval
+        run: pnpm deploy:eval
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          EVAL_DATABASE_URL: ${{ secrets.EVAL_DATABASE_URL }}
+          EVAL_HELIX_URL: ${{ secrets.EVAL_HELIX_URL }}
+          EVAL_HELIX_API_KEY: ${{ secrets.EVAL_HELIX_API_KEY }}
+          BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+          EXECUTOR_SECRET_KEY: ${{ secrets.EXECUTOR_SECRET_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: ${{ secrets.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN }}
+          VITE_PUBLIC_POSTHOG_HOST: ${{ secrets.VITE_PUBLIC_POSTHOG_HOST }}
+
+      # A new Worker version can take a few seconds to serve. The spec names
+      # 5 attempts, 10 seconds apart (docs/specs/eval-copy.md, part 6, step 4).
+      - name: Check eval health
+        env:
+          GARDEN_EVAL_BASE_URL: ${{ vars.GARDEN_EVAL_BASE_URL }}
+        run: |
+          if [ -z "$GARDEN_EVAL_BASE_URL" ]; then
+            echo "Set the GARDEN_EVAL_BASE_URL variable in the eval environment." >&2
+            exit 1
+          fi
+          for attempt in 1 2 3 4 5; do
+            if curl -fsS "${GARDEN_EVAL_BASE_URL%/}/api/health" > /dev/null; then
+              echo "eval health check passed on attempt $attempt (dev ${{ steps.commit.outputs.sha }})"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "eval health check failed after 5 attempts" >&2
+          exit 1
