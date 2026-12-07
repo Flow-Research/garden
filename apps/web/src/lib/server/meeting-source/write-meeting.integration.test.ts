@@ -101,7 +101,7 @@ async function setup(db: Db, extraMembers = 0) {
     ...Array.from({ length: extraMembers }, (_, index) => ({
       id: randomUUID(),
       name: `Member ${index + 4}`,
-      email: `member-${index + 4}@example.test`,
+      email: `member-${index + 4}-${workspaceId}@example.test`,
     })),
   ] as const
   const [ada, tunde, third] = members
@@ -500,6 +500,38 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(
         (await workspaceNotes(workspaceId)).map((row) => row[SOURCE_KEY_PROP]),
       ).toEqual([personSourceKey(ada.id)])
+    })
+
+    it('removes a previously synced Meeting when its invite grows past the member cap', async () => {
+      const { db } = testDb
+      const { workspaceId, ada, tunde, members, write, links, event, read } =
+        await setup(db, 49)
+      await write(ada.id)
+      await write(tunde.id)
+      const eventLinks = await links()
+      expect(eventLinks).toHaveLength(2)
+      const [link] = eventLinks
+      if (link === undefined) throw new Error('Missing calendar link')
+      await expect(read(link.meetingItemId, tunde.id)).resolves.not.toBeNull()
+
+      const oversized = {
+        ...event(ada.id),
+        attendees: members.map(({ id, email }) => ({
+          email,
+          self: id === ada.id,
+          responseStatus: id === tunde.id ? 'declined' : 'accepted',
+        })),
+      }
+      await write(ada.id, oversized)
+      await expect(read(link.meetingItemId)).resolves.toBeNull()
+      await expect(links()).resolves.toEqual([])
+
+      await write(ada.id, oversized)
+      expect(
+        (await workspaceNotes(workspaceId))
+          .map((row) => row[SOURCE_KEY_PROP])
+          .sort(),
+      ).toEqual([personSourceKey(ada.id), personSourceKey(tunde.id)].sort())
     })
 
     it('reconciles every ATTENDED_BY link at the 50-member limit', async () => {

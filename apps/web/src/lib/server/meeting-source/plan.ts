@@ -34,6 +34,7 @@ export type MeetingPlan =
       readonly kind: 'skip'
       readonly reason: 'too_many_members'
       readonly memberCount: number
+      readonly key: string
     }
 
 const googleDocMimeType = 'application/vnd.google-apps.document'
@@ -140,6 +141,7 @@ export function planMeeting(
       kind: 'skip',
       reason: 'too_many_members',
       memberCount: memberNames.size,
+      key,
     }
   }
 

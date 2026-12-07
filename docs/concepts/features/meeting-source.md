@@ -22,7 +22,7 @@ Garden uses `gcal:<iCalUID>` for a one-off event and `gcal:<iCalUID>:<originalSt
 
 An event qualifies when its type is `default` or omitted, its syncing member has not declined, and the invite lists another person or includes Gemini notes. An attachment counts as Gemini notes when it is a Google Doc whose title starts with `Notes by Gemini`. This signal lets solo events qualify when the organizer shared the meeting link by hand.
 
-Only the organizer and attendees on the invite count. Garden excludes room resources. Events with more than 50 eligible workspace members are skipped.
+Only the organizer and attendees on the invite count. Garden excludes room resources. Events with more than 50 eligible workspace members are skipped. If an existing Meeting exceeds that limit, Garden removes it and its attendee links.
 
 ## What the user sees
 
@@ -54,6 +54,5 @@ Follow the [Calendar meeting verification path](../../../.agents/skills/verify/f
 - Meetings match by keyword. Semantic search needs Meeting embeddings.
 - Brain checks scope after ranking. A restricted Meeting can use a ranked result slot even when the viewer cannot see that Meeting.
 - A calendar email that differs from a Garden email does not match that member on other people's invites. Support for extra member emails is separate work.
-- An event that grows past 50 eligible workspace members is skipped. Any Meeting from an earlier sync retains its previous scope and links.
 - Google can report the deletion of a single calendar's copy as `cancelled`. A matching deletion can mark the shared Meeting as cancelled until an active copy syncs. [Google Calendar event status](https://developers.google.com/workspace/calendar/api/v3/reference/events#status)
 - Local browser verification with two authorized calendars remains pending. The local Google OAuth client ID and secret were empty during verification.

@@ -431,6 +431,7 @@ describe('planMeeting', () => {
       kind: 'skip',
       reason: 'too_many_members',
       memberCount: 51,
+      key: 'gcal:calendar-uid@google.com',
     })
   })
 })

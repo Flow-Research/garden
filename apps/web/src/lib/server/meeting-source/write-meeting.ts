@@ -143,13 +143,16 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       : 'reconcile' in plan
         ? plan.reconcile
         : undefined
-  if (candidate === undefined) return processed
+  const key = 'key' in plan ? plan.key : candidate?.key
+  if (key === undefined) return processed
 
   // Each Person takes its own lock. Release all of them before locking the Meeting.
-  const people = yield* Effect.forEach(candidate.memberUserIds, (memberId) =>
-    writeBrainPerson({ db, brain, workspaceId, userId: memberId }).pipe(
-      Effect.map((outcome) => ({ memberId, outcome })),
-    ),
+  const people = yield* Effect.forEach(
+    candidate?.memberUserIds ?? [],
+    (memberId) =>
+      writeBrainPerson({ db, brain, workspaceId, userId: memberId }).pipe(
+        Effect.map((outcome) => ({ memberId, outcome })),
+      ),
   )
   const attendees = people.flatMap(({ memberId, outcome }) =>
     outcome.kind === 'written'
@@ -158,11 +161,11 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
   )
   if (plan.kind === 'meeting' && attendees.length === 0) return processed
 
-  return yield* withMeetingLock(input, candidate.key, async (tx) => {
-    if (plan.kind === 'skip') {
+  return yield* withMeetingLock(input, key, async (tx) => {
+    if (candidate === undefined || plan.kind === 'skip') {
       const match = and(
         eq(calendarEventLink.workspaceId, workspaceId),
-        eq(calendarEventLink.meetingKey, candidate.key),
+        eq(calendarEventLink.meetingKey, key),
       )
       const [link] = await tx
         .select()
@@ -172,7 +175,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       if (link === undefined) return Exit.succeed(undefined)
 
       const itemId = ItemId.make(link.meetingItemId)
-      if (attendees.length === 0) {
+      if (candidate === undefined || attendees.length === 0) {
         const deleted = await Effect.runPromiseExit(
           brain.deleteMeeting({ tenantId: workspaceId, itemId }),
         )
