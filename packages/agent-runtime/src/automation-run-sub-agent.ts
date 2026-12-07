@@ -422,7 +422,15 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         },
       ),
     )
-    if (teamIds.isErr()) return null
+    if (teamIds.isErr()) {
+      automationRunLogger.error('automation_run.brain_viewer_teams_failed', {
+        runId: loaded.run.id,
+        workspaceId: loaded.run.workspaceId,
+        userId: loaded.agent.ownerUserId,
+        errorMessage: String(teamIds.error),
+      })
+      return null
+    }
     return {
       workspaceId: loaded.run.workspaceId,
       userId: loaded.agent.ownerUserId,

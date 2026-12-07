@@ -88,12 +88,8 @@ describe('loadBrainViewerTeamIds', () => {
     const load = (userId: string) =>
       loadBrainViewerTeamIds(testDb.db, { workspaceId, userId })
 
-    expect([...(await load(owner))].sort()).toEqual(
-      [payments, billing].sort(),
-    )
-    expect([...(await load(admin))].sort()).toEqual(
-      [payments, billing].sort(),
-    )
+    expect([...(await load(owner))].sort()).toEqual([payments, billing].sort())
+    expect([...(await load(admin))].sort()).toEqual([payments, billing].sort())
     expect(await load(member)).toEqual([payments])
     expect(await load(outsider)).toEqual([])
   })

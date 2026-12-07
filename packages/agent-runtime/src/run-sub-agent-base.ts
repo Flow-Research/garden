@@ -360,9 +360,7 @@ export abstract class RunSubAgentBase<
    * The run facet knows these from its loaded context; the shared base must not
    * assume fields that differ between issue and automation ledgers.
    */
-  protected async brainInjectionIdentity(
-    _loaded: TLoaded,
-  ): Promise<{
+  protected async brainInjectionIdentity(_loaded: TLoaded): Promise<{
     workspaceId: string
     userId: string | undefined
     teamIds: readonly string[]

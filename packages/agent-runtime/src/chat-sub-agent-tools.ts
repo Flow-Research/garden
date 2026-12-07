@@ -2030,7 +2030,15 @@ export function createChatSubAgentTools({
               userId: thread.ownerUserId,
             }),
           )
-          if (teamIds.isErr()) return null
+          if (teamIds.isErr()) {
+            chatToolsLogger.error('chat_tools.brain_viewer_teams_failed', {
+              threadId: thread.threadId,
+              workspaceId: thread.workspaceId,
+              userId: thread.ownerUserId,
+              errorMessage: String(teamIds.error),
+            })
+            return null
+          }
           return {
             workspaceId: thread.workspaceId,
             agentId: thread.agentId,
