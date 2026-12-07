@@ -335,8 +335,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
     }
 
     if (candidate === undefined || attendees.length === 0) {
-      if (plan.kind === 'meeting' || stored === null)
-        return Exit.succeed(undefined)
+      if (stored === null) return Exit.succeed(undefined)
       const deleted = await Effect.runPromiseExit(
         brain.deleteMeeting({ tenantId: workspaceId, itemId: stored.id }),
       )

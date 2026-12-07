@@ -587,6 +587,28 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ).toEqual([personSourceKey(ada.id)])
     })
 
+    it('deletes the Meeting when its old attendees are ineligible and a new attendee is unconfirmed', async () => {
+      const { db } = testDb
+      const { ada, third, write, links, event, read, confirmAttendees } =
+        await setup(db)
+      await write(ada.id)
+      const [link] = await links()
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
+
+      confirmAttendees.mockResolvedValueOnce([])
+      await write(third.id, {
+        ...event(third.id),
+        attendees: [
+          { email: ada.email, responseStatus: 'declined' },
+          { email: third.email, self: true },
+        ],
+      })
+
+      expect(confirmAttendees).toHaveBeenCalledOnce()
+      await expect(read(link.meetingItemId)).resolves.toBeNull()
+      await expect(links()).resolves.toEqual([])
+    })
+
     it('removes a previously synced Meeting when its invite grows past the member cap', async () => {
       const { db } = testDb
       const { workspaceId, ada, tunde, members, write, links, event, read } =
