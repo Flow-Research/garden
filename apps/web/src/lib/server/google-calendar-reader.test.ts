@@ -251,7 +251,10 @@ describe('Google Calendar reader', () => {
           timeMin: windowStart,
         }),
       ),
-    ).rejects.toMatchObject({ message: 'Google Calendar request failed.' })
+    ).rejects.toMatchObject({
+      name: 'GoogleCalendarReadError',
+      message: 'Google Calendar request failed.',
+    })
   })
 
   it('reports a blocked tool and rejects invalid provider payloads', async () => {

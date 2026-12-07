@@ -19,6 +19,20 @@ export const mirrorProviderId = (
   connectionName: string,
 ) => `executor:${executorSlug}:${connectionName}`
 
+const calendarSlug = 'google_calendar'
+
+// Preview has no Calendar sync and shares these rows with staging.
+const ownsMirror = (executorSlug: string) =>
+  executorSlug !== calendarSlug || appEnv.CALENDAR_SYNC_WORKFLOW !== undefined
+
+/**
+ * Tells whether a refresh found the connection broken. Executor records no
+ * health when it refreshes a connection's tools, so missing health is fine.
+ */
+export const isConnectionBroken = (
+  health: { readonly status: string } | null | undefined,
+) => health?.status === 'expired' || health?.status === 'degraded'
+
 export type MirrorConnectionInput = {
   executorSlug: string
   connectionName: string
@@ -51,12 +65,11 @@ export function mirrorRowValues(
 
 export const mirrorExecutorConnection = Effect.fn('ConnectionMirror.mirror')(
   function* (input: MirrorConnectionInput) {
+    if (!ownsMirror(input.executorSlug)) return Option.none()
     const connector = getConnectorByExecutorSlug(input.executorSlug)
     const connectorType =
       connector?.id ??
-      (input.executorSlug === 'google_calendar'
-        ? input.executorSlug
-        : undefined)
+      (input.executorSlug === calendarSlug ? input.executorSlug : undefined)
     if (connectorType === undefined) return Option.none()
     const db = yield* Effect.tryPromise({
       try: async () => getDb(appEnv),
@@ -119,6 +132,7 @@ export const unmirrorExecutorConnection = Effect.fn(
   userId: string
   workspaceId: string
 }) {
+  if (!ownsMirror(input.executorSlug)) return
   const db = yield* Effect.tryPromise({
     try: async () => getDb(appEnv),
     catch: (cause) =>
@@ -158,6 +172,7 @@ export const markMirrorDegraded = Effect.fn('ConnectionMirror.degraded')(
     userId: string
     workspaceId: string
   }) {
+    if (!ownsMirror(input.executorSlug)) return
     const db = yield* Effect.tryPromise({
       try: async () => getDb(appEnv),
       catch: (cause) =>

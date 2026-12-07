@@ -28,7 +28,10 @@ import type {
   GoogleCalendarEvent,
   GoogleCalendarPage,
 } from '@/lib/server/google-calendar-reader'
-import { scheduleCalendarSyncs } from '@/lib/server/meeting-source/schedule'
+import {
+  scheduleCalendarSyncs,
+  startCalendarSync,
+} from '@/lib/server/meeting-source/schedule'
 import type { writeMeeting as writeMeetingEffect } from '@/lib/server/meeting-source/write-meeting'
 import {
   beginCalendarSync,
@@ -616,15 +619,39 @@ describe('Calendar sync', () => {
 
   it('retains the cursor on failure, with a sanitized last error', async () => {
     await seedCursor('existing')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     reader.mockImplementationOnce(() => {
-      throw new Error('provider payload guest@example.test')
+      throw Object.assign(new Error('provider payload guest@example.test'), {
+        code: '42P01',
+      })
     })
     await expect(runWorkflow()).resolves.toEqual({ status: 'failed' })
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        event: 'calendar_sync.attempt_failed',
+        workspaceId,
+        userId,
+        errors: ['Error: 42P01'],
+      }),
+    )
+    warn.mockRestore()
     expect(await state()).toMatchObject({
       status: 'failed',
       syncToken: 'existing',
       lastError: 'Calendar sync failed after Workflow retries.',
     })
+  })
+
+  it('logs the reason when Google refuses a read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    reader.mockReturnValueOnce(Effect.succeed({ kind: 'access_denied' }))
+    await expect(runWorkflow()).resolves.toEqual({ status: 'failed' })
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        errors: ['CalendarSyncError: Google Calendar refused to list events.'],
+      }),
+    )
+    warn.mockRestore()
   })
 
   it('compares and sets even a null token, with exactly one winner under concurrency', async () => {
@@ -652,6 +679,16 @@ describe('Calendar sync', () => {
 })
 
 describe('Calendar sync delivery', () => {
+  it('starts nothing where Calendar sync is off', async () => {
+    await expect(
+      startCalendarSync(
+        {},
+        { workspaceId, userId },
+        { kind: 'connect', mirroredAt: 1 },
+      ),
+    ).resolves.toBeUndefined()
+  })
+
   it('starts only current members with connected Calendar mirrors, once per delivery id', async () => {
     const formerMemberId = randomUUID()
     await database.db.insert(user).values({

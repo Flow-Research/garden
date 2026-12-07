@@ -16,7 +16,7 @@ Connect your Google Calendar under **Connections** to bring qualifying events fr
 
 Each member authorizes their own Calendar connection so Garden only reads calendars their owners opted to share. The sync uses the member's existing Executor connection to resolve the primary calendar with `calendars.get` and read its events with `events.list` and `events.get`.
 
-Garden uses `gcal:<iCalUID>` for a one-off event and `gcal:<iCalUID>:<originalStartTime>` for a recurring occurrence. The recurring key uses the original start in UTC for timed events and the calendar date for all-day events. These keys deduplicate copies across calendars and stay the same when a recurring occurrence moves. Garden saves the source calendar fingerprint, the Google event ID and the canonical key before writing the Meeting. An ID-only cancellation can use that mapping even if the Meeting write stopped before saving its item ID. Links without a recorded source are rebuilt when a full sync sees the event again.
+Garden uses `gcal:<iCalUID>` for a one-off event and `gcal:<iCalUID>:<originalStartTime>` for a recurring occurrence. The recurring key uses the original start in UTC for timed events and the calendar date for all-day events. These keys deduplicate copies across calendars and stay the same when a recurring occurrence moves. Garden saves the source calendar fingerprint, the Google event ID and the canonical key before writing the Meeting. An ID-only cancellation can use that mapping even if the Meeting write stopped before saving its item ID.
 
 ## Scope
 
@@ -37,6 +37,8 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 ## Where it lives
 
 `apps/web/src/calendar-sync-workflow.ts` runs the sync after OAuth or a scheduled trigger. The reader calls Executor under the member's workspace and user identity. Postgres stores the active run ID, window and sync token in `calendar_sync_state`, and event-to-Meeting mappings in `calendar_event_link`. If the Workflow retries after saving a new calendar binding, it reuses the saved window and token for that calendar while it still owns the row. A decline can reconcile an existing Meeting by its canonical key when the event links are missing. A transaction-scoped advisory lock serializes writes of the same Meeting across calendars. Meeting writes check the active run ID and cursor under a row lock. A Workflow claims a member's row only when the previous run has ended. When another Workflow claims that row, the old run can no longer write Meetings or update the cursor. See [Connectors](../architecture/connectors.md) and [Brain](../architecture/brain.md).
+
+Calendar sync is off on the preview target, which shares staging's Postgres but has its own Executor credentials. Each failed attempt logs `calendar_sync.attempt_failed` with error types and codes, without Calendar content.
 
 ## Data and permissions
 

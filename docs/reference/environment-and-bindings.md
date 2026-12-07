@@ -62,7 +62,7 @@ Deployed resource names come from `deploy-targets.mjs`. See [Deploy targets](./d
 | `0 8 * * *`     | `scheduledJobs` in `apps/web/src/server.ts` | Calls `runModelHealthCheck(env)`. See [Model health check](../concepts/features/model-health-check.md). |
 | `*/10 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Starts Calendar sync for members with a connected account. See [Google Calendar meeting source](../concepts/features/meeting-source.md). |
 
-The base schedules in `apps/web/wrangler.jsonc` and `alchemy.run.ts` match `scheduledJobs`, as checked by `apps/web/src/server.test.ts`. Alchemy omits the Calendar schedule on preview because preview shares staging's Postgres but has its own Executor credentials. A Cron pattern with no job logs `scheduled.unknown_cron` and runs nothing.
+The base schedules in `apps/web/wrangler.jsonc` and `alchemy.run.ts` match `scheduledJobs`, as checked by `apps/web/src/server.test.ts`. Alchemy omits the Calendar schedule and `CALENDAR_SYNC_WORKFLOW` on preview because preview shares staging's Postgres but has its own Executor credentials. A Cron pattern with no job logs `scheduled.unknown_cron` and runs nothing.
 
 ## Runtime variables and secrets
 

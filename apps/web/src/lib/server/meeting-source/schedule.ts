@@ -27,6 +27,8 @@ export async function startCalendarSync(
   params: CalendarSyncParams,
   trigger: CalendarSyncTrigger,
 ) {
+  const workflow = env.CALENDAR_SYNC_WORKFLOW
+  if (workflow === undefined) return
   const { workspaceId, userId } = params
   const delivery =
     trigger.kind === 'connect'
@@ -40,7 +42,7 @@ export async function startCalendarSync(
       new TextEncoder().encode(key),
     )
     const id = `calendar-sync-${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')}`
-    return await env.CALENDAR_SYNC_WORKFLOW.create({ id, params })
+    return await workflow.create({ id, params })
   })
   started.tapError(({ cause }) => {
     const message = (

@@ -36,11 +36,59 @@ const logger = createGardenLogger({
   component: 'calendar-sync-workflow',
 })
 
-async function withDb<T>(env: AppEnv, run: (db: Db) => Promise<T>) {
+/** Marks messages that hold no Calendar data and are safe to log. */
+class CalendarSyncError extends Error {
+  override name = 'CalendarSyncError'
+}
+
+const loggableMessages = new Set([
+  'CalendarSyncError',
+  'GoogleCalendarReadError',
+])
+
+/**
+ * Describes a failure by its error types and codes. Database and provider
+ * messages can quote titles and guest emails, so they stay out of the log.
+ */
+function failureFields(cause: unknown) {
+  const errors: string[] = []
+  for (
+    let error = cause;
+    error instanceof Error && errors.length < 5;
+    error = error.cause
+  ) {
+    const name =
+      '_tag' in error && typeof error._tag === 'string'
+        ? error._tag
+        : error.name
+    const code =
+      'code' in error && typeof error.code === 'string'
+        ? error.code
+        : 'status' in error && typeof error.status === 'number'
+          ? error.status
+          : undefined
+    const detail = loggableMessages.has(name) ? error.message : code
+    errors.push(detail === undefined ? name : `${name}: ${detail}`)
+  }
+  return { errors }
+}
+
+async function withDb<T>(
+  env: AppEnv,
+  owner: CalendarSyncParams,
+  run: (db: Db) => Promise<T>,
+) {
   const client = await createRuntimeDbClient(env.HYPERDRIVE)
   const result = await Result.tryPromise(() => run(client.db))
   await Result.tryPromise(() => client.close())
-  if (result.isErr()) throw result.error.cause
+  if (result.isErr()) {
+    // A step boundary can drop error types, so log each attempt here.
+    logger.warn('calendar_sync.attempt_failed', {
+      ...owner,
+      ...failureFields(result.error.cause),
+    })
+    throw result.error.cause
+  }
   return result.value
 }
 
@@ -60,8 +108,8 @@ const missingEventsPerStep = 50
 async function isWorkflowRunning(env: AppEnv, instanceId: string) {
   const status = await Result.tryPromise({
     try: async () => {
-      const instance = await env.CALENDAR_SYNC_WORKFLOW.get(instanceId)
-      return (await instance.status()).status
+      const instance = await env.CALENDAR_SYNC_WORKFLOW?.get(instanceId)
+      return (await instance?.status())?.status
     },
     catch: (cause) => cause,
   })
@@ -101,7 +149,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     let cursor: CalendarCursor | undefined
     const execution = await Result.tryPromise(async () => {
       const begun = await step.do('begin', () =>
-        withDb(this.env, async (db) => {
+        withDb(this.env, owner, async (db) => {
           const [membership] = await db
             .select({ userId: schema.member.userId })
             .from(schema.member)
@@ -127,7 +175,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       if (typeof begun === 'string') return { status: begun }
       cursor = begun
       const source = await step.do('identify-calendar', () =>
-        withDb(this.env, async (db) => {
+        withDb(this.env, owner, async (db) => {
           const result = await runExecutorForEnv(
             this.env,
             { tenant: owner.workspaceId, subject: owner.userId },
@@ -135,7 +183,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           )
           if (result.kind === 'needs_reconnect') return result
           if (result.kind !== 'ok')
-            throw new Error(
+            throw new CalendarSyncError(
               'Google Calendar refused to identify the primary calendar.',
             )
           const { id, key, connection } = result.value
@@ -158,7 +206,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       if (source.kind === 'superseded') return { status: 'superseded' as const }
       if (source.kind === 'ok') cursor = source.cursor
       const members = await step.do('load-members', () =>
-        withDb(this.env, (db) =>
+        withDb(this.env, owner, (db) =>
           db
             .select({
               id: schema.user.id,
@@ -189,7 +237,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       ) {
         const cursorForReset = source.cursor
         const reset = await step.do('reset-expired-token', () =>
-          withDb(this.env, async (db) => {
+          withDb(this.env, owner, async (db) => {
             const windowStart = calendarWindowStart(new Date())
             const applied = await compareAndSetCalendarSync(
               db,
@@ -219,14 +267,16 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       }
       if (result.kind === 'superseded') return { status: 'superseded' as const }
       if (result.kind === 'sync_token_expired') {
-        throw new Error('Google Calendar refused a full synchronization.')
+        throw new CalendarSyncError(
+          'Google Calendar refused a full synchronization.',
+        )
       }
 
       const completedCursor = cursor
       const status = result.kind === 'done' ? 'idle' : 'needs_reconnect'
       const terminal = result
       const applied = await step.do('finish', () =>
-        withDb(this.env, (db) =>
+        withDb(this.env, owner, (db) =>
           compareAndSetCalendarSync(
             db,
             owner,
@@ -250,7 +300,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     logger.error('calendar_sync.failed', owner)
     if (failedCursor !== undefined) {
       await step.do('mark-failed', () =>
-        withDb(this.env, (db) =>
+        withDb(this.env, owner, (db) =>
           compareAndSetCalendarSync(db, owner, failedCursor, {
             status: 'failed',
             lastError: syncFailed,
@@ -274,7 +324,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     for (let page = 1; ; page += 1) {
       const requestedPageToken = pageToken
       const result: PageResult = await step.do(`${phase}-page-${page}`, () =>
-        withDb(this.env, async (db): Promise<PageResult> => {
+        withDb(this.env, owner, async (db): Promise<PageResult> => {
           if (!(await calendarCursorMatches(db, owner, cursor)))
             return { kind: 'superseded' }
           const search =
@@ -294,7 +344,9 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
               }),
           )
           if (result.kind === 'not_found' || result.kind === 'access_denied')
-            throw new Error('Google Calendar refused to list events.')
+            throw new CalendarSyncError(
+              'Google Calendar refused to list events.',
+            )
           if (result.kind !== 'ok') return result
           const { items, nextPageToken, nextSyncToken } = result.value
           const status = await this.writeEvents(
@@ -311,7 +363,9 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           if (nextPageToken !== undefined)
             return { kind: 'next', pageToken: nextPageToken, eventIds }
           if (nextSyncToken === undefined)
-            throw new Error('Calendar returned no final sync token.')
+            throw new CalendarSyncError(
+              'Calendar returned no final sync token.',
+            )
           return { kind: 'done', syncToken: nextSyncToken, eventIds }
         }),
       )
@@ -349,7 +403,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     phase: 'sync' | 'full-resync',
   ): Promise<'processed' | 'superseded' | 'needs_reconnect'> {
     const linked = await step.do(`${phase}-load-links`, () =>
-      withDb(this.env, async (db) => {
+      withDb(this.env, owner, async (db) => {
         const link = schema.calendarEventLink
         const rows = await db
           .select({ id: link.googleEventId })
@@ -369,7 +423,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     for (let start = 0; start < linked.length; start += missingEventsPerStep) {
       const eventIds = linked.slice(start, start + missingEventsPerStep)
       const result = await step.do(`${phase}-missing-${start}`, () =>
-        withDb(this.env, async (db) => {
+        withDb(this.env, owner, async (db) => {
           const items: GoogleCalendarEvent[] = []
           for (const eventId of eventIds) {
             const copy = await runExecutorForEnv(
@@ -382,7 +436,9 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             )
             if (copy.kind === 'needs_reconnect') return copy.kind
             if (copy.kind === 'access_denied')
-              throw new Error('Google Calendar refused to read an event.')
+              throw new CalendarSyncError(
+                'Google Calendar refused to read an event.',
+              )
             items.push(
               copy.kind === 'ok'
                 ? copy.value
@@ -409,7 +465,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       members.map((member) => [member.email.toLowerCase(), member]),
     )
     const baseUrl = this.env.HELIX_URL
-    if (baseUrl === undefined) throw new Error('Brain is missing HELIX_URL.')
+    if (baseUrl === undefined)
+      throw new CalendarSyncError('Brain is missing HELIX_URL.')
     const brainLive = makeWebBrainLive({
       baseUrl,
       apiKey: this.env.HELIX_API_KEY,
