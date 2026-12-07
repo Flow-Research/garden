@@ -55,12 +55,12 @@ const getEvent = vi.hoisted(() =>
     (
       calendarId: string,
       id: string,
-    ) => Effect.Effect<CalendarReadOutcome<GoogleCalendarEvent>>
+    ) => Effect.Effect<CalendarReadOutcome<GoogleCalendarEvent>, Error>
   >(),
 )
 const getPrimaryCalendar = vi.hoisted(() =>
   vi.fn<
-    () => Effect.Effect<CalendarReadOutcome<{ id: string; key: string }>>
+    () => Effect.Effect<CalendarReadOutcome<{ id: string; key: string }>, Error>
   >(),
 )
 
@@ -203,13 +203,71 @@ describe('Calendar sync', () => {
             'gcal:meeting',
           ),
         ).resolves.toEqual([])
+        getEvent.mockReturnValueOnce(
+          Effect.succeed({
+            kind: 'ok',
+            value: { ...invite, organizer: { self: false } },
+          }),
+        )
+        await expect(
+          organizer?.confirmAttendees(
+            primary.key,
+            'organizer-copy',
+            'gcal:meeting',
+          ),
+        ).resolves.toEqual([])
         return { kind: 'processed' }
       }),
     )
     await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
-    expect(getEvent).toHaveBeenCalledTimes(2)
+    expect(getEvent).toHaveBeenCalledTimes(3)
     expect(getEvent).toHaveBeenCalledWith(primary.id, 'organizer-copy')
   })
+
+  it.each(['calendar metadata', 'invite'])(
+    'retains the sync token after organizer %s reads exhaust retries',
+    async (read) => {
+      await seedCursor('existing')
+      reader.mockReturnValueOnce(
+        page({
+          items: [
+            {
+              id: 'event',
+              start: { dateTime: new Date().toISOString() },
+              organizer: { self: true },
+            },
+          ],
+          nextSyncToken: 'next',
+        }),
+      )
+      const failure = Effect.fail(new Error('Transient organizer read error'))
+      if (read === 'calendar metadata') {
+        getPrimaryCalendar
+          .mockReturnValueOnce(Effect.succeed({ kind: 'ok', value: primary }))
+          .mockReturnValueOnce(failure)
+      } else {
+        getEvent.mockReturnValueOnce(failure)
+      }
+      writeMeeting.mockImplementationOnce(({ organizer }) =>
+        Effect.promise(async () => {
+          expect(organizer?.userId).toBe(userId)
+          await organizer?.confirmAttendees(
+            primary.key,
+            'organizer-copy',
+            'gcal:meeting',
+          )
+          return { kind: 'processed' }
+        }),
+      )
+
+      await expect(runWorkflow()).resolves.toEqual({ status: 'failed' })
+      await expect(state()).resolves.toMatchObject({
+        status: 'failed',
+        syncToken: 'existing',
+        lastError: 'Calendar sync failed after Workflow retries.',
+      })
+    },
+  )
 
   it('paginates a full sync with one window and saves the last token only after writing', async () => {
     reader

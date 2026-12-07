@@ -310,34 +310,30 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                             eventId,
                             key,
                           ) => {
-                            const checked = await Result.tryPromise(() =>
-                              runExecutorForEnv(
-                                env,
-                                {
-                                  tenant: owner.workspaceId,
-                                  subject: organizerId,
-                                },
-                                (executor) =>
-                                  Effect.gen(function* () {
-                                    const reader =
-                                      makeGoogleCalendarReader(executor)
-                                    const organizerSource =
-                                      yield* reader.getPrimaryCalendar()
-                                    if (
-                                      organizerSource.kind !== 'ok' ||
-                                      organizerSource.value.key !==
-                                        expectedCalendarKey
-                                    )
-                                      return null
-                                    return yield* reader.getEvent(
-                                      organizerSource.value.id,
-                                      eventId,
-                                    )
-                                  }),
-                              ),
+                            const invite = await runExecutorForEnv(
+                              env,
+                              {
+                                tenant: owner.workspaceId,
+                                subject: organizerId,
+                              },
+                              (executor) =>
+                                Effect.gen(function* () {
+                                  const reader =
+                                    makeGoogleCalendarReader(executor)
+                                  const organizerSource =
+                                    yield* reader.getPrimaryCalendar()
+                                  if (
+                                    organizerSource.kind !== 'ok' ||
+                                    organizerSource.value.key !==
+                                      expectedCalendarKey
+                                  )
+                                    return null
+                                  return yield* reader.getEvent(
+                                    organizerSource.value.id,
+                                    eventId,
+                                  )
+                                }),
                             )
-                            if (checked.isErr()) return []
-                            const invite = checked.value
                             if (
                               invite?.kind !== 'ok' ||
                               invite.value.organizer?.self !== true

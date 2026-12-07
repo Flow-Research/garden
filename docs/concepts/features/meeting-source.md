@@ -43,7 +43,7 @@ The Brain stores the title, event time and attendee names. Garden matches invite
 
 The Meeting's `members` scope lists the eligible workspace user IDs. A member or an agent reading with that member's Brain scope must be in the list. The sync uses the shared Person writer for member items and connects them with `ATTENDED_BY` via `linkItems`. External guests have no Person item.
 
-To add someone to an existing Meeting's audience, Garden checks the organizer's current Calendar copy. If Garden cannot read that copy or confirm the invitation, access stays withheld.
+To add someone to an existing Meeting's audience, Garden checks the organizer's current Calendar copy. Access stays withheld until the invitation is confirmed. A recoverable organizer read error makes the Workflow retry the page. If retries run out, Garden marks the sync failed and keeps the previous sync token so the next run can process the page again.
 
 ## How to verify it
 
