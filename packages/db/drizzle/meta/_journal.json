@@ -516,36 +516,8 @@
     {
       "idx": 73,
       "version": "7",
-      "when": 1796579576675,
+      "when": 1796656876072,
       "tag": "0073_calendar_sync",
-      "breakpoints": true
-    },
-    {
-      "idx": 74,
-      "version": "7",
-      "when": 1796642388892,
-      "tag": "0074_calendar_sync_run_id",
-      "breakpoints": true
-    },
-    {
-      "idx": 75,
-      "version": "7",
-      "when": 1796647290594,
-      "tag": "0075_calendar_copy_cancellation",
-      "breakpoints": true
-    },
-    {
-      "idx": 76,
-      "version": "7",
-      "when": 1796648593882,
-      "tag": "0076_calendar_pending_meeting_link",
-      "breakpoints": true
-    },
-    {
-      "idx": 77,
-      "version": "7",
-      "when": 1796649275716,
-      "tag": "0077_calendar_source_identity",
       "breakpoints": true
     }
   ]

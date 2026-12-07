@@ -1,1 +1,0 @@
-ALTER TABLE "calendar_sync_state" ADD COLUMN "run_id" text;

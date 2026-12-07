@@ -63,8 +63,7 @@ export const calendarEventLink = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
-    // Legacy links have no recorded source and cannot match a calendar fingerprint.
-    calendarKey: text('calendar_key').notNull().default('unverified'),
+    calendarKey: text('calendar_key').notNull(),
     googleEventId: text('google_event_id').notNull(),
     meetingKey: text('meeting_key').notNull(),
     meetingItemId: text('meeting_item_id'),

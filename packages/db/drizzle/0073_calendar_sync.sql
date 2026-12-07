@@ -1,16 +1,20 @@
 CREATE TABLE "calendar_event_link" (
 	"workspace_id" uuid NOT NULL,
 	"user_id" uuid NOT NULL,
+	"calendar_key" text NOT NULL,
 	"google_event_id" text NOT NULL,
 	"meeting_key" text NOT NULL,
-	"meeting_item_id" text NOT NULL,
-	CONSTRAINT "calendar_event_link_workspace_id_user_id_google_event_id_pk" PRIMARY KEY("workspace_id","user_id","google_event_id")
+	"meeting_item_id" text,
+	"cancelled" boolean DEFAULT false NOT NULL,
+	CONSTRAINT "calendar_event_link_pkey" PRIMARY KEY("workspace_id","user_id","calendar_key","google_event_id")
 );
 --> statement-breakpoint
 CREATE TABLE "calendar_sync_state" (
 	"workspace_id" uuid NOT NULL,
 	"user_id" uuid NOT NULL,
+	"calendar_key" text,
 	"sync_token" text,
+	"run_id" text,
 	"window_start" timestamp with time zone NOT NULL,
 	"status" text DEFAULT 'idle' NOT NULL,
 	"last_synced_at" timestamp with time zone,

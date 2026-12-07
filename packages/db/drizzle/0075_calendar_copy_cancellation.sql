@@ -1,1 +1,0 @@
-ALTER TABLE "calendar_event_link" ADD COLUMN "cancelled" boolean DEFAULT false NOT NULL;

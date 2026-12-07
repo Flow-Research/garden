@@ -1,5 +1,5 @@
 {
-  "id": "0dec4350-7ce0-47df-8a30-5820645561bf",
+  "id": "9b208fda-f9c5-4d25-9209-6ede84daa701",
   "prevId": "b1542e63-c0bb-40fe-a642-f9af41bb0eca",
   "version": "7",
   "dialect": "postgresql",
@@ -8526,6 +8526,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "calendar_key": {
+          "name": "calendar_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "google_event_id": {
           "name": "google_event_id",
           "type": "text",
@@ -8542,7 +8548,14 @@
           "name": "meeting_item_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
+        },
+        "cancelled": {
+          "name": "cancelled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {
@@ -8597,11 +8610,12 @@
         }
       },
       "compositePrimaryKeys": {
-        "calendar_event_link_workspace_id_user_id_google_event_id_pk": {
-          "name": "calendar_event_link_workspace_id_user_id_google_event_id_pk",
+        "calendar_event_link_pkey": {
+          "name": "calendar_event_link_pkey",
           "columns": [
             "workspace_id",
             "user_id",
+            "calendar_key",
             "google_event_id"
           ]
         }
@@ -8627,8 +8641,20 @@
           "primaryKey": false,
           "notNull": true
         },
+        "calendar_key": {
+          "name": "calendar_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "sync_token": {
           "name": "sync_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "run_id": {
+          "name": "run_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false
