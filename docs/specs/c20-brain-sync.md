@@ -49,7 +49,7 @@ These were approved on the first draft and are written into the sections below.
 ### Person writer
 
 - `upsertPerson` (`packages/brain/src/services/person.ts`) writes a Person with canonical `{ type: 'user', value: 'user:<userId>' }`, label = name, `org` scope.
-- `writeBrainPerson` (`apps/web/src/lib/server/brain-person.ts`) opens a Postgres transaction and takes `pg_advisory_xact_lock` on `['garden.brain-person', workspaceId, userId]`. It reads the name through `member` join `user`, returns `not_member` if the user is not in the workspace, and calls `upsertPerson` while still holding the lock. The lock exists because the Helix `source_key` index allows duplicates. The cost: one Postgres connection stays checked out until Helix answers (comment at `brain-person.ts:56`).
+- `writeBrainPerson` (`apps/web/src/lib/server/brain-person.ts`) opens a Postgres transaction and takes `pg_advisory_xact_lock` on `['garden.brain-person', workspaceId, userId]`. It reads the name through `member` join `user`, returns `not_member` if the user is not in the workspace, and calls `upsertPerson` while still holding the lock. The lock exists because the Helix `source_key` index allows duplicates. The cost: one Postgres connection stays checked out until Helix answers (comment at `brain-person.ts:52`).
 
 ### Database
 
