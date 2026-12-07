@@ -1,4 +1,6 @@
 import { Option, Schema } from 'effect'
+import { LABELS } from '../helix/constants.ts'
+import { reservedNoteKeyViolation } from './keys.ts'
 import { BrainScope, orgScope } from './scope.ts'
 
 export const WorkspaceId = Schema.String.pipe(Schema.brand('WorkspaceId'))
@@ -135,13 +137,20 @@ export class NewBrainItem extends Schema.Class<NewBrainItem>('NewBrainItem')({
   occurredAt: Schema.optional(Schema.DateTimeUtc),
 }) {}
 
-/** Validates task-only properties before Garden writes an item. */
+/** Validates task-only properties and reserved Note key prefixes before Garden writes an item. */
 export const NewBrainItemForWrite = NewBrainItem.check(
   Schema.makeFilter((item) =>
     item.type === 'task' ||
     (item.taskStatus === undefined && item.assigneeAgentId === undefined)
       ? undefined
       : 'taskStatus and assigneeAgentId require type task',
+  ),
+  Schema.makeFilter((item) =>
+    item.canonical === undefined ||
+    item.kind === LABELS.File ||
+    item.kind === LABELS.Section
+      ? undefined
+      : reservedNoteKeyViolation(item.canonical),
   ),
 )
 
