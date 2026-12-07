@@ -46,7 +46,7 @@ The Brain stores the title, event time and attendee names. Garden matches invite
 
 The Meeting's `members` scope lists the eligible workspace user IDs. A member or an agent reading with that member's Brain scope must be in the list. The sync uses the shared Person writer for member items and connects them with `ATTENDED_BY` via `linkItems` unless the guest list is hidden. External guests have no Person item.
 
-A guest's copy can be edited privately or show only part of the guest list. If a guest syncs before the organizer, their copy supplies the first title and time and adds only that guest. Later guest edits stay out of the Meeting while anyone else can read it.
+A guest's copy can be edited privately or show only part of the guest list. If a guest syncs before the organizer, their copy supplies the first title and time and adds only that guest. Garden saves that title and time in `calendar_event_link`. While the guest is the only viewer, their later edits update the Meeting. When another guest joins, Garden restores the saved title and time, so private edits stay out of the shared Meeting. The organizer's copy replaces both.
 
 To add someone to an existing or previously deleted Meeting, Garden reads a current Calendar copy. The organizer's copy decides when Garden can read it. Otherwise the new member's own active copy is enough. Access stays withheld until one of them confirms it.
 

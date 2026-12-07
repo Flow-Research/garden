@@ -72,6 +72,10 @@ const invitedPeople = (
   return organizerAlreadyListed ? attendees : [organizer, ...attendees]
 }
 
+/** Formats the lines of a Meeting body that show its title and time. */
+export const meetingHeading = (title: string, start: string) =>
+  `${title || '(No title)'}\nTime: ${start}`
+
 /** Plans one Meeting from invite metadata, including visibility and link changes. */
 export function planMeeting(
   event: GoogleCalendarEvent,
@@ -178,7 +182,7 @@ export function planMeeting(
       : []),
   ]
   const guestsHidden = event.guestsCanSeeOtherGuests === false
-  const heading = `${title || '(No title)'}\nTime: ${occurredAt}`
+  const heading = meetingHeading(title, occurredAt)
   const meeting: MeetingDetails = {
     key,
     title,

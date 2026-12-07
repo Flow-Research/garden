@@ -12,11 +12,11 @@ import type { HelixError, WriteConflict } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { personSourceKey } from '@garden/brain/services/person'
 import { calendarEventLink, calendarSyncState, member } from '@garden/db/schema'
-import { and, eq, getTableColumns, sql } from 'drizzle-orm'
+import { and, eq, getTableColumns, isNotNull, isNull, sql } from 'drizzle-orm'
 import { DateTime, Effect, Exit, Schema } from 'effect'
 import { writeBrainPerson } from '../brain-person'
 import type { Db } from '../db'
-import type { MeetingPlan } from './plan'
+import { meetingHeading, type MeetingPlan } from './plan'
 import { lockCalendarCursor, type CalendarSourceCursor } from './sync-state'
 
 /** Reports a failure to look up an event link or complete the Meeting transaction. */
@@ -312,6 +312,48 @@ async function hasActiveCopy(
   )
 }
 
+/** Loads the title and time that a Meeting's author shared with its other members. */
+async function sharedDetails(
+  tx: MeetingTransaction,
+  workspaceId: WorkspaceId,
+  key: string,
+  { origin }: BrainItem,
+) {
+  if (origin.actor._tag !== 'Human') return undefined
+  const [details] = await tx
+    .select({
+      title: calendarEventLink.sharedTitle,
+      start: calendarEventLink.sharedStart,
+    })
+    .from(calendarEventLink)
+    .where(
+      and(
+        meetingLinksFilter(workspaceId, key),
+        eq(calendarEventLink.userId, origin.actor.userId),
+        isNotNull(calendarEventLink.sharedStart),
+      ),
+    )
+    .limit(1)
+  return details?.title == null || details.start === null
+    ? undefined
+    : { title: details.title, start: details.start }
+}
+
+function restoreSharedDetails(
+  { body: storedBody }: BrainItem,
+  { title, start }: { title: string; start: string },
+) {
+  const body = storedBody ?? ''
+  const cancelled =
+    withoutCancelledLine(body) === body ? '' : `${CANCELLED_BODY_LINE}\n`
+  const attendees = /\nAttendees: [^\n]*$/.exec(body)?.[0] ?? ''
+  return {
+    label: title || '(No title)',
+    occurredAt: DateTime.makeUnsafe(start),
+    body: `${cancelled}${meetingHeading(title, start)}${attendees}`,
+  }
+}
+
 const withoutCancelledLine = (body: string) =>
   body === CANCELLED_BODY_LINE
     ? ''
@@ -323,6 +365,7 @@ const withoutCancelledLine = (body: string) =>
  * Persists a Meeting and reconciles its links under the source-key lock. The
  * organizer's copy sets the details and whole audience. A guest's copy changes
  * only that guest's access, plus the details while nobody else can read them.
+ * Those private details are replaced by the shared ones when another guest joins.
  */
 export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
   input: MeetingWrite,
@@ -371,7 +414,12 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
         .where(meetingLinksFilter(workspaceId, key))
         .limit(1)
       seenBefore = known.length > 0
-      const pending = { meetingKey: key, meetingItemId: null }
+      const pending = {
+        meetingKey: key,
+        meetingItemId: null,
+        sharedTitle: null,
+        sharedStart: null,
+      }
       await tx
         .insert(calendarEventLink)
         .values({ ...eventLinkKey(input), ...pending })
@@ -447,7 +495,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       if (Exit.isSuccess(deleted))
         await tx
           .update(calendarEventLink)
-          .set({ meetingItemId: null })
+          .set({ meetingItemId: null, sharedTitle: null, sharedStart: null })
           .where(match)
       return deleted
     }
@@ -461,12 +509,23 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       (isOrganizer || included) &&
       !(await hasActiveCopy(input, key, isOrganizer))
     const reactivates = included && !staysCancelled
+    const shared =
+      stored !== null &&
+      !ownsDetails &&
+      currentMembers.size === 1 &&
+      audience.length > 1
+        ? await sharedDetails(tx, workspaceId, key, stored)
+        : undefined
+    const restored =
+      stored === null || shared === undefined
+        ? undefined
+        : restoreSharedDetails(stored, shared)
     const scope = membersScope(audience)
     const result = await Effect.runPromiseExit(
       Effect.gen(function* () {
         const actor = { _tag: 'Human' as const, userId }
         const at = yield* DateTime.now
-        const storedBody = stored?.body ?? ''
+        const storedBody = restored?.body ?? stored?.body ?? ''
         const keptBody = reactivates
           ? withoutCancelledLine(storedBody)
           : storedBody
@@ -491,6 +550,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
               }
             : {
                 ...stored,
+                ...restored,
                 summary: reactivates ? '' : stored.summary,
                 body: candidate.guestsHidden
                   ? keptBody.replace(/\nAttendees: [^\n]*$/, '')
@@ -537,6 +597,25 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       }),
     )
     if (Exit.isFailure(result)) return result
+    if (ownsDetails)
+      await tx
+        .update(calendarEventLink)
+        .set({
+          sharedTitle: candidate.title,
+          sharedStart: candidate.occurredAt,
+        })
+        .where(
+          and(
+            match,
+            eq(calendarEventLink.userId, userId),
+            eq(calendarEventLink.calendarKey, input.cursor.calendarKey),
+            eq(calendarEventLink.googleEventId, input.googleEventId),
+            // A guest's later edits are private.
+            isOrganizer || stored === null
+              ? undefined
+              : isNull(calendarEventLink.sharedStart),
+          ),
+        )
     if (plan.kind === 'skip' || staysCancelled) return Exit.succeed(undefined)
     if (!included) {
       await tx

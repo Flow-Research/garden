@@ -710,6 +710,82 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
     })
 
+    it('shares the first guest’s title and time when another guest joins', async () => {
+      const { db } = testDb
+      const { ada, tunde, write, links, event, read, planCopy, readCopy } =
+        await setup(db)
+      const guestCopy = ({ id, email }: { id: string; email: string }) => ({
+        ...event(id),
+        organizer: { email: 'external@example.test' },
+        attendees: [{ email, self: true, responseStatus: 'accepted' }],
+      })
+      readCopy.mockImplementation(async (id) =>
+        planCopy(guestCopy(id === ada.id ? ada : tunde), id),
+      )
+      const first = { ...guestCopy(ada), summary: 'Weekly sync' }
+      await write(ada.id, first)
+      const [link] = await links()
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
+      const itemId = link.meetingItemId
+      const original = await read(itemId)
+      if (original === null) throw new Error('Missing Meeting')
+
+      for (const summary of ['Private nickname', 'Another nickname']) {
+        const start = { dateTime: '2026-11-28T09:00:00Z' }
+        await write(ada.id, { ...first, summary, start })
+        await expect(read(itemId, ada.id)).resolves.toMatchObject({
+          label: summary,
+          body: expect.stringContaining(start.dateTime),
+        })
+      }
+
+      await write(tunde.id, { ...guestCopy(tunde), summary: 'Tunde nickname' })
+      await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+        label: 'Weekly sync',
+        body: original.body,
+        occurredAt: original.occurredAt,
+        scope: membersScope([ada.id, tunde.id]),
+      })
+
+      await write(ada.id, { ...event(ada.id), summary: 'Organizer rename' })
+      await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+        label: 'Organizer rename',
+      })
+    })
+
+    it('keeps the cancelled status when it restores shared details', async () => {
+      const { db } = testDb
+      const { tunde, third, write, links, event, read, planCopy, readCopy } =
+        await setup(db)
+      const guestCopy = ({ id, email }: { id: string; email: string }) => ({
+        ...event(id),
+        organizer: { email: 'external@example.test' },
+        attendees: [{ email, self: true, responseStatus: 'accepted' }],
+      })
+      await write(tunde.id, guestCopy(tunde))
+      const [link] = await links()
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
+      const original = await read(link.meetingItemId)
+      await write(tunde.id, {
+        ...guestCopy(tunde),
+        summary: 'Private nickname',
+      })
+      await write(tunde.id, { id: 'tunde-copy', status: 'cancelled' })
+
+      // The copy confirms access, then becomes unreadable.
+      const joining = guestCopy(third)
+      readCopy
+        .mockResolvedValueOnce(planCopy(joining, third.id))
+        .mockResolvedValueOnce(null)
+      await write(third.id, joining)
+      await expect(read(link.meetingItemId)).resolves.toMatchObject({
+        label: original?.label,
+        summary: 'Cancelled',
+        body: `Status: cancelled\n${original?.body}`,
+        scope: membersScope([tunde.id, third.id]),
+      })
+    })
+
     it.each(['organizer', 'guest'] as const)(
       'removes guest names and links when a %s copy hides the guest list',
       async (source) => {

@@ -5,6 +5,8 @@ CREATE TABLE "calendar_event_link" (
 	"google_event_id" text NOT NULL,
 	"meeting_key" text NOT NULL,
 	"meeting_item_id" text,
+	"shared_title" text,
+	"shared_start" text,
 	"cancelled" boolean DEFAULT false NOT NULL,
 	CONSTRAINT "calendar_event_link_pkey" PRIMARY KEY("workspace_id","user_id","calendar_key","google_event_id")
 );
