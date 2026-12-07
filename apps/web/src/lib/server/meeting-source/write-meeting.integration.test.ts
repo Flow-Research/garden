@@ -753,6 +753,47 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
     })
 
+    it.each(['organizer', 'guest'] as const)(
+      'saves the shared details when a %s write fails after saving the Meeting',
+      async (role) => {
+        const { ada, brain, write, links, event, read } = await setup(testDb.db)
+        const copy = {
+          ...event(ada.id),
+          organizer:
+            role === 'organizer'
+              ? { email: ada.email, self: true }
+              : { email: 'external@example.test' },
+          attendees: [
+            { email: ada.email, self: true },
+            { email: 'external@example.test' },
+          ],
+        }
+        if (role === 'organizer') await write(ada.id, copy)
+        const interrupted = {
+          ...brain,
+          neighborhood: () =>
+            Effect.fail(new HelixError({ message: 'links unavailable' })),
+        }
+        await expect(
+          write(ada.id, { ...copy, summary: 'Saved title' }, interrupted),
+        ).rejects.toThrow('links unavailable')
+        await expect(links()).resolves.toMatchObject([
+          { sharedTitle: 'Saved title' },
+        ])
+
+        await write(ada.id, { ...copy, summary: 'Later edit' })
+        const [link] = await links()
+        if (link?.meetingItemId == null)
+          throw new Error('Missing calendar link')
+        await expect(read(link.meetingItemId)).resolves.toMatchObject({
+          label: 'Later edit',
+        })
+        expect(link.sharedTitle).toBe(
+          role === 'organizer' ? 'Later edit' : 'Saved title',
+        )
+      },
+    )
+
     it('keeps the cancelled status when it restores shared details', async () => {
       const { db } = testDb
       const { tunde, third, write, links, event, read, planCopy, readCopy } =
@@ -837,6 +878,35 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         )
       },
     )
+
+    it('keeps a public guest list whose names contain line breaks', async () => {
+      const { ada, tunde, write, links, event, read, attendeeKeys } =
+        await setup(testDb.db)
+      const copy = {
+        ...event(ada.id),
+        summary: 'Weekly\nsync',
+        attendees: [
+          ...(event(ada.id).attendees ?? []),
+          { email: 'pat@example.test', displayName: 'Pat\r\nLee' },
+        ],
+      }
+      await write(ada.id, copy)
+      const [link] = await links()
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
+      await write(tunde.id)
+      const meeting = await read(link.meetingItemId, tunde.id)
+      expect(meeting?.label).toBe('Weekly sync')
+      expect(meeting?.body).toMatch(/\nAttendees: [^\n]*Pat Lee \(external\)/)
+      await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual(
+        [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
+      )
+
+      await write(tunde.id, {
+        ...event(tunde.id),
+        guestsCanSeeOtherGuests: false,
+      })
+      expect((await read(link.meetingItemId))?.body).not.toContain('Lee')
+    })
 
     it('removes a previously synced Meeting when its invite grows past the member cap', async () => {
       const { db } = testDb

@@ -536,6 +536,26 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       ? candidate.body.replace(ATTENDEES_LINE, '')
       : candidate.body
     const scope = membersScope(audience)
+    // Save first, since the Helix write can persist details and then fail.
+    if (ownsDetails)
+      await tx
+        .update(calendarEventLink)
+        .set({
+          sharedTitle: candidate.title,
+          sharedStart: candidate.occurredAt,
+        })
+        .where(
+          and(
+            match,
+            eq(calendarEventLink.userId, userId),
+            eq(calendarEventLink.calendarKey, input.cursor.calendarKey),
+            eq(calendarEventLink.googleEventId, input.googleEventId),
+            // A guest's later edits are private.
+            isOrganizer || stored === null
+              ? undefined
+              : isNull(calendarEventLink.sharedStart),
+          ),
+        )
     const result = await Effect.runPromiseExit(
       Effect.gen(function* () {
         const actor = { _tag: 'Human' as const, userId }
@@ -612,25 +632,6 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       }),
     )
     if (Exit.isFailure(result)) return result
-    if (ownsDetails)
-      await tx
-        .update(calendarEventLink)
-        .set({
-          sharedTitle: candidate.title,
-          sharedStart: candidate.occurredAt,
-        })
-        .where(
-          and(
-            match,
-            eq(calendarEventLink.userId, userId),
-            eq(calendarEventLink.calendarKey, input.cursor.calendarKey),
-            eq(calendarEventLink.googleEventId, input.googleEventId),
-            // A guest's later edits are private.
-            isOrganizer || stored === null
-              ? undefined
-              : isNull(calendarEventLink.sharedStart),
-          ),
-        )
     if (plan.kind === 'skip' || staysCancelled) return Exit.succeed(undefined)
     if (!included) {
       await tx

@@ -44,12 +44,14 @@ export type MeetingPlan =
 
 const googleDocMimeType = 'application/vnd.google-apps.document'
 
-const removeEmails = (value: string | undefined) =>
+// A body holds one line per field, so titles and names must not add lines.
+const cleanText = (value: string | undefined) =>
   (value ?? '')
     .replace(
       /(?:"[^"\r\n]+"|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+)@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*/gu,
       '',
     )
+    .replace(/\s+/g, ' ')
     .trim()
 
 const eventTime = (value: GoogleCalendarEvent['start']) =>
@@ -130,7 +132,7 @@ export function planMeeting(
       continue
     }
 
-    const name = removeEmails(person.displayName)
+    const name = cleanText(person.displayName)
     if (email === undefined) {
       externalNamesWithoutEmail.push(name)
     } else if (name || !externalNamesByEmail.has(email)) {
@@ -173,9 +175,9 @@ export function planMeeting(
         attachment.title?.startsWith('Notes by Gemini') &&
         attachment.mimeType === googleDocMimeType,
     ) ?? false
-  const title = removeEmails(event.summary)
+  const title = cleanText(event.summary)
   const attendees = [
-    ...[...memberNames.values()].map(removeEmails).filter(Boolean).sort(),
+    ...[...memberNames.values()].map(cleanText).filter(Boolean).sort(),
     ...externalNames.map((name) => `${name} (external)`),
     ...(externalCount > 0
       ? [`+ ${externalCount} external guest${externalCount === 1 ? '' : 's'}`]
