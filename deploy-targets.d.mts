@@ -1,5 +1,5 @@
 export interface DeploymentTarget {
-  readonly key: 'staging' | 'dev' | 'preview'
+  readonly key: 'staging' | 'dev' | 'preview' | 'eval'
   readonly branch: 'main' | 'dev' | null
   readonly stackName: string
   readonly stage: string
@@ -33,12 +33,24 @@ export interface DeploymentTarget {
   readonly environment: 'production' | 'development'
   readonly bindConfiguredBetterAuthUrl: boolean
   readonly emptyBucketsOnDestroy: boolean
+  readonly helixUrlEnv?: string
+  readonly helixApiKeyEnv?: string
+  readonly neonEndpointId?: string
+  readonly neonHosts?: readonly string[]
+  readonly neonDatabaseName?: string
 }
 
 export const deploymentTargets: Readonly<
-  Record<'staging' | 'dev' | 'preview', DeploymentTarget>
+  Record<'staging' | 'dev' | 'preview' | 'eval', DeploymentTarget>
 >
 
 export function deploymentTargetFromEnv(value?: string): DeploymentTarget
 
 export function deploymentTargetFromBranch(branch?: string): DeploymentTarget
+
+export const SHARED_HELIX_HOST: string
+
+export function helixEnvForTarget(
+  target: DeploymentTarget,
+  env?: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv

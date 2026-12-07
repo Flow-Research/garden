@@ -123,7 +123,62 @@ export const deploymentTargets = {
     environment: 'development',
     emptyBucketsOnDestroy: true,
   },
+  eval: {
+    key: 'eval',
+    // Workers Builds never deploys eval. GitHub Actions runs deploy:eval at the
+    // start of each eval run (docs/specs/eval-copy.md, decision 1).
+    branch: null,
+    stackName: 'garden-eval',
+    stage: 'eval',
+    workerId: 'web-eval',
+    workerName: 'garden-eval',
+    tailWorkerId: 'tail-eval',
+    tailWorkerName: 'garden-eval-tail',
+    filesId: 'files-eval',
+    filesBucket: 'garden-files-eval',
+    brainFilesId: 'brain-files-eval',
+    brainFilesBucket: 'org-brain-eval',
+    databaseId: 'database-eval',
+    databaseName: 'garden-database-eval',
+    databaseUrlEnv: 'EVAL_DATABASE_URL',
+    executorDatabaseId: 'executor-connectors-db-eval',
+    executorDatabaseName: 'harnessy-connectors-eval',
+    executorBlobsId: 'executor-blobs-eval',
+    executorBlobsBucket: 'harnessy-connectors-blobs-eval',
+    agentDoId: 'agent-do-eval',
+    workspaceRealtimeId: 'workspace-realtime-eval',
+    automationTriggerId: 'AUTOMATION_TRIGGER',
+    workflowId: 'run-workflow-eval',
+    workflowName: 'garden-run-workflow-eval',
+    decideAnalysisWorkflowId: 'decide-analysis-workflow-eval',
+    decideAnalysisWorkflowName: 'garden-decide-analysis-workflow-eval',
+    githubRepoImportWorkflowId: 'github-repo-import-workflow-eval',
+    githubRepoImportWorkflowName: 'garden-github-repo-import-workflow-eval',
+    sandboxId: 'sandbox-eval',
+    sandboxName: 'garden-web-sandbox-eval',
+    aiGatewayId: 'garden-eval',
+    environment: 'development',
+    // Eval data is rebuilt before every trial, so nothing in these buckets
+    // needs to outlive the stack.
+    emptyBucketsOnDestroy: true,
+    // Eval has its own Helix stack. The deploy script maps these onto the
+    // shared HELIX_URL/HELIX_API_KEY names that alchemy.run.ts reads.
+    helixUrlEnv: 'EVAL_HELIX_URL',
+    helixApiKeyEnv: 'EVAL_HELIX_API_KEY',
+    // The eval database's identity. Not secret: host names and a database
+    // name grant no access. Recreating the Neon branch changes the endpoint,
+    // and these values must change in the same PR.
+    neonEndpointId: 'ep-billowing-mode-abiagx2w',
+    neonHosts: [
+      'ep-billowing-mode-abiagx2w.eu-west-2.aws.neon.tech',
+      'ep-billowing-mode-abiagx2w-pooler.eu-west-2.aws.neon.tech',
+    ],
+    neonDatabaseName: 'garden-eval',
+  },
 }
+
+/** The Helix gateway shared by dev and staging. Eval must never use it. */
+export const SHARED_HELIX_HOST = 'brain-api.flowresearch.tech'
 
 export function deploymentTargetFromEnv(
   value = process.env.GARDEN_DEPLOY_TARGET,
@@ -167,4 +222,31 @@ export function databaseEnvForTarget(target, env = process.env) {
     )
   }
   return { ...env, DATABASE_URL: url }
+}
+
+/**
+ * Returns the deploy-process environment for a target's own Helix stack.
+ * Only eval declares helixUrlEnv; other targets keep the HELIX_URL and
+ * HELIX_API_KEY their Workers Builds trigger provides. For eval, both values
+ * are required, the shared dev/staging gateway is refused, and the values are
+ * copied onto the HELIX_URL/HELIX_API_KEY names that alchemy.run.ts reads.
+ */
+export function helixEnvForTarget(target, env = process.env) {
+  if (!target.helixUrlEnv) return env
+  const url = env[target.helixUrlEnv]
+  const apiKey = env[target.helixApiKeyEnv]
+  if (!url || !apiKey) {
+    throw new Error(
+      `${target.helixUrlEnv} and ${target.helixApiKeyEnv} must be set to deploy ${target.workerName}`,
+    )
+  }
+  if (!URL.canParse(url)) {
+    throw new Error(`${target.helixUrlEnv} must be a valid URL`)
+  }
+  if (new URL(url).hostname.toLowerCase() === SHARED_HELIX_HOST) {
+    throw new Error(
+      `${target.helixUrlEnv} must not point at the shared Helix gateway ${SHARED_HELIX_HOST}`,
+    )
+  }
+  return { ...env, HELIX_URL: url, HELIX_API_KEY: apiKey }
 }

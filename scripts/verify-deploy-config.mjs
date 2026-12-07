@@ -6,6 +6,8 @@ import {
   databaseEnvForTarget,
   deploymentTargetFromBranch,
   deploymentTargetFromEnv,
+  helixEnvForTarget,
+  SHARED_HELIX_HOST,
 } from '../deploy-targets.mjs'
 import { optionalCredentialPairIsConfigured } from '../deploy-env.mjs'
 
@@ -43,7 +45,12 @@ const sandboxVersion = workspaceSource.match(
 )?.[1]
 const sandboxImage = `docker.io/cloudflare/sandbox:${sandboxVersion}-python`
 
-assert.deepEqual(Object.keys(deploymentTargets), ['staging', 'dev', 'preview'])
+assert.deepEqual(Object.keys(deploymentTargets), [
+  'staging',
+  'dev',
+  'preview',
+  'eval',
+])
 assert.equal(deploymentTargets.staging.workerName, 'garden-staging')
 assert.equal(deploymentTargets.preview.workerName, 'garden-preview')
 assert.equal(deploymentTargets.staging.emptyBucketsOnDestroy, false)
@@ -148,6 +155,8 @@ const uniqueFields = [
   'githubRepoImportWorkflowName',
   'sandboxId',
   'sandboxName',
+  'aiGatewayId',
+  'workspaceRealtimeId',
 ]
 
 for (const field of uniqueFields) {
@@ -403,10 +412,6 @@ assert.match(
 assert.doesNotMatch(packageJson.scripts['destroy:preview'], /--adopt/)
 assert.doesNotMatch(packageJson.scripts['destroy:preview'], /ALCHEMY_STAGE/)
 
-console.log(
-  'deploy config passed: garden-staging, garden-dev, and garden-preview are isolated Alchemy targets',
-)
-
 // A branch typo must never deploy staging or silently turn preview automatic.
 assert.equal(deploymentTargetFromBranch('main'), deploymentTargets.staging)
 assert.equal(deploymentTargetFromBranch('dev'), deploymentTargets.dev)
@@ -461,4 +466,75 @@ assert.match(
   alchemySource,
   /Cloudflare\.Hyperdrive\.Connection\([^)]*caching:\s*\{\s*disabled:\s*true\s*\}/s,
   'Hyperdrive query caching must be disabled for read-after-write correctness',
+)
+
+// The eval target (docs/specs/eval-copy.md, part 7). Eval owns its database,
+// Helix stack and Worker, and Workers Builds must never deploy it.
+const evalTarget = deploymentTargets.eval
+assert.equal(evalTarget.databaseUrlEnv, 'EVAL_DATABASE_URL')
+assert.equal(evalTarget.branch, null)
+for (const branch of ['main', 'dev']) {
+  assert.notEqual(deploymentTargetFromBranch(branch).key, 'eval')
+}
+assert.throws(() => deploymentTargetFromBranch('eval'))
+assert.equal(
+  packageJson.scripts['deploy:eval:alchemy'],
+  'GARDEN_DEPLOY_TARGET=eval ALCHEMY_TELEMETRY_DISABLED=1 alchemy deploy --stage eval --yes',
+)
+assert.equal(
+  packageJson.scripts['deploy:eval'],
+  'pnpm typecheck && node scripts/deploy-eval.mjs',
+)
+assert.throws(
+  () => databaseEnvForTarget(evalTarget, {}),
+  /EVAL_DATABASE_URL must be set/,
+)
+assert.throws(
+  () => helixEnvForTarget(evalTarget, {}),
+  /EVAL_HELIX_URL and EVAL_HELIX_API_KEY must be set/,
+)
+assert.throws(
+  () =>
+    helixEnvForTarget(evalTarget, {
+      EVAL_HELIX_URL: `https://${SHARED_HELIX_HOST}`,
+      EVAL_HELIX_API_KEY: 'x',
+    }),
+  /shared Helix gateway/,
+)
+assert.deepEqual(
+  helixEnvForTarget(evalTarget, {
+    EVAL_HELIX_URL: 'https://brain-eval.example.test',
+    EVAL_HELIX_API_KEY: 'x',
+  }),
+  {
+    EVAL_HELIX_URL: 'https://brain-eval.example.test',
+    EVAL_HELIX_API_KEY: 'x',
+    HELIX_URL: 'https://brain-eval.example.test',
+    HELIX_API_KEY: 'x',
+  },
+)
+for (const target of ['staging', 'dev', 'preview']) {
+  const env = { HELIX_URL: 'https://helix.example.test' }
+  assert.equal(helixEnvForTarget(deploymentTargets[target], env), env)
+}
+assert.deepEqual(evalTarget.neonHosts, [
+  'ep-billowing-mode-abiagx2w.eu-west-2.aws.neon.tech',
+  'ep-billowing-mode-abiagx2w-pooler.eu-west-2.aws.neon.tech',
+])
+assert.equal(evalTarget.neonDatabaseName, 'garden-eval')
+
+const evalWorkflowSource = readFileSync(
+  resolve(root, '.github/workflows/evals.yml'),
+  'utf8',
+)
+assert.doesNotMatch(evalWorkflowSource, /\bpull_request(_target)?\s*:/)
+assert.doesNotMatch(evalWorkflowSource, /^\s*-?\s*pull_request(_target)?\s*$/m)
+assert.match(evalWorkflowSource, /environment:\s*eval\b/)
+assert.match(
+  evalWorkflowSource,
+  /github\.repository == 'Flow-Research\/garden'/,
+)
+
+console.log(
+  'deploy config passed: garden-staging, garden-dev, garden-preview, and garden-eval are isolated Alchemy targets',
 )
