@@ -5,7 +5,7 @@ import { calendarSyncStateSelectSchema } from '@garden/db/validation'
 
 type CalendarState = typeof state.$inferSelect
 type CalendarOwner = Pick<CalendarState, 'workspaceId' | 'userId'>
-type CalendarCursor = Pick<CalendarState, 'syncToken' | 'windowStart'>
+export type CalendarCursor = Pick<CalendarState, 'syncToken' | 'windowStart'>
 type CalendarChange = Partial<
   Pick<
     CalendarState,
@@ -62,10 +62,28 @@ export async function calendarCursorMatches(
   owner: CalendarOwner,
   expected: CalendarCursor,
 ) {
-  const rows = await db
+  const rows = await calendarCursorQuery(db, owner, expected)
+  return rows.length === 1
+}
+
+function calendarCursorQuery(
+  db: Pick<Db, 'select'>,
+  owner: CalendarOwner,
+  expected: CalendarCursor,
+) {
+  return db
     .select({ workspaceId: state.workspaceId })
     .from(state)
     .where(cursorFilter(owner, expected))
+}
+
+/** Fences Meeting writes against cursor updates until the write transaction ends. */
+export async function lockCalendarCursor(
+  tx: Parameters<Parameters<Db['transaction']>[0]>[0],
+  owner: CalendarOwner,
+  expected: CalendarCursor,
+) {
+  const rows = await calendarCursorQuery(tx, owner, expected).for('update')
   return rows.length === 1
 }
 

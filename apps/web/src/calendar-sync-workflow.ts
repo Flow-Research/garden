@@ -215,7 +215,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             files: this.env.BRAIN_FILES,
           })
           const workspaceId = WorkspaceId.make(owner.workspaceId)
-          await Effect.runPromise(
+          const pageStatus = await Effect.runPromise(
             Effect.gen(function* () {
               const brain = yield* Brain
               for (const event of result.value.items) {
@@ -233,17 +233,21 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                     count: plan.memberCount,
                   })
                 }
-                yield* writeMeeting({
+                const outcome = yield* writeMeeting({
                   db,
                   brain,
                   workspaceId,
                   userId: owner.userId,
                   googleEventId: event.id,
+                  cursor,
                   plan,
                 })
+                if (outcome.kind === 'superseded') return outcome.kind
               }
+              return 'processed'
             }).pipe(Effect.provide(brainLive)),
           )
+          if (pageStatus === 'superseded') return { kind: pageStatus }
           const { nextPageToken, nextSyncToken } = result.value
           if (nextPageToken !== undefined)
             return { kind: 'next', pageToken: nextPageToken }

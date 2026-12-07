@@ -8,21 +8,24 @@ import { personSourceKey } from '@garden/brain/services/person'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import {
   calendarEventLink,
+  calendarSyncState,
   member,
   organization,
   user,
 } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { Db } from '../db'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
 import { planMeeting } from './plan'
+import { compareAndSetCalendarSync } from './sync-state'
 import { writeMeeting } from './write-meeting'
 
 const helixUrl = 'http://localhost:6968'
+const cursor = { syncToken: 'initial', windowStart: new Date('2026-01-01') }
 
 // Inspect every matching Note row, since a canonical lookup can hide duplicates.
 async function workspaceNotes(workspaceId: WorkspaceId) {
@@ -107,6 +110,9 @@ async function setup(db: Db, extraMembers = 0) {
     .values(
       members.map(({ id }) => ({ organizationId: workspaceId, userId: id })),
     )
+  await db
+    .insert(calendarSyncState)
+    .values(members.map(({ id }) => ({ workspaceId, userId: id, ...cursor })))
 
   const embedQuery = vi.fn(async () => ({
     data: [Array.from({ length: EMBEDDING_DIM }, () => 1)],
@@ -147,15 +153,16 @@ async function setup(db: Db, extraMembers = 0) {
       { email: 'unnamed@example.test', displayName: 'unnamed@example.test' },
     ],
   })
-  const write = async (userId: string, copy = event(userId)) => {
+  const write = (userId: string, copy = event(userId)) => {
     const plan = planMeeting(copy, userId, membersByEmail)
-    await Effect.runPromise(
+    return Effect.runPromise(
       writeMeeting({
         db,
         brain,
         workspaceId,
         userId,
         googleEventId: copy.id,
+        cursor,
         plan,
       }),
     )
@@ -225,6 +232,66 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
     afterAll(async () => {
       await testDb?.cleanup()
+    })
+
+    it('protects Meeting writes with the cursor row lock and refuses a superseded cursor', async () => {
+      const { db } = testDb
+      const { workspaceId, ada, brain, event, write, links, read } =
+        await setup(db)
+      await write(ada.id)
+      const [link] = await links()
+      if (link === undefined) throw new Error('Missing calendar link')
+      const owner = { workspaceId, userId: ada.id }
+      const updatedCursor = { ...cursor, syncToken: 'newer' }
+      await expect(
+        compareAndSetCalendarSync(db, owner, cursor, updatedCursor),
+      ).resolves.toBe(true)
+
+      const copy = event(ada.id)
+      await expect(
+        write(ada.id, { ...copy, summary: 'Stale update' }),
+      ).resolves.toEqual({ kind: 'superseded' })
+      const cancellation = { id: copy.id, status: 'cancelled' }
+      await expect(write(ada.id, cancellation)).resolves.toEqual({
+        kind: 'superseded',
+      })
+      await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
+        label: 'Calendar sync planning for',
+        body: expect.not.stringContaining('Status: cancelled'),
+      })
+
+      const addItem = vi.fn<typeof brain.addItem>((item, conflictMode) =>
+        Effect.promise(async () => {
+          // A different transaction cannot lock this owner's row during the write.
+          const unlocked = await db
+            .select({ userId: calendarSyncState.userId })
+            .from(calendarSyncState)
+            .where(
+              and(
+                eq(calendarSyncState.workspaceId, workspaceId),
+                eq(calendarSyncState.userId, ada.id),
+              ),
+            )
+            .for('update', { skipLocked: true })
+          expect(unlocked).toEqual([])
+        }).pipe(Effect.andThen(() => brain.addItem(item, conflictMode))),
+      )
+      await expect(
+        Effect.runPromise(
+          writeMeeting({
+            ...owner,
+            db,
+            brain: { ...brain, addItem },
+            googleEventId: copy.id,
+            cursor: updatedCursor,
+            plan: { kind: 'cancel', googleEventId: copy.id },
+          }),
+        ),
+      ).resolves.toEqual({ kind: 'processed' })
+      expect(addItem).toHaveBeenCalledOnce()
+      await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
+        summary: 'Cancelled',
+      })
     })
 
     it.each(['sequential', 'concurrent'] as const)(

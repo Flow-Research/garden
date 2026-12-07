@@ -8,6 +8,7 @@ import { DateTime, Effect, Exit, Schema } from 'effect'
 import { writeBrainPerson } from '../brain-person'
 import type { Db } from '../db'
 import type { MeetingPlan } from './plan'
+import { lockCalendarCursor, type CalendarCursor } from './sync-state'
 
 /** Reports a failure to look up an event link or complete the Meeting transaction. */
 export class BrainMeetingDatabaseError extends Schema.TaggedError<BrainMeetingDatabaseError>()(
@@ -21,10 +22,15 @@ type MeetingWrite = {
   workspaceId: WorkspaceId
   userId: string
   googleEventId: string
+  cursor: CalendarCursor
   plan: MeetingPlan
 }
 
 type MeetingTransaction = Parameters<Parameters<Db['transaction']>[0]>[0]
+
+const processed = { kind: 'processed' } as const
+const superseded = { kind: 'superseded' } as const
+type MeetingWriteOutcome = typeof processed | typeof superseded
 
 const meetingDatabaseError = (cause: unknown) =>
   new BrainMeetingDatabaseError({
@@ -33,7 +39,7 @@ const meetingDatabaseError = (cause: unknown) =>
   })
 
 const withMeetingLock = Effect.fn('BrainMeeting.withLock')(function* (
-  { db, workspaceId }: MeetingWrite,
+  input: MeetingWrite,
   meetingKey: string,
   write: (
     tx: MeetingTransaction,
@@ -41,11 +47,16 @@ const withMeetingLock = Effect.fn('BrainMeeting.withLock')(function* (
 ) {
   const result = yield* Effect.tryPromise({
     try: () =>
-      db.transaction(async (tx) => {
+      input.db.transaction<
+        Exit.Exit<MeetingWriteOutcome, HelixError | WriteConflict>
+      >(async (tx) => {
         await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.brain-meeting', workspaceId, meetingKey])}, 0))`,
+          sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.brain-meeting', input.workspaceId, meetingKey])}, 0))`,
         )
-        return await write(tx)
+        if (!(await lockCalendarCursor(tx, input, input.cursor))) {
+          return Exit.succeed(superseded)
+        }
+        return Exit.map(await write(tx), () => processed)
       }),
     catch: meetingDatabaseError,
   })
@@ -85,9 +96,9 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
         .limit(1),
     catch: meetingDatabaseError,
   })
-  if (link === undefined) return
+  if (link === undefined) return processed
 
-  yield* withMeetingLock(input, link.meetingKey, () =>
+  return yield* withMeetingLock(input, link.meetingKey, () =>
     Effect.runPromiseExit(
       Effect.gen(function* () {
         const item = yield* brain.read(
@@ -132,7 +143,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       : 'reconcile' in plan
         ? plan.reconcile
         : undefined
-  if (candidate === undefined) return
+  if (candidate === undefined) return processed
 
   // Each Person takes its own lock. Release all of them before locking the Meeting.
   const people = yield* Effect.forEach(candidate.memberUserIds, (memberId) =>
@@ -145,9 +156,9 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       ? [{ memberId, personId: outcome.person.id }]
       : [],
   )
-  if (plan.kind === 'meeting' && attendees.length === 0) return
+  if (plan.kind === 'meeting' && attendees.length === 0) return processed
 
-  yield* withMeetingLock(input, candidate.key, async (tx) => {
+  return yield* withMeetingLock(input, candidate.key, async (tx) => {
     if (plan.kind === 'skip') {
       const match = and(
         eq(calendarEventLink.workspaceId, workspaceId),

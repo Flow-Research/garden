@@ -36,7 +36,11 @@ const reader = vi.hoisted(() =>
     ) => Effect.Effect<CalendarReadOutcome<GoogleCalendarPage>>
   >(),
 )
-const writeMeeting = vi.hoisted(() => vi.fn(() => Effect.void))
+const writeMeeting = vi.hoisted(() =>
+  vi.fn<() => Effect.Effect<{ kind: 'processed' | 'superseded' }>>(() =>
+    Effect.succeed({ kind: 'processed' }),
+  ),
+)
 
 vi.mock('cloudflare:workers', () => ({ WorkflowEntrypoint: class {} }))
 vi.mock('@/lib/server/executor-runtime', () => ({
@@ -208,6 +212,34 @@ describe('Calendar sync', () => {
       syncToken: 'existing',
     })
     expect(writeMeeting).not.toHaveBeenCalled()
+  })
+
+  it('stops a page when the Meeting writer reports a superseded cursor', async () => {
+    await seedCursor('existing')
+    reader.mockReturnValueOnce(
+      page({
+        items: [
+          { id: 'first', status: 'cancelled' },
+          { id: 'second', status: 'cancelled' },
+        ],
+        nextSyncToken: 'stale',
+      }),
+    )
+    writeMeeting.mockReturnValueOnce(
+      Effect.promise(async () => {
+        await compareAndSetCalendarSync(
+          database.db,
+          { workspaceId, userId },
+          { syncToken: 'existing', windowStart: savedWindow },
+          { syncToken: 'newer', status: 'idle' },
+        )
+        return { kind: 'superseded' }
+      }),
+    )
+
+    await expect(runWorkflow()).resolves.toEqual({ status: 'superseded' })
+    expect(writeMeeting).toHaveBeenCalledOnce()
+    expect(await state()).toMatchObject({ status: 'idle', syncToken: 'newer' })
   })
 
   it('retains the cursor on failure, with a sanitized last error', async () => {
