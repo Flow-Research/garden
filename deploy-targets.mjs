@@ -243,7 +243,9 @@ export function helixEnvForTarget(target, env = process.env) {
   if (!URL.canParse(url)) {
     throw new Error(`${target.helixUrlEnv} must be a valid URL`)
   }
-  if (new URL(url).hostname.toLowerCase() === SHARED_HELIX_HOST) {
+  // A fully qualified name with trailing dots reaches the same host.
+  const host = new URL(url).hostname.toLowerCase().replace(/\.+$/, '')
+  if (host === SHARED_HELIX_HOST) {
     throw new Error(
       `${target.helixUrlEnv} must not point at the shared Helix gateway ${SHARED_HELIX_HOST}`,
     )

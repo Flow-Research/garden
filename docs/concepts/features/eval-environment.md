@@ -6,7 +6,7 @@ owner: "@Umoren"
 last_reviewed: 2026-12-07
 ---
 
-Design: [Spec: an `eval` deploy target for Garden's evals](../../specs/eval-copy.md). Decision: [Isolated eval deploy target](../../decisions/2026-12-eval-deploy-target.md).
+Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Flow-Research/garden/blob/dev/docs/specs/eval-copy.md). Decision: [Isolated eval deploy target](../../decisions/2026-12-eval-deploy-target.md).
 
 ## What the feature does
 

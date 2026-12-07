@@ -63,6 +63,10 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: ${{ secrets.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN }}
           VITE_PUBLIC_POSTHOG_HOST: ${{ secrets.VITE_PUBLIC_POSTHOG_HOST }}
+          # deploy:migrate parses the server env, which requires BETTER_AUTH_URL
+          # (packages/env/src/index.ts:14). The Worker itself gets its URL from
+          # Alchemy's Cloudflare.Worker.URL binding.
+          BETTER_AUTH_URL: ${{ vars.GARDEN_EVAL_BASE_URL }}
 
       # A new Worker version can take a few seconds to serve. The spec names
       # 5 attempts, 10 seconds apart (docs/specs/eval-copy.md, part 6, step 4).

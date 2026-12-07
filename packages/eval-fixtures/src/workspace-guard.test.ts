@@ -47,9 +47,9 @@ describe('checkOnlyEvalWorkspaces on a database before its first migration', () 
   it('accepts it, because it holds no workspaces yet', async () => {
     const postgres = await startTestPostgres()
     const pool = new Pool({ connectionString: postgres.databaseUrl })
-    const result = await checkOnlyEvalWorkspaces(drizzle(pool, { schema }))
-    await pool.end()
-    await postgres.cleanup()
+    const result = await checkOnlyEvalWorkspaces(
+      drizzle(pool, { schema }),
+    ).finally(() => pool.end().finally(() => postgres.cleanup()))
     expect(result.isOk()).toBe(true)
   })
 })

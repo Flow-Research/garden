@@ -501,6 +501,21 @@ assert.throws(
     }),
   /shared Helix gateway/,
 )
+for (const host of [
+  `${SHARED_HELIX_HOST}.`,
+  `${SHARED_HELIX_HOST}..`,
+  SHARED_HELIX_HOST.toUpperCase(),
+]) {
+  assert.throws(
+    () =>
+      helixEnvForTarget(evalTarget, {
+        EVAL_HELIX_URL: `https://${host}`,
+        EVAL_HELIX_API_KEY: 'x',
+      }),
+    /shared Helix gateway/,
+    `${host} must be refused`,
+  )
+}
 assert.deepEqual(
   helixEnvForTarget(evalTarget, {
     EVAL_HELIX_URL: 'https://brain-eval.example.test',

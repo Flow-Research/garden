@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { loadEnvFile } from 'node:process'
 import {
   databaseEnvForTarget,
   deploymentTargets,
@@ -15,6 +17,12 @@ import {
  */
 const root = resolve(import.meta.dirname, '..')
 const target = deploymentTargets.eval
+
+// deploy:migrate loads the root .env (scripts/run-with-root-env.mjs). Load it
+// here first, so the guards see the same PG* and EVAL_* values the migration
+// will. Like that script, existing variables win over the file.
+const rootEnvPath = resolve(root, '.env')
+if (existsSync(rootEnvPath)) loadEnvFile(rootEnvPath)
 
 function fail(message) {
   process.stderr.write(`deploy:eval refused: ${message}\n`)

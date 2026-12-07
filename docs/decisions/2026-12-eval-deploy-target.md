@@ -6,7 +6,7 @@ owner: "@Umoren"
 last_reviewed: 2026-12-07
 ---
 
-**Date:** 2026-12-07. **Outcome:** accepted. The design is [Spec: an `eval` deploy target](../specs/eval-copy.md). The first slice adds the target, its deploy script and its guards. See [Eval environment](../concepts/features/eval-environment.md).
+**Date:** 2026-12-07. **Outcome:** accepted. The design is [Spec: an `eval` deploy target](https://github.com/Flow-Research/garden/blob/dev/docs/specs/eval-copy.md). The first slice adds the target, its deploy script and its guards. See [Eval environment](../concepts/features/eval-environment.md).
 
 ## Context
 
