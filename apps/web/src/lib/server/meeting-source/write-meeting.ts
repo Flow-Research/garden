@@ -243,27 +243,29 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
     )
     if (candidate === undefined || plan.kind === 'skip') {
       const [link] = copies
-      if (link === undefined) return Exit.succeed(undefined)
-
-      const itemId = ItemId.make(link.meetingItemId)
+      const existing = await Effect.runPromiseExit(
+        link === undefined
+          ? brain.readMeetingByCanonicalKey(workspaceId, key)
+          : brain.read(ItemId.make(link.meetingItemId), workspaceId, null),
+      )
+      if (Exit.isFailure(existing)) return existing
+      if (
+        existing.value?.tenantId !== workspaceId ||
+        existing.value.type !== 'meeting' ||
+        existing.value.canonical?.value !== key
+      ) {
+        return Exit.succeed(undefined)
+      }
       if (candidate === undefined || attendees.length === 0) {
         const deleted = await Effect.runPromiseExit(
-          brain.deleteMeeting({ tenantId: workspaceId, itemId }),
+          brain.deleteMeeting({
+            tenantId: workspaceId,
+            itemId: existing.value.id,
+          }),
         )
         if (Exit.isSuccess(deleted))
           await tx.delete(calendarEventLink).where(match)
         return deleted
-      }
-
-      const existing = await Effect.runPromiseExit(
-        brain.read(itemId, workspaceId, null),
-      )
-      if (Exit.isFailure(existing)) return existing
-      if (
-        existing.value?.type !== 'meeting' ||
-        existing.value.canonical?.value !== candidate.key
-      ) {
-        return Exit.succeed(undefined)
       }
     }
 

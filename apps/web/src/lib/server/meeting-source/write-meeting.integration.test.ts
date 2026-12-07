@@ -421,23 +421,57 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ])
     })
 
-    it('reconciles a decline from the syncing member’s copy without an existing event link', async () => {
+    it('reconciles declines by canonical key when Calendar links are missing', async () => {
       const { db } = testDb
-      const { ada, tunde, write, links, event, read, attendeeKeys } =
-        await setup(db)
-      await write(ada.id)
-      const [link] = await links()
-      if (link === undefined) throw new Error('Missing calendar link')
+      const {
+        workspaceId,
+        brain,
+        ada,
+        tunde,
+        write,
+        links,
+        event,
+        read,
+        attendeeKeys,
+      } = await setup(db)
 
       const declined = event(tunde.id)
-      await write(tunde.id, {
+      const declinedCopy = {
         ...declined,
         attendees: declined.attendees?.map((attendee) =>
           attendee.self
             ? { ...attendee, responseStatus: 'declined' }
             : attendee,
         ),
-      })
+      }
+      await write(tunde.id, declinedCopy)
+      expect(
+        (await workspaceNotes(workspaceId)).some(
+          (note) => note[PROPS.type] === 'meeting',
+        ),
+      ).toBe(false)
+
+      await write(ada.id)
+      const [link] = await links()
+      if (link === undefined) throw new Error('Missing calendar link')
+      await db
+        .delete(calendarEventLink)
+        .where(eq(calendarEventLink.workspaceId, workspaceId))
+
+      await expect(
+        Effect.runPromise(
+          brain.readMeetingByCanonicalKey(
+            WorkspaceId.make(randomUUID()),
+            link.meetingKey,
+          ),
+        ),
+      ).resolves.toBeNull()
+      await expect(
+        Effect.runPromise(
+          brain.readMeetingByCanonicalKey(workspaceId, personSourceKey(ada.id)),
+        ),
+      ).resolves.toBeNull()
+      await write(tunde.id, declinedCopy)
 
       await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
       await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({

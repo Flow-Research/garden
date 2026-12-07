@@ -154,6 +154,11 @@ export type BrainShape = {
     tenantId: WorkspaceId,
     viewer?: ScopeViewer | null,
   ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
+  /** Finds an existing Meeting by canonical key for trusted server reconciliation. */
+  readonly readMeetingByCanonicalKey: (
+    tenantId: WorkspaceId,
+    key: string,
+  ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
   /**
    * Reads only a file storage node inside the specified workspace.
    */
@@ -2172,6 +2177,33 @@ export const makeBrain = Effect.gen(function* () {
         if (row.workspace_id !== tenantId) return null
         const item = yield* decodeRow(row)
         return viewer === null || visibleTo(item, viewer ?? noViewer)
+          ? item
+          : null
+      }),
+    readMeetingByCanonicalKey: (tenantId, key) =>
+      Effect.gen(function* () {
+        const request = readBatch()
+          .varAs(
+            'meeting',
+            g()
+              .nWithLabelWhere(
+                LABELS.Note,
+                SourcePredicate.eq(SOURCE_KEY_PROP, key),
+              )
+              .where(Predicate.eq(PROPS.tenantId, tenantId))
+              .where(Predicate.eq(PROPS.type, 'meeting'))
+              .limit(1)
+              .valueMap(itemProps()),
+          )
+          .returning(['meeting'])
+          .toQueryRequest({ queryName: QUERY.read })
+        const result = yield* helix.run(request)
+        const row = firstRow(result, 'meeting')
+        if (row === undefined) return null
+        const item = yield* decodeRow(row)
+        return item.tenantId === tenantId &&
+          item.type === 'meeting' &&
+          item.canonical?.value === key
           ? item
           : null
       }),
