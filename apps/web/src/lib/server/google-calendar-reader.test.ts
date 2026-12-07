@@ -320,7 +320,7 @@ describe('Google Calendar reader', () => {
         tool(base.name, 'user', integration, ConnectionName.make(name)),
       ),
     )
-    const executorFor = (broken?: string) => ({
+    const executorFor = (broken?: string, status = 401) => ({
       tools: { list: vi.fn(() => Effect.succeed(tools)) },
       execute: vi.fn((address: ToolAddress, _args: unknown) => {
         const name = String(address).includes('.work.') ? 'work' : 'home'
@@ -328,15 +328,15 @@ describe('Google Calendar reader', () => {
           name === broken
             ? ToolResult.fail({
                 code: 'connection_rejected',
-                status: 401,
+                status,
                 message: 'Rejected',
               })
             : ToolResult.ok({ id: name, nextSyncToken: 'next' }),
         )
       }),
     })
-    const find = (key: string | null, broken?: string) =>
-      Effect.runPromise(findGoogleCalendar(executorFor(broken), key))
+    const find = (key: string | null, broken?: string, status?: number) =>
+      Effect.runPromise(findGoogleCalendar(executorFor(broken, status), key))
 
     it('keeps the known calendar whatever the tool order', async () => {
       for (const connection of ['home', 'work']) {
@@ -359,6 +359,21 @@ describe('Google Calendar reader', () => {
         kind: 'needs_reconnect',
       })
     })
+
+    it('finds the known calendar past a connection that fails to read', async () => {
+      await expect(find(hash('work'), 'home', 500)).resolves.toMatchObject({
+        value: { connection: 'work' },
+      })
+    })
+
+    it.each([hash('home'), hash('replaced'), null])(
+      'fails instead of switching calendars when a read fails: %s',
+      async (key) => {
+        await expect(find(key, 'home', 500)).rejects.toThrow(
+          'Google Calendar request failed.',
+        )
+      },
+    )
 
     it('reads events through the chosen connection', async () => {
       const executor = executorFor()

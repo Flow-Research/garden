@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from 'effect'
+import { Effect, Option, Result, Schema } from 'effect'
 import {
   ConnectionNotFoundError,
   CredentialResolutionError,
@@ -298,8 +298,8 @@ export function makeGoogleCalendarReader(
 /**
  * Finds the member's connection to a known calendar. An unknown or replaced
  * calendar resolves to the first connection by name. When a connection cannot
- * be read, it may be the known one, so the search reports that instead of
- * moving to another calendar.
+ * be read, it may be the known one, so the search checks the rest and then
+ * reports that instead of moving to another calendar.
  */
 export const findGoogleCalendar = Effect.fn('GoogleCalendar.find')(function* (
   executor: CalendarExecutor,
@@ -311,10 +311,16 @@ export const findGoogleCalendar = Effect.fn('GoogleCalendar.find')(function* (
   ].sort()
   const readable: { id: string; key: string; connection: string }[] = []
   const unreadable: CalendarReadOutcome<never>[] = []
+  const failures: GoogleCalendarReadError[] = []
   for (const connection of connections) {
-    const outcome = yield* makeGoogleCalendarReader(executor, {
-      connection,
-    }).getPrimaryCalendar()
+    const read = yield* Effect.result(
+      makeGoogleCalendarReader(executor, { connection }).getPrimaryCalendar(),
+    )
+    if (Result.isFailure(read)) {
+      failures.push(read.failure)
+      continue
+    }
+    const outcome = read.success
     if (outcome.kind !== 'ok') {
       unreadable.push(outcome)
       continue
@@ -324,6 +330,8 @@ export const findGoogleCalendar = Effect.fn('GoogleCalendar.find')(function* (
       return { kind: 'ok', value: calendar } as const
     readable.push(calendar)
   }
+  const [failure] = failures
+  if (failure !== undefined) return yield* failure
   const [first] = readable
   if (first !== undefined && (calendarKey === null || unreadable.length === 0))
     return { kind: 'ok', value: first } as const
