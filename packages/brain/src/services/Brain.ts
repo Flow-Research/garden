@@ -1759,8 +1759,13 @@ export const makeBrain = Effect.gen(function* () {
           catch: (cause) =>
             new HelixError({ message: 'invalid brain item', cause }),
         })
-        const props = propsOf(item)
         const storageLabel = storageLabelOf(item)
+        if (item.type === 'meeting' && storageLabel !== LABELS.Note) {
+          return yield* Effect.fail(
+            new HelixError({ message: 'Meeting items require Note storage' }),
+          )
+        }
+        const props = propsOf(item)
         const sourceKey = item.canonical?.value
         if (sourceKey === undefined) {
           const request = writeBatch()

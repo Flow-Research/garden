@@ -588,6 +588,31 @@ it.effect(
     }),
 )
 
+it.effect('rejects Meetings outside Note storage before writing to Helix', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(() => ({}), calls)
+    const at = yield* DateTime.now
+    for (const kind of ['file', 'section']) {
+      const error = yield* Effect.flip(
+        brain.addItem({
+          tenantId,
+          kind: Kind.make(kind),
+          type: 'meeting',
+          label: 'Meeting',
+          canonical: { type: 'gcal', value: 'gcal:meeting' },
+          origin: { actor: { _tag: 'Human', userId: 'test-user' }, at },
+        }),
+      )
+      expect(error).toMatchObject({
+        _tag: 'HelixError',
+        message: 'Meeting items require Note storage',
+      })
+    }
+    expect(calls).toEqual([])
+  }),
+)
+
 it.effect(
   'removes stored scope fields only when a canonical update supplies scope',
   () =>
