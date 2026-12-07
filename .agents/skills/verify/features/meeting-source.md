@@ -14,7 +14,7 @@ Use the local offline stack with Postgres, Helix and chat model/embedding suppor
 Cloudflare local development runs Cron Triggers on demand. Invoke the configured schedule on the local Vite port. [Test Cron Triggers locally](https://developers.cloudflare.com/workers/configuration/cron-triggers/#test-cron-triggers-locally)
 
 ```sh
-curl -fsS 'http://localhost:3000/cdn-cgi/local/scheduled?cron=%2A%2F10%20%2A%20%2A%20%2A%20%2A&format=json'
+curl -fsS 'http://localhost:3000/cdn-cgi/handler/scheduled?cron=%2A%2F10%20%2A%20%2A%20%2A%20%2A&format=json'
 ```
 
 Report `PASS`, `FAIL`, or `INCONCLUSIVE` for the scenario. A missing OAuth connection, missing search tool invocation, or unavailable database/model prevents a complete user-flow check.
