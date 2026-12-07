@@ -6,6 +6,7 @@ import {
   evaluateToolPermission,
   type AgentPermissions,
 } from '@garden/core/agents/permissions'
+import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import { createRuntimeDbClient, type Db } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
 import type { BrainToolContext } from './agent-tools/brain'
@@ -204,7 +205,13 @@ export async function loadBrainRunAuthority(
           ),
         )
         .limit(1)
-      return row ? { ...row, permissionsOverride: null } : undefined
+      if (!row) return undefined
+      // Issue runs read with the org audience, so only automations need Teams.
+      const teamIds = await loadBrainViewerTeamIds(db, {
+        workspaceId: origin.workspaceId,
+        userId: row.ownerUserId,
+      })
+      return { ...row, permissionsOverride: null, teamIds }
     },
   )
   return loaded.andThen((row) => {
@@ -233,6 +240,7 @@ export async function loadBrainRunAuthority(
         runId: origin.runId,
         userId: row.ownerUserId,
         ...(origin.runKind === 'issue' ? { readAudience: 'org' as const } : {}),
+        ...('teamIds' in row ? { teamIds: row.teamIds } : {}),
       } satisfies BrainToolContext,
     })
   })

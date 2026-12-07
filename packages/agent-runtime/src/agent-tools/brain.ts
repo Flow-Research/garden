@@ -7,7 +7,11 @@ import {
   WorkspaceId,
   type BrainItemType,
 } from '@garden/brain/domain'
-import { orgScope, userScope } from '@garden/brain/domain/scope'
+import {
+  orgScope,
+  userScope,
+  type ScopeViewer,
+} from '@garden/brain/domain/scope'
 import { isCoreRelationshipName } from '@garden/brain/domain/relationships'
 import { Brain } from '@garden/brain/services/brain'
 import type { BrainShape } from '@garden/brain/services/brain'
@@ -22,6 +26,16 @@ export type BrainToolContext = {
   readonly userId?: string
   /** Shared outputs may read only org knowledge; userId still identifies the author. */
   readonly readAudience?: 'org'
+  /** Teams whose Team-scoped items `userId` may read (`loadBrainViewerTeamIds`). */
+  readonly teamIds?: readonly string[]
+}
+
+/** The read audience for a Brain tool call. An `org` audience sees no user or Team items. */
+export function brainToolViewer(ctx: BrainToolContext): ScopeViewer {
+  if (ctx.readAudience === 'org') {
+    return { teamIds: new Set<string>(), userId: undefined }
+  }
+  return { teamIds: new Set(ctx.teamIds ?? []), userId: ctx.userId }
 }
 
 export type BrainToolOperations = Pick<
@@ -436,10 +450,7 @@ const makeBrainToolsService = (
       tenantId: WorkspaceId.make(ctx.workspaceId),
       query: input.query,
       k: input.k,
-      viewer: {
-        teamIds: new Set<string>(),
-        userId: ctx.readAudience === 'org' ? undefined : ctx.userId,
-      },
+      viewer: brainToolViewer(ctx),
     })
   })
 
@@ -508,10 +519,7 @@ const makeBrainToolsService = (
       const item = yield* service.read(
         ItemId.make(itemId),
         WorkspaceId.make(ctx.workspaceId),
-        {
-          teamIds: new Set<string>(),
-          userId: ctx.readAudience === 'org' ? undefined : ctx.userId,
-        },
+        brainToolViewer(ctx),
       )
       if (item === null) {
         return yield* new BrainToolInputError({
@@ -617,10 +625,7 @@ const makeBrainToolsService = (
       ...(input.depth === undefined ? {} : { depth: input.depth }),
       ...(input.edge === undefined ? {} : { edge: input.edge }),
       ...(input.direction === undefined ? {} : { direction: input.direction }),
-      viewer: {
-        teamIds: new Set<string>(),
-        userId: ctx.readAudience === 'org' ? undefined : ctx.userId,
-      },
+      viewer: brainToolViewer(ctx),
     })
   })
 

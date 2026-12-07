@@ -221,7 +221,7 @@ export function createBrainWriteBackTools(
                 ? {
                     viewer: {
                       userId: context.userId,
-                      teamIds: new Set<string>(),
+                      teamIds: new Set(context.teamIds ?? []),
                     },
                   }
                 : {}),

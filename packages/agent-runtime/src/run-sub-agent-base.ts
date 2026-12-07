@@ -362,7 +362,11 @@ export abstract class RunSubAgentBase<
    */
   protected async brainInjectionIdentity(
     _loaded: TLoaded,
-  ): Promise<{ workspaceId: string; userId: string | undefined } | null> {
+  ): Promise<{
+    workspaceId: string
+    userId: string | undefined
+    teamIds: readonly string[]
+  } | null> {
     return null
   }
 
@@ -589,7 +593,7 @@ export abstract class RunSubAgentBase<
                 files: this.env.BRAIN_FILES,
                 workspaceId: brainIdentity.workspaceId,
                 viewer: {
-                  teamIds: new Set<string>(),
+                  teamIds: new Set(brainIdentity.teamIds),
                   userId: brainIdentity.userId,
                 },
                 query: latestUserText(ctx.messages),
