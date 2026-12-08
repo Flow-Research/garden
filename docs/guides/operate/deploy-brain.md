@@ -107,12 +107,13 @@ The 8 Dec upgrade followed these steps. Repeat them for the next version change.
 1. Stop the `helix` service. The server closes storage cleanly on `SIGTERM` ([image README](https://github.com/HelixDB/helix-db/blob/main/docker-image/README.md)).
 2. Back up the `helix-data` volume with `tar`.
 3. Copy the backup off the server and check its sha256.
-4. Rehearse locally. Restore the backup into a new volume, run the old version and record node, Note and edge counts. Restore it into a second volume, run the new version directly, and check that the counts match, search works, and a Note deletes.
-5. Take a final backup with `helix` stopped.
-6. Change the `helix` image in Coolify and in `compose.brain.yaml`.
-7. Restart the stack.
-8. Check the running image and the Helix startup logs for migration errors.
-9. Test `brain_search` from Garden chat.
+4. Rehearse locally. Restore the backup into a new volume, run the old version and record node, Note and edge counts. Restore it into a second volume, run the new version directly, and record its migration counts. Check that the data counts match, search works, and a Note deletes.
+5. Take a final backup as `helix-data-final.tar.gz` with `helix` stopped.
+6. Check the final backup with `tar tzf helix-data-final.tar.gz`. Record `sha256sum helix-data-final.tar.gz` with the off-server backup.
+7. Change the `helix` image in Coolify and in `compose.brain.yaml`.
+8. Restart the stack.
+9. Check the running image and the Helix startup logs for migration errors. Confirm that the migration counts match the rehearsal.
+10. Test `brain_search` from Garden chat.
 
 To roll back, stop `helix`, restore the final backup into `helix-data`, set the image back to the old version, and redeploy. Writes made after the backup are lost.
 
