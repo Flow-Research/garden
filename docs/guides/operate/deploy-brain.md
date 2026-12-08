@@ -98,19 +98,23 @@ Do not delete the `helix-data` volume while it holds data you need.
 
 ## Upgrade the Helix server
 
-The deployed stack pins `ghcr.io/helixdb/helixdb:v0.0.4` in `compose.brain.yaml`. Local development and the tests run v0.0.21 with SDK `@helix-db/helix-db` 4.1.0. The deployed upgrade is a separate, planned step with a backup.
+The deployed Brain moved from Helix v0.0.4 to `ghcr.io/helixdb/helixdb:v0.0.21` on 8 Dec 2026, with no version in between. Garden uses SDK `@helix-db/helix-db` 4.1.0.
 
-An upgrade is one-way. Helix rewrites its storage format when a newer server opens the data. v0.0.10 moves it past what v0.0.9 reads, v0.0.17 converts stored date strings to datetimes, and v0.0.19 moves it to version 8, which v0.0.18 and earlier refuse ([release notes](https://docs.helix-db.com/database/helix-db/start-here/release-notes), [local server guide](https://docs.helix-db.com/database/helix-db/start-here/local-development/local-server)). Rollback means restoring the backup.
+An upgrade is one-way. Helix rewrites its storage format when a newer server opens the data. v0.0.10 moves it past what v0.0.9 reads, v0.0.17 converts stored date strings to datetimes, and v0.0.19 moves it to version 8, which v0.0.18 and earlier refuse ([release notes](https://docs.helix-db.com/database/helix-db/start-here/release-notes), [local server guide](https://docs.helix-db.com/database/helix-db/start-here/local-development/local-server)). Rollback means restoring a backup.
 
-No Helix document says whether v0.0.4 can move straight to v0.0.21. The v0.0.21 server carries the whole startup migration chain ([`bootstrap.rs`](https://github.com/HelixDB/helix-db/blob/eebd857e/crates/db/src/migrations/startup/bootstrap.rs)), so a direct move is expected to work. Prove it on a restored copy before you change the deployed tag.
+The 8 Dec upgrade followed these steps. Repeat them for the next version change.
 
 1. Stop the `helix` service. The server closes storage cleanly on `SIGTERM` ([image README](https://github.com/HelixDB/helix-db/blob/main/docker-image/README.md)).
-2. Copy the `helix-data` volume to an archive outside the host, for example with `tar` from a throwaway container that mounts the volume read-only.
-3. Restore the archive into a new local volume. Start v0.0.4 on it and record node counts per label. Then start v0.0.21 on the same volume and check that the counts match and a search returns results.
-4. Change the `helix` image in `compose.brain.yaml` to v0.0.21 and redeploy.
-5. Run the checks in [Check the deployment](#check-the-deployment). On Garden-dev, check Brain search, a file upload, the meeting source, and the link checks.
+2. Back up the `helix-data` volume with `tar`.
+3. Copy the backup off the server and check its sha256.
+4. Rehearse locally. Restore the backup into a new volume, run the old version and record node, Note and edge counts. Restore it into a second volume, run the new version directly, and check that the counts match, search works, and a Note deletes.
+5. Take a final backup with `helix` stopped.
+6. Change the `helix` image in Coolify and in `compose.brain.yaml`.
+7. Restart the stack.
+8. Check the running image and the Helix startup logs for migration errors.
+9. Test `brain_search` from Garden chat.
 
-To roll back, stop `helix`, restore the archive into `helix-data`, set the image back to v0.0.4, and redeploy. Writes made after the backup are lost.
+To roll back, stop `helix`, restore the final backup into `helix-data`, set the image back to the old version, and redeploy. Writes made after the backup are lost.
 
 ## Rotate the secret
 
