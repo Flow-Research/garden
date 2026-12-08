@@ -1474,6 +1474,33 @@ it.effect.skipIf(skipHelixIntegration)(
 )
 
 it.effect.skipIf(skipHelixIntegration)(
+  'deletes a file that was never indexed through local Helix',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-delete-${crypto.randomUUID()}`)
+      const file = yield* brain.addItem({
+        tenantId,
+        kind: Kind.make('file'),
+        label: 'Unindexed file',
+        body: 'Never embedded',
+        origin: {
+          actor: { _tag: 'Human', userId: 'itest' },
+          at: yield* DateTime.now,
+        },
+      })
+      yield* brain.deleteFile(file.id, tenantId)
+      expect(yield* brain.read(file.id, tenantId, null)).toBeNull()
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.effect.skipIf(skipHelixIntegration)(
   'unlinks only the requested edge in its tenant through local Helix',
   () =>
     Effect.gen(function* () {

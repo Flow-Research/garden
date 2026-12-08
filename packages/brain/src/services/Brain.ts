@@ -866,6 +866,21 @@ const retryWriteConflict = <A, E extends { readonly _tag: string }>(
 const revisionConflict = () =>
   new WriteConflict({ message: 'the stored item has another revision' })
 
+/**
+ * Deletes nodes, whether or not they are indexed. Helix v0.0.4 cannot drop a
+ * node that has the tenant property but no vector, so this removes the property
+ * first, along with the text that Helix indexes by tenant.
+ * https://github.com/HelixDB/helix-db/issues/1327
+ */
+const dropNodes = (
+  traversal: Traversal<'nodes', 'read' | 'write'>,
+): Traversal<'nodes', 'write'> =>
+  traversal
+    .removeProperty(PROPS.label)
+    .removeProperty(PROPS.body)
+    .removeProperty(PROPS.tenantId)
+    .drop()
+
 const setProperties = (
   traversal: Traversal<'nodes', 'read' | 'write'>,
   props: Record<string, PropertyValueInput | ParamRef>,
@@ -1594,11 +1609,12 @@ export const makeBrain = Effect.gen(function* () {
     const fileRequest = writeBatch()
       .varAs(
         'file',
-        g()
-          .n([nodeId(item.id)])
-          .where(Predicate.eq('$label', LABELS.File))
-          .where(Predicate.eq(PROPS.tenantId, tenantId))
-          .drop(),
+        dropNodes(
+          g()
+            .n([nodeId(item.id)])
+            .where(Predicate.eq('$label', LABELS.File))
+            .where(Predicate.eq(PROPS.tenantId, tenantId)),
+        ),
       )
       .returning(['file'])
       .toQueryRequest({ queryName: QUERY.deleteFile })
@@ -1613,9 +1629,6 @@ export const makeBrain = Effect.gen(function* () {
     itemId: ItemId
     ifRevision: string
   }) {
-    // Helix v0.0.4 cannot drop a partitioned Note without a vector while it
-    // has the tenant property. Remove indexed text first in the same write.
-    // https://github.com/HelixDB/helix-db/issues/1327
     const request = writeBatch()
       .varAs(
         'meeting',
@@ -1629,12 +1642,7 @@ export const makeBrain = Effect.gen(function* () {
       .varAsIf(
         'dropped',
         BatchCondition.varNotEmpty('meeting'),
-        g()
-          .n(NodeRef.var('meeting'))
-          .removeProperty(PROPS.label)
-          .removeProperty(PROPS.body)
-          .removeProperty(PROPS.tenantId)
-          .drop(),
+        dropNodes(g().n(NodeRef.var('meeting'))),
       )
       .returning(['meeting'])
       .toQueryRequest({ queryName: QUERY.deleteMeeting })
