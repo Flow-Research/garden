@@ -1516,7 +1516,9 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
 
     describe('access expiry', () => {
-      const dayAgo = () => new Date(Date.now() - 24 * 60 * 60 * 1000)
+      const hoursAgo = (hours: number) =>
+        new Date(Date.now() - hours * 60 * 60 * 1000)
+      const dayAgo = () => hoursAgo(24)
 
       async function setupExpiry(guestList: 'hidden' | 'visible' = 'hidden') {
         const context = await setup(testDb.db)
@@ -1616,8 +1618,47 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         },
       )
 
-      it('lets a connected calendar sync before expiring its access', async () => {
+      it.each(['idle', 'syncing'] as const)(
+        'lets a connected %s calendar catch up for 48 hours before expiring its access',
+        async (status) => {
+          const {
+            ada,
+            tunde,
+            itemId,
+            audience,
+            setSync,
+            connectAccount,
+            expire,
+            read,
+            links,
+            attendeeKeys,
+          } = await setupExpiry()
+          await connectAccount(tunde.id)
+          await setSync(tunde.id, {
+            status,
+            lastSyncedAt: new Date(hoursAgo(48).getTime() + 60_000),
+          })
+          await expire()
+          await expect(read(itemId)).resolves.toMatchObject({ scope: audience })
+
+          await setSync(tunde.id, { lastSyncedAt: hoursAgo(48) })
+          await expire()
+          await expect(read(itemId)).resolves.toMatchObject({
+            scope: membersScope([ada.id]),
+          })
+          await expect(read(itemId, tunde.id)).resolves.toBeNull()
+          await expect(attendeeKeys(itemId)).resolves.toEqual([
+            personSourceKey(ada.id),
+          ])
+          expect(
+            (await links()).find(({ userId }) => userId === tunde.id),
+          ).toMatchObject({ meetingItemId: null })
+        },
+      )
+
+      it('revokes a connected guest whose full sync has run for 24 hours', async () => {
         const {
+          ada,
           tunde,
           itemId,
           audience,
@@ -1627,9 +1668,23 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           read,
         } = await setupExpiry()
         await connectAccount(tunde.id)
-        await setSync(tunde.id, { lastSyncedAt: dayAgo() })
+        const fullSyncSince = (startedAt: Date) => ({
+          status: 'syncing' as const,
+          lastSyncedAt: null,
+          windowStart: calendarWindowStart(startedAt),
+        })
+        await setSync(
+          tunde.id,
+          fullSyncSince(new Date(dayAgo().getTime() + 60_000)),
+        )
         await expire()
         await expect(read(itemId)).resolves.toMatchObject({ scope: audience })
+
+        await setSync(tunde.id, fullSyncSince(dayAgo()))
+        await expire()
+        await expect(read(itemId)).resolves.toMatchObject({
+          scope: membersScope([ada.id]),
+        })
       })
 
       it('revokes a connected guest who left the workspace', async () => {
@@ -1726,6 +1781,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
       it('retries a Meeting whose links could not be removed', async () => {
         const {
+          workspaceId,
           ada,
           tunde,
           brain,
@@ -1742,9 +1798,23 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         await expire({
           ...brain,
           unlinkItems: () =>
-            Effect.fail(new HelixError({ message: 'unavailable' })),
+            Effect.fail(
+              new HelixError({
+                message: 'unavailable guest@example.test',
+                status: 503,
+              }),
+            ),
         })
-        expect(error).toHaveBeenCalled()
+        expect(error).toHaveBeenCalledWith(
+          expect.objectContaining({
+            event: 'calendar_access.expire_failed',
+            workspaceId,
+            errors: ['HelixError: 503'],
+          }),
+        )
+        expect(JSON.stringify(error.mock.calls)).not.toContain(
+          'guest@example.test',
+        )
         error.mockRestore()
         await expect(read(itemId, tunde.id)).resolves.toBeNull()
         await expire()

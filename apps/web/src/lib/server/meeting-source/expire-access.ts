@@ -13,7 +13,6 @@ import {
   eq,
   exists,
   getTableColumns,
-  inArray,
   isNotNull,
   or,
   sql,
@@ -22,7 +21,8 @@ import {
 import { Cause, Effect, Exit } from 'effect'
 import type { Db } from '../db'
 import { mirrorProviderId } from '../executor-engine/connection-mirror'
-import { calendarIsFresh } from './sync-state'
+import { failureFields } from './failure-fields'
+import { calendarCanCatchUp, calendarIsFresh } from './sync-state'
 import {
   BrainMeetingDatabaseError,
   eventLinkColumns,
@@ -44,14 +44,14 @@ export const connectedCalendar = and(
 
 /**
  * Whether a copy can no longer vouch for its member. A connected calendar whose
- * last attempt did not fail gets to sync first, so an outage on Garden's side
- * does not revoke access that the next sync would confirm.
+ * last attempt did not fail gets to sync first, so a short outage on Garden's
+ * side does not revoke access that the next sync would confirm.
  */
-const lapsed = (db: Pick<Db, 'select'>) =>
+const lapsed = (db: Pick<Db, 'select'>, now = new Date()) =>
   sql<boolean>`(${or(
-    calendarIsFresh(new Date()),
+    calendarIsFresh(now),
     and(
-      inArray(state.status, ['idle', 'syncing']),
+      calendarCanCatchUp(now),
       exists(
         db
           .select({ id: account.id })
@@ -150,8 +150,9 @@ const expireMeeting = Effect.fn('BrainMeeting.expire')(function* (
 
 /**
  * Revokes access to Meetings with an incomplete guest list from members whose
- * own Calendar copy has not synced for 24 hours. No event change triggers that,
- * so the sync schedule runs it. A failed Meeting is retried on the next run.
+ * own Calendar copy has not synced for 24 hours, or 48 hours while it can still
+ * catch up. No event change triggers that, so the sync schedule runs it. A
+ * failed Meeting is retried on the next run.
  */
 export const expireMeetingAccess = Effect.fn('BrainMeeting.expireAccess')(
   function* (db: Db) {
@@ -171,14 +172,9 @@ export const expireMeetingAccess = Effect.fn('BrainMeeting.expireAccess')(
         expireMeeting(db, brain, workspaceId, meetingKey),
       )
       if (Exit.isSuccess(exit)) continue
-      const error = Cause.squash(exit.cause)
-      // Error messages can quote Calendar content, so log only the type.
       logger.error('calendar_access.expire_failed', {
         workspaceId,
-        error:
-          error instanceof Error && '_tag' in error
-            ? error._tag
-            : 'UnexpectedError',
+        ...failureFields(Cause.squash(exit.cause)),
       })
     }
   },

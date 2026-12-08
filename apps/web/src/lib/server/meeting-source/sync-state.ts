@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import type { Db } from '@garden/db/runtime'
 import { calendarSyncState as state } from '@garden/db/schema'
 import { calendarSyncStateSelectSchema } from '@garden/db/validation'
@@ -25,6 +25,7 @@ type CalendarChange = Partial<
 >
 
 const hours24 = 24 * 60 * 60 * 1000
+const hours48 = 2 * hours24
 const days90 = 90 * hours24
 
 export function calendarWindowStart(now: Date) {
@@ -49,6 +50,18 @@ export function calendarIsFresh(now: Date) {
       gt(state.windowStart, calendarWindowStart(cutoff)),
     ),
   )}) is true`
+}
+
+/**
+ * Whether a calendar that is no longer fresh may sync before its member loses
+ * access. The status alone cannot end that wait, because a calendar stays idle
+ * when its syncs cannot start and syncing when one gets stuck.
+ */
+export function calendarCanCatchUp(now: Date) {
+  return and(
+    inArray(state.status, ['idle', 'syncing']),
+    gt(state.lastSyncedAt, new Date(now.getTime() - hours48)),
+  )
 }
 
 function ownerFilter(owner: CalendarOwner) {
