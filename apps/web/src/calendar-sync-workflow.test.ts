@@ -761,6 +761,7 @@ describe('Calendar sync', () => {
   it('retains the cursor on failure, with a sanitized last error', async () => {
     await seedCursor('existing')
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     reader.mockImplementationOnce(() => {
       throw Object.assign(new Error('provider payload guest@example.test'), {
         code: '42P01',
@@ -775,7 +776,17 @@ describe('Calendar sync', () => {
         errors: ['Error: 42P01'],
       }),
     )
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        event: 'calendar_sync.failed',
+        workspaceId,
+        userId,
+        errors: ['Error: 42P01'],
+      }),
+    )
+    expect(JSON.stringify(error.mock.calls)).not.toContain('guest@example.test')
     warn.mockRestore()
+    error.mockRestore()
     expect(await state()).toMatchObject({
       status: 'failed',
       syncToken: 'existing',

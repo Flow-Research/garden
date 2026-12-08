@@ -304,7 +304,10 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     if (execution.isOk()) return execution.value
 
     const failedCursor = cursor
-    logger.error('calendar_sync.failed', owner)
+    logger.error('calendar_sync.failed', {
+      ...owner,
+      ...failureFields(execution.error.cause),
+    })
     if (failedCursor !== undefined) {
       await step.do('mark-failed', () =>
         withDb(this.env, owner, (db) =>
