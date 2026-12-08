@@ -13,6 +13,7 @@ import {
   extractExecutorToolRefsForCopy,
 } from '@garden/connectors/capabilities'
 import { executorFailureUserMessage } from '@garden/agent-runtime/src/executor-codemode'
+import { gardenToolDenialMessage } from '@garden/agent-runtime/src/tool-denial-reason'
 import { isToolStateActive } from './chat-tool-state'
 import {
   normalizeGardenArtifact,
@@ -304,8 +305,12 @@ export function getToolActivityItem(args: {
         .filter(Boolean)
         .join(' — ')
     : null
+  // A refusal Garden wrote itself explains a policy or a route, so the timeline
+  // shows it. A raw exception stays behind Debug mode.
+  const denialMessage = mcpFailure ? null : gardenToolDenialMessage(errorText)
   const userMessage =
     mcpFailure?.userMessage ??
+    denialMessage ??
     (errorText || mcpFailure ? failedActivityLabel(toolName, input) : null)
   const label = args.debugMode
     ? toolName

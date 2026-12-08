@@ -716,7 +716,7 @@ export class RuntimeMcpController {
                     if (result.isErr()) {
                       const failure = extractExecutorToolFailure({
                         error: result.error,
-                        toolName: tool.name,
+                        toolName: rawToolKey,
                         toolInput: args[0],
                       })
                       runtimeMcpLogger.error('mcp.tool_call.failed', {
@@ -733,7 +733,7 @@ export class RuntimeMcpController {
 
                     const failure = extractExecutorToolFailure({
                       output: result.value,
-                      toolName: tool.name,
+                      toolName: rawToolKey,
                       toolInput: args[0],
                     })
                     if (failure) {
@@ -773,7 +773,7 @@ export class RuntimeMcpController {
             toModelOutput: ({ input, output }) => {
               const failure = extractExecutorToolFailure({
                 output,
-                toolName: tool.name,
+                toolName: rawToolKey,
                 toolInput: input,
               })
               if (failure) {

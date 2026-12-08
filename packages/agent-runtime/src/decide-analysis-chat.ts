@@ -1,9 +1,4 @@
-import {
-  hasToolCall,
-  type StopCondition,
-  type ToolSet,
-  type UIMessage,
-} from 'ai'
+import { type StopCondition, type ToolSet, type UIMessage } from 'ai'
 import { z } from 'zod'
 import {
   decideGeneratedFiles,
@@ -16,32 +11,27 @@ export const DECIDE_ANALYZE_TOOL_KEY = `${EXECUTOR_TOOL_KEY_PREFIX}decide_analyz
 
 export const DECIDE_ANALYSIS_RESULT_KIND = 'decide_analysis_result'
 
-/**
- * Ends the turn in the step that started a Decide run. Before, the turn kept
- * going after the start, so the model slept, started a second paid run, and
- * redid the analysis in the sandbox. The answer now arrives in a later
- * delivery turn.
- */
-export const stopAfterDecideAnalysisStarts = hasToolCall(
-  DECIDE_ANALYZE_TOOL_KEY,
-)
+/** The result of a Decide call that accepted a run, not a refused one. */
+export const decideAnalysisStartedOutputSchema = z.object({
+  isError: z.literal(false).optional(),
+  structuredContent: z.object({ run_id: z.string().min(1) }),
+})
 
 /**
- * Ends the turn after the model has answered a failed selected Decide call.
- * Stopping on the failure result itself left the turn with no reply at all: the
- * user saw only the activity row. `beforeStep` removes every tool once the
- * failure is recorded, so the step this waits for can only be the explanation,
- * and the guard against retrying or switching to local analysis still holds.
+ * Ends the turn in the step where Decide accepted a run, because the answer
+ * arrives in a later delivery turn. A refused start does not count: no run is
+ * waiting, so the model keeps the turn to explain the refusal.
  */
-export function stopAfterDecideFailureReply(
-  hasFailure: () => boolean,
-): StopCondition<ToolSet> {
-  return ({ steps }) => {
-    if (!hasFailure()) return false
-    const last = steps.at(-1)
-    return !last || (last.toolCalls?.length ?? 0) === 0
-  }
-}
+export const stopAfterDecideAnalysisStarts: StopCondition<ToolSet> = ({
+  steps,
+}) =>
+  steps.some((step) =>
+    step.toolResults.some(
+      (result) =>
+        result.toolName === DECIDE_ANALYZE_TOOL_KEY &&
+        decideAnalysisStartedOutputSchema.safeParse(result.output).success,
+    ),
+  )
 
 /**
  * The tools a chat turn may call. Before, a delivery turn only lost the

@@ -236,9 +236,9 @@ function failureKind(input: {
     return isPermissionMessage(input.message) ? 'permission' : 'provider_error'
   }
   if (input.status === 429) return 'rate_limited'
-  // Only structured transport data decides this. A provider message that
-  // happens to contain "timeout" or "deadline" is often a validation error the
-  // model can fix, so matching on those words withheld it for no reason.
+  // Transport failures carry structured markers. A provider message that
+  // mentions a timeout, deadline, or abort stays a provider error: those words
+  // also appear in validation errors the model can correct.
   if (input.transportFailure || input.transportKind) {
     return input.transportKind === 'timeout' ? 'transport_timeout' : 'transport'
   }
@@ -407,8 +407,10 @@ export function executorFailureModelOutput(
 
 /**
  * True when the raw message helps the model change what it does next: its own
- * request was rejected, or it must explain a grant or a limit. Internal
- * exceptions and transport noise stay in developer diagnostics.
+ * request was rejected, its code threw, it must explain a grant or a limit, or
+ * the provider reported an error with no status to classify. Transport
+ * failures, credential failures, and errors that carry a server status stay in
+ * developer diagnostics.
  */
 function failureIsActionable(input: {
   kind: ExecutorFailureKind
@@ -419,7 +421,12 @@ function failureIsActionable(input: {
   // wrote was rejected and the message says how.
   if (input.mcpCode === -32602) return true
   if (input.status === 400 || input.status === 422) return true
-  return input.kind === 'permission' || input.kind === 'rate_limited'
+  if (input.kind === 'permission' || input.kind === 'rate_limited') return true
+  // A provider error without a status is often model-written code failing in
+  // the sandbox, or a provider refusing the request with no code. The model is
+  // the only one who can correct it, and the plain copy still hides it from the
+  // timeline.
+  return input.kind === 'provider_error' && input.status === undefined
 }
 
 /** Accepts only failure stages that Garden can safely expose to the UI. */

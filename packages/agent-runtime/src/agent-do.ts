@@ -120,9 +120,9 @@ import {
   isDecideAnalysisDeliveryTurn,
   chatTurnActiveTools,
   stopAfterDecideAnalysisStarts,
-  stopAfterDecideFailureReply,
 } from './decide-analysis-chat'
 import { createChatSubAgentTools } from './chat-sub-agent-tools'
+import { gardenToolDenialMessage } from './tool-denial-reason'
 import {
   evaluateExecutorCallTeamPolicy,
   isChatToolAllowed,
@@ -2259,20 +2259,6 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     const integrationDirective = isDecideDelivery
       ? DECIDE_ANALYSIS_DELIVERY_INSTRUCTIONS
       : renderIntegrationRouteDirective(routeDecision)
-    // A selected Decide call is the requested source of truth for this turn, so
-    // the model may not retry it or swap in a local analysis. The failure still
-    // needs an answer: the loop stops after the reply that follows it, and
-    // `beforeStep` takes every tool away for that step. The failed tool output
-    // stays in the UI, where the chat model shows the plain-language outcome and
-    // keeps the raw error in debug details.
-    const stopAfterSelectedDecideFailure =
-      routeDecision.status === 'selected' &&
-      routeDecision.routes[0]?.slug === 'decide'
-        ? stopAfterDecideFailureReply(
-            () => this.currentIntegrationFailure !== null,
-          )
-        : undefined
-
     const mcpControllerResult = await Result.tryPromise({
       try: async () =>
         await this.mcpConnectionPreparer.ensureForTurn('chat-turn', {
@@ -2351,14 +2337,9 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       isDecideDelivery,
       isVisible: isToolVisible,
     })
-    const stopWhen = [
-      ...(visibleActiveTools.includes(DECIDE_ANALYZE_TOOL_KEY)
-        ? [stopAfterDecideAnalysisStarts]
-        : []),
-      ...(stopAfterSelectedDecideFailure
-        ? [stopAfterSelectedDecideFailure]
-        : []),
-    ]
+    const stopWhen = visibleActiveTools.includes(DECIDE_ANALYZE_TOOL_KEY)
+      ? [stopAfterDecideAnalysisStarts]
+      : []
 
     return {
       model: createAgentModel({
@@ -2392,18 +2373,31 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
   }
 
   /**
-   * After a failed selected integration call, the only useful step left is the
-   * model's explanation. Taking the tools away makes that structural instead of
-   * relying on the model to stop calling them. The AI SDK type is used here
-   * because Think's `StepConfig` cannot express `activeTools`.
+   * True when the selected integration failed in a way the model cannot fix, so
+   * the turn must not keep calling tools or substitute a local analysis. A
+   * rejected request or a retryable failure is the model's to correct, and it
+   * keeps its tools for that.
+   */
+  private integrationFailureStopsToolUse() {
+    const failure = this.currentIntegrationFailure
+    if (!failure || !this.currentIntegrationRoute?.routes[0]) return false
+    return !failure.actionable && !failure.retryable
+  }
+
+  /**
+   * Only Decide loses every tool for the step after a failure it cannot fix: a
+   * second call there would start another paid run. Other routes keep their
+   * tools and `beforeToolCall` answers a retry with the reason. The AI SDK type
+   * is used here because Think's `StepConfig` cannot express `activeTools`.
    */
   override async beforeStep(
     _ctx: PrepareStepContext,
   ): Promise<PrepareStepResult<ToolSet> | void> {
-    if (this.currentIntegrationFailure) {
-      return { activeTools: [] }
+    if (!this.integrationFailureStopsToolUse()) return undefined
+    if (this.currentIntegrationRoute?.routes[0]?.slug !== 'decide') {
+      return undefined
     }
-    return undefined
+    return { activeTools: [] }
   }
 
   override async beforeToolCall(ctx: ToolCallContext) {
@@ -2431,10 +2425,11 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       }
     }
     const selectedRoute = this.currentIntegrationRoute?.routes[0]
-    if (selectedRoute && this.currentIntegrationFailure) {
+    const integrationFailure = this.currentIntegrationFailure
+    if (integrationFailure && this.integrationFailureStopsToolUse()) {
       return {
         action: 'block',
-        reason: `${this.currentIntegrationFailure.userMessage} Report the outcome plainly and give one useful next step. Do not retry the integration or replace it with local analysis.`,
+        reason: `${integrationFailure.userMessage} Report the outcome plainly and give one useful next step. Do not retry the integration or replace it with local analysis.`,
       } as const
     }
     if (
@@ -2486,14 +2481,23 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     const isRouteTool =
       ctx.toolName.startsWith(EXECUTOR_TOOL_KEY_PREFIX) ||
       ctx.toolName === 'readDocument'
-    if (selectedRoute && isRouteTool && !this.currentIntegrationFailure) {
+    if (selectedRoute && isRouteTool) {
       const failure = extractExecutorToolFailure({
         error: ctx.success ? undefined : ctx.error,
         output: ctx.success ? ctx.output : undefined,
         toolName: ctx.toolName,
         toolInput: ctx.input,
       })
-      if (failure) {
+      // A corrected retry clears the earlier failure. A later failure does not
+      // replace the first one, so a blocked retry cannot overwrite the reason
+      // the turn is already carrying. A refusal Garden wrote itself is a policy
+      // answer, not an integration failure.
+      if (!failure && ctx.success) this.currentIntegrationFailure = null
+      if (
+        failure &&
+        !this.currentIntegrationFailure &&
+        !gardenToolDenialMessage(failure.message)
+      ) {
         this.currentIntegrationFailure = failure
         agentRuntimeLogger.error('chat.integration_call_failed', {
           agentName: this.name,

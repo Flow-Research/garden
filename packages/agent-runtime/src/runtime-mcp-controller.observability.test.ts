@@ -187,7 +187,8 @@ describe('executor tool lifecycle logging', () => {
       structuredContent: {
         status: 'error',
         failureStage: 'mcp_handoff',
-        error: { message: rawError },
+        error: { message: rawError, details: { status: 500 } },
+        details: { status: 500 },
       },
     }
     const { controller, rawToolKey } = makeLoggingController(
@@ -230,8 +231,8 @@ describe('executor tool lifecycle logging', () => {
         error: { message: rawError },
       },
     })
-    // An internal exception is not something the model can act on: it stays in
-    // the envelope for diagnostics and Debug mode, not in the model's view.
+    // A server error is not something the model can act on: it stays in the
+    // envelope for diagnostics and Debug mode, not in the model's view.
     expect(
       await tool.toModelOutput({
         toolCallId: 'call-returned',
@@ -244,6 +245,106 @@ describe('executor tool lifecycle logging', () => {
         'Couldn\'t create calendar event.\n\nDiagnostic: {"kind":"provider_error","userAction":"none"}',
     })
     expect(JSON.stringify(output)).toContain(rawError)
+  })
+
+  it('leaves a completed execute result whose return value is ok:false alone', async () => {
+    // The controller knows the tool as `execute`; the AI key carries the server
+    // name, and only that key marks the result as an Executor run.
+    const returned = {
+      structuredContent: {
+        status: 'completed',
+        result: { ok: false, error: 'not_in_channel' },
+      },
+    }
+    const { controller, rawToolKey } = makeLoggingController(
+      async () => returned,
+    )
+    const wrapped = controller.wrapGetAITools(() => ({
+      [rawToolKey]: {
+        name: EXECUTOR_TOOL,
+        description: 'probe executor tool',
+        inputSchema: z.object({ code: z.string() }),
+        execute: async () => returned,
+      },
+    }))
+    const tool = wrapped[rawToolKey]
+    if (
+      !tool ||
+      !('execute' in tool) ||
+      !('toModelOutput' in tool) ||
+      typeof tool.execute !== 'function' ||
+      typeof tool.toModelOutput !== 'function'
+    ) {
+      throw new Error('expected a wrapped executor tool')
+    }
+    const input = {
+      code: 'await tools.slack.user.slack.chat.postMessage({})',
+    }
+    const execute = tool.execute as (
+      input: unknown,
+      options: unknown,
+    ) => Promise<unknown>
+    const output = await execute(input, { toolCallId: 'call-completed' })
+
+    expect(output).toEqual(returned)
+    expect(
+      await tool.toModelOutput({
+        toolCallId: 'call-completed',
+        input,
+        output: output as {},
+      }),
+    ).toEqual({ type: 'json', value: returned })
+  })
+
+  it('sends a provider error with no status to the model', async () => {
+    const rawError = 'ReferenceError: rows is not defined'
+    const returned = {
+      isError: true,
+      content: [{ type: 'text', text: rawError }],
+      structuredContent: {
+        status: 'error',
+        error: { message: rawError },
+      },
+    }
+    const { controller, rawToolKey } = makeLoggingController(
+      async () => returned,
+    )
+    const wrapped = controller.wrapGetAITools(() => ({
+      [rawToolKey]: {
+        name: EXECUTOR_TOOL,
+        description: 'probe executor tool',
+        inputSchema: z.object({ code: z.string() }),
+        execute: async () => returned,
+      },
+    }))
+    const tool = wrapped[rawToolKey]
+    if (
+      !tool ||
+      !('execute' in tool) ||
+      !('toModelOutput' in tool) ||
+      typeof tool.execute !== 'function' ||
+      typeof tool.toModelOutput !== 'function'
+    ) {
+      throw new Error('expected a wrapped executor tool')
+    }
+    const input = {
+      code: 'return rows.map((row) => row.total)',
+    }
+
+    expect(
+      await tool.toModelOutput({
+        toolCallId: 'call-code-error',
+        input,
+        output: returned,
+      }),
+    ).toEqual({
+      type: 'text',
+      value: `Couldn't complete that action.\n\nDiagnostic: ${JSON.stringify({
+        kind: 'provider_error',
+        userAction: 'none',
+        message: rawError,
+      })}`,
+    })
   })
 
   it('normalizes a content-only failure and keeps its raw text', async () => {
@@ -433,7 +534,7 @@ describe('executor tool lifecycle logging', () => {
     ).toEqual({
       type: 'text',
       value:
-        'Couldn\'t analyze your data.\n\nDiagnostic: {"kind":"provider_error","userAction":"none"}',
+        'Couldn\'t analyze your data.\n\nDiagnostic: {"kind":"provider_error","userAction":"none","message":"Not enough Decide credits to run this request."}',
     })
   })
 

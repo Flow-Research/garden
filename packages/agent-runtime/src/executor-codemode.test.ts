@@ -170,6 +170,7 @@ describe('extractExecutorToolRefs', () => {
     ).toEqual({
       message: 'Not enough Decide credits to run this request.',
       userMessage: "Couldn't analyze your data.",
+      actionable: true,
       kind: 'provider_error',
       retryable: false,
       userAction: 'none',
@@ -192,6 +193,7 @@ describe('extractExecutorToolRefs', () => {
     ).toEqual({
       message: 'First failure detail.\nSecond failure detail.',
       userMessage: "Couldn't complete that action.",
+      actionable: true,
       kind: 'provider_error',
       retryable: false,
       userAction: 'none',

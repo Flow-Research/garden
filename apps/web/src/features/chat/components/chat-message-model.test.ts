@@ -251,6 +251,58 @@ describe('failed tool activity', () => {
     expect(debugItem?.detail).toContain(rawError)
   })
 
+  it('shows a policy denial reason instead of a broken-connection label', () => {
+    const denial: ChatUiMessage['parts'][number] = {
+      type: 'tool-tool_executor_execute',
+      toolCallId: 'call_denied',
+      state: 'output-error',
+      input: {
+        code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+      },
+      errorText:
+        'The google-calendar connector is turned off by Acme Team policy.',
+    }
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part: denial,
+    })
+    const debugItem = getToolActivityItem({
+      debugMode: true,
+      index: 0,
+      messageId: 'm1',
+      part: denial,
+    })
+
+    expect(item?.label).toBe(
+      'The google-calendar connector is turned off by Acme Team policy.',
+    )
+    expect(item?.tone).toBe('error')
+    expect(debugItem?.detail).toContain('Acme Team policy')
+  })
+
+  it('still hides a raw exception behind the generic failed-action label', () => {
+    const exception: ChatUiMessage['parts'][number] = {
+      type: 'tool-tool_executor_execute',
+      toolCallId: 'call_exception',
+      state: 'output-error',
+      input: {
+        code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+      },
+      errorText: rawError,
+    }
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part: exception,
+    })
+
+    expect(item?.label).toBe("Couldn't create calendar event.")
+    expect(`${item?.label} ${item?.detail ?? ''}`).not.toContain(rawError)
+  })
+
   it('keeps native tool identifiers out of failure labels', () => {
     const partWithNativeFailure: ChatUiMessage['parts'][number] = {
       type: 'tool-brain_search',
