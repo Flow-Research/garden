@@ -26,7 +26,7 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 
 ## What the user sees
 
-1. Connecting Google Calendar starts a sync. If you connected before Calendar sync was available, reconnect to start it.
+1. Connecting Google Calendar starts a sync. If that sync cannot start, the calendar stays connected, Garden shows a warning, and the next scheduled run tries again. If you connected before Calendar sync was available, reconnect to start it.
 2. The first sync reads events starting 90 days ago, with no upper time limit. Each occurrence of a recurring event is read separately.
 3. Every 10 minutes, Garden checks for changes on connected calendars. A member's running sync finishes before another one starts. Incremental reads use the saved sync token for that primary calendar, and Garden imports only events inside the saved lower time bound. Events it already imported keep updating, even when they start earlier. A sync saves its next token after processing every page. If Google expires the token, the member connects a different primary calendar, or their last sync finished 24 hours ago or more, Garden starts another full sync from 90 days ago. A full sync also rereads each linked event that Google did not list, including cancelled ones. It treats a deleted event as cancelled.
 4. One lead copy supplies the title, time, and audience. When the lead records a decline or removal from the invite, Garden revokes that member's access and removes their attendee link. A decline on another copy can revoke only that member's own access. If a Meeting has no eligible members left, Garden deletes it and keeps the event links so an outdated page cannot restore access.
@@ -38,7 +38,7 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 
 `apps/web/src/calendar-sync-workflow.ts` runs the sync after OAuth or a scheduled trigger. `apps/web/src/lib/server/meeting-source/expire-access.ts` expires access on the same schedule. The reader calls Executor under the member's workspace and user identity. Postgres stores the active run ID, window and sync token in `calendar_sync_state`, and event-to-Meeting mappings in `calendar_event_link`. If the Workflow retries after saving a new calendar binding, it reuses the saved window and token for that calendar while it still owns the row. A decline can reconcile an existing Meeting by its canonical key when the event links are missing. A transaction-scoped advisory lock serializes writes of the same Meeting across calendars. Meeting writes check the active run ID and cursor under a row lock. A Workflow claims a member's row only when the previous run has ended. The claim is one conditional write, so when two Workflows start together, one gets the row and the other stops. When another Workflow claims that row, the old run can no longer write Meetings or update the cursor. See [Connectors](../architecture/connectors.md) and [Brain](../architecture/brain.md).
 
-Calendar sync is off on the preview target, which shares staging's Postgres but has its own Executor credentials. Each failed attempt logs `calendar_sync.attempt_failed` with error types and codes, without Calendar content.
+Calendar sync is off on the preview target, which shares staging's Postgres but has its own Executor credentials. A sync that cannot start logs `calendar_sync.start_failed` with the error. Each failed attempt logs `calendar_sync.attempt_failed` with error types and codes, without Calendar content.
 
 ## Data and permissions
 

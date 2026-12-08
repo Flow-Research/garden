@@ -822,7 +822,45 @@ describe('Calendar sync delivery', () => {
         { workspaceId, userId },
         { kind: 'connect', mirroredAt: 1 },
       ),
-    ).resolves.toBeUndefined()
+    ).resolves.toMatchObject({ status: 'ok' })
+  })
+
+  it('returns and logs the reason when a sync cannot start', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const cause = Object.assign(new Error('workflow.not_found'), {
+      name: 'WorkflowError',
+      code: 10200,
+    })
+    const started = await startCalendarSync(
+      {
+        CALENDAR_SYNC_WORKFLOW: {
+          create: vi.fn().mockRejectedValue(cause),
+          get: vi.fn(),
+          createBatch: vi.fn(),
+          deleteBatch: vi.fn(),
+        },
+      },
+      { workspaceId, userId },
+      { kind: 'connect', mirroredAt: 1 },
+    )
+    expect(started.isErr() && started.error).toMatchObject({
+      _tag: 'CalendarSyncStartError',
+      cause,
+    })
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        event: 'calendar_sync.start_failed',
+        workspaceId,
+        userId,
+        trigger: 'connect',
+        errorCause: expect.objectContaining({
+          errorName: 'WorkflowError',
+          errorMessage: 'workflow.not_found',
+          errorCode: 10200,
+        }),
+      }),
+    )
+    error.mockRestore()
   })
 
   it('starts only current members with connected Calendar mirrors, once per delivery id', async () => {
@@ -874,7 +912,7 @@ describe('Calendar sync delivery', () => {
       AI: {} as AppEnv['AI'],
       BRAIN_FILES: {} as AppEnv['BRAIN_FILES'],
     }
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const scheduledTime = 1_796_590_800_000
 
     await scheduleCalendarSyncs(env, scheduledTime)
@@ -888,7 +926,7 @@ describe('Calendar sync delivery', () => {
     expect(create).toHaveBeenNthCalledWith(1, start)
     expect(create.mock.calls[1]).toEqual(create.mock.calls[0])
     expect(expireMeetingAccess).toHaveBeenCalledTimes(2)
-    expect(warn).not.toHaveBeenCalled()
-    warn.mockRestore()
+    expect(error).not.toHaveBeenCalled()
+    error.mockRestore()
   })
 })

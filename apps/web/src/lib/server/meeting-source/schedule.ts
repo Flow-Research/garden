@@ -1,9 +1,9 @@
-import { Result } from 'better-result'
+import { Result, TaggedError } from 'better-result'
 import { and, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { createRuntimeDbClient, schema } from '@garden/db/runtime'
-import { createGardenLogger } from '@garden/observability/logger'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import type { AppEnv } from '@/lib/server/env'
 import { connectedCalendar, expireMeetingAccess } from './expire-access'
 
@@ -19,6 +19,20 @@ const logger = createGardenLogger({
   component: 'calendar-sync-schedule',
 })
 
+export class CalendarSyncStartError extends TaggedError(
+  'CalendarSyncStartError',
+)<{ message: string; cause: unknown }>() {}
+
+function isDuplicateInstance({ cause }: CalendarSyncStartError) {
+  const message = (
+    cause instanceof Error ? cause.message : String(cause)
+  ).toLowerCase()
+  return (
+    message.includes('instance.already_exists') ||
+    message.includes('already exists')
+  )
+}
+
 type CalendarSyncTrigger =
   | { kind: 'connect'; mirroredAt: number }
   | { kind: 'cron'; scheduledTime: number }
@@ -28,39 +42,43 @@ export async function startCalendarSync(
   env: Pick<AppEnv, 'CALENDAR_SYNC_WORKFLOW'>,
   params: CalendarSyncParams,
   trigger: CalendarSyncTrigger,
-) {
+): Promise<Result<void, CalendarSyncStartError>> {
   const workflow = env.CALENDAR_SYNC_WORKFLOW
-  if (workflow === undefined) return
+  if (workflow === undefined) return Result.ok()
   const { workspaceId, userId } = params
   const delivery =
     trigger.kind === 'connect'
       ? `connect:${trigger.mirroredAt}`
       : trigger.scheduledTime
   const key = `calendar-sync:${workspaceId}:${userId}:${delivery}`
-  const started = await Result.tryPromise(async () => {
-    // Cloudflare permits at most 100 characters and excludes colons.
-    const hash = await crypto.subtle.digest(
-      'SHA-256',
-      new TextEncoder().encode(key),
-    )
-    const id = `calendar-sync-${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')}`
-    return await workflow.create({ id, params })
+  const started = await Result.tryPromise({
+    try: async () => {
+      // Cloudflare permits at most 100 characters and excludes colons.
+      const hash = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(key),
+      )
+      const id = `calendar-sync-${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+      await workflow.create({ id, params })
+    },
+    catch: (cause) =>
+      new CalendarSyncStartError({
+        message: 'Could not start Calendar sync.',
+        cause,
+      }),
   })
-  started.tapError(({ cause }) => {
-    const message = (
-      cause instanceof Error ? cause.message : String(cause)
-    ).toLowerCase()
-    if (
-      message.includes('instance.already_exists') ||
-      message.includes('already exists')
+  return started
+    .tryRecover((error) =>
+      isDuplicateInstance(error) ? Result.ok() : Result.err(error),
     )
-      return
-    logger.warn('calendar_sync.start_failed', {
-      workspaceId,
-      userId,
-      trigger: trigger.kind,
-    })
-  })
+    .tapError((error) =>
+      logger.error('calendar_sync.start_failed', {
+        workspaceId,
+        userId,
+        trigger: trigger.kind,
+        ...errorFields(error),
+      }),
+    )
 }
 
 /**
@@ -96,6 +114,7 @@ export async function scheduleCalendarSyncs(
         ),
       )
       .where(connectedCalendar)
+    // The next run retries a member whose sync could not start.
     for (const owner of owners) {
       await startCalendarSync(env, owner, { kind: 'cron', scheduledTime })
     }

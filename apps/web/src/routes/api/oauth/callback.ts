@@ -21,6 +21,7 @@ const logger = createGardenLogger({
 const callbackHtml = (result: {
   readonly ok: boolean
   readonly error?: string
+  readonly warning?: string
 }) =>
   `<!doctype html><html><body><script>
 const result = ${JSON.stringify(result).replace(/</g, '\\u003c')};
@@ -56,6 +57,9 @@ export const settleOAuthCallback = Effect.fn('ExecutorOAuth.settleCallback')(
       }
     }
 
+    let connected: { readonly ok: true; readonly warning?: string } = {
+      ok: true,
+    }
     const code = input.code
     const connection = yield* executorProgram(input.identity, (executor) =>
       executor.oauth.complete({
@@ -89,7 +93,7 @@ export const settleOAuthCallback = Effect.fn('ExecutorOAuth.settleCallback')(
       } else if (Option.isSome(mirrorResult.success)) {
         const { connectorId, mirroredAt } = mirrorResult.success.value
         if (String(connection.integration) === 'google_calendar') {
-          yield* Effect.promise(() =>
+          const started = yield* Effect.promise(() =>
             startCalendarSync(
               appEnv,
               {
@@ -99,8 +103,15 @@ export const settleOAuthCallback = Effect.fn('ExecutorOAuth.settleCallback')(
               { kind: 'connect', mirroredAt },
             ),
           )
+          if (started.isErr()) {
+            connected = {
+              ok: true,
+              warning:
+                'Google Calendar is connected, but its first sync could not start. Garden will try again within an hour.',
+            }
+          }
         }
-        if (connectorId === undefined) return { ok: true as const }
+        if (connectorId === undefined) return connected
         const syncResult = yield* Effect.result(
           syncCapabilities(
             connectorId,
@@ -119,7 +130,7 @@ export const settleOAuthCallback = Effect.fn('ExecutorOAuth.settleCallback')(
         }
       }
     }
-    return { ok: true as const }
+    return connected
   },
 )
 
