@@ -6,9 +6,16 @@ import {
   evaluateToolPermission,
   type AgentPermissions,
 } from '@garden/core/agents/permissions'
+import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
+import { createGardenLogger } from '@garden/observability/logger'
 import { createRuntimeDbClient, type Db } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
 import type { BrainToolContext } from './agent-tools/brain'
+
+const brainAuthorityLogger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'brain-run-authority',
+})
 
 export type BrainRunOrigin = {
   runKind: 'issue' | 'automation'
@@ -244,7 +251,7 @@ export async function authorizeBrainRunTool(
   origin: BrainRunOrigin,
   toolName: string,
 ) {
-  return (await loadBrainRunAuthority(databaseUrl, origin)).andThen(
+  const allowed = (await loadBrainRunAuthority(databaseUrl, origin)).andThen(
     (authority) =>
       isBrainRunToolAllowed(authority.permissions, toolName)
         ? Result.ok(authority.context)
@@ -254,6 +261,37 @@ export async function authorizeBrainRunTool(
             }),
           ),
   )
+  return allowed.andThenAsync((context) =>
+    withViewerTeams(databaseUrl, context),
+  )
+}
+
+/**
+ * Adds the run owner's Teams to a Brain tool context. Kept out of
+ * `loadBrainRunAuthority` so a failed Team lookup withholds only Brain
+ * access, never run entry or cancellation. Org-audience runs need no Teams.
+ */
+async function withViewerTeams(databaseUrl: string, context: BrainToolContext) {
+  const userId = context.userId
+  if (context.readAudience === 'org' || userId === undefined) {
+    return Result.ok(context)
+  }
+  const teamIds = await queryBrainAuthority(
+    databaseUrl,
+    'Brain viewer Teams could not be loaded.',
+    (db) =>
+      loadBrainViewerTeamIds(db, { workspaceId: context.workspaceId, userId }),
+  )
+  return teamIds
+    .tapError((error) => {
+      brainAuthorityLogger.error('brain_authority.viewer_teams_failed', {
+        workspaceId: context.workspaceId,
+        userId,
+        runId: context.runId,
+        errorMessage: error.message,
+      })
+    })
+    .map((ids): BrainToolContext => ({ ...context, teamIds: ids }))
 }
 
 const brainExposureTools = [
