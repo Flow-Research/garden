@@ -15,6 +15,7 @@
     "permissions",
     "brain-item-types",
     "handbook",
+    "meeting-notes",
     "database-load-testing",
     "model-health-check"
   ]
