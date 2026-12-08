@@ -17,7 +17,11 @@ import { DateTime, Effect, Exit, Schema } from 'effect'
 import { writeBrainPerson } from '../brain-person'
 import type { Db } from '../db'
 import type { MeetingPlan } from './plan'
-import { lockCalendarCursor, type CalendarSourceCursor } from './sync-state'
+import {
+  calendarIsFresh,
+  lockCalendarCursor,
+  type CalendarSourceCursor,
+} from './sync-state'
 
 /** Reports a failure to look up an event link or complete the Meeting transaction. */
 export class BrainMeetingDatabaseError extends Schema.TaggedError<BrainMeetingDatabaseError>()(
@@ -115,7 +119,11 @@ const currentCalendarCopies = (
   key: string,
 ) =>
   tx
-    .select(getTableColumns(calendarEventLink))
+    .select({
+      ...getTableColumns(calendarEventLink),
+      lastSyncedAt: calendarSyncState.lastSyncedAt,
+      windowStart: calendarSyncState.windowStart,
+    })
     .from(calendarEventLink)
     .innerJoin(
       calendarSyncState,
@@ -133,6 +141,8 @@ const currentCalendarCopies = (
       ),
     )
     .where(meetingLinksFilter(workspaceId, key))
+
+type CalendarCopy = Awaited<ReturnType<typeof currentCalendarCopies>>[number]
 
 const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
   input: MeetingWrite,
@@ -332,7 +342,7 @@ async function confirmMembers(
   input: MeetingWrite,
   key: string,
   stored: BrainItem | null,
-  copies: readonly (typeof calendarEventLink.$inferSelect)[],
+  copies: readonly CalendarCopy[],
   nonMembers: ReadonlySet<string>,
   seenBefore: boolean,
 ): Promise<Confirmation> {
@@ -341,11 +351,25 @@ async function confirmMembers(
   const author = meetingAuthor(stored)
   const current = new Set(meetingAudience(stored))
   const page = copyDetails(plan)
+  const activeCopies = copies.filter(
+    (copy) => !copy.cancelled && copy.meetingItemId !== null,
+  )
+  // An incomplete list cannot show who lost their invite, so each member's own
+  // recently synced copy has to vouch for them.
+  const now = new Date()
+  const selfConfirmed = new Set(
+    activeCopies
+      .filter((copy) => calendarIsFresh(copy, now))
+      .map((copy) => copy.userId),
+  )
   if (declined(plan)) {
     current.delete(userId)
-    if (author === userId && page && !page.attendeesIncomplete) {
+    if (author === userId && page) {
+      const invited = page.attendeesIncomplete
+        ? selfConfirmed
+        : new Set(page.memberUserIds)
       for (const id of current) {
-        if (!page.memberUserIds.includes(id)) current.delete(id)
+        if (!invited.has(id)) current.delete(id)
       }
     }
     return { audience: current, active: false }
@@ -357,11 +381,7 @@ async function confirmMembers(
   )
   if (plan.kind === 'meeting' && own === undefined) return unchanged
 
-  const activeMembers = new Set(
-    copies
-      .filter((copy) => !copy.cancelled && copy.meetingItemId !== null)
-      .map((copy) => copy.userId),
-  )
+  const activeMembers = new Set(activeCopies.map((copy) => copy.userId))
   const excluded = new Set(
     copies
       .filter((copy) => copy.cancelled && !activeMembers.has(copy.userId))
@@ -431,7 +451,11 @@ async function confirmMembers(
 
   const audienceFrom = (details: typeof page) => {
     if (details.attendeesIncomplete) {
-      const audience = new Set(current)
+      const audience = new Set(
+        [...current].filter(
+          (id) => id === userId || (selfConfirmed.has(id) && !excluded.has(id)),
+        ),
+      )
       if (
         !details.memberUserIds.includes(userId) ||
         nonMembers.has(userId) ||
@@ -588,13 +612,10 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       }
 
       const wholeAudience =
-        details !== undefined
-          ? !details.attendeesIncomplete
-          : declined(plan) &&
-            meetingAuthor(stored) === userId &&
-            candidate?.attendeesIncomplete === false
+        details !== undefined ||
+        (declined(plan) && meetingAuthor(stored) === userId)
       const linkMembers =
-        details !== undefined && wholeAudience
+        details?.attendeesIncomplete === false
           ? [...audience]
           : (active || details !== undefined) &&
               (details ?? candidate)?.memberUserIds.includes(userId) &&

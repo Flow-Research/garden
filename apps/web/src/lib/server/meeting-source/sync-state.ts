@@ -5,6 +5,7 @@ import { calendarSyncStateSelectSchema } from '@garden/db/validation'
 
 type CalendarState = typeof state.$inferSelect
 type CalendarOwner = Pick<CalendarState, 'workspaceId' | 'userId'>
+type CalendarFreshness = Pick<CalendarState, 'lastSyncedAt' | 'windowStart'>
 export type CalendarCursor = Pick<
   CalendarState,
   'calendarKey' | 'syncToken' | 'windowStart'
@@ -24,10 +25,24 @@ type CalendarChange = Partial<
   >
 >
 
-const days90 = 90 * 24 * 60 * 60 * 1000
+const hours24 = 24 * 60 * 60 * 1000
+const days90 = 90 * hours24
 
 export function calendarWindowStart(now: Date) {
   return new Date(now.getTime() - days90)
+}
+
+/**
+ * Whether a member's Calendar synced recently enough to vouch for their access.
+ * A calendar's first sync counts from when its window opened, so a Meeting it
+ * has just joined survives until that sync finishes.
+ */
+export function calendarIsFresh(
+  { lastSyncedAt, windowStart }: CalendarFreshness,
+  now: Date,
+) {
+  const confirmedAt = lastSyncedAt?.getTime() ?? windowStart.getTime() + days90
+  return now.getTime() - confirmedAt < hours24
 }
 
 function ownerFilter(owner: CalendarOwner) {
@@ -86,20 +101,29 @@ export async function beginCalendarSync(
     })
     .returning()
   if (row === undefined) return null
-  const { calendarKey, syncToken, windowStart } =
+  const { calendarKey, syncToken, windowStart, lastSyncedAt } =
     calendarSyncStateSelectSchema.parse(row)
-  return { runId, calendarKey, syncToken, windowStart }
+  return { runId, calendarKey, syncToken, windowStart, lastSyncedAt }
 }
 
-/** Keeps a cursor for the same calendar or starts a full window for a different source. */
+/**
+ * Keeps a cursor for the same calendar. A different source, or a calendar that
+ * stopped syncing long enough to lose access, starts a full window. Google's
+ * sync token would skip the unchanged events that need to restore that access.
+ */
 export async function bindCalendarSource(
   db: Db,
   owner: CalendarOwner,
-  cursor: CalendarCursor,
+  cursor: CalendarCursor & CalendarFreshness,
   calendarKey: string,
   now: Date,
 ): Promise<CalendarSourceCursor | null> {
-  if (cursor.calendarKey === calendarKey) return { ...cursor, calendarKey }
+  const { runId, syncToken, windowStart, lastSyncedAt } = cursor
+  if (
+    cursor.calendarKey === calendarKey &&
+    (lastSyncedAt === null || calendarIsFresh(cursor, now))
+  )
+    return { runId, calendarKey, syncToken, windowStart }
   const updated = {
     calendarKey,
     syncToken: null,

@@ -588,6 +588,63 @@ describe('Calendar sync', () => {
     },
   )
 
+  it.each([
+    { hoursAgo: 23, full: false },
+    { hoursAgo: 24, full: true },
+  ])(
+    'runs a full sync only after a day without one: $hoursAgo hours',
+    async ({ hoursAgo, full }) => {
+      await seedCursor('existing')
+      await database.db
+        .update(calendarSyncState)
+        .set({ lastSyncedAt: new Date(Date.now() - hoursAgo * 60 * 60 * 1000) })
+        .where(eq(calendarSyncState.userId, userId))
+      reader.mockReturnValueOnce(page({ items: [], nextSyncToken: 'next' }))
+
+      await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+      const row = await state()
+      expect(reader).toHaveBeenCalledExactlyOnceWith(
+        primary.id,
+        full
+          ? { timeMin: row?.windowStart.toISOString() }
+          : { syncToken: 'existing' },
+      )
+      expect(row?.windowStart.getTime() === savedWindow.getTime()).toBe(!full)
+      expect(row).toMatchObject({
+        syncToken: 'next',
+        lastSyncedAt: expect.any(Date),
+      })
+    },
+  )
+
+  it('keeps the full sync when a stale binding step retries', async () => {
+    const { db } = database
+    const owner = { workspaceId, userId }
+    await seedCursor('existing')
+    await db
+      .update(calendarSyncState)
+      .set({ lastSyncedAt: new Date('2026-12-01T00:00:00.000Z') })
+      .where(eq(calendarSyncState.userId, userId))
+    const initial = await claim('calendar-run', savedWindow)
+    const bound = await bindCalendarSource(
+      db,
+      owner,
+      initial,
+      primary.key,
+      new Date('2026-12-07T14:00:00.000Z'),
+    )
+    expect(bound).toMatchObject({ syncToken: null })
+    await expect(
+      bindCalendarSource(
+        db,
+        owner,
+        initial,
+        primary.key,
+        new Date('2026-12-07T14:01:00.000Z'),
+      ),
+    ).resolves.toEqual(bound)
+  })
+
   it('reuses the committed calendar binding only for the run that owns it', async () => {
     const { db } = database
     const owner = { workspaceId, userId }

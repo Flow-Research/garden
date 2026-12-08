@@ -22,7 +22,11 @@ import { z } from 'zod'
 import type { Db } from '../db'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
 import { planMeeting } from './plan'
-import { beginCalendarSync, compareAndSetCalendarSync } from './sync-state'
+import {
+  beginCalendarSync,
+  calendarWindowStart,
+  compareAndSetCalendarSync,
+} from './sync-state'
 import { writeMeeting } from './write-meeting'
 
 const helixUrl = 'http://localhost:6968'
@@ -125,11 +129,14 @@ async function setup(
       members.map(({ id }) => ({ organizationId: workspaceId, userId: id })),
     )
   const connect = (...userIds: string[]) =>
-    db
-      .insert(calendarSyncState)
-      .values(
-        userIds.map((id) => ({ workspaceId, userId: id, ...cursorFor(id) })),
-      )
+    db.insert(calendarSyncState).values(
+      userIds.map((id) => ({
+        workspaceId,
+        userId: id,
+        lastSyncedAt: new Date(),
+        ...cursorFor(id),
+      })),
+    )
   await connect(
     ...(connected === 'ada' ? [ada.id] : members.map(({ id }) => id)),
   )
@@ -298,7 +305,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         'new-run',
         new Date(),
       )
-      expect(claimedCursor).toEqual({ ...cursor, runId: 'new-run' })
+      expect(claimedCursor).toMatchObject({ ...cursor, runId: 'new-run' })
       await expect(
         compareAndSetCalendarSync(db, owner, cursor, { syncToken: 'stale' }),
       ).resolves.toBe(false)
@@ -930,7 +937,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
 
     it.each(['hidden', 'omitted'] as const)(
-      'keeps other attendees’ access and links unchanged when the lead guest list is %s',
+      'keeps attendees whose own copies confirm them when the lead guest list is %s',
       async (guestList) => {
         const {
           ada,
@@ -995,6 +1002,187 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         ])
       },
     )
+
+    it.each([
+      { change: 'never connected Calendar', leadResponse: 'accepted' },
+      { change: 'stopped syncing a day ago', leadResponse: 'accepted' },
+      { change: 'left the workspace', leadResponse: 'accepted' },
+      { change: 'stopped syncing a day ago', leadResponse: 'declined' },
+    ] as const)(
+      'revokes a guest who $change when the $leadResponse lead copy hides its guest list',
+      async ({ change, leadResponse }) => {
+        const { db } = testDb
+        const {
+          workspaceId,
+          ada,
+          tunde,
+          third,
+          connect,
+          write,
+          links,
+          externalEvent,
+          read,
+          attendeeKeys,
+          planCopy,
+          readCopy,
+        } = await setup(db, 0, 'ada')
+        const withThird = (userId: string) => {
+          const copy = externalEvent(userId)
+          return {
+            ...copy,
+            attendees: [
+              ...(copy.attendees ?? []),
+              { email: third.email, self: userId === third.id },
+            ],
+          }
+        }
+        const copies = new Map<string, GoogleCalendarEvent>(
+          [ada, tunde, third].map(({ id }) => [id, withThird(id)]),
+        )
+        readCopy.mockImplementation(async (id) => {
+          const copy = copies.get(id)
+          return copy === undefined ? null : planCopy(copy, id)
+        })
+        await write(ada.id, copies.get(ada.id))
+        await connect(third.id)
+        await write(third.id, copies.get(third.id))
+        if (change !== 'never connected Calendar') {
+          await connect(tunde.id)
+          await write(tunde.id, copies.get(tunde.id))
+        }
+        const itemId = (await links())[0]?.meetingItemId
+        if (itemId == null) throw new Error('Missing calendar link')
+        await expect(read(itemId)).resolves.toMatchObject({
+          scope: membersScope([ada.id, tunde.id, third.id]),
+        })
+
+        if (change === 'stopped syncing a day ago') {
+          await db
+            .update(calendarSyncState)
+            .set({ lastSyncedAt: new Date(Date.now() - 24 * 60 * 60 * 1000) })
+            .where(
+              and(
+                eq(calendarSyncState.workspaceId, workspaceId),
+                eq(calendarSyncState.userId, tunde.id),
+              ),
+            )
+        }
+        if (change === 'left the workspace') {
+          await db
+            .delete(member)
+            .where(
+              and(
+                eq(member.organizationId, workspaceId),
+                eq(member.userId, tunde.id),
+              ),
+            )
+        }
+        copies.set(ada.id, {
+          ...withThird(ada.id),
+          guestsCanSeeOtherGuests: false,
+          attendees: [
+            { email: ada.email, self: true, responseStatus: leadResponse },
+          ],
+        })
+        await write(ada.id, copies.get(ada.id))
+
+        const audience =
+          leadResponse === 'declined' ? [third.id] : [ada.id, third.id]
+        await expect(read(itemId)).resolves.toMatchObject({
+          scope: membersScope(audience),
+        })
+        await expect(read(itemId, tunde.id)).resolves.toBeNull()
+        await expect(attendeeKeys(itemId)).resolves.toEqual(
+          audience.map(personSourceKey).sort(),
+        )
+      },
+    )
+
+    it('keeps a guest whose first Calendar sync is still running when the lead hides the guest list', async () => {
+      const { db } = testDb
+      const {
+        workspaceId,
+        ada,
+        tunde,
+        write,
+        links,
+        externalEvent,
+        read,
+        planCopy,
+        readCopy,
+      } = await setup(db)
+      const hidden = (id: string) => ({
+        ...externalEvent(id),
+        guestsCanSeeOtherGuests: false,
+      })
+      readCopy.mockImplementation(async (id) => planCopy(hidden(id), id))
+      const windowStart = calendarWindowStart(new Date())
+      await db
+        .update(calendarSyncState)
+        .set({ lastSyncedAt: null, windowStart })
+        .where(
+          and(
+            eq(calendarSyncState.workspaceId, workspaceId),
+            eq(calendarSyncState.userId, tunde.id),
+          ),
+        )
+      await write(ada.id, hidden(ada.id))
+      await write(tunde.id, hidden(tunde.id), undefined, {
+        ...cursor,
+        calendarKey: tunde.id,
+        windowStart,
+      })
+      await write(ada.id, { ...hidden(ada.id), summary: 'Renamed' })
+      const itemId = (await links())[0]?.meetingItemId
+      if (itemId == null) throw new Error('Missing calendar link')
+      await expect(read(itemId)).resolves.toMatchObject({
+        label: 'Renamed',
+        scope: membersScope([ada.id, tunde.id]),
+      })
+    })
+
+    it('restores a revoked guest once their own copy confirms the invite again', async () => {
+      const { db } = testDb
+      const {
+        workspaceId,
+        ada,
+        tunde,
+        write,
+        links,
+        externalEvent,
+        read,
+        planCopy,
+        readCopy,
+      } = await setup(db)
+      const hidden = (id: string) => ({
+        ...externalEvent(id),
+        guestsCanSeeOtherGuests: false,
+      })
+      readCopy.mockImplementation(async (id) => planCopy(hidden(id), id))
+      await write(ada.id, hidden(ada.id))
+      await write(tunde.id, hidden(tunde.id))
+      const itemId = (await links())[0]?.meetingItemId
+      if (itemId == null) throw new Error('Missing calendar link')
+      const setTundeSync = (lastSyncedAt: Date) =>
+        db
+          .update(calendarSyncState)
+          .set({ lastSyncedAt })
+          .where(
+            and(
+              eq(calendarSyncState.workspaceId, workspaceId),
+              eq(calendarSyncState.userId, tunde.id),
+            ),
+          )
+      await setTundeSync(new Date(Date.now() - 24 * 60 * 60 * 1000))
+      await write(ada.id, hidden(ada.id))
+      await expect(read(itemId, tunde.id)).resolves.toBeNull()
+
+      await setTundeSync(new Date())
+      await write(tunde.id, hidden(tunde.id))
+      await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+        scope: membersScope([ada.id, tunde.id]),
+      })
+    })
 
     it('keeps a guest’s private title and time edits out of the shared Meeting', async () => {
       const { db } = testDb

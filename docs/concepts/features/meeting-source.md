@@ -28,7 +28,7 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 
 1. Connecting Google Calendar starts a sync. If you connected before Calendar sync was available, reconnect to start it.
 2. The first sync reads events starting 90 days ago, with no upper time limit. Each occurrence of a recurring event is read separately.
-3. Every 10 minutes, Garden checks for changes on connected calendars. A member's running sync finishes before another one starts. Incremental reads use the saved sync token for that primary calendar, and Garden imports only events inside the saved lower time bound. Events it already imported keep updating, even when they start earlier. A sync saves its next token after processing every page. If Google expires the token or the member connects a different primary calendar, Garden starts another full sync from 90 days ago. A full sync also rereads each linked event that Google did not list, including cancelled ones. It treats a deleted event as cancelled.
+3. Every 10 minutes, Garden checks for changes on connected calendars. A member's running sync finishes before another one starts. Incremental reads use the saved sync token for that primary calendar, and Garden imports only events inside the saved lower time bound. Events it already imported keep updating, even when they start earlier. A sync saves its next token after processing every page. If Google expires the token, the member connects a different primary calendar, or their last sync finished 24 hours ago or more, Garden starts another full sync from 90 days ago. A full sync also rereads each linked event that Google did not list, including cancelled ones. It treats a deleted event as cancelled.
 4. One lead copy supplies the title, time, and audience. When the lead records a decline or removal from the invite, Garden revokes that member's access and removes their attendee link. A decline on another copy can revoke only that member's own access. If a Meeting has no eligible members left, Garden deletes it and keeps the event links so an outdated page cannot restore access.
 5. When Google reports a cancellation, the sync checks whether the meeting is still active on another member's calendar. If another copy is active, only the syncing member loses access and their attendee link. When Garden marks the Meeting cancelled, it keeps its audience and links. The summary reads `Cancelled` and the body starts with `Status: cancelled`.
 6. If Google requires new authorization, reconnect Google Calendar in **Connections**.
@@ -52,6 +52,8 @@ Without a connected organizer, Garden trusts the lead guest's copy for the Meeti
 
 Before adding anyone to an existing or previously deleted Meeting, Garden rereads Google Calendar. A non-lead grant needs an active copy for that member and confirmation from the lead's current invitation. A guest copy can have a hidden guest list, and Google can mark any copy's attendees as omitted. When the lead has either restriction, that copy only confirms access for its own matched member. Other members confirm their own access, and the Meeting omits attendee names from its body.
 
+An incomplete list cannot show who was removed from the invite. When Garden writes the Meeting from one, a member keeps access only if they still belong to the workspace and their own active copy synced in the last 24 hours. Everyone else loses access and their `ATTENDED_BY` link, including invitees who never connected Calendar. Once their calendar syncs again, a fresh read of their own copy can restore access. A calendar's first sync counts from when it started.
+
 ### How cancellation works
 
 Google can report a single deleted calendar copy as cancelled. Garden needs a saved event link to handle that copy's cancellation. Under the Meeting lock, Garden rereads other members' linked copies that it has yet to record as cancelled. [Google Calendar event status](https://developers.google.com/workspace/calendar/api/v3/reference/events#status)
@@ -71,6 +73,7 @@ Follow the [Calendar meeting verification path](../../../.agents/skills/verify/f
 
 ## Gaps and follow-up
 
+- The 24-hour check on incomplete guest lists runs only when Garden writes the Meeting. If the lead's copy never changes, a member whose calendar stopped syncing keeps access.
 - Disconnecting Calendar or leaving the workspace does not immediately reconcile existing Meeting links, scopes, or sync records. A later sync of another copy can replace an unavailable lead.
 - Fetching the attached Gemini notes and prompting for Google Drive are C7 part 4. Approval and workspace sharing are C7 part 5.
 - Meetings match by keyword. Semantic search needs Meeting embeddings.
