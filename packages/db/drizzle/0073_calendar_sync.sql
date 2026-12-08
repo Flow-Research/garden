@@ -1,3 +1,7 @@
+-- The foreign keys below block writes to "user" and "organization". If either
+-- table is busy, fail the deploy rather than queue every later write behind it.
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 CREATE TABLE "calendar_event_link" (
 	"workspace_id" uuid NOT NULL,
 	"user_id" uuid NOT NULL,
