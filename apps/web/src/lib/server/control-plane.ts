@@ -85,6 +85,7 @@ export async function resolveWorkspaceId(
         ),
       )
     if (membership) return explicitCandidate
+    return null
   }
 
   const session = await requireSession(input)

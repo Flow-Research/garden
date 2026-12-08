@@ -100,7 +100,12 @@ export async function updateProject(
           input.lead_type === undefined ? existing.leadType : input.lead_type
         const leadId =
           input.lead_id === undefined ? existing.leadId : input.lead_id
-        if (!(await validLead(tx, viewer.workspaceId, leadType, leadId)))
+        const leadChanged =
+          input.lead_type !== undefined || input.lead_id !== undefined
+        if (
+          leadChanged &&
+          !(await validLead(tx, viewer.workspaceId, leadType, leadId))
+        )
           return { kind: 'invalid_lead' }
         await tx
           .update(schema.project)
