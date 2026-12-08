@@ -29,6 +29,7 @@ describe('project deletion (integration)', () => {
       .values({ workspaceId: workspace.workspaceId, title: 'Project' })
       .returning()
     if (!project) throw new Error('Project fixture missing')
+    const projectId = project.id
     const issue = await seedTeamIssue(testDb, {
       workspaceId: workspace.workspaceId,
       teamId: null,
@@ -37,20 +38,20 @@ describe('project deletion (integration)', () => {
     })
     await testDb.db
       .update(schema.issue)
-      .set({ projectId: project.id })
+      .set({ projectId })
       .where(eq(schema.issue.id, issue))
     const automation = randomUUID()
     await testDb.db.insert(schema.automation).values({
       id: automation,
       workspaceId: workspace.workspaceId,
-      projectId: project.id,
+      projectId,
       title: 'Automation',
       assigneeAgentId: workspace.activeAgentId,
       createdBy: workspace.ownerId,
     })
     async function remove(userId: string, role: 'member' | 'admin') {
       const request = jsonRequest(
-        `https://garden.test/api/projects/${project.id}`,
+        `https://garden.test/api/projects/${projectId}`,
         workspace.workspaceId,
         'DELETE',
       )
@@ -61,7 +62,7 @@ describe('project deletion (integration)', () => {
         invocation(
           makeContext({ testDb, userId, role, request }),
           request,
-          { projectId: project.id },
+          { projectId },
           '/api/projects/$projectId',
         ),
       )
@@ -82,7 +83,7 @@ describe('project deletion (integration)', () => {
       await testDb.db
         .select()
         .from(schema.project)
-        .where(eq(schema.project.id, project.id)),
+        .where(eq(schema.project.id, projectId)),
     ).toHaveLength(0)
     expect((await remove(workspace.adminId, 'admin')).status).toBe(404)
   })
