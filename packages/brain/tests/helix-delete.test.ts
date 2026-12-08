@@ -34,7 +34,7 @@ const countNode = (id: number, tenantId: string) =>
 
 // Helix issue #1327: dropping an indexed node failed with "V2 index catalog
 // corruption: active vector document has no tenant partition mapping".
-layer(TestLive, { excludeTestServices: true })('helix delete', (it) => {
+layer(TestLive, { excludeTestServices: true })('helix', (it) => {
   for (const withVector of [true, false]) {
     it.effect.skipIf(skipHelixIntegration)(
       `drops a note ${withVector ? 'with' : 'without'} a vector after ensureIndexes`,
@@ -90,6 +90,39 @@ layer(TestLive, { excludeTestServices: true })('helix delete', (it) => {
         }),
     )
   }
+
+  it.effect.skipIf(skipHelixIntegration)(
+    'round-trips occurredAt and updatedAt through Brain writes',
+    () =>
+      Effect.gen(function* () {
+        const brain = yield* Brain
+        const tenantId = WorkspaceId.make(`ws-dates-${crypto.randomUUID()}`)
+        const occurredAt = DateTime.makeUnsafe(
+          new Date('2026-12-01T10:20:30.000Z'),
+        )
+        const updatedAt = DateTime.makeUnsafe(
+          new Date('2026-12-02T11:21:31.000Z'),
+        )
+        const item = yield* brain.addItem({
+          tenantId,
+          kind: Kind.make('note'),
+          label: 'Date round-trip',
+          occurredAt,
+          updatedAt,
+          origin: {
+            actor: { _tag: 'Human' as const, userId: 'test' },
+            at: DateTime.makeUnsafe(new Date()),
+          },
+        })
+        const loaded = yield* brain.read(item.id, tenantId)
+        expect(loaded?.occurredAt?.pipe(DateTime.toEpochMillis)).toBe(
+          DateTime.toEpochMillis(occurredAt),
+        )
+        expect(loaded?.updatedAt?.pipe(DateTime.toEpochMillis)).toBe(
+          DateTime.toEpochMillis(updatedAt),
+        )
+      }),
+  )
 
   it.effect.skipIf(skipHelixIntegration)(
     'deletes an indexed file and its sections through deleteFile',
