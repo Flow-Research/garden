@@ -104,7 +104,7 @@ An upgrade is one-way. Helix rewrites its storage format when a newer server ope
 
 The 8 Dec upgrade followed these steps. Repeat them for the next version change.
 
-1. Stop the `helix` service. The server closes storage cleanly on `SIGTERM` ([image README](https://github.com/HelixDB/helix-db/blob/main/docker-image/README.md)).
+1. Pause new agent runs and wait for in-flight Brain writes to finish, so no write reaches Helix while it is down. Then stop the `helix` service. The server closes storage cleanly on `SIGTERM` ([image README](https://github.com/HelixDB/helix-db/blob/main/docker-image/README.md)).
 2. Back up the `helix-data` volume with `tar`.
 3. Copy the backup off the server and check its sha256.
 4. Rehearse locally. Restore the backup into a new volume, run the old version and record node, Note and edge counts. Restore it into a second volume, run the new version directly, and record its migration counts. Check that the data counts match, search works, and a Note deletes.

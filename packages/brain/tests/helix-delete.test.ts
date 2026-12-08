@@ -148,14 +148,19 @@ layer(TestLive, { excludeTestServices: true })('helix', (it) => {
             },
           })
           yield* brain.index(file.id, tenantId)
-          expect(
-            (yield* brain.sectionsOf(file.id, tenantId)).length,
-          ).toBeGreaterThan(0)
+          const helix = yield* HelixClient
+          const sectionIds = (yield* brain.sectionsOf(file.id, tenantId)).map(
+            (section) => Number(section.id),
+          )
+          expect(sectionIds.length).toBeGreaterThan(0)
 
           const deleted = yield* brain.deleteFile(file.id, tenantId)
           expect(deleted?.id).toBe(file.id)
           expect(yield* brain.read(file.id, tenantId)).toBeNull()
           expect(yield* brain.sectionsOf(file.id, tenantId)).toStrictEqual([])
+          for (const id of sectionIds) {
+            expect((yield* helix.run(countNode(id, tenantId))).node).toBe(0)
+          }
         }),
       ),
   )
