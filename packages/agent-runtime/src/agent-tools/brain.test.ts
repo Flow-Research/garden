@@ -3,7 +3,11 @@ import { asSchema } from 'ai'
 import { describe, expect, it } from 'vitest'
 import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { CORE_RELATIONSHIP_NAMES } from '@garden/brain/domain/relationships'
-import { createBrainTools, type BrainToolOperations } from './brain'
+import {
+  brainToolViewer,
+  createBrainTools,
+  type BrainToolOperations,
+} from './brain'
 
 const execute = async (
   tool: { execute?: (input: never, options: never) => unknown } | undefined,
@@ -17,7 +21,99 @@ const execute = async (
     } as never,
   )) as Record<string, unknown>
 
+describe('brainToolViewer', () => {
+  it('reads with the run user and Teams', () => {
+    const viewer = brainToolViewer({
+      workspaceId: 'workspace-1',
+      agentId: 'agent-1',
+      runId: 'run-1',
+      userId: 'user-1',
+      teamIds: ['team-1', 'team-2'],
+    })
+
+    expect(viewer.userId).toBe('user-1')
+    expect([...viewer.teamIds]).toEqual(['team-1', 'team-2'])
+  })
+
+  it('drops the user and Teams for the org audience', () => {
+    const viewer = brainToolViewer({
+      workspaceId: 'workspace-1',
+      agentId: 'agent-1',
+      runId: 'run-1',
+      userId: 'user-1',
+      teamIds: ['team-1'],
+      readAudience: 'org',
+    })
+
+    expect(viewer.userId).toBeUndefined()
+    expect(viewer.teamIds.size).toBe(0)
+  })
+})
+
 describe('createBrainTools', () => {
+  it('passes the context Teams to search, item reads and neighborhood', async () => {
+    const seen: string[][] = []
+    const record = (viewer: { teamIds: ReadonlySet<string> } | undefined) => {
+      seen.push([...(viewer?.teamIds ?? [])])
+    }
+    const brain: BrainToolOperations = {
+      read: (id, tenantId, viewer) => {
+        record(viewer)
+        return Effect.succeed({
+          id,
+          tenantId,
+          kind: Kind.make('note'),
+          type: 'task',
+          label: 'Ship invoice export',
+          indexed: true,
+          origin: {
+            actor: { _tag: 'Human', userId: 'user-1' },
+            at: DateTime.makeUnsafe(new Date('2026-01-01T00:00:00Z')),
+          },
+        })
+      },
+      ensureIndexes: () => Effect.void,
+      search: (input) => {
+        record(input.viewer)
+        return Effect.succeed([])
+      },
+      addText: () => Effect.die('unused addText'),
+      updateItemMetadata: () => Effect.die('unused updateItemMetadata'),
+      observeMention: () => Effect.die('unused observeMention'),
+      linkItems: (input) =>
+        Effect.succeed({
+          from: input.from,
+          to: input.to,
+          edge: input.edge,
+          created: true,
+        }),
+      neighborhood: (input) => {
+        record(input.viewer)
+        return Effect.succeed({ items: [], edges: [] })
+      },
+    }
+    const tools = createBrainTools({
+      env: {},
+      ai: { run: async () => ({ data: [] }) },
+      files: { get: async () => null },
+      getContext: () => ({
+        workspaceId: 'workspace-1',
+        agentId: 'agent-1',
+        runId: 'run-1',
+        userId: 'user-1',
+        teamIds: ['team-payments'],
+      }),
+      brain,
+    })
+
+    await execute(tools.brain_search, { query: 'invoice', k: 3 })
+    await execute(tools.brain_link, { from: '1', to: '2', edge: 'REFERENCES' })
+    await execute(tools.brain_neighborhood, { itemId: '1' })
+
+    expect(seen.length).toBeGreaterThanOrEqual(3)
+    for (const teamIds of seen) expect(teamIds).toEqual(['team-payments'])
+  })
+
   it('rejects Garden-owned relationship names before calling linkItems', async () => {
     let linkCalls = 0
     const brain: BrainToolOperations = {
