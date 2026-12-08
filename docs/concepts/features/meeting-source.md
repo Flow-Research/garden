@@ -29,8 +29,8 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 1. Connecting Google Calendar starts a sync. If you connected before Calendar sync was available, reconnect to start it.
 2. The first sync reads events starting 90 days ago, with no upper time limit. Each occurrence of a recurring event is read separately.
 3. Every 10 minutes, Garden checks for changes on connected calendars. A member's running sync finishes before another one starts. Incremental reads use the saved sync token for that primary calendar, and Garden imports only events inside the saved lower time bound. Events it already imported keep updating, even when they start earlier. A sync saves its next token after processing every page. If Google expires the token or the member connects a different primary calendar, Garden starts another full sync from 90 days ago. A full sync also rereads each linked event that Google did not list, including cancelled ones. It treats a deleted event as cancelled.
-4. One lead copy supplies the title, time, and audience. When the lead records a decline or removal from the invite, Garden revokes that member's access and removes their attendee link. A decline or cancellation on another copy can revoke only that member's own access. If a Meeting has no eligible members left, Garden deletes it and keeps the event links so an outdated page cannot restore access.
-5. When a member's calendar copy is cancelled, Garden needs a saved event link for that copy to record the cancellation. Without that link, the member keeps access while another synced copy still lists them as eligible. Cancelling a non-lead copy removes that member's access and attendee link. Cancelling the lead copy does the same when Garden knows another eligible copy is active. Garden remembers the cancellation until that calendar reports an active copy again. If the lead cancels and Garden knows of no other active eligible copy, the Meeting stays available to its remaining audience. The summary reads `Cancelled` and the body starts with `Status: cancelled`. Garden clears that status only after rereading the syncing member's copy and finding it active.
+4. One lead copy supplies the title, time, and audience. When the lead records a decline or removal from the invite, Garden revokes that member's access and removes their attendee link. A decline on another copy can revoke only that member's own access. If a Meeting has no eligible members left, Garden deletes it and keeps the event links so an outdated page cannot restore access.
+5. When Google reports a cancellation, the sync checks whether the meeting is still active on another member's calendar. If another copy is active, only the syncing member loses access and their attendee link. When Garden marks the Meeting cancelled, it keeps its audience and links. The summary reads `Cancelled` and the body starts with `Status: cancelled`.
 6. If Google requires new authorization, reconnect Google Calendar in **Connections**.
 7. With several Google Calendar connections, Garden syncs one calendar and stays on it. **Disconnect** removes all of them, so to sync another calendar, disconnect and then connect only that one.
 
@@ -52,7 +52,18 @@ Without a connected organizer, Garden trusts the lead guest's copy for the Meeti
 
 Before adding anyone to an existing or previously deleted Meeting, Garden rereads Google Calendar. A non-lead grant needs an active copy for that member and confirmation from the lead's current invitation. A guest copy can have a hidden guest list, and Google can mark any copy's attendees as omitted. When the lead has either restriction, that copy only confirms access for its own matched member. Other members confirm their own access, and the Meeting omits attendee names from its body.
 
-If Google denies access to a copy or cannot find it, Garden treats it as unavailable. A temporary read error makes the Workflow retry the page. If retries run out, Garden marks the sync failed and keeps the previous sync token so the next run can process the page again.
+### How cancellation works
+
+Google can report a single deleted calendar copy as cancelled. Garden needs a saved event link to handle that copy's cancellation. Under the Meeting lock, Garden rereads other members' linked copies that it has yet to record as cancelled. [Google Calendar event status](https://developers.google.com/workspace/calendar/api/v3/reference/events#status)
+
+- If any reread finds an active copy, Garden removes only the syncing member's access and `ATTENDED_BY` link.
+- If no reread finds an active copy and at least one confirms cancellation, Garden marks the Meeting cancelled and keeps its audience and links.
+- If every reread is unavailable, Garden marks the Meeting cancelled only if the syncing member is the lead. Otherwise it removes only the syncing member's access and link.
+- With no other copy to reread, Garden marks the Meeting cancelled if another linked copy is already cancelled or the syncing member is the lead. Otherwise it removes only the syncing member's access and link.
+
+A declined copy counts as unavailable, as does a copy Google denies access to or cannot find. A temporary read error makes the Workflow retry the page. If retries run out, Garden marks the sync failed and keeps the previous sync token so the next run can process the page again.
+
+Once the Meeting is cancelled, later cancellations keep its audience, links, and single status line. Clearing the status still requires a fresh Google read that confirms an active copy.
 
 ## How to verify it
 
@@ -65,5 +76,4 @@ Follow the [Calendar meeting verification path](../../../.agents/skills/verify/f
 - Meetings match by keyword. Semantic search needs Meeting embeddings.
 - Brain checks scope after ranking. A restricted Meeting can use a ranked result slot even when the viewer cannot see that Meeting.
 - A Calendar address that differs from a Garden email does not match that member, even on the member's own copy. Support for extra member emails is separate work.
-- Google can report the deletion of a single calendar's copy as `cancelled`. Garden uses the copies it has already synced to decide whether another eligible copy is active. [Google Calendar event status](https://developers.google.com/workspace/calendar/api/v3/reference/events#status)
 - Local browser verification with two authorized calendars remains pending. The local Google OAuth client ID and secret were empty during verification.

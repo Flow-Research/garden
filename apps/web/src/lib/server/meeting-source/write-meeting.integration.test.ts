@@ -1406,7 +1406,107 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       )
     })
 
-    it('revokes a cancelled copy while another copy is active and preserves the last audience', async () => {
+    describe.each([
+      { lead: 'guest', includeUnconnectedInvitee: true },
+      { lead: 'guest', includeUnconnectedInvitee: false },
+      { lead: 'organizer', includeUnconnectedInvitee: false },
+    ] as const)(
+      'whole-event cancellation with $lead lead and unconnected invitee $includeUnconnectedInvitee',
+      ({ lead, includeUnconnectedInvitee }) => {
+        it.each(['Ada', 'Tunde'] as const)(
+          'preserves the audience when %s syncs the cancellation first',
+          async (first) => {
+            const {
+              workspaceId,
+              ada,
+              tunde,
+              third,
+              uid,
+              write,
+              links,
+              event,
+              externalEvent,
+              read,
+              attendeeKeys,
+              planCopy,
+              readCopy,
+              connect,
+            } = await setup(testDb.db, 0, 'ada')
+            await connect(tunde.id)
+            const copy = (userId: string) => {
+              const eventCopy =
+                lead === 'guest' ? externalEvent(userId) : event(userId)
+              return includeUnconnectedInvitee
+                ? {
+                    ...eventCopy,
+                    attendees: [
+                      ...(eventCopy.attendees ?? []),
+                      { email: third.email },
+                    ],
+                  }
+                : eventCopy
+            }
+            readCopy.mockImplementation(async (id) => planCopy(copy(id), id))
+            await write(ada.id, copy(ada.id))
+            await write(tunde.id, copy(tunde.id))
+            const [link] = await links()
+            if (link?.meetingItemId == null)
+              throw new Error('Missing calendar link')
+            const itemId = link.meetingItemId
+            const original = await read(itemId)
+            const audience = includeUnconnectedInvitee
+              ? [ada, tunde, third]
+              : [ada, tunde]
+            const cancellation = (id: string) => ({
+              id: copy(id).id,
+              status: 'cancelled',
+            })
+            readCopy.mockClear()
+            readCopy.mockImplementation(async (id) =>
+              planCopy(cancellation(id), id),
+            )
+
+            const order = first === 'Ada' ? [ada, tunde] : [tunde, ada]
+            for (const [index, syncing] of order.entries()) {
+              const cancelled = cancellation(syncing.id)
+              await write(syncing.id, cancelled)
+              await write(syncing.id, cancelled)
+              for (const invitee of audience) {
+                await expect(read(itemId, invitee.id)).resolves.toMatchObject({
+                  id: itemId,
+                  scope: membersScope(audience.map(({ id }) => id)),
+                  summary: 'Cancelled',
+                  body: `Status: cancelled\n${original?.body}`,
+                })
+              }
+              await expect(attendeeKeys(itemId)).resolves.toEqual(
+                audience.map(({ id }) => personSourceKey(id)).sort(),
+              )
+              expect(
+                (await links()).filter((row) => row.cancelled),
+              ).toHaveLength(index + 1)
+            }
+
+            const other = first === 'Ada' ? tunde : ada
+            expect(readCopy).toHaveBeenCalledWith(
+              other.id,
+              expect.any(String),
+              copy(other.id).id,
+            )
+            expect(readCopy.mock.calls.some(([id]) => id === third.id)).toBe(
+              false,
+            )
+            expect(
+              (await workspaceNotes(workspaceId)).filter(
+                (note) => note[SOURCE_KEY_PROP] === `gcal:${uid}`,
+              ),
+            ).toHaveLength(1)
+          },
+        )
+      },
+    )
+
+    it('revokes only a cancelled guest when a fresh read finds the lead active', async () => {
       const { db } = testDb
       const {
         ada,
@@ -1426,7 +1526,13 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const meetingId = link.meetingItemId
       const cancellation = { id: event(tunde.id).id, status: 'cancelled' }
 
+      readCopy.mockClear()
       await write(tunde.id, cancellation)
+      expect(readCopy).toHaveBeenCalledWith(
+        ada.id,
+        cursor.calendarKey,
+        event(ada.id).id,
+      )
       const meeting = await read(meetingId, ada.id)
       expect(meeting).toMatchObject({ scope: membersScope([ada.id]) })
       expect(meeting).not.toMatchObject({ summary: 'Cancelled' })
@@ -1482,6 +1588,121 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(read(meetingId, tunde.id)).resolves.toBeNull()
       await expect(attendeeKeys(meetingId)).resolves.toEqual([
         personSourceKey(ada.id),
+      ])
+    })
+
+    it.each(['unreadable', 'declined'] as const)(
+      'revokes only a cancelled guest when the lead’s copy is %s',
+      async (leadStatus) => {
+        const {
+          ada,
+          tunde,
+          write,
+          event,
+          links,
+          read,
+          attendeeKeys,
+          planCopy,
+          readCopy,
+        } = await setup(testDb.db)
+        await write(ada.id)
+        await write(tunde.id)
+        const [link] = await links()
+        if (link?.meetingItemId == null)
+          throw new Error('Missing calendar link')
+        const leadCopy = event(ada.id)
+        readCopy.mockClear()
+        readCopy.mockResolvedValue(
+          leadStatus === 'unreadable'
+            ? null
+            : planCopy(
+                {
+                  ...leadCopy,
+                  attendees: leadCopy.attendees?.map((attendee) =>
+                    attendee.self
+                      ? { ...attendee, responseStatus: 'declined' }
+                      : attendee,
+                  ),
+                },
+                ada.id,
+              ),
+        )
+        await write(tunde.id, { id: event(tunde.id).id, status: 'cancelled' })
+
+        expect(readCopy).toHaveBeenCalledWith(
+          ada.id,
+          cursor.calendarKey,
+          leadCopy.id,
+        )
+        await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
+          summary: '',
+          scope: membersScope([ada.id]),
+        })
+        await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
+        await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual([
+          personSourceKey(ada.id),
+        ])
+      },
+    )
+
+    it('retries a cancellation after a temporary read failure without changing the Meeting', async () => {
+      const { ada, tunde, write, event, links, read, attendeeKeys, readCopy } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await write(tunde.id)
+      const [link] = await links()
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
+      const itemId = link.meetingItemId
+      const before = await read(itemId)
+      const cancellation = { id: event(tunde.id).id, status: 'cancelled' }
+      readCopy.mockRejectedValueOnce(
+        new Error('Temporary Google Calendar read failure'),
+      )
+      await expect(write(tunde.id, cancellation)).rejects.toThrow(
+        'Failed to persist the calendar Meeting.',
+      )
+      await expect(read(itemId)).resolves.toEqual(before)
+      expect((await links()).filter((row) => row.cancelled)).toEqual([])
+      await expect(attendeeKeys(itemId)).resolves.toEqual(
+        [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
+      )
+
+      await write(tunde.id, cancellation)
+      await expect(read(itemId, ada.id)).resolves.toMatchObject({
+        summary: '',
+        scope: membersScope([ada.id]),
+      })
+      await expect(read(itemId, tunde.id)).resolves.toBeNull()
+      await expect(attendeeKeys(itemId)).resolves.toEqual([
+        personSourceKey(ada.id),
+      ])
+    })
+
+    it('keeps the remaining audience when the only other linked copy was already cancelled', async () => {
+      const { ada, tunde, write, event, links, read, attendeeKeys, readCopy } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await write(tunde.id)
+      const [link] = await links()
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
+      const itemId = link.meetingItemId
+
+      await write(ada.id, { id: event(ada.id).id, status: 'cancelled' })
+      await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+        summary: '',
+        scope: membersScope([tunde.id]),
+        origin: { actor: { _tag: 'Human', userId: ada.id } },
+      })
+      readCopy.mockClear()
+      await write(tunde.id, { id: event(tunde.id).id, status: 'cancelled' })
+      expect(readCopy).not.toHaveBeenCalled()
+      await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+        summary: 'Cancelled',
+        scope: membersScope([tunde.id]),
+      })
+      await expect(read(itemId, ada.id)).resolves.toBeNull()
+      await expect(attendeeKeys(itemId)).resolves.toEqual([
+        personSourceKey(tunde.id),
       ])
     })
 
@@ -1627,6 +1848,55 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         })
       },
     )
+
+    it('restores from a fresh guest copy without replacing the active lead', async () => {
+      const {
+        ada,
+        tunde,
+        write,
+        event,
+        links,
+        read,
+        attendeeKeys,
+        planCopy,
+        readCopy,
+      } = await setup(testDb.db)
+      const adaCopy = event(ada.id)
+      const tundeCopy = event(tunde.id)
+      await write(ada.id, adaCopy)
+      await write(tunde.id, tundeCopy)
+      const [link] = await links()
+      if (link?.meetingItemId == null) throw new Error('Missing calendar link')
+      const itemId = link.meetingItemId
+      const original = await read(itemId)
+      const cancellation = { id: tundeCopy.id, status: 'cancelled' }
+      readCopy.mockResolvedValueOnce(
+        planCopy({ ...cancellation, id: adaCopy.id }, ada.id),
+      )
+      await write(tunde.id, cancellation)
+      await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+        summary: 'Cancelled',
+      })
+
+      const restoredGuest = { ...tundeCopy, summary: 'Private guest title' }
+      readCopy.mockImplementation(async (id) =>
+        id === ada.id ? planCopy(adaCopy, id) : null,
+      )
+      await write(tunde.id, restoredGuest)
+      await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+        summary: 'Cancelled',
+      })
+
+      readCopy.mockImplementation(async (id) =>
+        planCopy(id === ada.id ? adaCopy : restoredGuest, id),
+      )
+      await write(tunde.id, restoredGuest)
+      await expect(read(itemId, tunde.id)).resolves.toEqual(original)
+      await expect(attendeeKeys(itemId)).resolves.toEqual(
+        [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
+      )
+      expect((await links()).filter((row) => row.cancelled)).toEqual([])
+    })
 
     it('writes separate Meetings for separate occurrences', async () => {
       const { db } = testDb

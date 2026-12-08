@@ -100,6 +100,7 @@ const eventLinkColumns = [
 
 const CANCELLED_SUMMARY = 'Cancelled'
 const CANCELLED_BODY_LINE = 'Status: cancelled'
+const CANCELLED_BODY_PREFIX = `${CANCELLED_BODY_LINE}\n`
 const ATTENDED_BY = 'ATTENDED_BY'
 
 const meetingLinksFilter = (workspaceId: WorkspaceId, key: string) =>
@@ -157,33 +158,70 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
     )
     if (copy === undefined || copy.cancelled) return Exit.succeed(processed)
 
-    const result = await Effect.runPromiseExit(
-      Effect.gen(function* () {
-        const item = yield* copy.meetingItemId === null
-          ? brain.readMeetingByCanonicalKey(workspaceId, copy.meetingKey)
-          : brain.read(ItemId.make(copy.meetingItemId), workspaceId, null)
+    const existing = await Effect.runPromiseExit(
+      copy.meetingItemId === null
+        ? brain.readMeetingByCanonicalKey(workspaceId, copy.meetingKey)
+        : brain.read(ItemId.make(copy.meetingItemId), workspaceId, null),
+    )
+    if (Exit.isFailure(existing)) return Exit.failCause(existing.cause)
+    const item = existing.value
+    if (
+      item?.tenantId === workspaceId &&
+      item.type === 'meeting' &&
+      item.canonical?.value === copy.meetingKey &&
+      item.summary !== CANCELLED_SUMMARY
+    ) {
+      const otherCopies = copies.filter((row) => row.userId !== userId)
+      const uncheckedCopies = otherCopies.filter((row) => !row.cancelled)
+      let cancelled =
+        meetingAuthor(item) === userId ||
+        (uncheckedCopies.length === 0 && otherCopies.length > 0)
+      for (const other of uncheckedCopies) {
+        const live = await input.readCopy(
+          other.userId,
+          other.calendarKey,
+          other.googleEventId,
+        )
+        if (live === null || declined(live)) continue
         if (
-          item?.tenantId !== workspaceId ||
-          item.type !== 'meeting' ||
-          item.canonical?.value !== copy.meetingKey
-        )
-          return
-        const audience = new Set(meetingAudience(item))
-        const anotherCopyIsActive = copies.some(
-          (row) =>
-            row.userId !== userId &&
-            row.meetingItemId !== null &&
-            !row.cancelled &&
-            audience.has(row.userId),
-        )
-        if (anotherCopyIsActive || meetingAuthor(item) !== userId) {
-          const removed = audience.delete(userId)
+          live.kind === 'cancel' &&
+          live.googleEventId === other.googleEventId
+        ) {
+          cancelled = true
+        } else if (meetingKey(live) === copy.meetingKey) {
+          cancelled = false
+          break
+        }
+      }
+
+      const audience = new Set(meetingAudience(item))
+      const removed = !cancelled && audience.delete(userId)
+      const result = await Effect.runPromiseExit(
+        Effect.gen(function* () {
+          if (cancelled) {
+            const body = item.body ?? ''
+            yield* brain.addItem(
+              {
+                ...item,
+                summary: CANCELLED_SUMMARY,
+                body:
+                  body === CANCELLED_BODY_LINE ||
+                  body.startsWith(CANCELLED_BODY_PREFIX)
+                    ? body
+                    : body
+                      ? CANCELLED_BODY_PREFIX + body
+                      : CANCELLED_BODY_LINE,
+              },
+              'update',
+            )
+            return
+          }
           if (audience.size === 0) {
             yield* brain.deleteMeeting({
               tenantId: workspaceId,
               itemId: item.id,
             })
-            return 'deleted' as const
+            return
           }
           if (removed) {
             yield* brain.addItem(
@@ -192,31 +230,15 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
             )
           }
           yield* reconcileAttendees(input, item.id, audience, new Map())
-          return
-        }
-
-        const body = item.body ?? ''
-        yield* brain.addItem(
-          {
-            ...item,
-            summary: CANCELLED_SUMMARY,
-            body:
-              body === CANCELLED_BODY_LINE ||
-              body.startsWith(`${CANCELLED_BODY_LINE}\n`)
-                ? body
-                : [CANCELLED_BODY_LINE, body].filter(Boolean).join('\n'),
-          },
-          'update',
-        )
-        return undefined
-      }),
-    )
-    if (Exit.isFailure(result)) return Exit.failCause(result.cause)
-    if (result.value === 'deleted') {
-      await tx
-        .update(calendarEventLink)
-        .set({ meetingItemId: null })
-        .where(meetingLinksFilter(workspaceId, link.meetingKey))
+        }),
+      )
+      if (Exit.isFailure(result)) return Exit.failCause(result.cause)
+      if (!cancelled && audience.size === 0) {
+        await tx
+          .update(calendarEventLink)
+          .set({ meetingItemId: null })
+          .where(meetingLinksFilter(workspaceId, link.meetingKey))
+      }
     }
     await tx.update(calendarEventLink).set({ cancelled: true }).where(match)
     return Exit.succeed(processed)
@@ -393,7 +415,7 @@ async function confirmMembers(
       plan.memberUserIds.includes(userId) &&
       !nonMembers.has(userId) &&
       (lead?.attendeesIncomplete || lead?.memberUserIds.includes(userId))
-    if (own?.cancelled || canJoin) {
+    if (own?.cancelled || canJoin || stored?.summary === CANCELLED_SUMMARY) {
       const live = await readOwn()
       if (live?.kind !== 'meeting') return unchanged
       if (canJoin && live.memberUserIds.includes(userId)) current.add(userId)
@@ -590,6 +612,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       const result = await Effect.runPromiseExit(
         Effect.gen(function* () {
           const scope = membersScope([...audience])
+          const restored = active && stored?.summary === CANCELLED_SUMMARY
           let item = stored
           if (details !== undefined) {
             const origin =
@@ -616,10 +639,24 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
             )
           } else if (
             stored !== null &&
-            (audience.size !== meetingAudience(stored).length ||
+            (restored ||
+              audience.size !== meetingAudience(stored).length ||
               meetingAudience(stored).some((id) => !audience.has(id)))
           ) {
-            item = yield* brain.addItem({ ...stored, scope }, 'update')
+            let body = stored.body
+            if (restored && body === CANCELLED_BODY_LINE) body = ''
+            if (restored && body?.startsWith(CANCELLED_BODY_PREFIX)) {
+              body = body.slice(CANCELLED_BODY_PREFIX.length)
+            }
+            item = yield* brain.addItem(
+              {
+                ...stored,
+                scope,
+                body,
+                summary: restored ? '' : stored.summary,
+              },
+              'update',
+            )
           }
           if (item === null) return null
           if (
