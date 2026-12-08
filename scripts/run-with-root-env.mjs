@@ -13,9 +13,14 @@ if (!command) {
 
 if (existsSync(rootEnvPath)) loadEnvFile(rootEnvPath)
 
-const child = spawn(command, args, {
+// Windows exposes package-manager shims as `.cmd` files; POSIX exposes
+// executable files without an extension.
+const executable = process.platform === 'win32' ? `${command}.cmd` : command
+
+const child = spawn(executable, args, {
   env: process.env,
   stdio: 'inherit',
+  shell: process.platform === 'win32',
 })
 
 child.on('error', (cause) => {

@@ -1,4 +1,4 @@
-﻿DO $$
+DO $$
 DECLARE
   issue_count integer;
   automation_count integer;
