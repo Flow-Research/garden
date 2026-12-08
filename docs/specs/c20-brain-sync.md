@@ -81,88 +81,88 @@ Missing one write path means the Brain drifts with no error. This list was built
 
 ### `user.name`
 
-| Path | Where | In our transaction? |
-| --- | --- | --- |
-| Profile edit, `PATCH /api/me` | `apps/web/src/routes/api/me.ts:76` | No transaction |
-| Sign-up, `authClient.signUp.email` | Better Auth adapter, configured at `apps/web/src/lib/auth/instance.ts:533` | Better Auth's own |
-| Google sign-in creating a user | Better Auth adapter | Better Auth's own |
-| Better Auth `POST /api/auth/update-user` | Defined as `createAuthEndpoint("/update-user")` in `better-auth/dist/api/routes/update-user.mjs:14`. Reached through the auth catch-all route `apps/web/src/routes/api/auth/$.ts`. The Garden UI does not call it, but any signed-in user can | Better Auth's own |
+| Path                                     | Where                                                                                                                                                                                                                                         | In our transaction? |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| Profile edit, `PATCH /api/me`            | `apps/web/src/routes/api/me.ts:76`                                                                                                                                                                                                            | No transaction      |
+| Sign-up, `authClient.signUp.email`       | Better Auth adapter, configured at `apps/web/src/lib/auth/instance.ts:533`                                                                                                                                                                    | Better Auth's own   |
+| Google sign-in creating a user           | Better Auth adapter                                                                                                                                                                                                                           | Better Auth's own   |
+| Better Auth `POST /api/auth/update-user` | Defined as `createAuthEndpoint("/update-user")` in `better-auth/dist/api/routes/update-user.mjs:14`. Reached through the auth catch-all route `apps/web/src/routes/api/auth/$.ts`. The Garden UI does not call it, but any signed-in user can | Better Auth's own   |
 
 ### `member` (workspace membership)
 
-| Path | Where | Needs sync? |
-| --- | --- | --- |
-| Workspace creation adds the owner | `apps/web/src/lib/server/workspaces/create-service.ts:134` (`auth.api.createOrganization`) | Yes |
-| Invitation accepted | `apps/web/src/lib/server/invitation-acceptance.ts:280` (`auth.api.acceptInvitation`) | Yes |
-| Member removed | `apps/web/src/routes/api/workspaces/$id/members/$memberId.ts:231` (`auth.api.removeMember`) | Yes |
-| Role change | `$memberId.ts:156` (`auth.api.updateMemberRole`) | No change to the copy. It changes who can see team copies, which `loadBrainViewerTeamIds` reads live from Postgres |
-| GitHub identity | `apps/web/src/lib/server/workspace-members.ts:170` (`updateMemberGithubIdentity`) and `:229` (`refreshMemberGithubLoginByUserId`) | No |
-| Workspace deleted | `organization` cascade | No (out of scope) |
+| Path                              | Where                                                                                                                             | Needs sync?                                                                                                        |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Workspace creation adds the owner | `apps/web/src/lib/server/workspaces/create-service.ts:134` (`auth.api.createOrganization`)                                        | Yes                                                                                                                |
+| Invitation accepted               | `apps/web/src/lib/server/invitation-acceptance.ts:280` (`auth.api.acceptInvitation`)                                              | Yes                                                                                                                |
+| Member removed                    | `apps/web/src/routes/api/workspaces/$id/members/$memberId.ts:231` (`auth.api.removeMember`)                                       | Yes                                                                                                                |
+| Role change                       | `$memberId.ts:156` (`auth.api.updateMemberRole`)                                                                                  | No change to the copy. It changes who can see team copies, which `loadBrainViewerTeamIds` reads live from Postgres |
+| GitHub identity                   | `apps/web/src/lib/server/workspace-members.ts:170` (`updateMemberGithubIdentity`) and `:229` (`refreshMemberGithubLoginByUserId`) | No                                                                                                                 |
+| Workspace deleted                 | `organization` cascade                                                                                                            | No (out of scope)                                                                                                  |
 
 ### `team`
 
-| Path | Where |
-| --- | --- |
-| Create | `apps/web/src/lib/server/teams.ts:488` (`createTeam`) |
-| Rename or edit description | `teams.ts:590` (`updateTeam`) |
-| Transfer owner | `teams.ts:696` (`transferTeamOwner`). Owner is not copied, so no sync |
-| Delete | `teams.ts:1023` (`deleteTeam`). Refused while the team has issues (`has_issues`) |
-| Workspace deleted | `organization` cascade |
+| Path                       | Where                                                                            |
+| -------------------------- | -------------------------------------------------------------------------------- |
+| Create                     | `apps/web/src/lib/server/teams.ts:488` (`createTeam`)                            |
+| Rename or edit description | `teams.ts:590` (`updateTeam`)                                                    |
+| Transfer owner             | `teams.ts:696` (`transferTeamOwner`). Owner is not copied, so no sync            |
+| Delete                     | `teams.ts:1023` (`deleteTeam`). Refused while the team has issues (`has_issues`) |
+| Workspace deleted          | `organization` cascade                                                           |
 
 ### `team_member`
 
-| Path | Where |
-| --- | --- |
-| Team creation adds the owner | `teams.ts:503` |
-| Add member | `teams.ts:797` (`addTeamMember`) |
-| Remove member | `teams.ts:919` (`removeTeamMember`) |
-| Invitation with teams | `apps/web/src/lib/server/invitation-teams.ts:215` |
-| Team, user, agent or workspace deleted | Postgres cascades on `team_member` |
+| Path                                   | Where                                             |
+| -------------------------------------- | ------------------------------------------------- |
+| Team creation adds the owner           | `teams.ts:503`                                    |
+| Add member                             | `teams.ts:797` (`addTeamMember`)                  |
+| Remove member                          | `teams.ts:919` (`removeTeamMember`)               |
+| Invitation with teams                  | `apps/web/src/lib/server/invitation-teams.ts:215` |
+| Team, user, agent or workspace deleted | Postgres cascades on `team_member`                |
 
 ### `issue`
 
 Inserts:
 
-| Path | Where |
-| --- | --- |
-| `createIssue` service, used by `POST /api/issues`, the agent `create_issue` tool and `create_child_issue` | `packages/server/src/issues/server.ts:1051` |
-| GitHub repository import and issue sync | `apps/web/src/lib/server/github-issue-sync.ts:263` |
+| Path                                                                                                      | Where                                              |
+| --------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `createIssue` service, used by `POST /api/issues`, the agent `create_issue` tool and `create_child_issue` | `packages/server/src/issues/server.ts:1051`        |
+| GitHub repository import and issue sync                                                                   | `apps/web/src/lib/server/github-issue-sync.ts:263` |
 
 Updates that change a copied field or a link (title, description, status, assignee, team, parent, project):
 
-| Path | Fields | Where |
-| --- | --- | --- |
-| `PUT /api/issues/:id` via `updateIssueRow` | any, including `team_id` and `parent_id` | `apps/web/src/routes/api/issues/$id.ts:246`, `apps/web/src/lib/server/queries/issues/issue-rows.ts:36`. No transaction |
-| GitHub webhook apply | title, description, status | `apps/web/src/lib/server/github-webhook-apply.ts:236` |
-| GitHub pull request webhook | status | `apps/web/src/lib/server/github-webhook-pull-request.ts:302` |
-| Work product review | status | `apps/web/src/lib/server/work-products.ts:645` |
-| Agent proposal approval | assignee | `apps/web/src/lib/server/agent-proposal-request.ts:210` |
-| Team member removal reassigns open issues to the owner | assignee | `apps/web/src/lib/server/teams.ts:988` |
-| Issue run finishing | status | `packages/agent-runtime/src/issue-run-sub-agent.ts:1368` |
-| `update_issue_status` tool | status | `packages/agent-runtime/src/agent-tools/update-issue-status.ts:109` |
-| `mark_blocked` tool | status | `packages/agent-runtime/src/agent-tools/mark-blocked.ts:78` |
-| `create_work_product`, `revise_work_product` tools | status | `packages/agent-runtime/src/agent-tools/create-work-product.ts:74`, `revise-work-product.ts:95` |
-| Chat sub-agent tools: assign to member, assign to agent, change status | assignee, status | `packages/agent-runtime/src/chat-sub-agent-tools.ts:1257, 1376, 1472` |
-| Project delete clears `project_id` (PR #522) | project | `apps/web/src/lib/server/projects.ts` in #522 |
-| Parent deleted | parent (`SET NULL`) | Postgres cascade |
+| Path                                                                   | Fields                                   | Where                                                                                                                  |
+| ---------------------------------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `PUT /api/issues/:id` via `updateIssueRow`                             | any, including `team_id` and `parent_id` | `apps/web/src/routes/api/issues/$id.ts:246`, `apps/web/src/lib/server/queries/issues/issue-rows.ts:36`. No transaction |
+| GitHub webhook apply                                                   | title, description, status               | `apps/web/src/lib/server/github-webhook-apply.ts:236`                                                                  |
+| GitHub pull request webhook                                            | status                                   | `apps/web/src/lib/server/github-webhook-pull-request.ts:302`                                                           |
+| Work product review                                                    | status                                   | `apps/web/src/lib/server/work-products.ts:645`                                                                         |
+| Agent proposal approval                                                | assignee                                 | `apps/web/src/lib/server/agent-proposal-request.ts:210`                                                                |
+| Team member removal reassigns open issues to the owner                 | assignee                                 | `apps/web/src/lib/server/teams.ts:988`                                                                                 |
+| Issue run finishing                                                    | status                                   | `packages/agent-runtime/src/issue-run-sub-agent.ts:1368`                                                               |
+| `update_issue_status` tool                                             | status                                   | `packages/agent-runtime/src/agent-tools/update-issue-status.ts:109`                                                    |
+| `mark_blocked` tool                                                    | status                                   | `packages/agent-runtime/src/agent-tools/mark-blocked.ts:78`                                                            |
+| `create_work_product`, `revise_work_product` tools                     | status                                   | `packages/agent-runtime/src/agent-tools/create-work-product.ts:74`, `revise-work-product.ts:95`                        |
+| Chat sub-agent tools: assign to member, assign to agent, change status | assignee, status                         | `packages/agent-runtime/src/chat-sub-agent-tools.ts:1257, 1376, 1472`                                                  |
+| Project delete clears `project_id` (PR #522)                           | project                                  | `apps/web/src/lib/server/projects.ts` in #522                                                                          |
+| Parent deleted                                                         | parent (`SET NULL`)                      | Postgres cascade                                                                                                       |
 
 Updates that change nothing the Brain holds. The trigger skips these: `active_run_id` (`run-service.ts:482, 622, 810`, `issue-run-reconciler.ts:181`, `issue-run-sub-agent.ts:1758, 1838`, `issue-run-tool-context.ts:242`), `source_summary` (`github-issue-sync.ts:605`, `packages/server/src/issues/source-binding.ts:155, 183`), `position`, `priority`, `due_date`, `labels`.
 
 Deletes:
 
-| Path | Where |
-| --- | --- |
+| Path                                          | Where                                                                           |
+| --------------------------------------------- | ------------------------------------------------------------------------------- |
 | `DELETE /api/issues/:id` via `deleteIssueRow` | `apps/web/src/routes/api/issues/$id.ts:370`, `issue-rows.ts:54`. No transaction |
-| Workspace deleted | `organization` cascade |
+| Workspace deleted                             | `organization` cascade                                                          |
 
 ### Migrations and scripts
 
-| Migration | Writes | Effect on the Brain |
-| --- | --- | --- |
-| `0039_sloppy_morgan_stark.sql` | `issue` | Already applied before C20. Covered by the one-time copy |
-| `0054_not_null_timestamps.sql` | `user` (`created_at`, `updated_at`), `member` (`created_at`) | None. No copied column changes |
-| `0058_issue_position_fractional_index.sql` | `issue.position` | None |
-| `0072_backfill_product_tour_completed.sql` | `user` (`product_tour_completed_at`) | None |
+| Migration                                  | Writes                                                       | Effect on the Brain                                      |
+| ------------------------------------------ | ------------------------------------------------------------ | -------------------------------------------------------- |
+| `0039_sloppy_morgan_stark.sql`             | `issue`                                                      | Already applied before C20. Covered by the one-time copy |
+| `0054_not_null_timestamps.sql`             | `user` (`created_at`, `updated_at`), `member` (`created_at`) | None. No copied column changes                           |
+| `0058_issue_position_fractional_index.sql` | `issue.position`                                             | None                                                     |
+| `0072_backfill_product_tour_completed.sql` | `user` (`product_tour_completed_at`)                         | None                                                     |
 
 All four ran before the triggers exist. A future data migration that changes a copied column will enqueue its rows automatically, because triggers fire for migrations like any other writer. No script in `scripts/` writes these tables. Test fixtures insert rows directly and will enqueue outbox rows. That is harmless in tests that never drain.
 
@@ -191,14 +191,14 @@ The trigger only records which entity changed. Every decision about what the Bra
 
 The note does not carry the change. It carries the name of the entity that changed. The drainer reads the current Postgres row and makes the Brain match it. This makes ordering stop mattering, makes retries safe, and collapses many edits to one task into one Brain write.
 
-| Table | Fires on | Enqueues |
-| --- | --- | --- |
-| `user` | `UPDATE` when `name` changes | one `person` row per workspace in `member` for that user |
-| `member` | `INSERT`, `DELETE` | `person` for `(organization_id, user_id)` |
-| `team` | `INSERT`, `DELETE`, `UPDATE` when `name` or `description` changes | `team` for `(workspace_id, id)` |
-| `team_member` | `INSERT`, `DELETE`, only when `user_id` is set | `person` for `(workspace_id, user_id)` |
-| `issue` | `INSERT`, `DELETE`, `UPDATE` when any of `title`, `description`, `status`, `assignee_type`, `assignee_id`, `team_id`, `parent_id`, `project_id` changes | `task` for `(workspace_id, id)` |
-| `project` (after #522) | `INSERT`, `DELETE`, `UPDATE` when `title` or `description` changes | `project` for `(workspace_id, id)` |
+| Table                  | Fires on                                                                                                                                                | Enqueues                                                 |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `user`                 | `UPDATE` when `name` changes                                                                                                                            | one `person` row per workspace in `member` for that user |
+| `member`               | `INSERT`, `DELETE`                                                                                                                                      | `person` for `(organization_id, user_id)`                |
+| `team`                 | `INSERT`, `DELETE`, `UPDATE` when `name` or `description` changes                                                                                       | `team` for `(workspace_id, id)`                          |
+| `team_member`          | `INSERT`, `DELETE`, only when `user_id` is set                                                                                                          | `person` for `(workspace_id, user_id)`                   |
+| `issue`                | `INSERT`, `DELETE`, `UPDATE` when any of `title`, `description`, `status`, `assignee_type`, `assignee_id`, `team_id`, `parent_id`, `project_id` changes | `task` for `(workspace_id, id)`                          |
+| `project` (after #522) | `INSERT`, `DELETE`, `UPDATE` when `title` or `description` changes                                                                                      | `project` for `(workspace_id, id)`                       |
 
 `UPDATE` triggers use a `WHEN (OLD.x IS DISTINCT FROM NEW.x OR ...)` clause. Postgres checks it before calling the function, so run bookkeeping (`active_run_id`), drag reordering (`position`) and `source_summary` writes cost nothing. `IS DISTINCT FROM` treats two nulls as equal, which plain `<>` does not. ([CREATE TRIGGER, `WHEN`](https://www.postgresql.org/docs/current/sql-createtrigger.html), [comparison operators](https://www.postgresql.org/docs/current/functions-comparison.html))
 
@@ -219,18 +219,22 @@ export const brainSyncOutbox = pgTable(
     version: bigint('version', { mode: 'number' }).notNull().default(1),
     attempts: integer('attempts').notNull().default(0),
     nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true })
-      .notNull().default(sql`now()`),
+      .notNull()
+      .default(sql`now()`),
     leaseUntil: timestamp('lease_until', { withTimezone: true }),
     leaseToken: uuid('lease_token'),
     lastError: text('last_error'),
     enqueuedAt: timestamp('enqueued_at', { withTimezone: true })
-      .notNull().default(sql`now()`),
+      .notNull()
+      .default(sql`now()`),
   },
   (t) => [
     primaryKey({ columns: [t.workspaceId, t.kind, t.entityId] }),
     index('brain_sync_outbox_due_idx').on(t.nextAttemptAt),
-    check('brain_sync_outbox_kind_check',
-      sql`${t.kind} in ('person', 'team', 'task', 'project')`),
+    check(
+      'brain_sync_outbox_kind_check',
+      sql`${t.kind} in ('person', 'team', 'task', 'project')`,
+    ),
   ],
 )
 ```
@@ -391,13 +395,13 @@ I ran the claim, the trigger upsert during an active lease, the stale-version de
 
 Neon suspends a database compute after five minutes with no activity, and Garden is billed for the time the compute is awake ([Neon scale to zero](https://neon.com/docs/introduction/scale-to-zero)). A drain that runs every minute runs a query every minute, so that database never suspends. Garden is on Neon's Launch plan and wants no idle cost where it is not needed.
 
-| Target | Deployed from | Cron | Why |
-| --- | --- | --- | --- |
-| `staging` (production) | `main` | `* * * * *` (every minute) | Users expect edits to reach search within a minute. Takes effect only when C20 reaches `main`, so it costs nothing until then |
-| `dev` (garden-dev) | `dev` | `*/30 * * * *` (every 30 minutes) | Lets the dev compute sleep between drains |
-| `eval` (PR #521) | GitHub Actions | none | The eval run drains once itself, after loading the test company and before running tasks |
-| `preview` | any branch | none | Preview shares the live Postgres origin (`deploy-targets.mjs` comment), so a preview drain would write production rows to the preview Brain |
-| local | `pnpm dev` | none | Tests call the drainer directly |
+| Target                 | Deployed from  | Cron                              | Why                                                                                                                                         |
+| ---------------------- | -------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `staging` (production) | `main`         | `* * * * *` (every minute)        | Users expect edits to reach search within a minute. Takes effect only when C20 reaches `main`, so it costs nothing until then               |
+| `dev` (garden-dev)     | `dev`          | `*/30 * * * *` (every 30 minutes) | Lets the dev compute sleep between drains                                                                                                   |
+| `eval` (PR #521)       | GitHub Actions | none                              | The eval run drains once itself, after loading the test company and before running tasks                                                    |
+| `preview`              | any branch     | none                              | Preview shares the live Postgres origin (`deploy-targets.mjs` comment), so a preview drain would write production rows to the preview Brain |
+| local                  | `pnpm dev`     | none                              | Tests call the drainer directly                                                                                                             |
 
 How the schedule is set:
 
@@ -412,6 +416,7 @@ How the schedule is set:
    ```
 
    Alchemy always sends a full list, and Cloudflare replaces a Worker's crons with the list it is given. An empty list removes them all. A missing list would leave old crons in place, which is why the field is required, not optional. ([Cloudflare cron triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/))
+
 3. **`apps/web/wrangler.jsonc`** is for local development only. It keeps its two crons and gets no drain cron. The comment at `alchemy.run.ts:177` changes from "must match" to "shared crons must match; the drain cron is per target".
 4. **`apps/web/src/server.ts:361`** registers the drain job under every distinct non-null `brainSyncCron` value, read from one exported constant so the job map and the targets cannot disagree. A cron string with no job already logs `scheduled.unknown_cron`.
 5. **`scripts/verify-deploy-config.mjs`** gains checks that fail the build when:
@@ -465,12 +470,12 @@ Each writer lives in `apps/web/src/lib/server/brain-sync/`, takes `(db, brain, w
 
 ### Canonical keys
 
-| Kind | `canonical.type` | `canonical.value` |
-| --- | --- | --- |
-| Person | `user` | `user:<user.id>` (existing, `personSourceKey`) |
-| Team | `team` | `team:<team.id>` |
-| Task | `task` | `task:<issue.id>` |
-| Project | `project` | `project:<project.id>` |
+| Kind    | `canonical.type` | `canonical.value`                              |
+| ------- | ---------------- | ---------------------------------------------- |
+| Person  | `user`           | `user:<user.id>` (existing, `personSourceKey`) |
+| Team    | `team`           | `team:<team.id>`                               |
+| Task    | `task`           | `task:<issue.id>`                              |
+| Project | `project`        | `project:<project.id>`                         |
 
 The proposed keys do not collide with any writer that exists today:
 
@@ -534,9 +539,9 @@ export const RESERVED_NOTE_KEY_PREFIXES = {
 
 Some link targets will never exist, no matter how often the writer retries:
 
-| Case | Why it cannot exist |
-| --- | --- |
-| Task assignee is not a workspace member (`writeBrainPerson` returns `not_member`) | The user left. Postgres still has them as assignee |
+| Case                                                                                  | Why it cannot exist                                                        |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Task assignee is not a workspace member (`writeBrainPerson` returns `not_member`)     | The user left. Postgres still has them as assignee                         |
 | `parent_id` points at an issue in another workspace, or `project_id` points at no row | The Postgres reference is broken. `project_id` has no foreign key on `dev` |
 
 For these, the writer saves the copy and every other link, removes any stale link of that edge type, and leaves the missing link out. It returns `written` with `skippedLinks: [{ edge, target, reason }]`. The drainer logs `brain_sync.link_skipped` once, with an error type and code, and deletes the note like any success. There is no retry. The note comes back only when the task changes again, and then the writer checks again.
@@ -570,18 +575,18 @@ readonly deleteItemByKey: (input: {
 
 ### Each case
 
-| Case | Postgres | Notes enqueued | Brain result |
-| --- | --- | --- | --- |
-| Task deleted | `issue` row gone. Children get `parent_id = null` by cascade | `task` for the deleted task and for each child | Task copy deleted with all its links. Each child's writer finds no parent, and the `SUBTASK_OF` link is already gone |
-| Task moved to another team | `team_id` changes | `task` | Scope changes to the new team. `BELONGS_TO` to the old team unlinked, to the new team linked |
-| Task moved from a team to the workspace | `team_id` becomes null | `task` | Scope becomes `org`. `BELONGS_TO` unlinked |
-| Task moved to another project | `project_id` changes | `task` | `PART_OF` to the old project unlinked, to the new one linked |
-| Task reassigned | `assignee_*` changes | `task` | `ASSIGNED_TO` set by comparison. `assigneeAgentId` set or cleared |
-| Person leaves a team | `team_member` row gone | `person` | `MEMBER_OF` to that team unlinked. Open issues reassigned to the owner in the same transaction (`teams.ts:988`) enqueue `task`, so `ASSIGNED_TO` moves too |
-| User removed from the workspace | `member` row gone. `team_member` rows stay until the separate fix | `person` | `not_member`: every `MEMBER_OF` removed, Person copy kept. Tasks still assigned to them in Postgres keep `ASSIGNED_TO` to the kept Person |
-| Team deleted | `team` row gone, `team_member` rows cascade. Issues block the delete | `team`, and `person` for each former member | Team copy deleted with its incoming `MEMBER_OF` links |
-| Project deleted (#522) | `project` row gone. Its issues get `project_id = null` in the same transaction | `project`, and `task` for each of its tasks | Project copy deleted with every incoming `PART_OF` |
-| Workspace deleted | Everything cascades. Outbox rows stay, because they have no foreign key | Child-table notes for the workspace | Drainer finds no workspace and deletes the notes. The Brain keeps the workspace's items (known gap below) |
+| Case                                    | Postgres                                                                       | Notes enqueued                                 | Brain result                                                                                                                                               |
+| --------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Task deleted                            | `issue` row gone. Children get `parent_id = null` by cascade                   | `task` for the deleted task and for each child | Task copy deleted with all its links. Each child's writer finds no parent, and the `SUBTASK_OF` link is already gone                                       |
+| Task moved to another team              | `team_id` changes                                                              | `task`                                         | Scope changes to the new team. `BELONGS_TO` to the old team unlinked, to the new team linked                                                               |
+| Task moved from a team to the workspace | `team_id` becomes null                                                         | `task`                                         | Scope becomes `org`. `BELONGS_TO` unlinked                                                                                                                 |
+| Task moved to another project           | `project_id` changes                                                           | `task`                                         | `PART_OF` to the old project unlinked, to the new one linked                                                                                               |
+| Task reassigned                         | `assignee_*` changes                                                           | `task`                                         | `ASSIGNED_TO` set by comparison. `assigneeAgentId` set or cleared                                                                                          |
+| Person leaves a team                    | `team_member` row gone                                                         | `person`                                       | `MEMBER_OF` to that team unlinked. Open issues reassigned to the owner in the same transaction (`teams.ts:988`) enqueue `task`, so `ASSIGNED_TO` moves too |
+| User removed from the workspace         | `member` row gone. `team_member` rows stay until the separate fix              | `person`                                       | `not_member`: every `MEMBER_OF` removed, Person copy kept. Tasks still assigned to them in Postgres keep `ASSIGNED_TO` to the kept Person                  |
+| Team deleted                            | `team` row gone, `team_member` rows cascade. Issues block the delete           | `team`, and `person` for each former member    | Team copy deleted with its incoming `MEMBER_OF` links                                                                                                      |
+| Project deleted (#522)                  | `project` row gone. Its issues get `project_id = null` in the same transaction | `project`, and `task` for each of its tasks    | Project copy deleted with every incoming `PART_OF`                                                                                                         |
+| Workspace deleted                       | Everything cascades. Outbox rows stay, because they have no foreign key        | Child-table notes for the workspace            | Drainer finds no workspace and deletes the notes. The Brain keeps the workspace's items (known gap below)                                                  |
 
 ### Known gap: workspace deletion
 
@@ -754,6 +759,6 @@ All tests run on a local Postgres and a local Helix. Nothing runs against garden
 
 2. **The drain route for eval.** The route exists only on the `eval` target. The eval runner calls it after its writes. Other targets do not have it.
 
-4. **`lock_timeout` value.** Proposal: 5 seconds, as reasoned in section 9. Alternative: measure the longest transaction on `issue` in production logs first. Why 5 seconds now: no lock-wait measurement exists, and a wrong guess only fails a deploy safely, with no data changed.
+3. **`lock_timeout` value.** Proposal: 5 seconds, as reasoned in section 9. Alternative: measure the longest transaction on `issue` in production logs first. Why 5 seconds now: no lock-wait measurement exists, and a wrong guess only fails a deploy safely, with no data changed.
 
-5. **Production drain every minute keeps the production compute awake around the clock.** This is the cost of one-minute freshness, accepted in the cadence decision. Proposal: revisit after a month of `brain_sync.drain` logs. If most ticks find nothing, move production to every 10 minutes or more. A gap longer than five minutes is what lets Neon suspend in quiet hours. The cadence is one value in `deploy-targets.mjs`.
+4. **Production drain every minute keeps the production compute awake around the clock.** This is the cost of one-minute freshness, accepted in the cadence decision. Proposal: revisit after a month of `brain_sync.drain` logs. If most ticks find nothing, move production to every 10 minutes or more. A gap longer than five minutes is what lets Neon suspend in quiet hours. The cadence is one value in `deploy-targets.mjs`.
