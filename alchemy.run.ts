@@ -188,8 +188,8 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     },
   },
   // Keep the base list aligned with `triggers.crons` in apps/web/wrangler.jsonc.
-  crons: ['0 */12 * * *', '0 8 * * *', '*/10 * * * *'].filter(
-    (cron) => calendarSyncEnabled || cron !== '*/10 * * * *',
+  crons: ['0 */12 * * *', '0 8 * * *', '0 * * * *'].filter(
+    (cron) => calendarSyncEnabled || cron !== '0 * * * *',
   ),
   // Use the stable script name here. Passing the Worker declaration can
   // resolve to `undefined` while Alchemy plans another direct resource.

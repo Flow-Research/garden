@@ -7,7 +7,7 @@ import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import type { AppEnv } from '@/lib/server/env'
 import { connectedCalendar, expireMeetingAccess } from './expire-access'
 
-export const CALENDAR_SYNC_CRON = '*/10 * * * *'
+export const CALENDAR_SYNC_CRON = '0 * * * *'
 
 export type CalendarSyncParams = {
   workspaceId: string
