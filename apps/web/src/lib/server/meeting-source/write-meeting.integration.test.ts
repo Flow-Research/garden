@@ -8,6 +8,7 @@ import { EMBEDDING_DIM } from '@garden/brain/services/embeddings'
 import { personSourceKey } from '@garden/brain/services/person'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import {
+  account,
   calendarEventLink,
   calendarSyncState,
   member,
@@ -21,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { Db } from '../db'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
+import { expireMeetingAccess } from './expire-access'
 import { planMeeting } from './plan'
 import {
   beginCalendarSync,
@@ -1181,6 +1183,262 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await write(tunde.id, hidden(tunde.id))
       await expect(read(itemId, tunde.id)).resolves.toMatchObject({
         scope: membersScope([ada.id, tunde.id]),
+      })
+    })
+
+    describe('access expiry', () => {
+      const dayAgo = () => new Date(Date.now() - 24 * 60 * 60 * 1000)
+
+      async function setupExpiry(guestList: 'hidden' | 'visible' = 'hidden') {
+        const context = await setup(testDb.db)
+        const { workspaceId, ada, tunde, brain, externalEvent } = context
+        const copy = (id: string) => ({
+          ...externalEvent(id),
+          guestsCanSeeOtherGuests: guestList === 'visible',
+        })
+        context.readCopy.mockImplementation(async (id) =>
+          context.planCopy(copy(id), id),
+        )
+        await context.write(ada.id, copy(ada.id))
+        await context.write(tunde.id, copy(tunde.id))
+        const itemId = (await context.links())[0]?.meetingItemId
+        if (itemId == null) throw new Error('Missing calendar link')
+        const audience = membersScope([ada.id, tunde.id])
+        await expect(context.read(itemId)).resolves.toMatchObject({
+          scope: audience,
+        })
+        const setSync = (
+          userId: string,
+          values: Partial<typeof calendarSyncState.$inferInsert>,
+        ) =>
+          testDb.db
+            .update(calendarSyncState)
+            .set(values)
+            .where(
+              and(
+                eq(calendarSyncState.workspaceId, workspaceId),
+                eq(calendarSyncState.userId, userId),
+              ),
+            )
+        const connectAccount = (userId: string) =>
+          testDb.db.insert(account).values({
+            workspaceId,
+            userId,
+            accountId: userId,
+            providerId: 'executor:google_calendar:primary',
+            status: 'connected',
+          })
+        const expire = (writer = brain) =>
+          Effect.runPromise(
+            expireMeetingAccess(testDb.db).pipe(
+              Effect.provideService(Brain, writer),
+            ),
+          )
+        return {
+          ...context,
+          copy,
+          itemId,
+          audience,
+          setSync,
+          connectAccount,
+          expire,
+        }
+      }
+
+      it.each(['disconnected', 'needs_reconnect', 'failed'] as const)(
+        'revokes a %s guest after 24 hours when the event never changes',
+        async (reason) => {
+          const {
+            ada,
+            tunde,
+            itemId,
+            audience,
+            setSync,
+            connectAccount,
+            expire,
+            read,
+            links,
+            attendeeKeys,
+          } = await setupExpiry()
+          if (reason !== 'disconnected') {
+            await connectAccount(tunde.id)
+            await setSync(tunde.id, { status: reason })
+          }
+          await setSync(tunde.id, {
+            lastSyncedAt: new Date(dayAgo().getTime() + 60_000),
+          })
+          await expire()
+          await expect(read(itemId)).resolves.toMatchObject({ scope: audience })
+
+          await setSync(tunde.id, { lastSyncedAt: dayAgo() })
+          await expire()
+          const expected = { scope: membersScope([ada.id]) }
+          await expect(read(itemId)).resolves.toMatchObject(expected)
+          await expect(read(itemId, tunde.id)).resolves.toBeNull()
+          await expect(attendeeKeys(itemId)).resolves.toEqual([
+            personSourceKey(ada.id),
+          ])
+          expect(
+            (await links()).find(({ userId }) => userId === tunde.id),
+          ).toMatchObject({ meetingItemId: null, attendeesIncomplete: true })
+
+          await expire()
+          await expect(read(itemId)).resolves.toMatchObject(expected)
+        },
+      )
+
+      it('lets a connected calendar sync before expiring its access', async () => {
+        const {
+          tunde,
+          itemId,
+          audience,
+          setSync,
+          connectAccount,
+          expire,
+          read,
+        } = await setupExpiry()
+        await connectAccount(tunde.id)
+        await setSync(tunde.id, { lastSyncedAt: dayAgo() })
+        await expire()
+        await expect(read(itemId)).resolves.toMatchObject({ scope: audience })
+      })
+
+      it('revokes a connected guest who left the workspace', async () => {
+        const {
+          workspaceId,
+          ada,
+          tunde,
+          itemId,
+          setSync,
+          connectAccount,
+          expire,
+          read,
+        } = await setupExpiry()
+        await connectAccount(tunde.id)
+        await setSync(tunde.id, { lastSyncedAt: dayAgo() })
+        const membership = and(
+          eq(member.organizationId, workspaceId),
+          eq(member.userId, tunde.id),
+        )
+        await testDb.db.delete(member).where(membership)
+        await expire()
+        await testDb.db
+          .insert(member)
+          .values({ organizationId: workspaceId, userId: tunde.id })
+        await expect(read(itemId, tunde.id)).resolves.toBeNull()
+        await expect(read(itemId, ada.id)).resolves.not.toBeNull()
+      })
+
+      it('keeps everyone the lead lists when the guest list is complete', async () => {
+        const { ada, tunde, itemId, audience, setSync, expire, read } =
+          await setupExpiry('visible')
+        await setSync(ada.id, { lastSyncedAt: dayAgo() })
+        await setSync(tunde.id, { lastSyncedAt: dayAgo() })
+        await expire()
+        await expect(read(itemId)).resolves.toMatchObject({ scope: audience })
+      })
+
+      it('stops expiring access once the lead shows the guest list again', async () => {
+        const {
+          ada,
+          tunde,
+          itemId,
+          audience,
+          setSync,
+          expire,
+          read,
+          write,
+          links,
+          externalEvent,
+        } = await setupExpiry()
+        await write(ada.id, externalEvent(ada.id))
+        expect(
+          (await links()).map(({ attendeesIncomplete }) => attendeesIncomplete),
+        ).toEqual([false, false])
+        await setSync(tunde.id, { lastSyncedAt: dayAgo() })
+        await expire()
+        await expect(read(itemId)).resolves.toMatchObject({ scope: audience })
+      })
+
+      it('deletes a Meeting nobody can confirm and reimports it on the next sync', async () => {
+        const {
+          ada,
+          tunde,
+          copy,
+          itemId,
+          setSync,
+          expire,
+          read,
+          write,
+          links,
+        } = await setupExpiry()
+        await setSync(ada.id, { lastSyncedAt: dayAgo() })
+        await setSync(tunde.id, { lastSyncedAt: dayAgo() })
+        await expire()
+        await expect(read(itemId)).resolves.toBeNull()
+        expect((await links()).map((row) => row.meetingItemId)).toEqual([
+          null,
+          null,
+        ])
+
+        await setSync(tunde.id, { lastSyncedAt: new Date() })
+        await write(tunde.id, copy(tunde.id))
+        const restored = (await links()).find(
+          ({ userId }) => userId === tunde.id,
+        )?.meetingItemId
+        if (restored == null) throw new Error('Missing restored Meeting')
+        await expect(read(restored)).resolves.toMatchObject({
+          scope: membersScope([tunde.id]),
+        })
+      })
+
+      it('retries a Meeting whose links could not be removed', async () => {
+        const {
+          ada,
+          tunde,
+          brain,
+          itemId,
+          setSync,
+          expire,
+          read,
+          attendeeKeys,
+        } = await setupExpiry()
+        await setSync(tunde.id, { lastSyncedAt: dayAgo() })
+        const error = vi
+          .spyOn(console, 'error')
+          .mockImplementation(() => undefined)
+        await expire({
+          ...brain,
+          unlinkItems: () =>
+            Effect.fail(new HelixError({ message: 'unavailable' })),
+        })
+        expect(error).toHaveBeenCalled()
+        error.mockRestore()
+        await expect(read(itemId, tunde.id)).resolves.toBeNull()
+        await expire()
+        await expect(attendeeKeys(itemId)).resolves.toEqual([
+          personSourceKey(ada.id),
+        ])
+      })
+
+      it('keeps synced members on a cancelled Meeting and revokes the rest', async () => {
+        const { ada, tunde, copy, itemId, setSync, expire, read, write } =
+          await setupExpiry()
+        await write(ada.id, { id: copy(ada.id).id, status: 'cancelled' })
+        // Tunde's live copy is still active, so only Ada left.
+        await expect(read(itemId)).resolves.toMatchObject({
+          scope: membersScope([tunde.id]),
+        })
+        await write(tunde.id, { id: copy(tunde.id).id, status: 'cancelled' })
+        await expect(read(itemId)).resolves.toMatchObject({
+          summary: 'Cancelled',
+          scope: membersScope([tunde.id]),
+        })
+        await expire()
+        await expect(read(itemId, tunde.id)).resolves.not.toBeNull()
+        await setSync(tunde.id, { lastSyncedAt: dayAgo() })
+        await expire()
+        await expect(read(itemId)).resolves.toBeNull()
       })
     })
 

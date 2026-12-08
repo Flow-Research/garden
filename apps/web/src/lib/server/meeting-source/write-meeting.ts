@@ -12,7 +12,7 @@ import type { HelixError, WriteConflict } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { personSourceKey } from '@garden/brain/services/person'
 import { calendarEventLink, calendarSyncState, member } from '@garden/db/schema'
-import { and, eq, getTableColumns, sql } from 'drizzle-orm'
+import { and, eq, getTableColumns, ne, sql } from 'drizzle-orm'
 import { DateTime, Effect, Exit, Schema } from 'effect'
 import { writeBrainPerson } from '../brain-person'
 import type { Db } from '../db'
@@ -47,7 +47,7 @@ type MeetingWrite = {
   ) => Promise<MeetingPlan | null>
 }
 
-type MeetingTransaction = Parameters<Parameters<Db['transaction']>[0]>[0]
+export type MeetingTransaction = Parameters<Parameters<Db['transaction']>[0]>[0]
 
 const processed = { kind: 'processed' } as const
 const superseded = { kind: 'superseded' } as const
@@ -57,6 +57,16 @@ const meetingDatabaseError = (cause: unknown) =>
     message: 'Failed to persist the calendar Meeting.',
     cause,
   })
+
+/** Serializes writes of one Meeting across members until the transaction ends. */
+export const lockMeeting = (
+  tx: MeetingTransaction,
+  workspaceId: WorkspaceId,
+  meetingKey: string,
+) =>
+  tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.brain-meeting', workspaceId, meetingKey])}, 0))`,
+  )
 
 const withMeetingLock = Effect.fn('BrainMeeting.withLock')(function* <A>(
   input: MeetingWrite,
@@ -70,9 +80,7 @@ const withMeetingLock = Effect.fn('BrainMeeting.withLock')(function* <A>(
       input.db.transaction<
         Exit.Exit<A | typeof superseded, HelixError | WriteConflict>
       >(async (tx) => {
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.brain-meeting', input.workspaceId, meetingKey])}, 0))`,
-        )
+        await lockMeeting(tx, input.workspaceId, meetingKey)
         if (!(await lockCalendarCursor(tx, input, input.cursor))) {
           return Exit.succeed(superseded)
         }
@@ -107,7 +115,7 @@ const CANCELLED_BODY_LINE = 'Status: cancelled'
 const CANCELLED_BODY_PREFIX = `${CANCELLED_BODY_LINE}\n`
 const ATTENDED_BY = 'ATTENDED_BY'
 
-const meetingLinksFilter = (workspaceId: WorkspaceId, key: string) =>
+export const meetingLinksFilter = (workspaceId: WorkspaceId, key: string) =>
   and(
     eq(calendarEventLink.workspaceId, workspaceId),
     eq(calendarEventLink.meetingKey, key),
@@ -121,8 +129,7 @@ const currentCalendarCopies = (
   tx
     .select({
       ...getTableColumns(calendarEventLink),
-      lastSyncedAt: calendarSyncState.lastSyncedAt,
-      windowStart: calendarSyncState.windowStart,
+      fresh: calendarIsFresh(new Date()),
     })
     .from(calendarEventLink)
     .innerJoin(
@@ -204,46 +211,29 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
         }
       }
 
-      const audience = new Set(meetingAudience(item))
-      const removed = !cancelled && audience.delete(userId)
       const result = await Effect.runPromiseExit(
         Effect.gen(function* () {
-          if (cancelled) {
-            const body = item.body ?? ''
-            yield* brain.addItem(
-              {
-                ...item,
-                summary: CANCELLED_SUMMARY,
-                body:
-                  body === CANCELLED_BODY_LINE ||
-                  body.startsWith(CANCELLED_BODY_PREFIX)
-                    ? body
-                    : body
-                      ? CANCELLED_BODY_PREFIX + body
-                      : CANCELLED_BODY_LINE,
-              },
-              'update',
-            )
-            return
-          }
-          if (audience.size === 0) {
-            yield* brain.deleteMeeting({
-              tenantId: workspaceId,
-              itemId: item.id,
-            })
-            return
-          }
-          if (removed) {
-            yield* brain.addItem(
-              { ...item, scope: membersScope([...audience]) },
-              'update',
-            )
-          }
-          yield* reconcileAttendees(input, item.id, audience, new Map())
+          if (!cancelled) return yield* revokeAccess(input, item, [userId])
+          const body = item.body ?? ''
+          yield* brain.addItem(
+            {
+              ...item,
+              summary: CANCELLED_SUMMARY,
+              body:
+                body === CANCELLED_BODY_LINE ||
+                body.startsWith(CANCELLED_BODY_PREFIX)
+                  ? body
+                  : body
+                    ? CANCELLED_BODY_PREFIX + body
+                    : CANCELLED_BODY_LINE,
+            },
+            'update',
+          )
+          return 'kept' as const
         }),
       )
       if (Exit.isFailure(result)) return Exit.failCause(result.cause)
-      if (!cancelled && audience.size === 0) {
+      if (result.value === 'deleted') {
         await tx
           .update(calendarEventLink)
           .set({ meetingItemId: null })
@@ -265,14 +255,18 @@ const copyDetails = (plan: MeetingPlan) =>
 const meetingAuthor = (item: BrainItem | null) =>
   item?.origin.actor._tag === 'Human' ? item.origin.actor.userId : undefined
 
-const meetingAudience = (item: BrainItem | null): readonly string[] =>
+export const meetingAudience = (item: BrainItem | null): readonly string[] =>
   item?.scope?.kind === 'members' ? item.scope.userIds : []
 
 type PersonIds = ReadonlyMap<string, ItemId>
 
 const reconcileAttendees = Effect.fn('BrainMeeting.reconcileAttendees')(
   function* (
-    { brain, workspaceId, userId }: MeetingWrite,
+    {
+      brain,
+      workspaceId,
+      userId,
+    }: Pick<MeetingWrite, 'brain' | 'workspaceId' | 'userId'>,
     meetingId: ItemId,
     audience: ReadonlySet<string>,
     personIds: PersonIds,
@@ -313,6 +307,35 @@ const reconcileAttendees = Effect.fn('BrainMeeting.reconcileAttendees')(
     }
   },
 )
+
+/** Removes members and their links from a Meeting, deleting it when nobody is left. */
+export const revokeAccess = Effect.fn('BrainMeeting.revokeAccess')(function* (
+  { brain, workspaceId }: Pick<MeetingWrite, 'brain' | 'workspaceId'>,
+  item: BrainItem,
+  userIds: readonly string[],
+) {
+  const current = meetingAudience(item)
+  const audience = new Set(current.filter((id) => !userIds.includes(id)))
+  if (audience.size === 0) {
+    yield* brain.deleteMeeting({ tenantId: workspaceId, itemId: item.id })
+    return 'deleted' as const
+  }
+  if (audience.size < current.length) {
+    yield* brain.addItem(
+      { ...item, scope: membersScope([...audience]) },
+      'update',
+    )
+  }
+  for (const userId of userIds) {
+    yield* reconcileAttendees(
+      { brain, workspaceId, userId },
+      item.id,
+      audience,
+      new Map(),
+    )
+  }
+  return 'kept' as const
+})
 
 const declined = (plan: MeetingPlan) =>
   plan.kind === 'skip' && plan.reason === 'syncing_member_declined'
@@ -356,11 +379,8 @@ async function confirmMembers(
   )
   // An incomplete list cannot show who lost their invite, so each member's own
   // recently synced copy has to vouch for them.
-  const now = new Date()
   const selfConfirmed = new Set(
-    activeCopies
-      .filter((copy) => calendarIsFresh(copy, now))
-      .map((copy) => copy.userId),
+    activeCopies.filter((copy) => copy.fresh).map((copy) => copy.userId),
   )
   if (declined(plan)) {
     current.delete(userId)
@@ -543,12 +563,16 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
     // Commit the key before Helix can persist a Meeting without its Postgres link.
     const reserved = yield* withMeetingLock(input, key, async (tx) => {
       const known = await tx
-        .select({ userId: calendarEventLink.userId })
+        .select({ attendeesIncomplete: calendarEventLink.attendeesIncomplete })
         .from(calendarEventLink)
         .where(match)
         .limit(1)
       seenBefore = known.length > 0
-      const pending = { meetingKey: key, meetingItemId: null }
+      const pending = {
+        meetingKey: key,
+        meetingItemId: null,
+        attendeesIncomplete: known[0]?.attendeesIncomplete ?? false,
+      }
       await tx
         .insert(calendarEventLink)
         .values({ ...eventLinkKey(input), ...pending })
@@ -697,6 +721,19 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
         }),
       )
       if (Exit.isFailure(result)) return Exit.failCause(result.cause)
+      if (wholeAudience) {
+        const attendeesIncomplete =
+          (details ?? candidate)?.attendeesIncomplete ?? false
+        await tx
+          .update(calendarEventLink)
+          .set({ attendeesIncomplete })
+          .where(
+            and(
+              match,
+              ne(calendarEventLink.attendeesIncomplete, attendeesIncomplete),
+            ),
+          )
+      }
       if (active && result.value !== null) {
         await tx
           .update(calendarEventLink)

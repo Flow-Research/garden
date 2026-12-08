@@ -1,5 +1,5 @@
 {
-  "id": "848b1bcc-97f3-443c-88fd-ba5fd2b27476",
+  "id": "eb522f2f-485b-4945-a3dc-676942354824",
   "prevId": "b1542e63-c0bb-40fe-a642-f9af41bb0eca",
   "version": "7",
   "dialect": "postgresql",
@@ -8552,6 +8552,13 @@
         },
         "cancelled": {
           "name": "cancelled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "attendees_incomplete": {
+          "name": "attendees_incomplete",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,

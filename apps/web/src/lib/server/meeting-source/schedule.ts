@@ -1,9 +1,11 @@
 import { Result } from 'better-result'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
+import { Effect } from 'effect'
+import { makeWebBrainLive } from '@garden/brain/services/web'
 import { createRuntimeDbClient, schema } from '@garden/db/runtime'
 import { createGardenLogger } from '@garden/observability/logger'
-import { mirrorProviderId } from '@/lib/server/executor-engine/connection-mirror'
 import type { AppEnv } from '@/lib/server/env'
+import { connectedCalendar, expireMeetingAccess } from './expire-access'
 
 export const CALENDAR_SYNC_CRON = '*/10 * * * *'
 
@@ -61,15 +63,26 @@ export async function startCalendarSync(
   })
 }
 
-/** Starts one sync per current workspace member with a connected Calendar mirror. */
+/**
+ * Starts one sync per current workspace member with a connected Calendar mirror,
+ * then expires Meeting access that stopped syncing can no longer confirm.
+ */
 export async function scheduleCalendarSyncs(
-  env: Pick<AppEnv, 'HYPERDRIVE' | 'CALENDAR_SYNC_WORKFLOW'>,
+  env: Pick<
+    AppEnv,
+    | 'HYPERDRIVE'
+    | 'CALENDAR_SYNC_WORKFLOW'
+    | 'HELIX_URL'
+    | 'HELIX_API_KEY'
+    | 'AI'
+    | 'BRAIN_FILES'
+  >,
   scheduledTime: number,
 ) {
   const client = await createRuntimeDbClient(env.HYPERDRIVE)
   const work = await Result.tryPromise(async () => {
     const { account, member } = schema
-    return await client.db
+    const owners = await client.db
       .selectDistinct({
         workspaceId: member.organizationId,
         userId: member.userId,
@@ -82,16 +95,21 @@ export async function scheduleCalendarSyncs(
           eq(account.userId, member.userId),
         ),
       )
-      .where(
-        and(
-          eq(account.status, 'connected'),
-          sql`starts_with(${account.providerId}, ${mirrorProviderId('google_calendar', '')})`,
-        ),
-      )
+      .where(connectedCalendar)
+    for (const owner of owners) {
+      await startCalendarSync(env, owner, { kind: 'cron', scheduledTime })
+    }
+    if (env.HELIX_URL === undefined) return
+    const brainLive = makeWebBrainLive({
+      baseUrl: env.HELIX_URL,
+      apiKey: env.HELIX_API_KEY,
+      ai: env.AI,
+      files: env.BRAIN_FILES,
+    })
+    await Effect.runPromise(
+      expireMeetingAccess(client.db).pipe(Effect.provide(brainLive)),
+    )
   })
   await Result.tryPromise(() => client.close())
   if (work.isErr()) throw work.error.cause
-  for (const owner of work.value) {
-    await startCalendarSync(env, owner, { kind: 'cron', scheduledTime })
-  }
 }

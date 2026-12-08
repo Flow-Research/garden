@@ -6,6 +6,7 @@ CREATE TABLE "calendar_event_link" (
 	"meeting_key" text NOT NULL,
 	"meeting_item_id" text,
 	"cancelled" boolean DEFAULT false NOT NULL,
+	"attendees_incomplete" boolean DEFAULT false NOT NULL,
 	CONSTRAINT "calendar_event_link_pkey" PRIMARY KEY("workspace_id","user_id","calendar_key","google_event_id")
 );
 --> statement-breakpoint

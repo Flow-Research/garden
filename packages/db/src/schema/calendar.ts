@@ -68,6 +68,13 @@ export const calendarEventLink = pgTable(
     meetingKey: text('meeting_key').notNull(),
     meetingItemId: text('meeting_item_id'),
     cancelled: boolean('cancelled').notNull().default(false),
+    /**
+     * Whether the Meeting's last lead copy had an incomplete guest list. Every
+     * link of a Meeting holds the same value.
+     */
+    attendeesIncomplete: boolean('attendees_incomplete')
+      .notNull()
+      .default(false),
   },
   (table) => [
     primaryKey({

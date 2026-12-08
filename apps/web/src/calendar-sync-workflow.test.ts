@@ -22,6 +22,7 @@ import {
 } from 'vitest'
 import { CalendarSyncWorkflow } from './calendar-sync-workflow'
 import type { AppEnv } from '@/lib/server/env'
+import type * as ExpireAccess from '@/lib/server/meeting-source/expire-access'
 import type {
   CalendarReadOutcome,
   GoogleCalendarCursor,
@@ -54,6 +55,7 @@ const writeMeeting = vi.hoisted(() =>
     ) => Effect.Effect<{ kind: 'processed' | 'superseded' }>
   >(() => Effect.succeed({ kind: 'processed' })),
 )
+const expireMeetingAccess = vi.hoisted(() => vi.fn(() => Effect.void))
 const getEvent = vi.hoisted(() =>
   vi.fn<
     (
@@ -89,6 +91,13 @@ vi.mock('@/lib/server/google-calendar-reader', () => ({
 vi.mock('@/lib/server/meeting-source/write-meeting', () => ({
   writeMeeting,
 }))
+vi.mock(
+  '@/lib/server/meeting-source/expire-access',
+  async (importOriginal) => ({
+    ...(await importOriginal<typeof ExpireAccess>()),
+    expireMeetingAccess,
+  }),
+)
 vi.mock('@garden/brain/services/web', () => ({
   makeWebBrainLive: () =>
     Layer.succeed(Brain, Brain.of({} as typeof Brain.Service)),
@@ -861,6 +870,9 @@ describe('Calendar sync delivery', () => {
         createBatch: vi.fn(),
         deleteBatch: vi.fn(),
       },
+      HELIX_URL: 'http://unused.test',
+      AI: {} as AppEnv['AI'],
+      BRAIN_FILES: {} as AppEnv['BRAIN_FILES'],
     }
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const scheduledTime = 1_796_590_800_000
@@ -875,6 +887,7 @@ describe('Calendar sync delivery', () => {
     expect(create).toHaveBeenCalledTimes(2)
     expect(create).toHaveBeenNthCalledWith(1, start)
     expect(create.mock.calls[1]).toEqual(create.mock.calls[0])
+    expect(expireMeetingAccess).toHaveBeenCalledTimes(2)
     expect(warn).not.toHaveBeenCalled()
     warn.mockRestore()
   })

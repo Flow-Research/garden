@@ -36,7 +36,7 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 
 ## Where it lives
 
-`apps/web/src/calendar-sync-workflow.ts` runs the sync after OAuth or a scheduled trigger. The reader calls Executor under the member's workspace and user identity. Postgres stores the active run ID, window and sync token in `calendar_sync_state`, and event-to-Meeting mappings in `calendar_event_link`. If the Workflow retries after saving a new calendar binding, it reuses the saved window and token for that calendar while it still owns the row. A decline can reconcile an existing Meeting by its canonical key when the event links are missing. A transaction-scoped advisory lock serializes writes of the same Meeting across calendars. Meeting writes check the active run ID and cursor under a row lock. A Workflow claims a member's row only when the previous run has ended. The claim is one conditional write, so when two Workflows start together, one gets the row and the other stops. When another Workflow claims that row, the old run can no longer write Meetings or update the cursor. See [Connectors](../architecture/connectors.md) and [Brain](../architecture/brain.md).
+`apps/web/src/calendar-sync-workflow.ts` runs the sync after OAuth or a scheduled trigger. `apps/web/src/lib/server/meeting-source/expire-access.ts` expires access on the same schedule. The reader calls Executor under the member's workspace and user identity. Postgres stores the active run ID, window and sync token in `calendar_sync_state`, and event-to-Meeting mappings in `calendar_event_link`. If the Workflow retries after saving a new calendar binding, it reuses the saved window and token for that calendar while it still owns the row. A decline can reconcile an existing Meeting by its canonical key when the event links are missing. A transaction-scoped advisory lock serializes writes of the same Meeting across calendars. Meeting writes check the active run ID and cursor under a row lock. A Workflow claims a member's row only when the previous run has ended. The claim is one conditional write, so when two Workflows start together, one gets the row and the other stops. When another Workflow claims that row, the old run can no longer write Meetings or update the cursor. See [Connectors](../architecture/connectors.md) and [Brain](../architecture/brain.md).
 
 Calendar sync is off on the preview target, which shares staging's Postgres but has its own Executor credentials. Each failed attempt logs `calendar_sync.attempt_failed` with error types and codes, without Calendar content.
 
@@ -52,7 +52,13 @@ Without a connected organizer, Garden trusts the lead guest's copy for the Meeti
 
 Before adding anyone to an existing or previously deleted Meeting, Garden rereads Google Calendar. A non-lead grant needs an active copy for that member and confirmation from the lead's current invitation. A guest copy can have a hidden guest list, and Google can mark any copy's attendees as omitted. When the lead has either restriction, that copy only confirms access for its own matched member. Other members confirm their own access, and the Meeting omits attendee names from its body.
 
-An incomplete list cannot show who was removed from the invite. When Garden writes the Meeting from one, a member keeps access only if they still belong to the workspace and their own active copy synced in the last 24 hours. Everyone else loses access and their `ATTENDED_BY` link, including invitees who never connected Calendar. Once their calendar syncs again, a fresh read of their own copy can restore access. A calendar's first sync counts from when it started.
+### How access expires on an incomplete guest list
+
+An incomplete list cannot show who was removed from the invite. When Garden writes the Meeting from one, a member keeps access only if they still belong to the workspace and their own active copy synced in the last 24 hours. Everyone else loses access and their `ATTENDED_BY` link, including invitees who never connected Calendar. A calendar's first sync counts from when it started.
+
+The sync schedule applies the same limit when the event never changes. Every 10 minutes it revokes members whose copy has not synced for 24 hours. If nobody is left, Garden deletes the Meeting and keeps its event links. A connected calendar whose last sync did not fail gets to sync first, so an outage in Garden does not revoke access that the next sync would confirm. `calendar_event_link.attendees_incomplete` records which Meetings this covers. Meetings with a complete guest list keep the lead's audience.
+
+Once a calendar syncs again, a fresh read of the member's own copy can restore access. A deleted Meeting comes back with a new item ID, so links to the old item are lost.
 
 ### How cancellation works
 
@@ -73,7 +79,6 @@ Follow the [Calendar meeting verification path](../../../.agents/skills/verify/f
 
 ## Gaps and follow-up
 
-- The 24-hour check on incomplete guest lists runs only when Garden writes the Meeting. If the lead's copy never changes, a member whose calendar stopped syncing keeps access.
 - Disconnecting Calendar or leaving the workspace does not immediately reconcile existing Meeting links, scopes, or sync records. A later sync of another copy can replace an unavailable lead.
 - Fetching the attached Gemini notes and prompting for Google Drive are C7 part 4. Approval and workspace sharing are C7 part 5.
 - Meetings match by keyword. Semantic search needs Meeting embeddings.

@@ -1,11 +1,10 @@
-import { and, eq, ne, or, sql } from 'drizzle-orm'
+import { and, eq, gt, isNull, ne, or, sql } from 'drizzle-orm'
 import type { Db } from '@garden/db/runtime'
 import { calendarSyncState as state } from '@garden/db/schema'
 import { calendarSyncStateSelectSchema } from '@garden/db/validation'
 
 type CalendarState = typeof state.$inferSelect
 type CalendarOwner = Pick<CalendarState, 'workspaceId' | 'userId'>
-type CalendarFreshness = Pick<CalendarState, 'lastSyncedAt' | 'windowStart'>
 export type CalendarCursor = Pick<
   CalendarState,
   'calendarKey' | 'syncToken' | 'windowStart'
@@ -32,17 +31,24 @@ export function calendarWindowStart(now: Date) {
   return new Date(now.getTime() - days90)
 }
 
+function staleBefore(now: Date) {
+  return new Date(now.getTime() - hours24)
+}
+
 /**
  * Whether a member's Calendar synced recently enough to vouch for their access.
  * A calendar's first sync counts from when its window opened, so a Meeting it
  * has just joined survives until that sync finishes.
  */
-export function calendarIsFresh(
-  { lastSyncedAt, windowStart }: CalendarFreshness,
-  now: Date,
-) {
-  const confirmedAt = lastSyncedAt?.getTime() ?? windowStart.getTime() + days90
-  return now.getTime() - confirmedAt < hours24
+export function calendarIsFresh(now: Date) {
+  const cutoff = staleBefore(now)
+  return sql<boolean>`(${or(
+    gt(state.lastSyncedAt, cutoff),
+    and(
+      isNull(state.lastSyncedAt),
+      gt(state.windowStart, calendarWindowStart(cutoff)),
+    ),
+  )}) is true`
 }
 
 function ownerFilter(owner: CalendarOwner) {
@@ -114,14 +120,14 @@ export async function beginCalendarSync(
 export async function bindCalendarSource(
   db: Db,
   owner: CalendarOwner,
-  cursor: CalendarCursor & CalendarFreshness,
+  cursor: CalendarCursor & Pick<CalendarState, 'lastSyncedAt'>,
   calendarKey: string,
   now: Date,
 ): Promise<CalendarSourceCursor | null> {
   const { runId, syncToken, windowStart, lastSyncedAt } = cursor
   if (
     cursor.calendarKey === calendarKey &&
-    (lastSyncedAt === null || calendarIsFresh(cursor, now))
+    (lastSyncedAt === null || lastSyncedAt > staleBefore(now))
   )
     return { runId, calendarKey, syncToken, windowStart }
   const updated = {
