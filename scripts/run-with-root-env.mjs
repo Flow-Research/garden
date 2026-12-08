@@ -15,6 +15,7 @@ if (existsSync(rootEnvPath)) loadEnvFile(rootEnvPath)
 
 // Windows exposes package-manager shims as `.cmd` files; POSIX exposes
 // executable files without an extension.
+const windowsShim = process.platform === 'win32' && command !== 'node'
 const executable =
   process.platform !== 'win32'
     ? command
@@ -22,11 +23,18 @@ const executable =
       ? 'node.exe'
       : `${command}.cmd`
 
-const child = spawn(executable, args, {
-  env: process.env,
-  stdio: 'inherit',
-  shell: process.platform === 'win32',
-})
+function quoteWindowsArg(arg) {
+  if (!/[\s"&^<>|]/.test(arg)) return arg
+  return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1')}"`
+}
+
+const child = windowsShim
+  ? spawn(
+      'cmd.exe',
+      ['/d', '/s', '/c', [executable, ...args].map(quoteWindowsArg).join(' ')],
+      { env: process.env, stdio: 'inherit' },
+    )
+  : spawn(executable, args, { env: process.env, stdio: 'inherit' })
 
 child.on('error', (cause) => {
   console.error(`Failed to start ${command}:`, cause)
