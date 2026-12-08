@@ -26,6 +26,7 @@ export const PROPS = {
   scopeId: 'scope_id',
   scopeUserIds: 'scope_user_ids',
   occurredAt: 'occurred_at',
+  revision: 'revision',
 } as const
 
 export const MENTION_PROPS = {

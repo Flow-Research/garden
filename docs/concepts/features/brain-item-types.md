@@ -3,7 +3,7 @@ title: Brain item types
 description: How Brain uses semantic item types beside its storage labels.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-08
 ---
 
 ## What the feature does
@@ -14,7 +14,7 @@ Brain items can carry one of seven semantic types: `person`, `team`, `project`, 
 
 The semantic type is a separate top-level property. Garden validates it on write. A missing or unknown type on read becomes no type. Garden does not store a special value for an untyped item.
 
-The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write. Tasks can also carry `taskStatus` and `assigneeAgentId`.
+The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write. `revision` identifies the last save of an item that several writers share, such as a Meeting. Tasks can also carry `taskStatus` and `assigneeAgentId`.
 
 ## Scope
 

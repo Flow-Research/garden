@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   index,
+  integer,
   pgTable,
   primaryKey,
   text,
@@ -68,13 +69,6 @@ export const calendarEventLink = pgTable(
     meetingKey: text('meeting_key').notNull(),
     meetingItemId: text('meeting_item_id'),
     cancelled: boolean('cancelled').notNull().default(false),
-    /**
-     * Whether the Meeting's last lead copy had an incomplete guest list. Every
-     * link of a Meeting holds the same value.
-     */
-    attendeesIncomplete: boolean('attendees_incomplete')
-      .notNull()
-      .default(false),
   },
   (table) => [
     primaryKey({
@@ -91,4 +85,26 @@ export const calendarEventLink = pgTable(
       table.meetingKey,
     ),
   ],
+)
+
+/** Guards saves of a Meeting, whose content lives in the Brain. */
+export const calendarMeeting = pgTable(
+  'calendar_meeting',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    meetingKey: text('meeting_key').notNull(),
+    /**
+     * Grows with each save that can take access away. The row outlives its
+     * Meeting, so a save decided before the Meeting was deleted cannot bring
+     * it back.
+     */
+    version: integer('version').notNull().default(0),
+    /** Whether the Meeting's last lead copy had an incomplete guest list. */
+    attendeesIncomplete: boolean('attendees_incomplete')
+      .notNull()
+      .default(false),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.meetingKey] })],
 )

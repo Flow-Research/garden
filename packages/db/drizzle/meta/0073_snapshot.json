@@ -1,5 +1,5 @@
 {
-  "id": "eb522f2f-485b-4945-a3dc-676942354824",
+  "id": "a82bc018-9f45-49b0-bb79-5b5c6adb1648",
   "prevId": "b1542e63-c0bb-40fe-a642-f9af41bb0eca",
   "version": "7",
   "dialect": "postgresql",
@@ -8556,13 +8556,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
-        },
-        "attendees_incomplete": {
-          "name": "attendees_incomplete",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         }
       },
       "indexes": {
@@ -8624,6 +8617,67 @@
             "user_id",
             "calendar_key",
             "google_event_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.calendar_meeting": {
+      "name": "calendar_meeting",
+      "schema": "",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "meeting_key": {
+          "name": "meeting_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "attendees_incomplete": {
+          "name": "attendees_incomplete",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "calendar_meeting_workspace_id_organization_id_fk": {
+          "name": "calendar_meeting_workspace_id_organization_id_fk",
+          "tableFrom": "calendar_meeting",
+          "tableTo": "organization",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "calendar_meeting_workspace_id_meeting_key_pk": {
+          "name": "calendar_meeting_workspace_id_meeting_key_pk",
+          "columns": [
+            "workspace_id",
+            "meeting_key"
           ]
         }
       },

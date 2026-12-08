@@ -64,8 +64,8 @@ import {
   userScope,
   type ScopeViewer,
 } from '../domain/scope.ts'
-import { EmbedError, HelixError } from '../errors.ts'
-import type { ExtractError, WriteConflict } from '../errors.ts'
+import { EmbedError, HelixError, WriteConflict } from '../errors.ts'
+import type { ExtractError } from '../errors.ts'
 import {
   EDGES,
   LABELS,
@@ -86,10 +86,15 @@ import { RawFileStore } from './RawFileStore.ts'
 
 export type BrainShape = {
   readonly ensureIndexes: () => Effect.Effect<void, HelixError | WriteConflict>
-  /** Use return to look up a canonical duplicate without changing its stored metadata. */
+  /**
+   * Use return to look up a canonical duplicate without changing its stored metadata.
+   * With `ifRevision`, the write fails as a conflict unless the stored canonical
+   * item still has that revision, or is absent when `ifRevision` is null. It
+   * gives the item a new revision.
+   */
   readonly addItem: (
     input: NewBrainItem,
-    onExisting?: 'update' | 'return',
+    onExisting?: 'update' | 'return' | { readonly ifRevision: string | null },
   ) => Effect.Effect<BrainItem, HelixError | WriteConflict>
   readonly addText: (input: {
     tenantId: WorkspaceId
@@ -124,10 +129,14 @@ export type BrainShape = {
     itemId: ItemId,
     tenantId: WorkspaceId,
   ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
-  /** Removes a Meeting and its incident links within the specified workspace. */
+  /**
+   * Removes a Meeting and its incident links within the specified workspace.
+   * Fails as a conflict when the stored Meeting no longer has that revision.
+   */
   readonly deleteMeeting: (input: {
     tenantId: WorkspaceId
     itemId: ItemId
+    ifRevision: string
   }) => Effect.Effect<void, HelixError | WriteConflict>
   /**
    * Updates agent-authored structure without changing source content. Static
@@ -281,6 +290,7 @@ const ItemRow = Schema.Struct({
   scope_user_ids: Schema.optional(Schema.Unknown),
   occurred_at: Schema.optional(Schema.String),
   updated_at: Schema.optional(Schema.String),
+  revision: Schema.optional(Schema.String),
 })
 
 const EdgeRow = Schema.Struct({
@@ -473,6 +483,7 @@ const decodeRow = (row: Row): Effect.Effect<BrainItem, HelixError> =>
       scope,
       ...(occurredAt === undefined ? {} : { occurredAt }),
       ...(updatedAt === undefined ? {} : { updatedAt }),
+      revision: item.revision,
     }
   })
 
@@ -851,6 +862,9 @@ const retryWriteConflict = <A, E extends { readonly _tag: string }>(
     times: 3,
     while: (e): boolean => e._tag === 'WriteConflict',
   })
+
+const revisionConflict = () =>
+  new WriteConflict({ message: 'the stored item has another revision' })
 
 const setProperties = (
   traversal: Traversal<'nodes', 'read' | 'write'>,
@@ -1597,6 +1611,7 @@ export const makeBrain = Effect.gen(function* () {
   const deleteMeeting = Effect.fn('Brain.deleteMeeting')(function* (input: {
     tenantId: WorkspaceId
     itemId: ItemId
+    ifRevision: string
   }) {
     // Helix v0.0.4 cannot drop a partitioned Note without a vector while it
     // has the tenant property. Remove indexed text first in the same write.
@@ -1609,6 +1624,13 @@ export const makeBrain = Effect.gen(function* () {
           .where(Predicate.eq('$label', LABELS.Note))
           .where(Predicate.eq(PROPS.tenantId, input.tenantId))
           .where(Predicate.eq(PROPS.type, 'meeting'))
+          .where(Predicate.eq(PROPS.revision, input.ifRevision)),
+      )
+      .varAsIf(
+        'dropped',
+        BatchCondition.varNotEmpty('meeting'),
+        g()
+          .n(NodeRef.var('meeting'))
           .removeProperty(PROPS.label)
           .removeProperty(PROPS.body)
           .removeProperty(PROPS.tenantId)
@@ -1616,7 +1638,12 @@ export const makeBrain = Effect.gen(function* () {
       )
       .returning(['meeting'])
       .toQueryRequest({ queryName: QUERY.deleteMeeting })
-    yield* retryWriteConflict(helix.run(request, { awaitDurability: true }))
+    const result = yield* retryWriteConflict(
+      helix.run(request, { awaitDurability: true }),
+    )
+    if (firstRow(result, 'meeting') === undefined) {
+      return yield* Effect.fail(revisionConflict())
+    }
   })
 
   return Brain.of({
@@ -1765,9 +1792,18 @@ export const makeBrain = Effect.gen(function* () {
             new HelixError({ message: 'Meeting items require Note storage' }),
           )
         }
+        const condition = typeof onExisting === 'object' ? onExisting : null
         const props = propsOf(item)
+        if (condition !== null) props[PROPS.revision] = crypto.randomUUID()
         const sourceKey = item.canonical?.value
         if (sourceKey === undefined) {
+          if (condition !== null) {
+            return yield* Effect.fail(
+              new HelixError({
+                message: 'ifRevision requires a canonical key',
+              }),
+            )
+          }
           const request = writeBatch()
             .varAs('created', g().addN(storageLabel, props))
             .returning(['created'])
@@ -1792,21 +1828,26 @@ export const makeBrain = Effect.gen(function* () {
             ),
           )
         }
-        const batch = writeBatch()
-          .varAs(
-            'existing',
-            g()
-              .nWithLabelWhere(
-                storageLabel,
-                SourcePredicate.eq(SOURCE_KEY_PROP, sourceKey),
+        const stored = g()
+          .nWithLabelWhere(
+            storageLabel,
+            SourcePredicate.eq(SOURCE_KEY_PROP, sourceKey),
+          )
+          .where(Predicate.eq(PROPS.tenantId, item.tenantId))
+        const ifRevision = condition?.ifRevision ?? null
+        const batch =
+          ifRevision === null
+            ? writeBatch()
+                .varAs('existing', stored)
+                .varAsIf(
+                  'created',
+                  BatchCondition.varEmpty('existing'),
+                  g().addN(storageLabel, props),
+                )
+            : writeBatch().varAs(
+                'existing',
+                stored.where(Predicate.eq(PROPS.revision, ifRevision)),
               )
-              .where(Predicate.eq(PROPS.tenantId, item.tenantId)),
-          )
-          .varAsIf(
-            'created',
-            BatchCondition.varEmpty('existing'),
-            g().addN(storageLabel, props),
-          )
         const existingNode = g().n(NodeRef.var('existing'))
         const existingNodeWithFreshTaskFields =
           item.type === undefined
@@ -1845,7 +1886,11 @@ export const makeBrain = Effect.gen(function* () {
         const request = (
           onExisting === 'return'
             ? batch.returning(['created', 'existing'])
-            : updateBatch.returning(['created', 'updated'])
+            : condition === null
+              ? updateBatch.returning(['created', 'updated'])
+              : ifRevision === null
+                ? batch.returning(['created'])
+                : updateBatch.returning(['updated'])
         ).toQueryRequest({ queryName: QUERY.index })
         const result = yield* retryWriteConflict(
           helix.run(request, { awaitDurability: true }),
@@ -1858,7 +1903,9 @@ export const makeBrain = Effect.gen(function* () {
         const row = created ?? existing
         if (row === undefined) {
           return yield* Effect.fail(
-            new HelixError({ message: 'addItem returned no node' }),
+            condition === null
+              ? new HelixError({ message: 'addItem returned no node' })
+              : revisionConflict(),
           )
         }
         const itemId = yield* decodeItemId(row)
@@ -1866,7 +1913,11 @@ export const makeBrain = Effect.gen(function* () {
           Effect.flatMap((loaded) =>
             loaded === null
               ? Effect.fail(
-                  new HelixError({ message: 'item not found after addItem' }),
+                  condition === null
+                    ? new HelixError({
+                        message: 'item not found after addItem',
+                      })
+                    : revisionConflict(),
                 )
               : Effect.succeed(loaded),
           ),

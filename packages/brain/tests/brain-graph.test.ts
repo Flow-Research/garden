@@ -1,5 +1,5 @@
 import type { QueryRequest } from '@helix-db/helix-db'
-import { DateTime, Effect } from 'effect'
+import { DateTime, Effect, Exit } from 'effect'
 import { expect, it } from '@effect/vitest'
 import {
   g,
@@ -1394,6 +1394,78 @@ it.live.skipIf(skipHelixIntegration)(
       expect(yield* searchIds(otherWorkspace, 'Lovelace')).toEqual([
         otherPerson.id,
       ])
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.effect.skipIf(skipHelixIntegration)(
+  'saves and deletes a Meeting only at the revision the writer read',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      const tenantId = WorkspaceId.make(`ws-revision-${crypto.randomUUID()}`)
+      const at = yield* DateTime.now
+      const key = `gcal:${crypto.randomUUID()}`
+      const save = (label: string, ifRevision: string | null) =>
+        brain.addItem(
+          {
+            tenantId,
+            kind: Kind.make('note'),
+            type: 'meeting',
+            label,
+            body: label,
+            canonical: { type: 'gcal', value: key },
+            origin: { actor: { _tag: 'Human', userId: 'itest' }, at },
+          },
+          { ifRevision },
+        )
+      const stored = brain.readMeetingByCanonicalKey(tenantId, key)
+      const conflict = expect.objectContaining({ _tag: 'WriteConflict' })
+      const race = (label: string, ifRevision: string | null) =>
+        Effect.forEach(
+          [1, 2, 3, 4, 5, 6, 7, 8],
+          (n) => Effect.exit(save(`${label} ${n}`, ifRevision)),
+          { concurrency: 'unbounded' },
+        ).pipe(
+          Effect.map((exits) =>
+            exits.flatMap((exit) => (Exit.isSuccess(exit) ? [exit.value] : [])),
+          ),
+          Effect.flatMap(([winner, ...others]) =>
+            winner?.revision === undefined || others.length > 0
+              ? Effect.die(`expected one winner, got ${others.length + 1}`)
+              : Effect.succeed({ ...winner, revision: winner.revision }),
+          ),
+        )
+
+      expect(yield* Effect.flip(save('Never saved', 'unknown'))).toEqual(
+        conflict,
+      )
+      expect(yield* stored).toBeNull()
+
+      const created = yield* race('Created', null)
+      expect(yield* stored).toEqual(created)
+      const updated = yield* race('Updated', created.revision)
+      expect(updated.id).toBe(created.id)
+      expect(updated.revision).not.toBe(created.revision)
+      expect(yield* stored).toEqual(updated)
+
+      const deletion = { tenantId, itemId: created.id }
+      expect(
+        yield* Effect.flip(
+          brain.deleteMeeting({ ...deletion, ifRevision: created.revision }),
+        ),
+      ).toEqual(conflict)
+      expect(yield* stored).toEqual(updated)
+      yield* brain.deleteMeeting({ ...deletion, ifRevision: updated.revision })
+      expect(yield* stored).toBeNull()
+      expect(yield* Effect.flip(save('Restored', updated.revision))).toEqual(
+        conflict,
+      )
+      expect(yield* stored).toBeNull()
     }).pipe(
       Effect.provide(
         makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),

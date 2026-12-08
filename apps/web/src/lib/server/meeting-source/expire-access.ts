@@ -1,9 +1,9 @@
 import { WorkspaceId } from '@garden/brain/domain'
-import type { HelixError, WriteConflict } from '@garden/brain/errors'
 import { Brain, type BrainShape } from '@garden/brain/services/brain'
 import {
   account,
   calendarEventLink as link,
+  calendarMeeting as meeting,
   calendarSyncState as state,
   member,
 } from '@garden/db/schema'
@@ -25,10 +25,10 @@ import { mirrorProviderId } from '../executor-engine/connection-mirror'
 import { calendarIsFresh } from './sync-state'
 import {
   BrainMeetingDatabaseError,
-  lockMeeting,
-  meetingAudience,
+  eventLinkColumns,
+  keepMembers,
   meetingLinksFilter,
-  revokeAccess,
+  updateMeeting,
 } from './write-meeting'
 
 const logger = createGardenLogger({
@@ -79,6 +79,14 @@ const selfConfirmingCopies = (db: Pick<Db, 'select'>, filter?: SQL) =>
   db
     .select({ ...getTableColumns(link), lapsed: lapsed(db) })
     .from(link)
+    .innerJoin(
+      meeting,
+      and(
+        eq(meeting.workspaceId, link.workspaceId),
+        eq(meeting.meetingKey, link.meetingKey),
+        eq(meeting.attendeesIncomplete, true),
+      ),
+    )
     .leftJoin(
       state,
       and(
@@ -87,13 +95,8 @@ const selfConfirmingCopies = (db: Pick<Db, 'select'>, filter?: SQL) =>
         eq(state.calendarKey, link.calendarKey),
       ),
     )
-    .where(
-      and(
-        eq(link.attendeesIncomplete, true),
-        isNotNull(link.meetingItemId),
-        filter,
-      ),
-    )
+    .where(and(isNotNull(link.meetingItemId), filter))
+    .orderBy(...eventLinkColumns)
 
 const databaseError = (cause: unknown) =>
   new BrainMeetingDatabaseError({
@@ -107,60 +110,42 @@ const expireMeeting = Effect.fn('BrainMeeting.expire')(function* (
   workspaceId: WorkspaceId,
   meetingKey: string,
 ) {
-  const result = yield* Effect.tryPromise({
-    try: () =>
-      db.transaction<Exit.Exit<void, HelixError | WriteConflict>>(
-        async (tx) => {
-          await lockMeeting(tx, workspaceId, meetingKey)
-          const copies = await selfConfirmingCopies(
-            tx,
-            meetingLinksFilter(workspaceId, meetingKey),
-          )
-          const expired = copies.filter((copy) => copy.lapsed)
-          if (expired.length === 0) return Exit.void
-          const confirmed = new Set(
-            copies.filter((copy) => !copy.lapsed).map((copy) => copy.userId),
-          )
-          const outcome = await Effect.runPromiseExit(
-            Effect.gen(function* () {
-              const item = yield* brain.readMeetingByCanonicalKey(
-                workspaceId,
-                meetingKey,
-              )
-              if (item === null) return 'deleted' as const
-              const candidates = new Set([
-                ...meetingAudience(item),
-                ...expired.map((copy) => copy.userId),
-              ])
-              return yield* revokeAccess(
-                { brain, workspaceId },
-                item,
-                [...candidates].filter((id) => !confirmed.has(id)),
-              )
-            }),
-          )
-          if (Exit.isFailure(outcome)) return Exit.failCause(outcome.cause)
-          // Clearing the item ID keeps the next run from expiring a copy again.
-          const ended = outcome.value === 'deleted' ? copies : expired
-          for (const copy of ended) {
-            await tx
-              .update(link)
-              .set({ meetingItemId: null })
-              .where(
-                and(
-                  eq(link.workspaceId, copy.workspaceId),
-                  eq(link.userId, copy.userId),
-                  eq(link.calendarKey, copy.calendarKey),
-                  eq(link.googleEventId, copy.googleEventId),
+  const linked = meetingLinksFilter(workspaceId, meetingKey)
+  yield* updateMeeting(
+    { db, brain, workspaceId },
+    meetingKey,
+    (from) => selfConfirmingCopies(from, linked),
+    ({ item }, copies) => {
+      const expired = copies.filter((copy) => copy.lapsed)
+      if (expired.length === 0) return Effect.succeed({})
+      const confirmed = new Set(
+        copies.filter((copy) => !copy.lapsed).map((copy) => copy.userId),
+      )
+      return Effect.succeed({
+        restricts: true,
+        ...(item === null ? {} : keepMembers(item, (id) => confirmed.has(id))),
+        // Clearing the item ID keeps the next run from expiring a copy again.
+        eventLinks: (tx) =>
+          tx
+            .update(link)
+            .set({ meetingItemId: null })
+            .where(
+              and(
+                linked,
+                or(
+                  ...(item === null ? copies : expired).map((copy) =>
+                    and(
+                      eq(link.userId, copy.userId),
+                      eq(link.calendarKey, copy.calendarKey),
+                      eq(link.googleEventId, copy.googleEventId),
+                    ),
+                  ),
                 ),
-              )
-          }
-          return Exit.void
-        },
-      ),
-    catch: databaseError,
-  })
-  return yield* result
+              ),
+            ),
+      })
+    },
+  )
 })
 
 /**

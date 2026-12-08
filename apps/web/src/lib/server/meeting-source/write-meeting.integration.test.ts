@@ -3,20 +3,21 @@ import { ItemId, WorkspaceId } from '@garden/brain/domain'
 import { membersScope } from '@garden/brain/domain/scope'
 import { HelixError } from '@garden/brain/errors'
 import { LABELS, PROPS, SOURCE_KEY_PROP } from '@garden/brain/helix'
-import { Brain } from '@garden/brain/services/brain'
+import { Brain, type BrainShape } from '@garden/brain/services/brain'
 import { EMBEDDING_DIM } from '@garden/brain/services/embeddings'
 import { personSourceKey } from '@garden/brain/services/person'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import {
   account,
   calendarEventLink,
+  calendarMeeting,
   calendarSyncState,
   member,
   organization,
   user,
 } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -293,7 +294,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await testDb?.cleanup()
     })
 
-    it('locks the cursor row during Meeting writes and rejects a superseded run with the same token', async () => {
+    it('rejects a superseded run with the same token', async () => {
       const { db } = testDb
       const { workspaceId, ada, brain, event, write, links, read } =
         await setup(db)
@@ -325,39 +326,34 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         body: expect.not.stringContaining('Status: cancelled'),
       })
 
-      const addItem = vi.fn<typeof brain.addItem>((item, conflictMode) =>
-        Effect.promise(async () => {
-          // A different transaction cannot lock this owner's row during the write.
-          const unlocked = await db
-            .select({ userId: calendarSyncState.userId })
-            .from(calendarSyncState)
-            .where(
-              and(
-                eq(calendarSyncState.workspaceId, workspaceId),
-                eq(calendarSyncState.userId, ada.id),
-              ),
-            )
-            .for('update', { skipLocked: true })
-          expect(unlocked).toEqual([])
-        }).pipe(Effect.andThen(() => brain.addItem(item, conflictMode))),
-      )
+      // The run can also lose its cursor while it decides what to save.
+      const addItem = vi.fn(brain.addItem)
       await expect(
-        Effect.runPromise(
-          writeMeeting({
-            ...owner,
-            db,
-            brain: { ...brain, addItem },
-            googleEventId: copy.id,
-            cursor: { ...cursor, runId: 'new-run' },
-            plan: { kind: 'cancel', googleEventId: copy.id },
-            readCopy: () => Promise.resolve(null),
-          }),
+        write(
+          ada.id,
+          { ...copy, summary: 'Stale update' },
+          {
+            ...brain,
+            addItem,
+            readMeetingByCanonicalKey: (...args) =>
+              Effect.promise(() =>
+                beginCalendarSync(
+                  db,
+                  owner,
+                  'newest-run',
+                  new Date(),
+                  'new-run',
+                ),
+              ).pipe(
+                Effect.andThen(() => brain.readMeetingByCanonicalKey(...args)),
+              ),
+          },
+          { ...cursor, runId: 'new-run' },
         ),
-      ).resolves.toEqual({ kind: 'processed' })
-      expect(addItem).toHaveBeenCalledOnce()
-      await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
-        summary: 'Cancelled',
-      })
+      ).resolves.toEqual({ kind: 'superseded' })
+      expect(
+        addItem.mock.calls.filter(([item]) => item.type === 'meeting'),
+      ).toEqual([])
     })
 
     it.each(['sequential', 'concurrent'] as const)(
@@ -918,6 +914,339 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ).resolves.toBeNull()
     })
 
+    describe('overlapping saves', () => {
+      /** Runs `run` once, right before the first Meeting call to `method`. */
+      const beforeFirst = (
+        brain: BrainShape,
+        method: 'addItem' | 'linkItems' | 'unlinkItems',
+        run: () => Promise<unknown>,
+      ): { writer: BrainShape; ran: () => boolean } => {
+        let ran = false
+        const interleave = Effect.promise(async () => {
+          if (ran) return
+          ran = true
+          await run()
+        })
+        return {
+          ran: () => ran,
+          writer: {
+            ...brain,
+            addItem: (...args) =>
+              method === 'addItem' && args[0].type === 'meeting'
+                ? Effect.andThen(interleave, () => brain.addItem(...args))
+                : brain.addItem(...args),
+            linkItems: (...args) =>
+              method === 'linkItems'
+                ? Effect.andThen(interleave, () => brain.linkItems(...args))
+                : brain.linkItems(...args),
+            unlinkItems: (...args) =>
+              method === 'unlinkItems'
+                ? Effect.andThen(interleave, () => brain.unlinkItems(...args))
+                : brain.unlinkItems(...args),
+          },
+        }
+      }
+      const withResponse = (
+        copy: GoogleCalendarEvent,
+        email: string,
+        responseStatus: string,
+      ): GoogleCalendarEvent => ({
+        ...copy,
+        attendees: copy.attendees?.map((guest) =>
+          guest.email === email ? { ...guest, responseStatus } : guest,
+        ),
+      })
+
+      it('holds no transaction open during Helix and Google calls', async () => {
+        const { db } = testDb
+        const { workspaceId, ada, tunde, brain, uid, event, write, ...rest } =
+          await setup(db)
+        const open: Record<string, number> = {}
+        const record = async (call: string) => {
+          const { rows } = await db.execute<{ count: number }>(sql`
+            select count(*)::int as count from pg_stat_activity
+            where datname = current_database()
+              and state like 'idle in transaction%'
+          `)
+          open[call] = Math.max(open[call] ?? 0, rows[0]?.count ?? 0)
+        }
+        const recorded = <A, E>(call: string, run: () => Effect.Effect<A, E>) =>
+          Effect.andThen(
+            Effect.promise(() => record(call)),
+            run,
+          )
+        const watched: BrainShape = {
+          ...brain,
+          addItem: (...args) =>
+            args[0].type === 'meeting'
+              ? recorded('addItem', () => brain.addItem(...args))
+              : brain.addItem(...args),
+          readMeetingByCanonicalKey: (...args) =>
+            recorded('read', () => brain.readMeetingByCanonicalKey(...args)),
+          deleteMeeting: (...args) =>
+            recorded('delete', () => brain.deleteMeeting(...args)),
+          neighborhood: (...args) =>
+            recorded('neighborhood', () => brain.neighborhood(...args)),
+          linkItems: (...args) =>
+            recorded('link', () => brain.linkItems(...args)),
+          unlinkItems: (...args) =>
+            recorded('unlink', () => brain.unlinkItems(...args)),
+        }
+        rest.readCopy.mockImplementation(async (id) => {
+          await record('google')
+          return rest.planCopy(event(id), id)
+        })
+        await write(ada.id, undefined, watched)
+        await write(tunde.id, undefined, watched)
+        const cancel = (id: string) =>
+          write(id, { id: event(id).id, status: 'cancelled' }, watched)
+        await cancel(tunde.id)
+        const alone = withResponse(event(ada.id), ada.email, 'declined')
+        await write(
+          ada.id,
+          withResponse(alone, tunde.email, 'declined'),
+          watched,
+        )
+        await expect(
+          Effect.runPromise(
+            brain.readMeetingByCanonicalKey(workspaceId, `gcal:${uid}`),
+          ),
+        ).resolves.toBeNull()
+        expect(open).toEqual({
+          addItem: 0,
+          delete: 0,
+          google: 0,
+          link: 0,
+          neighborhood: 0,
+          read: 0,
+          unlink: 0,
+        })
+      })
+
+      it.each([
+        ['saves the Meeting', 'addItem'],
+        ['links its attendees', 'linkItems'],
+      ] as const)(
+        'keeps out a guest who declines just before the lead %s',
+        async (_, method) => {
+          const {
+            ada,
+            tunde,
+            brain,
+            event,
+            write,
+            links,
+            read,
+            attendeeKeys,
+            planCopy,
+            readCopy,
+          } = await setup(testDb.db)
+          const invited = event(ada.id)
+          await write(ada.id, {
+            ...invited,
+            attendees: invited.attendees?.filter(
+              ({ email }) => email !== tunde.email,
+            ),
+          })
+          const itemId = (await links())[0]?.meetingItemId
+          if (itemId == null) throw new Error('Missing calendar link')
+
+          let response = 'accepted'
+          const current = (id: string) =>
+            withResponse(event(id), tunde.email, response)
+          readCopy.mockImplementation(async (id) => planCopy(current(id), id))
+          const { writer, ran } = beforeFirst(brain, method, async () => {
+            response = 'declined'
+            await write(tunde.id, current(tunde.id))
+          })
+          await write(ada.id, invited, writer)
+          expect(ran()).toBe(true)
+          await expect(read(itemId)).resolves.toMatchObject({
+            scope: membersScope([ada.id]),
+          })
+          await expect(attendeeKeys(itemId)).resolves.toEqual([
+            personSourceKey(ada.id),
+          ])
+        },
+      )
+
+      it('rereads Google when the Meeting it creates was already created and deleted', async () => {
+        const {
+          workspaceId,
+          ada,
+          tunde,
+          brain,
+          uid,
+          event,
+          write,
+          attendeeKeys,
+          planCopy,
+          readCopy,
+        } = await setup(testDb.db)
+        let response = 'accepted'
+        const current = (id: string) => ({
+          ...withResponse(event(id), tunde.email, response),
+          guestsCanSeeOtherGuests: id === ada.id,
+        })
+        readCopy.mockImplementation(async (id) => planCopy(current(id), id))
+        const meeting = () =>
+          Effect.runPromise(
+            brain.readMeetingByCanonicalKey(workspaceId, `gcal:${uid}`),
+          )
+        const { writer, ran } = beforeFirst(brain, 'addItem', async () => {
+          await write(tunde.id, current(tunde.id))
+          await expect(meeting()).resolves.toMatchObject({
+            scope: membersScope([tunde.id]),
+          })
+          response = 'declined'
+          await write(tunde.id, current(tunde.id))
+          await expect(meeting()).resolves.toBeNull()
+        })
+        await write(ada.id, undefined, writer)
+        expect(ran()).toBe(true)
+        const saved = await meeting()
+        expect(saved).toMatchObject({ scope: membersScope([ada.id]) })
+        await expect(attendeeKeys(saved?.id ?? '')).resolves.toEqual([
+          personSourceKey(ada.id),
+        ])
+      })
+
+      it('keeps a guest whose copy syncs just before the lead hides the guest list', async () => {
+        const { db } = testDb
+        const { ada, tunde, brain, event, write, links, read, ...rest } =
+          await setup(db)
+        await write(ada.id)
+        const itemId = (await links())[0]?.meetingItemId
+        if (itemId == null) throw new Error('Missing calendar link')
+        const hidden = (id: string) => ({
+          ...event(id),
+          organizer: { email: 'organizer@example.test' },
+          guestsCanSeeOtherGuests: false,
+        })
+        rest.readCopy.mockImplementation(async (id) =>
+          rest.planCopy(hidden(id), id),
+        )
+        const transaction = db.transaction.bind(db)
+        let decided = false
+        const spy = vi
+          .spyOn(db, 'transaction')
+          .mockImplementation(async (run, config) => {
+            if (decided) {
+              spy.mockRestore()
+              await write(tunde.id, hidden(tunde.id))
+            }
+            return transaction(run, config)
+          })
+        await write(ada.id, hidden(ada.id), {
+          ...brain,
+          readMeetingByCanonicalKey: (...args) =>
+            Effect.tap(brain.readMeetingByCanonicalKey(...args), () =>
+              Effect.sync(() => {
+                decided = true
+              }),
+            ),
+        })
+        await expect(read(itemId)).resolves.toMatchObject({
+          scope: membersScope([ada.id, tunde.id]),
+        })
+        expect((await links()).map((row) => row.meetingItemId)).toEqual([
+          itemId,
+          itemId,
+        ])
+      })
+
+      it('lets every guest of a hidden guest list join at once', async () => {
+        const {
+          workspaceId,
+          members,
+          uid,
+          write,
+          links,
+          externalEvent,
+          attendeeKeys,
+          planCopy,
+          readCopy,
+        } = await setup(testDb.db, 5)
+        const copy = (id: string) => ({
+          ...externalEvent(id),
+          guestsCanSeeOtherGuests: false,
+          attendees: members
+            .filter((guest) => guest.id === id)
+            .map(({ email }) => ({ email, self: true })),
+        })
+        readCopy.mockImplementation(async (id) => planCopy(copy(id), id))
+        await Promise.all(members.map(({ id }) => write(id, copy(id))))
+        const saved = (await workspaceNotes(workspaceId)).filter(
+          (note) => note[SOURCE_KEY_PROP] === `gcal:${uid}`,
+        )
+        expect(saved).toHaveLength(1)
+        const itemId = String(saved[0]?.$id)
+        expect(saved[0]?.[PROPS.scopeUserIds]).toHaveLength(members.length)
+        await expect(attendeeKeys(itemId)).resolves.toEqual(
+          members.map(({ id }) => personSourceKey(id)).sort(),
+        )
+        expect((await links()).map((row) => row.meetingItemId)).toEqual(
+          members.map(() => itemId),
+        )
+      })
+
+      it('restores the link of a guest who syncs while their access expires', async () => {
+        const { db } = testDb
+        const {
+          workspaceId,
+          ada,
+          tunde,
+          brain,
+          write,
+          links,
+          read,
+          externalEvent,
+          attendeeKeys,
+          planCopy,
+          readCopy,
+        } = await setup(db)
+        const copy = (id: string) => ({
+          ...externalEvent(id),
+          guestsCanSeeOtherGuests: false,
+        })
+        readCopy.mockImplementation(async (id) => planCopy(copy(id), id))
+        await write(ada.id, copy(ada.id))
+        await write(tunde.id, copy(tunde.id))
+        const itemId = (await links())[0]?.meetingItemId
+        if (itemId == null) throw new Error('Missing calendar link')
+        const setTundeSync = (lastSyncedAt: Date) =>
+          db
+            .update(calendarSyncState)
+            .set({ lastSyncedAt })
+            .where(
+              and(
+                eq(calendarSyncState.workspaceId, workspaceId),
+                eq(calendarSyncState.userId, tunde.id),
+              ),
+            )
+        await setTundeSync(new Date(Date.now() - 24 * 60 * 60 * 1000))
+        const { writer, ran } = beforeFirst(brain, 'unlinkItems', async () => {
+          await expect(read(itemId, tunde.id)).resolves.toBeNull()
+          await setTundeSync(new Date())
+          await write(tunde.id, copy(tunde.id))
+        })
+        await Effect.runPromise(
+          expireMeetingAccess(db).pipe(Effect.provideService(Brain, writer)),
+        )
+        expect(ran()).toBe(true)
+        await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+          scope: membersScope([ada.id, tunde.id]),
+        })
+        await expect(attendeeKeys(itemId)).resolves.toEqual(
+          [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
+        )
+        expect((await links()).map((row) => row.meetingItemId)).toEqual([
+          itemId,
+          itemId,
+        ])
+      })
+    })
+
     it('ignores what a guest copy says about other members', async () => {
       const { db } = testDb
       const { ada, tunde, third, write, links, event, read } = await setup(db)
@@ -1280,7 +1609,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           ])
           expect(
             (await links()).find(({ userId }) => userId === tunde.id),
-          ).toMatchObject({ meetingItemId: null, attendeesIncomplete: true })
+          ).toMatchObject({ meetingItemId: null })
 
           await expire()
           await expect(read(itemId)).resolves.toMatchObject(expected)
@@ -1340,6 +1669,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
       it('stops expiring access once the lead shows the guest list again', async () => {
         const {
+          workspaceId,
           ada,
           tunde,
           itemId,
@@ -1348,13 +1678,15 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           expire,
           read,
           write,
-          links,
           externalEvent,
         } = await setupExpiry()
         await write(ada.id, externalEvent(ada.id))
-        expect(
-          (await links()).map(({ attendeesIncomplete }) => attendeesIncomplete),
-        ).toEqual([false, false])
+        await expect(
+          testDb.db
+            .select()
+            .from(calendarMeeting)
+            .where(eq(calendarMeeting.workspaceId, workspaceId)),
+        ).resolves.toMatchObject([{ attendeesIncomplete: false }])
         await setSync(tunde.id, { lastSyncedAt: dayAgo() })
         await expire()
         await expect(read(itemId)).resolves.toMatchObject({ scope: audience })
@@ -2245,6 +2577,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await write(ada.id, cancellation)
       await expect(read(link.meetingItemId)).resolves.toMatchObject({
         ...original,
+        revision: expect.any(String),
         summary: 'Cancelled',
         body: `Status: cancelled\n${original?.body}`,
       })
@@ -2337,7 +2670,10 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         planCopy(id === ada.id ? adaCopy : restoredGuest, id),
       )
       await write(tunde.id, restoredGuest)
-      await expect(read(itemId, tunde.id)).resolves.toEqual(original)
+      await expect(read(itemId, tunde.id)).resolves.toEqual({
+        ...original,
+        revision: expect.any(String),
+      })
       await expect(attendeeKeys(itemId)).resolves.toEqual(
         [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
       )
