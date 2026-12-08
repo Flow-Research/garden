@@ -183,7 +183,7 @@ const readConnection = Effect.fn('GoogleDrive.readConnection')(function* (
   if (
     trashed ||
     mimeType !== 'application/vnd.google-apps.document' ||
-    !name.includes('Notes by Gemini')
+    !name.endsWith(' - Notes by Gemini')
   ) {
     return unavailable
   }

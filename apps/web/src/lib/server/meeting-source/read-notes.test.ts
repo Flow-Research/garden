@@ -16,7 +16,7 @@ import { readMeetingNotes } from './read-notes'
 const integration = IntegrationSlug.make('google_drive')
 const workspaceId = 'workspace'
 const fileId = 'drive-file'
-const name = 'Notes by Gemini - Planning'
+const name = 'Planning - 2026/12/07 10:58 WAT - Notes by Gemini'
 const modifiedTime = '2026-12-07T12:00:00Z'
 const text = 'Decisions and next steps'
 const notes = {

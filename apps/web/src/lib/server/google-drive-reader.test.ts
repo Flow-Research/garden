@@ -149,6 +149,10 @@ describe('Google Drive notes reader', () => {
 
   it.each([
     ['wrong name', { name: 'Private document' }],
+    [
+      'Gemini suffix in the middle of the name',
+      { name: 'Planning - Notes by Gemini - Archive' },
+    ],
     ['wrong MIME type', { mimeType: 'application/pdf' }],
     ['in the trash', { trashed: true }],
   ])('skips export when metadata shows %s', async (_label, changes) => {

@@ -12,7 +12,7 @@ The meeting notes reader takes a Drive file ID, an ordered list of eligible work
 
 The caller decides which members are eligible. For each listed member, the reader opens an Executor session scoped to the workspace and that member. It reuses the member's existing Google Drive connection and OAuth grant. The reader allows only `drive.files.get` for metadata and `drive.files.export` for plain text. Workspace-owned connections are excluded. [Connector architecture](../architecture/connectors.md)
 
-Before exporting, the reader checks Drive metadata for the requested file, including on shared drives. The file must be an untrashed Google Doc whose Drive name contains `Notes by Gemini`. Checking the name in Drive prevents someone from bypassing the filter by changing a Calendar attachment title.
+Before exporting, the reader checks Drive metadata for the requested file, including on shared drives. The file must be an untrashed Google Doc whose Drive name ends with `- Notes by Gemini`. Checking the name in Drive prevents someone from bypassing the filter by changing a Calendar attachment title.
 
 If the modification time matches the caller's last known value, the reader skips the export. A successful export returns the text, Drive name, member ID, and modification time from before the export so a concurrent edit can be picked up on the next read. The reader writes no data and keeps document content and names out of logs and errors.
 
