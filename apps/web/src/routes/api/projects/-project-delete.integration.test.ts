@@ -40,16 +40,14 @@ describe('project deletion (integration)', () => {
       .set({ projectId: project.id })
       .where(eq(schema.issue.id, issue))
     const automation = randomUUID()
-    await testDb.db
-      .insert(schema.automation)
-      .values({
-        id: automation,
-        workspaceId: workspace.workspaceId,
-        projectId: project.id,
-        title: 'Automation',
-        assigneeAgentId: workspace.activeAgentId,
-        createdBy: workspace.ownerId,
-      })
+    await testDb.db.insert(schema.automation).values({
+      id: automation,
+      workspaceId: workspace.workspaceId,
+      projectId: project.id,
+      title: 'Automation',
+      assigneeAgentId: workspace.activeAgentId,
+      createdBy: workspace.ownerId,
+    })
     async function remove(userId: string, role: 'member' | 'admin') {
       const request = jsonRequest(
         `https://garden.test/api/projects/${project.id}`,
