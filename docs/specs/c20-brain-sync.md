@@ -17,9 +17,9 @@ The question this spec answers: how does every change to those four kinds of rec
 These were approved on the first draft and are written into the sections below.
 
 - **Postgres triggers write the outbox.** This is an approved exception to `AGENTS.md:34` ("Do not hand-write raw schema SQL"), for the trigger functions only. The outbox table stays in Drizzle and is generated with `db:generate`. The trigger functions go in a migration created with `drizzle-kit generate --custom`.
-- **The empty viewer team lists are fixed first, in their own PR**, before C20 PR 2 (section 8).
 - **A Person copy stays when its user leaves the workspace.** Its `MEMBER_OF` links are removed.
-- **Workspace Brain cleanup is out of scope.** Deleting a workspace does not delete its Brain copies in C20.
+- **Writers call Helix inside the Postgres transaction**, as `writeBrainPerson` does (section 3, "Connection hold time").
+- **Workspace deletion keeps its Brain items, as a known gap** (section 5).
 - Cron only, with no after-save drain. Tuning numbers come from a measured local run. Removed members' leftover `team_member` rows are fixed in a separate PR. PR #522 calls nothing. Agents get no `MEMBER_OF` links until they have Brain items.
 - **Drain cadence per deploy target:** production every minute, `dev` every 30 minutes, `eval` and `preview` with no cron (section 3).
 
@@ -44,6 +44,7 @@ These were approved on the first draft and are written into the sections below.
 - `linkItems` (`:198`, implementation `:1024`) is the only place link type rules are checked. It returns `created: false` when the link already exists, so repeating it is safe.
 - `unlinkItems` (`:214`, implementation `:1160`) removes one directed link and returns `removed: false` when nothing was there. Also safe to repeat.
 - `neighborhood` (`:230`) reads one hop, filtered by edge and direction. C20 uses it to read which links a copy has now.
+- C20 needs Helix server v0.0.21 and SDK 4.1.0 (PR #525). On v0.0.4, deleting an indexed Note without a vector fails (HelixDB #1327). The deployed Brain has run v0.0.21 since 8 Dec 2026.
 - There is no function to delete a Note. The only delete is `deleteFile` (`:122`, implementation `:1537`), which only matches `File` nodes.
 
 ### Person writer
@@ -63,14 +64,14 @@ These were approved on the first draft and are written into the sections below.
 
 - `packages/db/src/team-issue-visibility.ts`: owners and admins see every team issue. Anyone with a `team_member` row sees that team's issues. Issues with no team are visible to every workspace member.
 - `apps/web/src/lib/server/teams.ts:301` (`listTeams`): the same rule applies to teams. A plain member sees only the teams they belong to.
-- Every Brain read that builds a viewer passes an empty `teamIds`, so no caller can see a `team`-scoped item today. Section 8, PR 0, lists them.
+- `loadBrainViewerTeamIds` (`packages/db/src/brain-viewer.ts`, #524) gives each Brain reader its teams. Owners and admins see all team items. Regular members see only their teams' items. Issue runs still read with the org audience and an empty team list on purpose.
 
 ### Existing background patterns
 
 - `packages/server/src/issues/run-service.ts:793-850`: an issue run is queued by inserting `issue_run` rows inside the data transaction, then starting a Workflow after commit. If the start fails, `markStartFailed` records it. A 12-hour cron reconciler (`apps/web/src/lib/server/issue-run-reconciler.ts`) cleans up stale rows.
 - Crons are declared twice. `alchemy.run.ts:177-179` sets `crons: ['0 */12 * * *', '0 8 * * *']` for every deployed target, with a comment saying it must match `apps/web/wrangler.jsonc:53-57`, which only local development reads. `apps/web/src/server.ts:361` maps each cron string to a job in `scheduledJobs`, and logs `scheduled.unknown_cron` for anything else.
-- `deploy-targets.mjs` holds per-target metadata for `staging` (deployed from `main`, Alchemy stage `production`), `dev` and `preview`. The `eval` target is added by open PR #521.
-- `scripts/verify-deploy-config.mjs` already checks target metadata by reading `alchemy.run.ts` as text and comparing it to `deploy-targets.mjs`.
+- `deploy-targets.mjs` holds per-target metadata for `staging` (deployed from `main`, Alchemy stage `production`), `dev` and `preview`. The `eval` target does not exist there yet. It comes from PR #521.
+- `scripts/verify-deploy-config.mjs` reads `alchemy.run.ts` and checks selected target fields. It knows nothing about crons per target. `brainSyncCron` and its check are new C20 work.
 - There is no outbox table. `packages/db/src/inbox.ts` is the notification inbox, not an outbox.
 - There are no persistent triggers in the schema or the migrations. One integration test, `apps/web/src/routes/api/-default-agent-recovery.test.ts:245, 265`, creates triggers to force a failure. Migration `0058_issue_position_fractional_index.sql` creates a temporary function that disappears when its session ends.
 
@@ -94,7 +95,7 @@ Missing one write path means the Brain drifts with no error. This list was built
 | Workspace creation adds the owner | `apps/web/src/lib/server/workspaces/create-service.ts:134` (`auth.api.createOrganization`) | Yes |
 | Invitation accepted | `apps/web/src/lib/server/invitation-acceptance.ts:280` (`auth.api.acceptInvitation`) | Yes |
 | Member removed | `apps/web/src/routes/api/workspaces/$id/members/$memberId.ts:231` (`auth.api.removeMember`) | Yes |
-| Role change | `$memberId.ts:156` (`auth.api.updateMemberRole`) | No change to the copy. It changes who can see team copies, which PR 0 reads live from Postgres |
+| Role change | `$memberId.ts:156` (`auth.api.updateMemberRole`) | No change to the copy. It changes who can see team copies, which `loadBrainViewerTeamIds` reads live from Postgres |
 | GitHub identity | `apps/web/src/lib/server/workspace-members.ts:170` (`updateMemberGithubIdentity`) and `:229` (`refreshMemberGithubLoginByUserId`) | No |
 | Workspace deleted | `organization` cascade | No (out of scope) |
 
@@ -324,7 +325,7 @@ DETAIL:  Key (ws)=(1) is not present in table "org".
 
 The whole workspace delete rolls back. Without the foreign key, the delete succeeds and leaves one leftover outbox row.
 
-**Design choice: no foreign key on `workspace_id`.** The drainer handles leftovers. When a claimed row's workspace no longer exists in `organization`, the drainer deletes the row and writes nothing to the Brain. Workspace Brain cleanup is out of scope, so the Brain keeps that workspace's copies, the same as before C20. The C20 PR adds this as a real test in `packages/db/src/__tests__/brain-sync-triggers.test.ts`: create a workspace with members, a team and issues, install the triggers, delete the workspace, assert the delete succeeds, then drain and assert the leftover rows are gone.
+**Design choice: no foreign key on `workspace_id`.** The drainer handles leftovers. When a claimed row's workspace no longer exists in `organization`, the drainer deletes the row and writes nothing to the Brain. The Brain keeps that workspace's copies. This is a known gap (section 5). The C20 PR adds this as a real test in `packages/db/src/__tests__/brain-sync-triggers.test.ts`: create a workspace with members, a team and issues, install the triggers, delete the workspace, assert the delete succeeds, then drain and assert the leftover rows are gone.
 
 ### How notes are drained
 
@@ -420,11 +421,12 @@ How the schedule is set:
    - `alchemy.run.ts` does not read `deployTarget.brainSyncCron`;
    - a non-null value has no job in `scheduledJobs`.
 
-**Eval drain.** The eval target has no cron, so the eval runner asks for one drain. The proposal is a route, `POST /api/brain-sync/drain`, that drains only the caller's workspace and only for workspace owners and admins. The eval runner already calls Garden with an owner session cookie (`packages/evals/src/runner/garden-api.ts:236`). It calls the route after loading the test company and before the first task, and repeats until the route reports zero rows left for that workspace. Open decision 2 covers the route.
+**Eval drain.** The eval target has no cron, so the eval runner asks for one drain. The drain route exists only on the `eval` target. The eval runner calls it after its writes. Other targets do not have it (Open decision 2).
 
 ### Retries
 
 - Every failure is retried. Notes are never dropped. That meets "retried until it succeeds".
+- Every failure is logged with an error type and code, not only as text in `last_error`.
 - Backoff is `min(2^attempts, 30)` minutes. The floor is the cron tick, so shorter delays would not help. On `dev`, the 30-minute cron is the effective floor. Batch size, lease length and the ceiling are set from the first measured local drain (approved).
 - A failure that cannot fix itself (a writer bug, a rejected link type) keeps retrying and keeps logging. After 10 attempts the drainer logs `brain_sync.stuck` with the entity and `last_error` at error level. A stuck note does not block others, because each note is independent.
 - **A link target that can never exist is not a failure.** See "Missing link targets" in section 4.
@@ -444,9 +446,9 @@ Order between entities matters in one way: a link needs both ends. If a task lin
 
 ### Connection hold time
 
-`writeBrainPerson` keeps one Postgres connection open while Helix answers, because the advisory lock lives inside a transaction. The team, task and project writers do the same. Each writer running at once holds one connection. Unbounded, a large drain could take every connection Hyperdrive has for the Worker and slow down user requests.
+`writeBrainPerson` keeps one Postgres connection open while Helix answers, because the advisory lock lives inside a transaction. The team, task and project writers do the same. This is a deliberate choice. Other code writes Person items outside the outbox, such as the meeting writer in #518. Without the lock, a late write from one of those could bring back a person the drainer just removed. The cost is bounded by the writer cap and shown by `pg_hold_ms`. If `pg_hold_ms` shows connections held too long, we revisit this. Each writer running at once holds one connection. Unbounded, a large drain could take every connection Hyperdrive has for the Worker and slow down user requests.
 
-- **Bound:** the drainer runs at most `$writer_concurrency` writers at once (`Effect.forEach` with a fixed `concurrency`). Proposed starting value: 4. Final value set from the measurement below.
+- **Bound:** the drainer runs at most `$writer_concurrency` writers at once (`Effect.forEach` with a fixed `concurrency`). 4 is a starting value, tuned from `pg_hold_ms` measurements.
 - **Measurement:** each writer logs `brain_sync.write` with `kind`, `outcome`, `pg_hold_ms` (from transaction start to commit) and `helix_ms`. Each drain run logs `brain_sync.drain` with claimed, done, retried, skipped, and the p50 and max of `pg_hold_ms`. The first local drain over the one-time copy produces the numbers that set batch size, lease length and concurrency. The lease must be longer than `batch_size / concurrency * max(pg_hold_ms)`, so a batch finishes before its lease runs out.
 
 ### If Helix is down for an hour
@@ -514,7 +516,7 @@ export const RESERVED_NOTE_KEY_PREFIXES = {
 
 - Key: `task:<issueId>`.
 - Fields: `label` = `issue.title`, `body` = `issue.description` (empty string if null), `taskStatus` = `issue.status`, and `assigneeAgentId` = `issue.assignee_id` only when `assignee_type = 'agent'`. Team, parent, project and human assignee are links, not fields.
-- Scope: `teamScope(issue.team_id)` when the task has a team, `org` when it does not. Owners and admins see team-scoped copies once PR 0 lands (section 8).
+- Scope: `teamScope(issue.team_id)` when the task has a team, `org` when it does not. Owners and admins see all team items. Regular members see only their teams' items.
 - Links, each set by comparison with at most one target:
   - `BELONGS_TO` to the Team copy, when `team_id` is set.
   - `ASSIGNED_TO` to the Person copy, when `assignee_type = 'user'`.
@@ -537,7 +539,7 @@ Some link targets will never exist, no matter how often the writer retries:
 | Task assignee is not a workspace member (`writeBrainPerson` returns `not_member`) | The user left. Postgres still has them as assignee |
 | `parent_id` points at an issue in another workspace, or `project_id` points at no row | The Postgres reference is broken. `project_id` has no foreign key on `dev` |
 
-For these, the writer saves the copy and every other link, removes any stale link of that edge type, and leaves the missing link out. It returns `written` with `skippedLinks: [{ edge, target, reason }]`. The drainer logs `brain_sync.link_skipped` once, at warn level, and deletes the note like any success. There is no retry. The note comes back only when the task changes again, and then the writer checks again.
+For these, the writer saves the copy and every other link, removes any stale link of that edge type, and leaves the missing link out. It returns `written` with `skippedLinks: [{ edge, target, reason }]`. The drainer logs `brain_sync.link_skipped` once, with an error type and code, and deletes the note like any success. There is no retry. The note comes back only when the task changes again, and then the writer checks again.
 
 A target that is missing only for now (a team created a moment ago whose copy is not written yet) is not in this list. The writer creates that copy itself, as described in "Ordering".
 
@@ -564,7 +566,7 @@ readonly deleteItemByKey: (input: {
 - Matches `Note` nodes by `source_key` and `workspace_id`, so it cannot touch Files or another workspace.
 - Deletes every match, which also cleans up any duplicate that slipped through.
 - Returns `deleted: 0` when nothing matched, so a retry is safe.
-- Removes incoming and outgoing links. The integration test must prove Helix drops a node's edges with the node. If it does not, the function drops the edges first, in the style of `deleteFile`.
+- Removes incoming and outgoing links. PR 1 must include a test that proves the deleted item's links are gone. #525's delete test does not cover links.
 
 ### Each case
 
@@ -579,7 +581,11 @@ readonly deleteItemByKey: (input: {
 | User removed from the workspace | `member` row gone. `team_member` rows stay until the separate fix | `person` | `not_member`: every `MEMBER_OF` removed, Person copy kept. Tasks still assigned to them in Postgres keep `ASSIGNED_TO` to the kept Person |
 | Team deleted | `team` row gone, `team_member` rows cascade. Issues block the delete | `team`, and `person` for each former member | Team copy deleted with its incoming `MEMBER_OF` links |
 | Project deleted (#522) | `project` row gone. Its issues get `project_id = null` in the same transaction | `project`, and `task` for each of its tasks | Project copy deleted with every incoming `PART_OF` |
-| Workspace deleted | Everything cascades. Outbox rows stay, because they have no foreign key | Child-table notes for the workspace | Drainer finds no workspace and deletes the notes. The Brain keeps the workspace's copies. Workspace Brain cleanup is out of scope |
+| Workspace deleted | Everything cascades. Outbox rows stay, because they have no foreign key | Child-table notes for the workspace | Drainer finds no workspace and deletes the notes. The Brain keeps the workspace's items (known gap below) |
+
+### Known gap: workspace deletion
+
+Deleting a workspace leaves its Brain items in Helix. Cleanup needs a bulk delete by workspace, which is separate work. It must ship before real customers can delete workspaces. Tracked in issue #TBD.
 
 ## 6. The one-time copy
 
@@ -591,7 +597,7 @@ Existing rows were written before the triggers existed, so they have no copies. 
 - `--apply`: runs one `insert into brain_sync_outbox ... select ... on conflict do nothing` per kind, in one transaction, and prints the counts inserted.
 - `--workspace <id>` limits either mode to one workspace. `--kind <kind>` limits it to one kind (used for projects later).
 - Reads `DATABASE_URL` only. It never talks to Helix.
-- On `dev`, the 30-minute cron then drains the backlog over several ticks. Samuel can call the drain route (section 3) to finish sooner.
+- On `dev`, the 30-minute cron then drains the backlog over several ticks.
 - Following the repo rule on one-time migrations, the script is deleted in a follow-up PR after it has run on every environment.
 
 ## 7. The contract for projects
@@ -608,20 +614,13 @@ C20 needs only `project.id`, `workspace_id`, `title` and `description` from #522
 
 People, teams and tasks ship first. Projects follow #522.
 
-0. **Viewer team lists (first, its own PR).** One server function builds a `ScopeViewer` from Postgres: every team id in the workspace for owners and admins, the user's `team_member` team ids for everyone else, matching `team-issue-visibility.ts`. It replaces the empty `teamIds` in these callers:
-   - `brain_search`: `packages/agent-runtime/src/agent-tools/brain.ts:439`
-   - item read before `brain_link` and other mutations (`requireVisibleTarget`): `brain.ts:512`
-   - `brain_neighborhood`: `brain.ts:620`
-   - Brain injection for each turn: `packages/agent-runtime/src/run-sub-agent-base.ts:591`, passed to `brain-injection.ts:84`
-   - write-back duplicate search: `packages/agent-runtime/src/brain-write-back.ts:224`
+Team lists for Brain readers shipped in #524.
 
-   These stay as they are, because they read files, and C20 writes no team-scoped files:
-   - `brain_read_file`: `brain.ts:466`
-   - Decide analysis file reads: `apps/web/src/lib/server/decide-analysis/brain-source.ts:46`
+1. **`deleteItemByKey` and reserved key prefixes** in `@garden/brain`, with Helix integration tests. Needs Helix v0.0.21 and SDK 4.1.0 (#525).
 
-   When a run has `readAudience: 'org'`, the viewer keeps no user and no teams, as it does today. This PR crosses from `apps/web` into `packages/agent-runtime`, so its placement is Open decision 3.
-1. **`deleteItemByKey` and reserved key prefixes** in `@garden/brain`, with Helix integration tests.
-2. **The sync.** Outbox table, trigger migration, drainer, three writers, per-target cron and its config checks, the drain route, docs, diagram, and the one-time copy script.
+**Prerequisite before PR 2 writes team items:** automations can keep team items in their saved history after the owner leaves the team (`packages/agent-runtime/src/automation-run-sub-agent.ts:400-402`, `packages/agent-runtime/src/brain-run-authority.ts:307-310`). That must be fixed first.
+
+2. **The sync.** Outbox table, trigger migration, drainer, three writers, per-target cron and its config checks, the eval-only drain route, docs, diagram, and the one-time copy script.
 3. **Projects.** Trigger and writer, after #522 merges.
 
 ## 9. Migration safety
@@ -753,9 +752,7 @@ All tests run on a local Postgres and a local Helix. Nothing runs against garden
 
 1. **Grants if roles are ever split.** Today the migrator and the Worker use one role per target, so the app role owns the outbox. Proposal: the migration grants `INSERT, UPDATE` on the outbox to `current_user` and revokes function `EXECUTE` from `PUBLIC`, and nothing more. If Garden later gives the Worker its own role, that change adds the grant. Why: a grant to a role name that does not exist would fail the migration on every target.
 
-2. **The drain route for eval.** Proposal: `POST /api/brain-sync/drain`, signed-in workspace owners and admins only, drains only the caller's workspace, returns `{ drained, remaining }`. Why: the eval runner already has an owner session, and limiting the route to one workspace means no one can drain another workspace's notes. The alternative is a secret-token route for CI, which adds a secret to manage for a single caller.
-
-3. **Where the viewer builder lives (PR 0).** It reads Postgres, and its callers are in `packages/agent-runtime`. Proposal: put it in `packages/db` next to `team-issue-visibility.ts`, as `brainViewerFor(db, { workspaceId, userId, role })`. Why: `team-issue-visibility.ts` already owns the same rule for issues, both packages already depend on `@garden/db`, and one file then holds both halves of the rule.
+2. **The drain route for eval.** The route exists only on the `eval` target. The eval runner calls it after its writes. Other targets do not have it.
 
 4. **`lock_timeout` value.** Proposal: 5 seconds, as reasoned in section 9. Alternative: measure the longest transaction on `issue` in production logs first. Why 5 seconds now: no lock-wait measurement exists, and a wrong guess only fails a deploy safely, with no data changed.
 
