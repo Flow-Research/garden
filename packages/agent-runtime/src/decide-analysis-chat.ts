@@ -1,4 +1,9 @@
-import { hasToolCall, type UIMessage } from 'ai'
+import {
+  hasToolCall,
+  type StopCondition,
+  type ToolSet,
+  type UIMessage,
+} from 'ai'
 import { z } from 'zod'
 import {
   decideGeneratedFiles,
@@ -20,6 +25,23 @@ export const DECIDE_ANALYSIS_RESULT_KIND = 'decide_analysis_result'
 export const stopAfterDecideAnalysisStarts = hasToolCall(
   DECIDE_ANALYZE_TOOL_KEY,
 )
+
+/**
+ * Ends the turn after the model has answered a failed selected Decide call.
+ * Stopping on the failure result itself left the turn with no reply at all: the
+ * user saw only the activity row. `beforeStep` removes every tool once the
+ * failure is recorded, so the step this waits for can only be the explanation,
+ * and the guard against retrying or switching to local analysis still holds.
+ */
+export function stopAfterDecideFailureReply(
+  hasFailure: () => boolean,
+): StopCondition<ToolSet> {
+  return ({ steps }) => {
+    if (!hasFailure()) return false
+    const last = steps.at(-1)
+    return !last || (last.toolCalls?.length ?? 0) === 0
+  }
+}
 
 /**
  * The tools a chat turn may call. Before, a delivery turn only lost the

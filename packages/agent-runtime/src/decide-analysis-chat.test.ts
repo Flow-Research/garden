@@ -6,6 +6,7 @@ import {
   decideAnalysisDeliveryMessage,
   isDecideAnalysisDeliveryTurn,
   stopAfterDecideAnalysisStarts,
+  stopAfterDecideFailureReply,
 } from './decide-analysis-chat'
 
 const RUN_ID = '2f9d1c66-9b5e-4c8e-9a51-0c7a3c3d7e10'
@@ -49,6 +50,22 @@ describe('stopAfterDecideAnalysisStarts', () => {
 
   it('lets other tool steps continue', async () => {
     expect(await stops(['readDocument', 'tool_executor_execute'])).toBe(false)
+  })
+})
+
+describe('stopAfterDecideFailureReply', () => {
+  const reply = (hasFailure: boolean, toolNames: string[]) =>
+    stopAfterDecideFailureReply(() => hasFailure)({
+      steps: [stepWithToolCalls(toolNames)],
+    })
+
+  it('lets the model answer before ending the turn', async () => {
+    expect(await reply(true, [])).toBe(true)
+    expect(await reply(true, [DECIDE_ANALYZE_TOOL_KEY])).toBe(false)
+  })
+
+  it('never stops a turn with no recorded failure', async () => {
+    expect(await reply(false, [])).toBe(false)
   })
 })
 

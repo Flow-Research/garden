@@ -220,6 +220,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * Joins the text blocks Garden is about to replace. The provider's own words
+ * are the only copy Debug mode can read once the plain sentence takes their
+ * place, so they are captured before the rewrite.
+ */
+function textBlockContent(value: unknown) {
+  if (!Array.isArray(value)) return ''
+  return value
+    .map((block) =>
+      isRecord(block) && block.type === 'text' && typeof block.text === 'string'
+        ? block.text.trim()
+        : '',
+    )
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
  * Adds the plain outcome to a returned failure, including content-only
  * envelopes, and keeps the raw message for diagnostics.
  */
@@ -240,6 +257,14 @@ function withPlainFailureMessage(value: unknown, failure: ExecutorToolFailure) {
       : isRecord(structuredError) &&
         typeof structuredError.message === 'string' &&
         structuredError.message.trim().length > 0
+  const originalText = textBlockContent(value.content)
+  const keptMessage = hasRawMessage
+    ? typeof structuredError === 'string'
+      ? structuredError.trim()
+      : isRecord(structuredError) && typeof structuredError.message === 'string'
+        ? structuredError.message.trim()
+        : ''
+    : failure.message
   const content = Array.isArray(value.content) ? value.content : null
   const failureContent = [{ type: 'text' as const, text: failure.userMessage }]
   const otherContent = content
@@ -259,6 +284,9 @@ function withPlainFailureMessage(value: unknown, failure: ExecutorToolFailure) {
               message: failure.message,
             },
           }),
+      // The provider text can carry more detail than the message kept above.
+      // Store it under its own key so replacing the text blocks loses nothing.
+      ...(originalText && originalText !== keptMessage ? { originalText } : {}),
     },
   }
 }

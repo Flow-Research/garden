@@ -108,6 +108,13 @@ describe('extractExecutorToolRefs', () => {
         'await tools.google_gmail.user.gmail.gmail.users.messages.list({})',
       ),
     ).toBe(false)
+    // A describe path names a tool to inspect, not one to run, so it cannot
+    // stand in for a parsed execution.
+    expect(
+      mentionsUnparsedExecutorTools(
+        `await tools.describe.tool({ path: "google_calendar.user.calendar.calendar.events.insert" })`,
+      ),
+    ).toBe(true)
     expect(mentionsUnparsedExecutorTools('const x = 1')).toBe(false)
     expect(mentionsUnparsedExecutorTools(null)).toBe(false)
   })
@@ -212,12 +219,12 @@ describe('extractExecutorToolRefs', () => {
     ).toBeNull()
   })
 
-  it('offers reconnect for 401 and a permission explanation for 403', () => {
-    const output = (status: number) => ({
+  it('offers reconnect for 401 and reads the reason behind a 403', () => {
+    const output = (status: number, message: string) => ({
       isError: true,
       structuredContent: {
         status: 'error',
-        error: { message: `Google returned ${status}.` },
+        error: { message },
         details: { status },
       },
     })
@@ -227,7 +234,7 @@ describe('extractExecutorToolRefs', () => {
 
     expect(
       extractExecutorToolFailure({
-        output: output(401),
+        output: output(401, 'Google returned 401.'),
         toolName: 'executor_execute',
         toolInput,
       }),
@@ -238,7 +245,7 @@ describe('extractExecutorToolRefs', () => {
     })
     expect(
       extractExecutorToolFailure({
-        output: output(403),
+        output: output(403, 'Request had insufficient authentication scopes.'),
         toolName: 'executor_execute',
         toolInput,
       }),
@@ -247,6 +254,62 @@ describe('extractExecutorToolRefs', () => {
       userAction: 'permission',
       userMessage:
         "Garden doesn't have permission to do that in Google Calendar.",
+    })
+  })
+
+  it('names a calendar rate limit instead of a permission problem', () => {
+    const failure = extractExecutorToolFailure({
+      output: {
+        isError: true,
+        structuredContent: {
+          status: 'error',
+          error: {
+            message: 'Rate Limit Exceeded',
+            details: { status: 403 },
+          },
+          details: { status: 403 },
+        },
+      },
+      toolName: 'executor_execute',
+      toolInput: {
+        code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+      },
+    })
+
+    expect(failure).toMatchObject({
+      kind: 'rate_limited',
+      userAction: 'retry',
+      retryable: true,
+      userMessage:
+        'Google Calendar is rate-limiting requests. Try again in a minute.',
+    })
+    // The provider reason is what tells a quota apart from a missing grant, so
+    // the model gets it.
+    expect(executorFailureModelOutput(failure!)).toContain(
+      'Rate Limit Exceeded',
+    )
+  })
+
+  it('keeps an ambiguous 403 neutral instead of claiming a permission gap', () => {
+    const failure = extractExecutorToolFailure({
+      output: {
+        isError: true,
+        structuredContent: {
+          status: 'error',
+          error: { message: 'Google returned 403.' },
+          details: { status: 403 },
+        },
+      },
+      toolName: 'executor_execute',
+      toolInput: {
+        code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+      },
+    })
+
+    expect(failure).toMatchObject({
+      kind: 'provider_error',
+      userAction: 'none',
+      userMessage: "Couldn't create calendar event.",
     })
   })
 
@@ -349,6 +412,44 @@ describe('extractExecutorToolRefs', () => {
       message: 'Decide analysis timed out after the deadline.',
       stage: 'transport_timeout',
     })
+  })
+
+  it('reads a native tool failure reported as ok:false', () => {
+    const failure = extractExecutorToolFailure({
+      output: {
+        ok: false,
+        error: 'Document content could not be extracted.',
+      },
+      toolName: 'readDocument',
+    })
+
+    expect(failure).toMatchObject({
+      message: 'Document content could not be extracted.',
+      stage: 'file_read',
+      userMessage:
+        "Couldn't read the document. Try a smaller file or a narrower request.",
+    })
+  })
+
+  it('names a patched or camelCase calendar event', () => {
+    const failureFor = (tool: string) =>
+      extractExecutorToolFailure({
+        output: { isError: true, content: [{ type: 'text', text: 'Failed.' }] },
+        toolName: 'executor_execute',
+        toolInput: {
+          code: `await tools.google_calendar.user.calendar.calendar.${tool}({})`,
+        },
+      })
+
+    expect(failureFor('events.patch')?.userMessage).toBe(
+      "Couldn't update calendar event.",
+    )
+    expect(failureFor('updateEvent')?.userMessage).toBe(
+      "Couldn't update calendar event.",
+    )
+    expect(failureFor('events.delete')?.userMessage).toBe(
+      "Couldn't delete calendar event.",
+    )
   })
 
   it('preserves safe structured transport details and uses the transport message', () => {

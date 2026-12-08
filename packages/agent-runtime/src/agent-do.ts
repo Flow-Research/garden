@@ -30,6 +30,7 @@ import {
   Think,
   type ChatResponseResult,
   type MessageConcurrency,
+  type PrepareStepContext,
   type StepContext,
   type ToolCallContext,
   type ToolCallResultContext,
@@ -42,6 +43,7 @@ import type { McpAgent } from 'agents/mcp'
 import {
   type LanguageModel,
   type ModelMessage,
+  type PrepareStepResult,
   type Tool,
   type ToolSet,
   type UIMessage,
@@ -118,6 +120,7 @@ import {
   isDecideAnalysisDeliveryTurn,
   chatTurnActiveTools,
   stopAfterDecideAnalysisStarts,
+  stopAfterDecideFailureReply,
 } from './decide-analysis-chat'
 import { createChatSubAgentTools } from './chat-sub-agent-tools'
 import {
@@ -2256,15 +2259,18 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     const integrationDirective = isDecideDelivery
       ? DECIDE_ANALYSIS_DELIVERY_INSTRUCTIONS
       : renderIntegrationRouteDirective(routeDecision)
-    // A selected Decide call is the requested source of truth for this turn.
-    // Stop the AI SDK loop after a failed tool result so the model cannot
-    // continue with a local analysis. The failed tool output stays in the UI,
-    // where the chat model shows the plain-language outcome and keeps the
-    // raw error in debug details.
+    // A selected Decide call is the requested source of truth for this turn, so
+    // the model may not retry it or swap in a local analysis. The failure still
+    // needs an answer: the loop stops after the reply that follows it, and
+    // `beforeStep` takes every tool away for that step. The failed tool output
+    // stays in the UI, where the chat model shows the plain-language outcome and
+    // keeps the raw error in debug details.
     const stopAfterSelectedDecideFailure =
       routeDecision.status === 'selected' &&
       routeDecision.routes[0]?.slug === 'decide'
-        ? () => this.currentIntegrationFailure !== null
+        ? stopAfterDecideFailureReply(
+            () => this.currentIntegrationFailure !== null,
+          )
         : undefined
 
     const mcpControllerResult = await Result.tryPromise({
@@ -2383,6 +2389,21 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       tools: visibleTools,
       activeTools: visibleActiveTools,
     } satisfies TurnConfig
+  }
+
+  /**
+   * After a failed selected integration call, the only useful step left is the
+   * model's explanation. Taking the tools away makes that structural instead of
+   * relying on the model to stop calling them. The AI SDK type is used here
+   * because Think's `StepConfig` cannot express `activeTools`.
+   */
+  override async beforeStep(
+    _ctx: PrepareStepContext,
+  ): Promise<PrepareStepResult<ToolSet> | void> {
+    if (this.currentIntegrationFailure) {
+      return { activeTools: [] }
+    }
+    return undefined
   }
 
   override async beforeToolCall(ctx: ToolCallContext) {

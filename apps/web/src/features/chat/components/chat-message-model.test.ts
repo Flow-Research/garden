@@ -101,10 +101,21 @@ describe('chat integration tool presentation', () => {
     ).toBeNull()
   })
 
-  it('shows a runtime-written plain outcome without an error flag', () => {
+  it('needs an error flag before a plain outcome is a failure', () => {
+    // A successful tool result may carry `userMessage` for its own copy, so the
+    // runtime envelope flag is what marks the call as failed.
     expect(
       extractMcpFailure({
         structuredContent: {
+          userMessage: "Couldn't use Slack.",
+        },
+      }),
+    ).toBeNull()
+    expect(
+      extractMcpFailure({
+        isError: true,
+        structuredContent: {
+          status: 'error',
           userMessage: "Couldn't use Slack.",
         },
       }),

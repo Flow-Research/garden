@@ -230,6 +230,8 @@ describe('executor tool lifecycle logging', () => {
         error: { message: rawError },
       },
     })
+    // An internal exception is not something the model can act on: it stays in
+    // the envelope for diagnostics and Debug mode, not in the model's view.
     expect(
       await tool.toModelOutput({
         toolCallId: 'call-returned',
@@ -239,8 +241,9 @@ describe('executor tool lifecycle logging', () => {
     ).toEqual({
       type: 'text',
       value:
-        'Couldn\'t create calendar event.\n\nDiagnostic: {"kind":"provider_error","userAction":"none","message":"insert.typeScriptDefinitions?.slice is not a function"}',
+        'Couldn\'t create calendar event.\n\nDiagnostic: {"kind":"provider_error","userAction":"none"}',
     })
+    expect(JSON.stringify(output)).toContain(rawError)
   })
 
   it('normalizes a content-only failure and keeps its raw text', async () => {
@@ -279,6 +282,52 @@ describe('executor tool lifecycle logging', () => {
       structuredContent: {
         userMessage: "Couldn't create calendar event.",
         error: { message: rawError },
+      },
+    })
+  })
+
+  it('keeps provider text that the plain sentence replaces', async () => {
+    const providerText = 'Provider detail: missing calendarId.'
+    const returned = {
+      isError: true,
+      content: [{ type: 'text', text: providerText }],
+      structuredContent: {
+        status: 'error',
+        failureStage: 'mcp_handoff',
+        error: { message: 'MCP tool call failed' },
+      },
+    }
+    const { controller, rawToolKey } = makeLoggingController(
+      async () => returned,
+    )
+    const wrapped = controller.wrapGetAITools(() => ({
+      [rawToolKey]: {
+        name: EXECUTOR_TOOL,
+        description: 'probe executor tool',
+        inputSchema: z.object({ code: z.string() }),
+        execute: async () => returned,
+      },
+    }))
+    const tool = wrapped[rawToolKey]
+    if (!tool || !('execute' in tool) || typeof tool.execute !== 'function') {
+      throw new Error('expected a wrapped executor tool')
+    }
+    const input = {
+      code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+    }
+    const execute = tool.execute as (
+      input: unknown,
+      options: unknown,
+    ) => Promise<unknown>
+    const output = await execute(input, { toolCallId: 'call-detail' })
+
+    // The envelope keeps the shorter error message and the richer text blocks
+    // under their own key, so Debug mode still shows the provider's words.
+    expect(output).toMatchObject({
+      content: [{ type: 'text', text: "Couldn't create calendar event." }],
+      structuredContent: {
+        error: { message: 'MCP tool call failed' },
+        originalText: providerText,
       },
     })
   })
@@ -384,7 +433,66 @@ describe('executor tool lifecycle logging', () => {
     ).toEqual({
       type: 'text',
       value:
-        'Couldn\'t analyze your data.\n\nDiagnostic: {"kind":"provider_error","userAction":"none","message":"Not enough Decide credits to run this request."}',
+        'Couldn\'t analyze your data.\n\nDiagnostic: {"kind":"provider_error","userAction":"none"}',
+    })
+  })
+
+  it('sends a rejected request back to the model with its reason', async () => {
+    const rawError =
+      'Invalid data: expected a CSV table, received an empty string.'
+    const returned = {
+      isError: true,
+      content: [{ type: 'text', text: rawError }],
+      structuredContent: {
+        status: 'error',
+        failureStage: 'decide_analysis',
+        error: { message: rawError, details: { status: 400 } },
+        details: { status: 400 },
+      },
+    }
+    const { controller, rawToolKey } = makeLoggingController(
+      async () => returned,
+    )
+    const wrapped = controller.wrapGetAITools(() => ({
+      [rawToolKey]: {
+        name: EXECUTOR_TOOL,
+        description: 'probe executor tool',
+        inputSchema: z.object({ code: z.string() }),
+        execute: async () => returned,
+      },
+    }))
+    const tool = wrapped[rawToolKey]
+    if (
+      !tool ||
+      !('execute' in tool) ||
+      !('toModelOutput' in tool) ||
+      typeof tool.execute !== 'function' ||
+      typeof tool.toModelOutput !== 'function'
+    ) {
+      throw new Error('expected a wrapped executor tool')
+    }
+    const input = {
+      code: 'await tools.decide.user.decide.analyze({ data: "" })',
+    }
+    const execute = tool.execute as (
+      input: unknown,
+      options: unknown,
+    ) => Promise<unknown>
+    const output = await execute(input, { toolCallId: 'call-invalid' })
+
+    expect(
+      await tool.toModelOutput({
+        toolCallId: 'call-invalid',
+        input,
+        output: output as {},
+      }),
+    ).toEqual({
+      type: 'text',
+      value: `Couldn't analyze your data.\n\nDiagnostic: ${JSON.stringify({
+        kind: 'provider_error',
+        userAction: 'none',
+        message: rawError,
+      })}`,
     })
   })
 })

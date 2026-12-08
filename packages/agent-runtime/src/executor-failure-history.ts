@@ -11,35 +11,38 @@ type SavedToolOutput = {
   error: unknown
 }
 
-const THINK_TRUNCATION_MARKER = /\.\.\. \[truncated \d+ chars\]/
+/**
+ * Think clips every older tool result to 500 serialized characters
+ * (`maxToolOutputChars` default). A rewritten failure must fit the same budget
+ * or the next turn's history would grow past Think's own bound.
+ */
+const MAX_SAVED_FAILURE_CHARS = 500
 
-/** Think marks the older tool results it cut with a fixed suffix. */
-function wasTruncatedByThink(output: unknown) {
-  return THINK_TRUNCATION_MARKER.test(JSON.stringify(output ?? ''))
-}
-
-/** Indexes the raw Executor outputs that Think already converted into history. */
+/**
+ * Indexes the raw Executor outputs that Think already converted into history.
+ * Tool-call ids repeat across turns, so each id keeps every result in transcript
+ * order and they are consumed one per model result, the way Think matches them.
+ * A `null` entry marks a part that produces a result without a failure to
+ * classify, so the order still lines up.
+ */
 function savedToolOutputs(messages: UIMessage[]) {
-  const outputs = new Map<string, SavedToolOutput>()
+  const queues = new Map<string, (SavedToolOutput | null)[]>()
   for (const message of messages) {
     for (const part of message.parts) {
       if (!isToolUIPart(part)) continue
-      if (part.state === 'output-available') {
-        outputs.set(part.toolCallId, {
-          input: part.input,
-          output: part.output,
-          error: undefined,
-        })
-      } else if (part.state === 'output-error') {
-        outputs.set(part.toolCallId, {
-          input: part.input,
-          output: undefined,
-          error: part.errorText,
-        })
-      }
+      if ('providerExecuted' in part && part.providerExecuted === true) continue
+      const output =
+        part.state === 'output-available'
+          ? { input: part.input, output: part.output, error: undefined }
+          : part.state === 'output-error'
+            ? { input: part.input, output: undefined, error: part.errorText }
+            : null
+      const queue = queues.get(part.toolCallId) ?? []
+      queue.push(output)
+      queues.set(part.toolCallId, queue)
     }
   }
-  return outputs
+  return queues
 }
 
 /**
@@ -49,16 +52,17 @@ function savedToolOutputs(messages: UIMessage[]) {
  *
  * Think's `includeMcpTools = false` path is not usable here: it requires the
  * wrapped MCP tools in `getTools()`, but Garden prepares and filters MCP tools
- * per turn in `beforeTurn`, after Think assembles history. Instead, keep the
- * diagnostic only when Think already left that result intact, and fall back to
- * the plain sentence for a result Think truncated.
+ * per turn in `beforeTurn`, after Think assembles history. Instead, cap the
+ * text written here: Think may clip a large result structurally or replace it
+ * wholesale, so no marker string can be trusted to say what it did, but a
+ * rewrite that fits the same character budget cannot grow the history.
  */
 export function redactSavedExecutorFailures(input: {
   modelMessages: ModelMessage[]
   uiMessages: UIMessage[]
 }): ModelMessage[] {
-  const saved = savedToolOutputs(input.uiMessages)
-  if (saved.size === 0) return input.modelMessages
+  const queues = savedToolOutputs(input.uiMessages)
+  if (queues.size === 0) return input.modelMessages
 
   let changed = false
   const messages: ModelMessage[] = []
@@ -75,7 +79,7 @@ export function redactSavedExecutorFailures(input: {
         content.push(part)
         continue
       }
-      const savedOutput = saved.get(part.toolCallId)
+      const savedOutput = queues.get(part.toolCallId)?.shift()
       const failure =
         savedOutput && part.toolName.startsWith(EXECUTOR_TOOL_KEY_PREFIX)
           ? extractExecutorToolFailure({
@@ -90,9 +94,11 @@ export function redactSavedExecutorFailures(input: {
         continue
       }
       contentChanged = true
-      const value = wasTruncatedByThink(part.output)
-        ? failure.userMessage
-        : executorFailureModelOutput(failure)
+      const modelOutput = executorFailureModelOutput(failure)
+      const value =
+        modelOutput.length > MAX_SAVED_FAILURE_CHARS
+          ? failure.userMessage
+          : modelOutput
       content.push({
         ...part,
         output: {

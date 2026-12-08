@@ -390,11 +390,12 @@ export function extractMcpFailure(output: unknown, toolName = '') {
         : undefined
   // A completed Executor run's return value is data, even when it looks like
   // `{ ok: false, error }`. Native tools still report their own failures there.
+  // `userMessage` alone is not an error signal: a successful tool result may
+  // carry one, so require the same envelope flags the runtime sets.
   const failed =
     record.isError === true ||
     record.status === 'error' ||
     structured?.status === 'error' ||
-    userMessage !== undefined ||
     (!isExecutorTool && record.ok === false)
   if (!failed) return null
   const contentText = Array.isArray(record.content)

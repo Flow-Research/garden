@@ -145,30 +145,23 @@ describe('saved Executor failure history', () => {
     expect(JSON.stringify(message)).toContain('Diagnostic:')
   })
 
-  it('drops diagnostics Think already truncated from an older result', () => {
-    const longError = 'x'.repeat(8_000)
-    const truncated = modelMessages().map((message) =>
-      message.role === 'tool'
-        ? {
-            ...message,
-            content: message.content.map((part) =>
-              part.type === 'tool-result'
-                ? {
-                    ...part,
-                    output: {
-                      type: 'text' as const,
-                      value: `... [truncated ${longError.length} chars]`,
-                    },
-                  }
-                : part,
-            ),
-          }
-        : message,
-    )
+  it('keeps a rewrite inside the tool-output bound Think applies', () => {
+    // A rejected request is the one case that sends provider text to the model,
+    // and a long provider message must not outgrow the budget Think clipped to.
+    const longError = `Validation failed: ${'field is required. '.repeat(400)}`
+    const output = {
+      isError: true,
+      content: [{ type: 'text', text: longError }],
+      structuredContent: {
+        status: 'error',
+        failureStage: 'mcp_handoff',
+        error: { message: longError, details: { status: 400 } },
+      },
+    }
 
     const [message] = redactSavedExecutorFailures({
-      modelMessages: truncated,
-      uiMessages: uiMessages(savedFailure(longError)),
+      modelMessages: modelMessages(),
+      uiMessages: uiMessages(output),
     })
 
     expect(message).toMatchObject({
@@ -180,6 +173,83 @@ describe('saved Executor failure history', () => {
           },
         },
       ],
+    })
+  })
+
+  it('matches reused tool-call ids to their own result in transcript order', () => {
+    const insert = {
+      input: {
+        code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+      },
+      output: savedFailure(),
+    }
+    const patch = {
+      input: {
+        code: 'await tools.google_calendar.user.calendar.calendar.events.patch({})',
+      },
+      output: savedFailure(),
+    }
+    const ui = [
+      {
+        id: 'm1',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-execute',
+            toolCallId: 'call-1',
+            state: 'output-available',
+            ...insert,
+          },
+        ],
+      },
+      {
+        id: 'm2',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-execute',
+            toolCallId: 'call-1',
+            state: 'output-available',
+            ...patch,
+          },
+        ],
+      },
+    ] as UIMessage[]
+    const model = [
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'call-1',
+            toolName: 'tool_executor_execute',
+            output: { type: 'json', value: savedFailure() },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'call-1',
+            toolName: 'tool_executor_execute',
+            output: { type: 'json', value: savedFailure() },
+          },
+        ],
+      },
+    ] as ModelMessage[]
+
+    const messages = redactSavedExecutorFailures({
+      modelMessages: model,
+      uiMessages: ui,
+    })
+
+    expect(messages[0]).toMatchObject({
+      content: [{ output: { value: expect.stringContaining('create') } }],
+    })
+    expect(messages[1]).toMatchObject({
+      content: [{ output: { value: expect.stringContaining('update') } }],
     })
   })
 
