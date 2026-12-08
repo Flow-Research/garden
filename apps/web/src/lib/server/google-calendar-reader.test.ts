@@ -139,11 +139,16 @@ describe('Google Calendar reader', () => {
     })
   })
 
-  it('can read an event by its Calendar event ID', async () => {
+  it('reads guest list completeness and the organizer name from an event by ID', async () => {
     const event = {
       id: 'individual',
       start: { date: '2026-10-08' },
-      organizer: { self: true, email: 'someone@example.test' },
+      organizer: {
+        self: true,
+        email: 'someone@example.test',
+        displayName: 'Event organizer',
+      },
+      attendeesOmitted: true,
     }
     const executor = fakeExecutor(Effect.succeed(ToolResult.ok(event)))
     await expect(

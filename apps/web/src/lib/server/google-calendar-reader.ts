@@ -41,9 +41,11 @@ const eventSchema = z.object({
   originalStartTime: eventTimeSchema.optional(),
   recurringEventId: z.string().optional(),
   guestsCanSeeOtherGuests: z.boolean().optional(),
+  attendeesOmitted: z.boolean().optional(),
   organizer: z
     .object({
       email: z.string().optional(),
+      displayName: z.string().optional(),
       self: z.boolean().optional(),
     })
     .optional(),

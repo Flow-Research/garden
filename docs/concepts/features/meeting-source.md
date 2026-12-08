@@ -3,14 +3,14 @@ title: Google Calendar meeting source
 description: How Garden brings events from a personal Google Calendar into the Brain for invited workspace members.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-08
 ---
 
 Related issue [#512](https://github.com/Flow-Research/garden/issues/512).
 
 ## What the feature does
 
-Connect your Google Calendar under **Connections** to bring qualifying events from your primary calendar into the Brain. In Chat, ask an agent with Brain access to search by the meeting title or attendee names. When the organizer has synced, each invited workspace member they list who has not declined can find the same Meeting. Otherwise, each guest gets access by connecting their own calendar.
+Connect your Google Calendar under **Connections** to bring qualifying events from your primary calendar into the Brain. In Chat, ask an agent with Brain access to search by the meeting title or attendee names. When Garden can read the full invite, every matched workspace member who has not declined can find the same Meeting, even if only one guest has connected Calendar.
 
 ## Why it works this way
 
@@ -20,17 +20,17 @@ Garden uses `gcal:<iCalUID>` for a one-off event and `gcal:<iCalUID>:<originalSt
 
 ## Scope
 
-An event qualifies when its type is `default` or omitted, its syncing member has not declined, and the invite lists another person or includes Gemini notes. An attachment counts as Gemini notes when it is a Google Doc whose title starts with `Notes by Gemini`. This signal lets solo events qualify when the organizer shared the meeting link by hand.
+An event qualifies when its type is `default` or omitted, its syncing member has not declined, and the invite lists another person or includes Gemini notes. Garden skips events with no eligible member matched by email and reconciles any Meeting already imported for that event. An attachment counts as Gemini notes when it is a Google Doc whose title starts with `Notes by Gemini`. This signal lets solo events qualify when the organizer shared the meeting link by hand.
 
-Only the organizer and attendees on the invite count. Garden excludes room resources. Events with more than 50 eligible workspace members are skipped. If the organizer's copy of an existing Meeting exceeds that limit, Garden removes the Meeting and its attendee links.
+Only the organizer and attendees on the invite count. Garden excludes room resources. Events with more than 50 eligible workspace members are skipped. If the lead copy of an existing Meeting exceeds that limit, Garden removes the Meeting and its attendee links.
 
 ## What the user sees
 
 1. Connecting Google Calendar starts a sync. If you connected before Calendar sync was available, reconnect to start it.
 2. The first sync reads events starting 90 days ago, with no upper time limit. Each occurrence of a recurring event is read separately.
 3. Every 10 minutes, Garden checks for changes on connected calendars. A member's running sync finishes before another one starts. Incremental reads use the saved sync token for that primary calendar, and Garden imports only events inside the saved lower time bound. Events it already imported keep updating, even when they start earlier. A sync saves its next token after processing every page. If Google expires the token or the member connects a different primary calendar, Garden starts another full sync from 90 days ago. A full sync also rereads each linked event that Google did not list, including cancelled ones. It treats a deleted event as cancelled.
-4. The organizer's copy sets the title, time and whole audience. A guest's copy changes only that guest's access, so a decline removes their own Brain link and access. If an existing Meeting has no eligible members left, Garden deletes it and keeps the event links, so an outdated page cannot bring back revoked access.
-5. When a member's calendar copy is cancelled, Garden needs a saved event link for that copy to record the cancellation. Without that link, the member keeps access while another synced copy still lists them as eligible. If Garden has the link and knows another eligible copy is active, it removes the first member's access and attendee link. Garden remembers the cancellation until the first calendar reports an active copy again. When Garden records the cancellation of the last known active eligible copy, the Meeting stays available to its remaining audience. The summary reads `Cancelled` and the body starts with `Status: cancelled`. Garden clears that status only after rereading the syncing member's copy and finding it active.
+4. One lead copy supplies the title, time, and audience. When the lead records a decline or removal from the invite, Garden revokes that member's access and removes their attendee link. A decline or cancellation on another copy can revoke only that member's own access. If a Meeting has no eligible members left, Garden deletes it and keeps the event links so an outdated page cannot restore access.
+5. When a member's calendar copy is cancelled, Garden needs a saved event link for that copy to record the cancellation. Without that link, the member keeps access while another synced copy still lists them as eligible. Cancelling a non-lead copy removes that member's access and attendee link. Cancelling the lead copy does the same when Garden knows another eligible copy is active. Garden remembers the cancellation until that calendar reports an active copy again. If the lead cancels and Garden knows of no other active eligible copy, the Meeting stays available to its remaining audience. The summary reads `Cancelled` and the body starts with `Status: cancelled`. Garden clears that status only after rereading the syncing member's copy and finding it active.
 6. If Google requires new authorization, reconnect Google Calendar in **Connections**.
 7. With several Google Calendar connections, Garden syncs one calendar and stays on it. **Disconnect** removes all of them, so to sync another calendar, disconnect and then connect only that one.
 
@@ -42,29 +42,28 @@ Calendar sync is off on the preview target, which shares staging's Postgres but 
 
 ## Data and permissions
 
-The Brain stores the title, event time and attendee names. Garden matches invite emails to workspace members by exact, case-insensitive equality, preserving Gmail dots and plus tags. The syncing member is included unless they declined. Accepted, tentative and unanswered invitations all count. A matched member appears by their Garden name. External guests appear by display name marked as external, or add to the guest count when unnamed. Invite emails are used for matching and event descriptions are omitted.
+The Brain stores the title, event time and attendee names. Garden matches invite emails to workspace members by exact, case-insensitive equality, preserving Gmail dots and plus tags. Accepted, tentative, and unanswered invitations all count. Google can identify the syncing member's decline even when their Calendar address differs from their Garden email. A matched member appears by their Garden name. External invitees, including the organizer, appear by display name marked as external or add to the guest count when unnamed. Invite emails are used for matching and event descriptions are omitted.
 
-The Meeting's `members` scope lists the eligible workspace user IDs. A member or an agent reading with that member's Brain scope must be in the list. The sync uses the shared Person writer for member items and connects them with `ATTENDED_BY` via `linkItems` unless the guest list is hidden. External guests have no Person item.
+The Meeting's `members` scope lists the eligible workspace user IDs. A member or an agent reading with that member's Brain scope must be in the list. The sync uses the shared Person writer and reconciles `ATTENDED_BY` through `linkItems` and `unlinkItems`. External guests have no Person item.
 
-A guest's copy can be edited privately or show only part of the guest list. If a guest syncs before the organizer, their copy supplies the first title and time and adds only that guest. Garden saves that title and time in `calendar_event_link`. While the guest is the only viewer, their later edits update the Meeting. When another guest joins, Garden restores the saved title and time, so private edits stay out of the shared Meeting. The organizer's copy replaces both.
+The lead is the current workspace organizer if Garden can read their active synced copy. If that copy is unavailable, Garden keeps the member named in the Meeting's origin while that member still belongs to the workspace and their active copy is readable. Otherwise the syncing member's active copy becomes the lead. A connected organizer takes over as soon as their active copy is synced. If a lead declines, cancels, disconnects, or leaves the workspace, Garden can choose a new lead on the next sync of another member's copy.
 
-To add someone to an existing or previously deleted Meeting, Garden reads a current Calendar copy. The organizer's copy decides when Garden can read it. Otherwise the new member's own active copy is enough. Access stays withheld until one of them confirms it.
+Without a connected organizer, Garden trusts the lead guest's copy for the Meeting details and audience. A private edit on the lead guest's calendar can appear in the Meeting. Edits on other guests' copies leave the shared title and time alone.
 
-When the organizer hides the guest list, the Meeting stores no attendee names or `ATTENDED_BY` links. Outdated guest copies cannot bring them back. Once a Meeting is shared, only the organizer's copy can show the list again. The `members` scope still controls who can read it.
+Before adding anyone to an existing or previously deleted Meeting, Garden rereads Google Calendar. A non-lead grant needs an active copy for that member and confirmation from the lead's current invitation. A guest copy can have a hidden guest list, and Google can mark any copy's attendees as omitted. When the lead has either restriction, that copy only confirms access for its own matched member. Other members confirm their own access, and the Meeting omits attendee names from its body.
 
 If Google denies access to a copy or cannot find it, Garden treats it as unavailable. A temporary read error makes the Workflow retry the page. If retries run out, Garden marks the sync failed and keeps the previous sync token so the next run can process the page again.
 
 ## How to verify it
 
-Follow the [Calendar meeting verification path](../../../.agents/skills/verify/features/meeting-source.md). It checks that two members find one shared Meeting by keyword, a third member cannot find it, and a decline revokes access on the next sync.
+Follow the [Calendar meeting verification path](../../../.agents/skills/verify/features/meeting-source.md). It checks that one guest's sync gives both invitees access, search excludes a third member, and a decline revokes access on the next sync.
 
 ## Gaps and follow-up
 
-- Disconnecting Calendar or leaving the workspace does not reconcile existing Meeting links, scopes or sync records.
+- Disconnecting Calendar or leaving the workspace does not immediately reconcile existing Meeting links, scopes, or sync records. A later sync of another copy can replace an unavailable lead.
 - Fetching the attached Gemini notes and prompting for Google Drive are C7 part 4. Approval and workspace sharing are C7 part 5.
 - Meetings match by keyword. Semantic search needs Meeting embeddings.
 - Brain checks scope after ranking. A restricted Meeting can use a ranked result slot even when the viewer cannot see that Meeting.
-- If the organizer has not synced, a shared Meeting keeps the first guest's title and time, even after a reschedule.
-- A calendar email that differs from a Garden email does not match that member on other people's invites. When the organizer has synced, that member has no access. Support for extra member emails is separate work.
+- A Calendar address that differs from a Garden email does not match that member, even on the member's own copy. Support for extra member emails is separate work.
 - Google can report the deletion of a single calendar's copy as `cancelled`. Garden uses the copies it has already synced to decide whether another eligible copy is active. [Google Calendar event status](https://developers.google.com/workspace/calendar/api/v3/reference/events#status)
 - Local browser verification with two authorized calendars remains pending. The local Google OAuth client ID and secret were empty during verification.

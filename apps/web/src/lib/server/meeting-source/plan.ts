@@ -12,10 +12,9 @@ type MeetingDetails = {
   readonly externalNames: readonly string[]
   readonly externalCount: number
   readonly hasGeminiNotes: boolean
-  /** Only the organizer's copy may decide other members' access. */
   readonly isOrganizer: boolean
-  /** The organizer does not let guests see who else is invited. */
   readonly guestsHidden: boolean
+  readonly attendeesIncomplete: boolean
   readonly body: string
 }
 
@@ -24,7 +23,10 @@ export type MeetingPlan =
   | { readonly kind: 'cancel'; readonly googleEventId: string }
   | {
       readonly kind: 'skip'
-      readonly reason: 'syncing_member_declined' | 'solo_without_notes'
+      readonly reason:
+        | 'syncing_member_declined'
+        | 'solo_without_notes'
+        | 'no_matched_members'
       readonly reconcile: MeetingDetails
     }
   | {
@@ -65,17 +67,15 @@ const invitedPeople = (
   if (!organizer) return attendees
 
   const organizerEmail = organizer.email?.toLowerCase()
-  const organizerAlreadyListed = attendees.some(
-    (attendee) =>
-      (organizerEmail !== undefined &&
-        attendee.email?.toLowerCase() === organizerEmail) ||
-      (organizer.self === true && attendee.self === true),
+  const organizerAlreadyListed = attendees.some((attendee) =>
+    organizerEmail === undefined
+      ? organizer.self === true && attendee.self === true
+      : attendee.email?.toLowerCase() === organizerEmail,
   )
   return organizerAlreadyListed ? attendees : [organizer, ...attendees]
 }
 
-/** Formats the lines of a Meeting body that show its title and time. */
-export const meetingHeading = (title: string, start: string) =>
+const meetingHeading = (title: string, start: string) =>
   `${title || '(No title)'}\nTime: ${start}`
 
 /** Plans one Meeting from invite metadata, including visibility and link changes. */
@@ -109,6 +109,16 @@ export function planMeeting(
   const externalNamesByEmail = new Map<string, string>()
   const externalNamesWithoutEmail: string[] = []
   let hasOtherInvitee = false
+  let selfDeclined = false
+  const organizerEmail = event.organizer?.email?.toLowerCase()
+  const ownsOrganizerCopy = event.organizer?.self === true
+  const isOrganizer =
+    ownsOrganizerCopy &&
+    organizerEmail !== undefined &&
+    membersByEmail.get(organizerEmail)?.id === syncingUserId
+  const guestsHidden = event.guestsCanSeeOtherGuests === false
+  const attendeesIncomplete =
+    event.attendeesOmitted === true || (guestsHidden && !ownsOrganizerCopy)
 
   for (const person of invitedPeople(event)) {
     if (person.resource) continue
@@ -121,14 +131,12 @@ export function planMeeting(
       (event.organizer?.self === true &&
         email !== undefined &&
         email === event.organizer.email?.toLowerCase())
-    const memberId = isSelf ? syncingUserId : matchedMember?.id
-    if (memberId !== syncingUserId) hasOtherInvitee = true
-    if (memberId !== undefined) {
-      memberNames.set(
-        memberId,
-        matchedMember?.id === memberId ? matchedMember.name : '',
-      )
-      if (person.responseStatus === 'declined') declinedMemberIds.add(memberId)
+    const declined = person.responseStatus === 'declined'
+    if (isSelf && declined) selfDeclined = true
+    if (!isSelf && matchedMember?.id !== syncingUserId) hasOtherInvitee = true
+    if (matchedMember !== undefined) {
+      memberNames.set(matchedMember.id, matchedMember.name)
+      if (declined) declinedMemberIds.add(matchedMember.id)
       continue
     }
 
@@ -140,19 +148,13 @@ export function planMeeting(
     }
   }
 
-  if (!memberNames.get(syncingUserId)) {
-    const syncingMember = [...membersByEmail.values()].find(
-      (member) => member.id === syncingUserId,
-    )
-    memberNames.set(syncingUserId, syncingMember?.name ?? '')
-  }
+  if (selfDeclined) declinedMemberIds.add(syncingUserId)
   for (const id of declinedMemberIds) memberNames.delete(id)
-  const isOrganizer = event.organizer?.self === true
   const declined = declinedMemberIds.has(syncingUserId)
-  // A guest's own decline must revoke access even when the invite is oversized.
   if (
+    !attendeesIncomplete &&
     memberNames.size > MAX_MEMBERS_SCOPE_USER_IDS &&
-    (isOrganizer || !declined)
+    !declined
   ) {
     return {
       kind: 'skip',
@@ -183,7 +185,6 @@ export function planMeeting(
       ? [`+ ${externalCount} external guest${externalCount === 1 ? '' : 's'}`]
       : []),
   ]
-  const guestsHidden = event.guestsCanSeeOtherGuests === false
   const heading = meetingHeading(title, occurredAt)
   const meeting: MeetingDetails = {
     key,
@@ -195,9 +196,11 @@ export function planMeeting(
     hasGeminiNotes,
     isOrganizer,
     guestsHidden,
-    body: guestsHidden
-      ? heading
-      : `${heading}\nAttendees: ${attendees.join(', ')}`,
+    attendeesIncomplete,
+    body:
+      guestsHidden || attendeesIncomplete
+        ? heading
+        : `${heading}\nAttendees: ${attendees.join(', ')}`,
   }
 
   if (declined) {
@@ -206,6 +209,9 @@ export function planMeeting(
       reason: 'syncing_member_declined',
       reconcile: meeting,
     }
+  }
+  if (memberNames.size === 0) {
+    return { kind: 'skip', reason: 'no_matched_members', reconcile: meeting }
   }
   if (!hasOtherInvitee && !hasGeminiNotes) {
     return { kind: 'skip', reason: 'solo_without_notes', reconcile: meeting }

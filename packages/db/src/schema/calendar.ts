@@ -67,9 +67,6 @@ export const calendarEventLink = pgTable(
     googleEventId: text('google_event_id').notNull(),
     meetingKey: text('meeting_key').notNull(),
     meetingItemId: text('meeting_item_id'),
-    // The details this member last shared, kept apart from their private edits.
-    sharedTitle: text('shared_title'),
-    sharedStart: text('shared_start'),
     cancelled: boolean('cancelled').notNull().default(false),
   },
   (table) => [

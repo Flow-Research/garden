@@ -238,7 +238,6 @@ describe('planMeeting', () => {
       reconcile: {
         key: 'gcal:calendar-uid@google.com',
         memberUserIds: [tunde.id],
-        body: `Roadmap\nTime: ${start}\nAttendees: Tunde`,
       },
     })
   })
@@ -267,7 +266,7 @@ describe('planMeeting', () => {
     })
   })
 
-  it('counts a syncing member whose Calendar email differs from their Garden email', () => {
+  it('does not match a syncing member whose Calendar email differs from their Garden email', () => {
     const event = {
       ...baseEvent,
       organizer: { email: 'ada-other@example.test', self: true },
@@ -275,10 +274,29 @@ describe('planMeeting', () => {
     }
     expect(planMeeting(event, ada.id, members)).toMatchObject({
       kind: 'meeting',
+      memberUserIds: [tunde.id],
+      externalCount: 1,
+    })
+    expect(
+      planMeeting({ ...event, attendees: [] }, ada.id, members),
+    ).toMatchObject({
+      kind: 'skip',
+      reason: 'no_matched_members',
+      reconcile: { memberUserIds: [] },
+    })
+  })
+
+  it('keeps an exact organizer match when the attendee marked self uses another address', () => {
+    const event = {
+      ...baseEvent,
+      attendees: [
+        { email: 'other-calendar@example.test', self: true },
+        { email: 'tunde@example.test' },
+      ],
+    }
+    expect(planMeeting(event, ada.id, members)).toMatchObject({
+      kind: 'meeting',
       memberUserIds: [ada.id, tunde.id],
-      externalCount: 0,
-      externalNames: [],
-      body: `Roadmap\nTime: ${start}\nAttendees: Ada, Tunde`,
     })
   })
 
@@ -456,18 +474,20 @@ describe('planMeeting', () => {
     ).toMatchObject({ kind: 'skip', reason: 'syncing_member_declined' })
   })
 
-  it('omits attendee names when the organizer hides the guest list', () => {
-    expect(
-      planMeeting(
-        { ...baseEvent, guestsCanSeeOtherGuests: false },
-        ada.id,
-        members,
-      ),
-    ).toMatchObject({
-      kind: 'meeting',
-      guestsHidden: true,
-      memberUserIds: [ada.id, tunde.id],
-      body: `Roadmap\nTime: ${start}`,
-    })
-  })
+  it.each([
+    { restriction: { guestsCanSeeOtherGuests: false }, incomplete: false },
+    { restriction: { attendeesOmitted: true }, incomplete: true },
+  ])(
+    'omits attendee names when Calendar restricts the guest list with $restriction',
+    ({ restriction, incomplete }) => {
+      expect(
+        planMeeting({ ...baseEvent, ...restriction }, ada.id, members),
+      ).toMatchObject({
+        kind: 'meeting',
+        attendeesIncomplete: incomplete,
+        memberUserIds: [ada.id, tunde.id],
+        body: `Roadmap\nTime: ${start}`,
+      })
+    },
+  )
 })

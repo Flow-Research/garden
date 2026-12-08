@@ -12,11 +12,11 @@ import type { HelixError, WriteConflict } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { personSourceKey } from '@garden/brain/services/person'
 import { calendarEventLink, calendarSyncState, member } from '@garden/db/schema'
-import { and, eq, getTableColumns, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, eq, getTableColumns, sql } from 'drizzle-orm'
 import { DateTime, Effect, Exit, Schema } from 'effect'
 import { writeBrainPerson } from '../brain-person'
 import type { Db } from '../db'
-import { meetingHeading, type MeetingPlan } from './plan'
+import type { MeetingPlan } from './plan'
 import { lockCalendarCursor, type CalendarSourceCursor } from './sync-state'
 
 /** Reports a failure to look up an event link or complete the Meeting transaction. */
@@ -47,7 +47,6 @@ type MeetingTransaction = Parameters<Parameters<Db['transaction']>[0]>[0]
 
 const processed = { kind: 'processed' } as const
 const superseded = { kind: 'superseded' } as const
-type MeetingWriteOutcome = typeof processed | typeof superseded
 
 const meetingDatabaseError = (cause: unknown) =>
   new BrainMeetingDatabaseError({
@@ -55,17 +54,17 @@ const meetingDatabaseError = (cause: unknown) =>
     cause,
   })
 
-const withMeetingLock = Effect.fn('BrainMeeting.withLock')(function* (
+const withMeetingLock = Effect.fn('BrainMeeting.withLock')(function* <A>(
   input: MeetingWrite,
   meetingKey: string,
   write: (
     tx: MeetingTransaction,
-  ) => Promise<Exit.Exit<void, HelixError | WriteConflict>>,
+  ) => Promise<Exit.Exit<A, HelixError | WriteConflict>>,
 ) {
   const result = yield* Effect.tryPromise({
     try: () =>
       input.db.transaction<
-        Exit.Exit<MeetingWriteOutcome, HelixError | WriteConflict>
+        Exit.Exit<A | typeof superseded, HelixError | WriteConflict>
       >(async (tx) => {
         await tx.execute(
           sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.brain-meeting', input.workspaceId, meetingKey])}, 0))`,
@@ -73,7 +72,7 @@ const withMeetingLock = Effect.fn('BrainMeeting.withLock')(function* (
         if (!(await lockCalendarCursor(tx, input, input.cursor))) {
           return Exit.succeed(superseded)
         }
-        return Exit.map(await write(tx), () => processed)
+        return write(tx)
       }),
     catch: meetingDatabaseError,
   })
@@ -102,7 +101,6 @@ const eventLinkColumns = [
 const CANCELLED_SUMMARY = 'Cancelled'
 const CANCELLED_BODY_LINE = 'Status: cancelled'
 const ATTENDED_BY = 'ATTENDED_BY'
-const ATTENDEES_LINE = /\nAttendees: [^\n]*$/
 
 const meetingLinksFilter = (workspaceId: WorkspaceId, key: string) =>
   and(
@@ -124,6 +122,13 @@ const currentCalendarCopies = (
         eq(calendarSyncState.workspaceId, calendarEventLink.workspaceId),
         eq(calendarSyncState.userId, calendarEventLink.userId),
         eq(calendarSyncState.calendarKey, calendarEventLink.calendarKey),
+      ),
+    )
+    .innerJoin(
+      member,
+      and(
+        eq(member.organizationId, calendarEventLink.workspaceId),
+        eq(member.userId, calendarEventLink.userId),
       ),
     )
     .where(meetingLinksFilter(workspaceId, key))
@@ -150,7 +155,7 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
     const copy = copies.find(
       (row) => row.userId === userId && row.googleEventId === googleEventId,
     )
-    if (copy === undefined || copy.cancelled) return Exit.succeed(undefined)
+    if (copy === undefined || copy.cancelled) return Exit.succeed(processed)
 
     const result = await Effect.runPromiseExit(
       Effect.gen(function* () {
@@ -163,49 +168,32 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
           item.canonical?.value !== copy.meetingKey
         )
           return
-        const otherMembers =
-          item.scope?.kind === 'members'
-            ? item.scope.userIds.filter((id) => id !== userId)
-            : []
+        const audience = new Set(meetingAudience(item))
         const anotherCopyIsActive = copies.some(
           (row) =>
+            row.userId !== userId &&
             row.meetingItemId !== null &&
             !row.cancelled &&
-            otherMembers.includes(row.userId),
+            audience.has(row.userId),
         )
-        if (anotherCopyIsActive) {
-          yield* brain.addItem(
-            { ...item, scope: membersScope(otherMembers) },
-            'update',
-          )
-          const { items, edges } = yield* brain.neighborhood({
-            tenantId: workspaceId,
-            itemId: item.id,
-            edge: ATTENDED_BY,
-            direction: 'outgoing',
-            viewer: null,
-          })
-          const person = items.find(
-            (target) =>
-              target.type === 'person' &&
-              target.canonical?.value === personSourceKey(userId),
-          )
-          if (person && edges.some((edge) => edge.to === person.id)) {
-            yield* brain.unlinkItems({
+        if (anotherCopyIsActive || meetingAuthor(item) !== userId) {
+          const removed = audience.delete(userId)
+          if (audience.size === 0) {
+            yield* brain.deleteMeeting({
               tenantId: workspaceId,
-              from: item.id,
-              to: person.id,
-              edge: ATTENDED_BY,
+              itemId: item.id,
             })
+            return 'deleted' as const
           }
+          if (removed) {
+            yield* brain.addItem(
+              { ...item, scope: membersScope([...audience]) },
+              'update',
+            )
+          }
+          yield* reconcileAttendees(input, item.id, audience, new Map())
           return
         }
-        if (
-          copy.meetingItemId === null &&
-          item.scope?.kind === 'members' &&
-          !item.scope.userIds.includes(userId)
-        )
-          return
 
         const body = item.body ?? ''
         yield* brain.addItem(
@@ -220,12 +208,18 @@ const cancelMeeting = Effect.fn('BrainMeeting.cancel')(function* (
           },
           'update',
         )
+        return undefined
       }),
     )
-    if (Exit.isSuccess(result)) {
-      await tx.update(calendarEventLink).set({ cancelled: true }).where(match)
+    if (Exit.isFailure(result)) return Exit.failCause(result.cause)
+    if (result.value === 'deleted') {
+      await tx
+        .update(calendarEventLink)
+        .set({ meetingItemId: null })
+        .where(meetingLinksFilter(workspaceId, link.meetingKey))
     }
-    return result
+    await tx.update(calendarEventLink).set({ cancelled: true }).where(match)
+    return Exit.succeed(processed)
   })
 })
 
@@ -236,191 +230,279 @@ const copyDetails = (plan: MeetingPlan) =>
       ? plan.reconcile
       : undefined
 
+const meetingAuthor = (item: BrainItem | null) =>
+  item?.origin.actor._tag === 'Human' ? item.origin.actor.userId : undefined
+
+const meetingAudience = (item: BrainItem | null): readonly string[] =>
+  item?.scope?.kind === 'members' ? item.scope.userIds : []
+
+type PersonIds = ReadonlyMap<string, ItemId>
+
+const reconcileAttendees = Effect.fn('BrainMeeting.reconcileAttendees')(
+  function* (
+    { brain, workspaceId, userId }: MeetingWrite,
+    meetingId: ItemId,
+    audience: ReadonlySet<string>,
+    personIds: PersonIds,
+    wholeAudience = false,
+  ) {
+    const { items, edges } = yield* brain.neighborhood({
+      tenantId: workspaceId,
+      itemId: meetingId,
+      edge: ATTENDED_BY,
+      direction: 'outgoing',
+      viewer: null,
+    })
+    const currentIds = new Set(edges.map((edge) => edge.to))
+    const attendeeKeys = new Set([...audience].map(personSourceKey))
+    for (const person of items) {
+      if (
+        !currentIds.has(person.id) ||
+        attendeeKeys.has(person.canonical?.value ?? '') ||
+        (!wholeAudience && person.canonical?.value !== personSourceKey(userId))
+      )
+        continue
+      yield* brain.unlinkItems({
+        tenantId: workspaceId,
+        from: meetingId,
+        to: person.id,
+        edge: ATTENDED_BY,
+      })
+    }
+    for (const [id, to] of personIds) {
+      if (!audience.has(id) || currentIds.has(to)) continue
+      yield* brain.linkItems({
+        tenantId: workspaceId,
+        from: meetingId,
+        to,
+        edge: ATTENDED_BY,
+        actor: { _tag: 'Human', userId },
+      })
+    }
+  },
+)
+
+const declined = (plan: MeetingPlan) =>
+  plan.kind === 'skip' && plan.reason === 'syncing_member_declined'
+
+const oversized = (plan: MeetingPlan) =>
+  plan.kind === 'skip' && plan.reason === 'too_many_members'
+
+const meetingKey = (plan: MeetingPlan) =>
+  'key' in plan ? plan.key : copyDetails(plan)?.key
+
+const organizerCopy = (plan: MeetingPlan) =>
+  'isOrganizer' in plan
+    ? plan.isOrganizer
+    : copyDetails(plan)?.isOrganizer === true
+
+type Confirmation = {
+  audience: ReadonlySet<string>
+  details?: NonNullable<ReturnType<typeof copyDetails>>
+  active: boolean
+}
+
 /**
- * Returns the members that current Calendar copies allow into a known Meeting.
- * A listed page can predate a revocation, so additions need a fresh read. A
- * readable organizer copy decides. Without one, a guest vouches for themselves.
+ * Resolves the lead and confirms access at the Meeting lock. A Google listing
+ * can predate a revocation, so new access to a known Meeting needs a live read.
  */
 async function confirmMembers(
-  tx: MeetingTransaction,
   input: MeetingWrite,
   key: string,
-  isOrganizer: boolean,
   stored: BrainItem | null,
   copies: readonly (typeof calendarEventLink.$inferSelect)[],
-): Promise<readonly string[]> {
-  const { workspaceId, userId, organizerUserId, readCopy } = input
-  if (!isOrganizer) {
-    // A guest's copy can name any organizer, so ask the Meeting's author first.
-    const author =
-      stored?.origin.actor._tag === 'Human'
-        ? stored.origin.actor.userId
-        : undefined
-    for (const id of new Set([author, organizerUserId])) {
-      const copy = copies.find(
-        (row) => row.userId === id && id !== userId && !row.cancelled,
-      )
-      if (copy === undefined) continue
-      const [membership] = await tx
-        .select({ userId: member.userId })
-        .from(member)
-        .where(
-          and(
-            eq(member.organizationId, workspaceId),
-            eq(member.userId, copy.userId),
-          ),
-        )
-        .limit(1)
-      if (membership === undefined) continue
-      const plan = await readCopy(
-        copy.userId,
-        copy.calendarKey,
-        copy.googleEventId,
-      )
-      if (plan === null) continue
-      if ('key' in plan && plan.kind === 'skip') {
-        if (plan.key === key && plan.isOrganizer) return []
-        continue
+  nonMembers: ReadonlySet<string>,
+  seenBefore: boolean,
+): Promise<Confirmation> {
+  const { userId, organizerUserId, plan, readCopy, cursor, googleEventId } =
+    input
+  const author = meetingAuthor(stored)
+  const current = new Set(meetingAudience(stored))
+  const page = copyDetails(plan)
+  if (declined(plan)) {
+    current.delete(userId)
+    if (author === userId && page && !page.attendeesIncomplete) {
+      for (const id of current) {
+        if (!page.memberUserIds.includes(id)) current.delete(id)
       }
-      const details = copyDetails(plan)
-      if (details?.key === key && details.isOrganizer)
-        return details.memberUserIds
     }
+    return { audience: current, active: false }
   }
 
-  const own = await readCopy(
-    userId,
-    input.cursor.calendarKey,
-    input.googleEventId,
+  const unchanged = { audience: current, active: false }
+  const own = copies.find(
+    (copy) => copy.userId === userId && copy.googleEventId === googleEventId,
   )
-  const details = own === null ? undefined : copyDetails(own)
-  if (details?.key !== key || details.isOrganizer !== isOrganizer) return []
-  if (isOrganizer) return details.memberUserIds
-  return own?.kind === 'meeting' ? [userId] : []
-}
+  if (plan.kind === 'meeting' && own === undefined) return unchanged
 
-/** Checks that Google still has the syncing member's copy of this Meeting. */
-async function hasActiveCopy(
-  { userId, googleEventId, cursor, readCopy }: MeetingWrite,
-  key: string,
-  isOrganizer: boolean,
-) {
-  const copy = await readCopy(userId, cursor.calendarKey, googleEventId)
-  return (
-    copy !== null &&
-    copyDetails(copy)?.key === key &&
-    (isOrganizer || copy.kind === 'meeting')
+  const activeMembers = new Set(
+    copies
+      .filter((copy) => !copy.cancelled && copy.meetingItemId !== null)
+      .map((copy) => copy.userId),
   )
-}
+  const excluded = new Set(
+    copies
+      .filter((copy) => copy.cancelled && !activeMembers.has(copy.userId))
+      .map((copy) => copy.userId),
+  )
+  let otherLead: MeetingPlan | undefined
+  for (const id of new Set([organizerUserId, author])) {
+    if (id === userId) {
+      if (id === author || organizerCopy(plan)) break
+      continue
+    }
+    const copy = copies.find(
+      (row) =>
+        row.userId === id &&
+        !row.cancelled &&
+        (row.meetingItemId !== null || id === author),
+    )
+    if (copy === undefined) continue
+    const live = await readCopy(
+      copy.userId,
+      copy.calendarKey,
+      copy.googleEventId,
+    )
+    if (live?.kind === 'cancel' && live.googleEventId === copy.googleEventId) {
+      excluded.add(copy.userId)
+      continue
+    }
+    if (live === null || meetingKey(live) !== key) continue
+    if (id !== author && !organizerCopy(live)) continue
+    if (declined(live)) {
+      excluded.add(copy.userId)
+      continue
+    }
+    otherLead = live
+    break
+  }
 
-/** Loads the title and time that a Meeting's author shared with its other members. */
-async function sharedDetails(
-  tx: MeetingTransaction,
-  workspaceId: WorkspaceId,
-  key: string,
-  { origin }: BrainItem,
-) {
-  if (origin.actor._tag !== 'Human') return undefined
-  const [details] = await tx
-    .select({
-      title: calendarEventLink.sharedTitle,
-      start: calendarEventLink.sharedStart,
-    })
-    .from(calendarEventLink)
-    .where(
-      and(
-        meetingLinksFilter(workspaceId, key),
-        eq(calendarEventLink.userId, origin.actor.userId),
-        isNotNull(calendarEventLink.sharedStart),
+  const readOwn = async () => {
+    const live = await readCopy(userId, cursor.calendarKey, googleEventId)
+    return live !== null && meetingKey(live) === key && !declined(live)
+      ? live
+      : undefined
+  }
+
+  if (otherLead !== undefined) {
+    if (plan.kind !== 'meeting') return unchanged
+    const lead = copyDetails(otherLead)
+    const canJoin =
+      !current.has(userId) &&
+      current.size < MAX_MEMBERS_SCOPE_USER_IDS &&
+      plan.memberUserIds.includes(userId) &&
+      !nonMembers.has(userId) &&
+      (lead?.attendeesIncomplete || lead?.memberUserIds.includes(userId))
+    if (own?.cancelled || canJoin) {
+      const live = await readOwn()
+      if (live?.kind !== 'meeting') return unchanged
+      if (canJoin && live.memberUserIds.includes(userId)) current.add(userId)
+    }
+    return { audience: current, active: true }
+  }
+
+  // A skipped page can reconcile its own Meeting without taking over another.
+  if (plan.kind !== 'meeting' && author !== userId && !organizerCopy(plan))
+    return unchanged
+  if (oversized(plan)) return { audience: new Set(), active: false }
+  if (page === undefined) return unchanged
+
+  const audienceFrom = (details: typeof page) => {
+    if (details.attendeesIncomplete) {
+      const audience = new Set(current)
+      if (
+        !details.memberUserIds.includes(userId) ||
+        nonMembers.has(userId) ||
+        excluded.has(userId)
+      ) {
+        audience.delete(userId)
+      } else if (audience.size < MAX_MEMBERS_SCOPE_USER_IDS) {
+        audience.add(userId)
+      }
+      return audience
+    }
+    return new Set(
+      details.memberUserIds.filter(
+        (id) => !nonMembers.has(id) && !excluded.has(id),
       ),
     )
-    .limit(1)
-  return details?.title == null || details.start === null
-    ? undefined
-    : { title: details.title, start: details.start }
-}
-
-function restoreSharedDetails(
-  { body: storedBody }: BrainItem,
-  { title, start }: { title: string; start: string },
-) {
-  const body = storedBody ?? ''
-  const cancelled =
-    withoutCancelledLine(body) === body ? '' : `${CANCELLED_BODY_LINE}\n`
-  const attendees = ATTENDEES_LINE.exec(body)?.[0] ?? ''
-  return {
-    label: title || '(No title)',
-    occurredAt: DateTime.makeUnsafe(start),
-    body: `${cancelled}${meetingHeading(title, start)}${attendees}`,
   }
+
+  let details = page
+  let audience = audienceFrom(page)
+  const changesLead = stored !== null && author !== userId
+  if (
+    own?.cancelled ||
+    stored?.summary === CANCELLED_SUMMARY ||
+    changesLead ||
+    ((stored !== null || seenBefore) &&
+      [...audience].some((id) => !current.has(id)))
+  ) {
+    const live = await readOwn()
+    if (live === undefined || (page.isOrganizer && !organizerCopy(live)))
+      return unchanged
+    if (oversized(live)) return { audience: new Set(), active: false }
+    const latest = copyDetails(live)
+    if (
+      latest === undefined ||
+      (plan.kind === 'meeting' && live.kind !== 'meeting' && stored === null)
+    )
+      return unchanged
+    excluded.delete(userId)
+    details = latest
+    audience = audienceFrom(details)
+  }
+  return { audience, details, active: plan.kind === 'meeting' }
 }
 
-const withoutCancelledLine = (body: string) =>
-  body === CANCELLED_BODY_LINE
-    ? ''
-    : body.startsWith(`${CANCELLED_BODY_LINE}\n`)
-      ? body.slice(CANCELLED_BODY_LINE.length + 1)
-      : body
-
-/**
- * Persists a Meeting and reconciles its links under the source-key lock. The
- * organizer's copy sets the details and whole audience. A guest's copy changes
- * only that guest's access, plus the details while nobody else can read them.
- * Those private details are replaced by the shared ones when another guest joins.
- */
+/** Persists a Meeting and reconciles its attendee scope and links under the source-key lock. */
 export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
   input: MeetingWrite,
 ) {
   const { db, brain, workspaceId, userId, plan } = input
   if (plan.kind === 'cancel')
     return yield* cancelMeeting(input, plan.googleEventId)
-  const candidate = copyDetails(plan)
-  const key = 'key' in plan ? plan.key : candidate?.key
+  const key = meetingKey(plan)
   if (key === undefined) return processed
-  const isOrganizer =
-    'isOrganizer' in plan ? plan.isOrganizer : candidate?.isOrganizer === true
-  if (
-    !isOrganizer &&
-    plan.kind === 'skip' &&
-    plan.reason !== 'syncing_member_declined'
-  )
-    return processed
 
-  // Each Person takes its own lock. Release all of them before locking the Meeting.
-  const people = yield* Effect.forEach(
-    isOrganizer ? (candidate?.memberUserIds ?? []) : [userId],
-    (memberId) =>
-      writeBrainPerson({ db, brain, workspaceId, userId: memberId }).pipe(
-        Effect.map((outcome) => ({ memberId, outcome })),
-      ),
-  )
-  const personIds = new Map(
-    people.flatMap(({ memberId, outcome }) =>
-      outcome.kind === 'written'
-        ? [[memberId, outcome.person.id] as const]
-        : [],
-    ),
-  )
-  if (personIds.size === 0 && (!isOrganizer || plan.kind === 'meeting'))
-    return processed
+  const personIds = new Map<string, ItemId>()
+  const nonMembers = new Set<string>()
+  const loadPeople = (ids: readonly string[]) =>
+    Effect.forEach(
+      ids,
+      (id) =>
+        writeBrainPerson({ db, brain, workspaceId, userId: id }).pipe(
+          Effect.tap((outcome) =>
+            Effect.sync(() => {
+              if (outcome.kind === 'written')
+                personIds.set(id, outcome.person.id)
+              else nonMembers.add(id)
+            }),
+          ),
+        ),
+      { discard: true },
+    )
+  const candidate = copyDetails(plan)
+  if (candidate !== undefined && !declined(plan)) {
+    const eligible =
+      candidate.attendeesIncomplete || !candidate.isOrganizer
+        ? candidate.memberUserIds.filter((id) => id === userId)
+        : candidate.memberUserIds
+    yield* loadPeople(eligible)
+  }
 
+  const match = meetingLinksFilter(workspaceId, key)
   let seenBefore = false
   if (plan.kind === 'meeting') {
     // Commit the key before Helix can persist a Meeting without its Postgres link.
     const reserved = yield* withMeetingLock(input, key, async (tx) => {
-      // Links outlive a deleted Meeting so that recreating it needs confirmation.
       const known = await tx
         .select({ userId: calendarEventLink.userId })
         .from(calendarEventLink)
-        .where(meetingLinksFilter(workspaceId, key))
+        .where(match)
         .limit(1)
       seenBefore = known.length > 0
-      const pending = {
-        meetingKey: key,
-        meetingItemId: null,
-        sharedTitle: null,
-        sharedStart: null,
-      }
+      const pending = { meetingKey: key, meetingItemId: null }
       await tx
         .insert(calendarEventLink)
         .values({ ...eventLinkKey(input), ...pending })
@@ -429,247 +511,156 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
           set: { ...pending, cancelled: false },
           setWhere: sql`${calendarEventLink.meetingKey} <> ${key}`,
         })
-      return Exit.succeed(undefined)
+      return Exit.succeed(processed)
     })
     if (reserved.kind === 'superseded') return reserved
   }
 
-  return yield* withMeetingLock(input, key, async (tx) => {
-    const existing = await Effect.runPromiseExit(
-      brain.readMeetingByCanonicalKey(workspaceId, key),
-    )
-    if (Exit.isFailure(existing)) return existing
-    const stored = existing.value
-    if (plan.kind === 'skip' && stored === null) return Exit.succeed(undefined)
-
-    const match = meetingLinksFilter(workspaceId, key)
-    const copies = await currentCalendarCopies(tx, workspaceId, key)
-    const activeMembers = new Set(
-      copies
-        .filter((row) => row.meetingItemId !== null && !row.cancelled)
-        .map((row) => row.userId),
-    )
-    const cancelledMembers = new Set(
-      copies
-        .filter((row) => row.cancelled && !activeMembers.has(row.userId))
-        .map((row) => row.userId),
-    )
-    if (plan.kind === 'meeting' && stored === null && !seenBefore) {
-      // Another sync can create and delete the Meeting after the reservation.
-      const reservations = await tx
-        .select({ userId: calendarEventLink.userId })
-        .from(calendarEventLink)
-        .where(match)
-        .limit(2)
-      seenBefore = reservations.length > 1
-    }
-    const currentMembers = new Set(
-      stored?.scope?.kind === 'members' ? stored.scope.userIds : [],
-    )
-    const isCurrent = (id: string) => currentMembers.has(id)
-    let audience: readonly string[]
-    if (isOrganizer) {
-      audience = [...personIds.keys()].filter(
-        (id) =>
-          !cancelledMembers.has(id) ||
-          (plan.kind === 'meeting' && id === userId),
+  const persist = withMeetingLock(
+    input,
+    key,
+    async (
+      tx,
+    ): Promise<
+      Exit.Exit<
+        typeof processed | { kind: 'needs_people'; ids: string[] },
+        HelixError | WriteConflict
+      >
+    > => {
+      const existing = await Effect.runPromiseExit(
+        brain.readMeetingByCanonicalKey(workspaceId, key),
       )
-    } else {
-      const others = [...currentMembers].filter((id) => id !== userId)
-      audience = plan.kind === 'meeting' ? [...others, userId] : others
-    }
-    if (
-      (stored !== null || seenBefore) &&
-      audience.some((id) => !isCurrent(id))
-    ) {
-      const confirmed = await confirmMembers(
-        tx,
+      if (Exit.isFailure(existing)) return Exit.failCause(existing.cause)
+      const stored = existing.value
+      if (plan.kind === 'skip' && stored === null)
+        return Exit.succeed(processed)
+      if (stored === null && !seenBefore) {
+        // Another sync can create and delete the Meeting after the reservation.
+        const reservations = await tx
+          .select({ userId: calendarEventLink.userId })
+          .from(calendarEventLink)
+          .where(match)
+          .limit(2)
+        seenBefore = reservations.length > 1
+      }
+      const copies = await currentCalendarCopies(tx, workspaceId, key)
+      const { audience, details, active } = await confirmMembers(
         input,
         key,
-        isOrganizer,
         stored,
         copies,
+        nonMembers,
+        seenBefore,
       )
-      audience = audience.filter(
-        (id) => isCurrent(id) || confirmed.includes(id),
-      )
-    }
-    if (audience.length > MAX_MEMBERS_SCOPE_USER_IDS)
-      audience = audience.filter(isCurrent)
-
-    if (candidate === undefined || audience.length === 0) {
-      if (stored === null) return Exit.succeed(undefined)
-      const deleted = await Effect.runPromiseExit(
-        brain.deleteMeeting({ tenantId: workspaceId, itemId: stored.id }),
-      )
-      if (Exit.isSuccess(deleted))
-        await tx
-          .update(calendarEventLink)
-          .set({ meetingItemId: null, sharedTitle: null, sharedStart: null })
-          .where(match)
-      return deleted
-    }
-
-    const included = audience.includes(userId)
-    const ownsDetails =
-      isOrganizer || stored === null || (included && audience.length === 1)
-    // A listed page can predate the cancellation, so clearing it needs a fresh read.
-    const staysCancelled =
-      stored?.summary === CANCELLED_SUMMARY &&
-      (isOrganizer || included) &&
-      !(await hasActiveCopy(input, key, isOrganizer))
-    const reactivates = included && !staysCancelled
-    const shared =
-      stored !== null &&
-      !ownsDetails &&
-      currentMembers.size === 1 &&
-      audience.length > 1
-        ? await sharedDetails(tx, workspaceId, key, stored)
-        : undefined
-    const restored =
-      stored === null || shared === undefined
-        ? undefined
-        : restoreSharedDetails(stored, shared)
-    // A body without attendees records that the list is hidden. Only a guest who
-    // created the Meeting and reads it alone can unhide it without the organizer.
-    const ownsVisibility =
-      ownsDetails &&
-      (isOrganizer ||
-        stored === null ||
-        (stored.origin.actor._tag === 'Human' &&
-          stored.origin.actor.userId === userId))
-    const guestsHidden =
-      candidate.guestsHidden ||
-      (!ownsVisibility && !ATTENDEES_LINE.test(stored?.body ?? ''))
-    const candidateBody = guestsHidden
-      ? candidate.body.replace(ATTENDEES_LINE, '')
-      : candidate.body
-    const scope = membersScope(audience)
-    // Save first, since the Helix write can persist details and then fail.
-    if (ownsDetails)
-      await tx
-        .update(calendarEventLink)
-        .set({
-          sharedTitle: candidate.title,
-          sharedStart: candidate.occurredAt,
-        })
-        .where(
-          and(
-            match,
-            eq(calendarEventLink.userId, userId),
-            eq(calendarEventLink.calendarKey, input.cursor.calendarKey),
-            eq(calendarEventLink.googleEventId, input.googleEventId),
-            // A guest's later edits are private.
-            isOrganizer || stored === null
-              ? undefined
-              : isNull(calendarEventLink.sharedStart),
-          ),
+      if (audience.size === 0) {
+        if (stored === null) return Exit.succeed(processed)
+        const deleted = await Effect.runPromiseExit(
+          brain.deleteMeeting({ tenantId: workspaceId, itemId: stored.id }),
         )
-    const result = await Effect.runPromiseExit(
-      Effect.gen(function* () {
-        const actor = { _tag: 'Human' as const, userId }
-        const at = yield* DateTime.now
-        const storedBody = restored?.body ?? stored?.body ?? ''
-        const keptBody = reactivates
-          ? withoutCancelledLine(storedBody)
-          : storedBody
-        const meeting = yield* brain.addItem(
-          ownsDetails
-            ? {
+        if (Exit.isSuccess(deleted))
+          await tx
+            .update(calendarEventLink)
+            .set({ meetingItemId: null })
+            .where(match)
+        return Exit.map(deleted, () => processed)
+      }
+
+      const wholeAudience =
+        details !== undefined
+          ? !details.attendeesIncomplete
+          : declined(plan) &&
+            meetingAuthor(stored) === userId &&
+            candidate?.attendeesIncomplete === false
+      const linkMembers =
+        details !== undefined && wholeAudience
+          ? [...audience]
+          : (active || details !== undefined) &&
+              (details ?? candidate)?.memberUserIds.includes(userId) &&
+              audience.has(userId)
+            ? [userId]
+            : []
+      const missing = linkMembers.filter(
+        (id) => !personIds.has(id) && !nonMembers.has(id),
+      )
+      if (missing.length > 0)
+        return Exit.succeed({ kind: 'needs_people', ids: missing })
+      const changedPeople = new Map(
+        [...personIds].filter(([id]) => linkMembers.includes(id)),
+      )
+      const result = await Effect.runPromiseExit(
+        Effect.gen(function* () {
+          const scope = membersScope([...audience])
+          let item = stored
+          if (details !== undefined) {
+            const origin =
+              stored !== null && meetingAuthor(stored) === userId
+                ? stored.origin
+                : {
+                    actor: { _tag: 'Human' as const, userId },
+                    at: yield* DateTime.now,
+                  }
+            item = yield* brain.addItem(
+              {
                 tenantId: workspaceId,
                 kind: Kind.make('note'),
                 type: 'meeting',
-                label: candidate.title || '(No title)',
-                summary: staysCancelled ? CANCELLED_SUMMARY : '',
-                body: staysCancelled
-                  ? `${CANCELLED_BODY_LINE}\n${candidateBody}`
-                  : candidateBody,
-                occurredAt: DateTime.makeUnsafe(candidate.occurredAt),
-                canonical: { type: 'gcal', value: candidate.key },
+                label: details.title || '(No title)',
+                summary: '',
+                body: details.body,
+                occurredAt: DateTime.makeUnsafe(details.occurredAt),
+                canonical: { type: 'gcal', value: key },
                 scope,
-                origin:
-                  stored !== null && !isOrganizer
-                    ? stored.origin
-                    : { actor, at },
-              }
-            : {
-                ...stored,
-                ...restored,
-                summary: reactivates ? '' : stored.summary,
-                body: guestsHidden
-                  ? keptBody.replace(ATTENDEES_LINE, '')
-                  : keptBody,
-                scope,
+                origin,
               },
-          'update',
-        )
-        const { edges } = yield* brain.neighborhood({
-          tenantId: workspaceId,
-          itemId: meeting.id,
-          edge: ATTENDED_BY,
-          direction: 'outgoing',
-          viewer: null,
-        })
-        const currentIds = new Set(edges.map((edge) => edge.to))
-        const attendeeIds = new Set(isOrganizer ? [] : currentIds)
-        for (const [memberId, personId] of personIds) {
-          if (audience.includes(memberId)) attendeeIds.add(personId)
-          else attendeeIds.delete(personId)
-        }
-        // Links would show guests who else is invited.
-        if (guestsHidden) attendeeIds.clear()
-        for (const to of currentIds) {
-          if (attendeeIds.has(to)) continue
-          yield* brain.unlinkItems({
-            tenantId: workspaceId,
-            from: meeting.id,
-            to,
-            edge: ATTENDED_BY,
-          })
-        }
-        for (const to of attendeeIds) {
-          if (currentIds.has(to)) continue
-          yield* brain.linkItems({
-            tenantId: workspaceId,
-            from: meeting.id,
-            to,
-            edge: ATTENDED_BY,
-            actor,
-          })
-        }
-        return meeting.id
-      }),
-    )
-    if (Exit.isFailure(result)) return result
-    if (plan.kind === 'skip' || staysCancelled) return Exit.succeed(undefined)
-    if (!included) {
-      await tx
-        .update(calendarEventLink)
-        .set({ cancelled: false })
-        .where(
-          and(
-            match,
-            eq(calendarEventLink.userId, userId),
-            eq(calendarEventLink.calendarKey, input.cursor.calendarKey),
-            eq(calendarEventLink.googleEventId, input.googleEventId),
-            eq(calendarEventLink.cancelled, true),
-          ),
-        )
-      return Exit.succeed(undefined)
-    }
+              'update',
+            )
+          } else if (
+            stored !== null &&
+            (audience.size !== meetingAudience(stored).length ||
+              meetingAudience(stored).some((id) => !audience.has(id)))
+          ) {
+            item = yield* brain.addItem({ ...stored, scope }, 'update')
+          }
+          if (item === null) return null
+          if (
+            details !== undefined ||
+            declined(plan) ||
+            linkMembers.length > 0
+          ) {
+            yield* reconcileAttendees(
+              input,
+              item.id,
+              audience,
+              changedPeople,
+              wholeAudience,
+            )
+          }
+          return item.id
+        }),
+      )
+      if (Exit.isFailure(result)) return Exit.failCause(result.cause)
+      if (active && result.value !== null) {
+        await tx
+          .update(calendarEventLink)
+          .set({ meetingItemId: result.value, cancelled: false })
+          .where(
+            and(
+              match,
+              eq(calendarEventLink.userId, userId),
+              eq(calendarEventLink.calendarKey, input.cursor.calendarKey),
+              eq(calendarEventLink.googleEventId, input.googleEventId),
+            ),
+          )
+      }
+      return Exit.succeed(processed)
+    },
+  )
 
-    const values = {
-      meetingKey: candidate.key,
-      meetingItemId: result.value,
-      cancelled: false,
-    }
-    await tx
-      .insert(calendarEventLink)
-      .values({ ...eventLinkKey(input), ...values })
-      .onConflictDoUpdate({
-        target: eventLinkColumns,
-        set: values,
-      })
-    return Exit.succeed(undefined)
-  })
+  // The Person writer takes its own transaction. Recheck the lead after
+  // releasing the Meeting lock to write Persons missing from the listed page.
+  for (;;) {
+    const outcome = yield* persist
+    if (outcome.kind !== 'needs_people') return outcome
+    yield* loadPeople(outcome.ids)
+  }
 })

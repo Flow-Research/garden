@@ -400,7 +400,7 @@ describe('Calendar sync', () => {
       id: 'event',
       iCalUID: 'meeting',
       start: { dateTime: new Date().toISOString() },
-      organizer: { self: true },
+      organizer: { email: `${userId}@example.test`, self: true },
       attendees: [{ email: 'guest@example.test' }],
     }
     reader.mockReturnValueOnce(page({ items: [invite], nextSyncToken: 'next' }))

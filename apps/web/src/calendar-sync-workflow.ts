@@ -513,11 +513,9 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           const plan = planMeeting(event, owner.userId, membersByEmail)
           const organizerEmail = event.organizer?.email?.toLowerCase()
           const organizerId =
-            event.organizer?.self === true
-              ? owner.userId
-              : organizerEmail === undefined
-                ? undefined
-                : membersByEmail.get(organizerEmail)?.id
+            organizerEmail === undefined
+              ? undefined
+              : membersByEmail.get(organizerEmail)?.id
           if (plan.kind === 'skip' && plan.reason === 'too_many_members') {
             logger.warn('calendar_sync.too_many_members', {
               count: plan.memberCount,

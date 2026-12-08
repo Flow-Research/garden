@@ -1,5 +1,5 @@
 {
-  "id": "e0e4faf3-f581-4d0f-a66f-120f12c98cee",
+  "id": "848b1bcc-97f3-443c-88fd-ba5fd2b27476",
   "prevId": "b1542e63-c0bb-40fe-a642-f9af41bb0eca",
   "version": "7",
   "dialect": "postgresql",
@@ -8546,18 +8546,6 @@
         },
         "meeting_item_id": {
           "name": "meeting_item_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "shared_title": {
-          "name": "shared_title",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "shared_start": {
-          "name": "shared_start",
           "type": "text",
           "primaryKey": false,
           "notNull": false
