@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { Result, TaggedError } from 'better-result'
 import type { z } from 'zod'
 import type { Project } from '@garden/core/types/project'
@@ -161,10 +161,9 @@ export async function deleteProject(
           )
           .for('update')
         if (!project) return { kind: 'not_found' as const }
-        const preservedUpdatedAt = new Date()
         await tx
           .update(schema.issue)
-          .set({ projectId: null, updatedAt: preservedUpdatedAt })
+          .set({ projectId: null, updatedAt: sql`${schema.issue.updatedAt}` })
           .where(
             and(
               eq(schema.issue.projectId, projectId),
@@ -173,7 +172,10 @@ export async function deleteProject(
           )
         await tx
           .update(schema.automation)
-          .set({ projectId: null, updatedAt: preservedUpdatedAt })
+          .set({
+            projectId: null,
+            updatedAt: sql`${schema.automation.updatedAt}`,
+          })
           .where(
             and(
               eq(schema.automation.projectId, projectId),

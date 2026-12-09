@@ -1,4 +1,4 @@
-import { projectInsertSchema, uuidSchema } from '@garden/db/validation'
+import { uuidSchema } from '@garden/db/validation'
 import {
   projectPriorityValues,
   projectStatusValues,
@@ -8,10 +8,13 @@ import { z } from 'zod'
 export const projectStatusSchema = z.enum(projectStatusValues)
 export const projectPrioritySchema = z.enum(projectPriorityValues)
 const leadTypeSchema = z.enum(['member', 'agent']).nullable()
+const textWithoutNul = z.string().refine((value) => !value.includes('\\0'), {
+  message: 'Text cannot contain NUL characters',
+})
 const projectFields = {
-  title: projectInsertSchema.shape.title.trim().min(1).max(300),
-  description: z.string().max(50_000).nullable(),
-  icon: z.string().trim().min(1).max(100).nullable(),
+  title: textWithoutNul.trim().min(1).max(300),
+  description: textWithoutNul.max(50_000).nullable(),
+  icon: textWithoutNul.trim().min(1).max(100).nullable(),
   status: projectStatusSchema,
   priority: projectPrioritySchema,
   lead_type: leadTypeSchema,

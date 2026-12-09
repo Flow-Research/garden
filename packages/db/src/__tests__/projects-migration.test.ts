@@ -30,27 +30,37 @@ describe('project migration', () => {
     const notices: string[] = []
     const client = await testDb.pool.connect()
     client.on('notice', (notice) => notices.push(notice.message ?? ''))
-    await client.query('INSERT INTO "user" (id, email) VALUES ($1, $2)', [
-      user,
-      `${user}@example.test`,
-    ])
-    await client.query(
-      'INSERT INTO organization (id, name, slug) VALUES ($1, $2, $3), ($4, $5, $6)',
-      [workspace, 'First', workspace, otherWorkspace, 'Second', otherWorkspace],
-    )
-    await client.query(
-      'INSERT INTO agent (id, workspace_id, owner_user_id, name, role_title) VALUES ($1, $2, $3, $4, $5)',
-      [agent, workspace, user, 'Agent', 'Assistant'],
-    )
-    await client.query(
-      'INSERT INTO issue (id, workspace_id, number, title, created_by, project_id) VALUES ($1, $2, 1, $3, $4, $5)',
-      [issue, workspace, 'Issue', user, orphan],
-    )
-    await client.query(
-      'INSERT INTO automation (id, workspace_id, title, assignee_agent_id, created_by, project_id) VALUES ($1, $2, $3, $4, $5, $6)',
-      [automation, workspace, 'Automation', agent, user, orphan],
-    )
-    client.release()
+    try {
+      await client.query('INSERT INTO "user" (id, email) VALUES ($1, $2)', [
+        user,
+        `${user}@example.test`,
+      ])
+      await client.query(
+        'INSERT INTO organization (id, name, slug) VALUES ($1, $2, $3), ($4, $5, $6)',
+        [
+          workspace,
+          'First',
+          workspace,
+          otherWorkspace,
+          'Second',
+          otherWorkspace,
+        ],
+      )
+      await client.query(
+        'INSERT INTO agent (id, workspace_id, owner_user_id, name, role_title) VALUES ($1, $2, $3, $4, $5)',
+        [agent, workspace, user, 'Agent', 'Assistant'],
+      )
+      await client.query(
+        'INSERT INTO issue (id, workspace_id, number, title, created_by, project_id) VALUES ($1, $2, 1, $3, $4, $5)',
+        [issue, workspace, 'Issue', user, orphan],
+      )
+      await client.query(
+        'INSERT INTO automation (id, workspace_id, title, assignee_agent_id, created_by, project_id) VALUES ($1, $2, $3, $4, $5, $6)',
+        [automation, workspace, 'Automation', agent, user, orphan],
+      )
+    } finally {
+      client.release()
+    }
     await migrate(testDb.db, { migrationsFolder: MIGRATIONS_DIR })
     expect(notices).toContain(
       'Cleared orphan project references: 1 issues, 1 automations',

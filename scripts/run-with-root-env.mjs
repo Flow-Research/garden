@@ -23,10 +23,21 @@ function resolveExecutable() {
   return match || command
 }
 
-const child = spawn(resolveExecutable(), args, {
-  env: process.env,
-  stdio: 'inherit',
-})
+const executable = resolveExecutable()
+const usesWindowsShim =
+  process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
+const child = usesWindowsShim
+  ? spawn(
+      'cmd.exe',
+      ['/d', '/s', '/c', [executable, ...args].map(quoteWindowsArg).join(' ')],
+      { env: process.env, stdio: 'inherit' },
+    )
+  : spawn(executable, args, { env: process.env, stdio: 'inherit' })
+
+function quoteWindowsArg(arg) {
+  if (!/[\s"&^<>|]/.test(arg)) return arg
+  return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1')}"`
+}
 
 child.on('error', (cause) => {
   console.error(`Failed to start ${command}:`, cause)
