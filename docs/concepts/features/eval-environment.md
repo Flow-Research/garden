@@ -12,7 +12,7 @@ Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Fl
 
 Garden's evals give Garden real tasks through its public APIs and score the results. They run against `garden-eval`, a fourth deploy target with its own Worker, Cloudflare resources, Neon branch and Helix stack. A maintainer deploys the current `dev` commit to it from the **Evals** GitHub Actions workflow.
 
-This page covers the deploy target and its guards, which are built. The per-trial reset and the nightly eval run are specified in the spec and are not built yet.
+The deploy target and its guards are built. The reset preflight checks target identity before any wipe, and the spec defines the remaining reset and nightly workflow.
 
 ## Why it works this way
 
@@ -51,6 +51,7 @@ Out of scope here, and specified in the spec:
 - `packages/eval-fixtures/src/database-identity.ts`: `checkEvalDatabaseUrl`.
 - `packages/eval-fixtures/src/workspace-guard.ts`: `checkOnlyEvalWorkspaces`.
 - `packages/eval-fixtures/src/check-database.ts`: the command the deploy script starts.
+- `packages/eval-fixtures/src/reset-guards.ts`: verifies deployment and store identity before the reset can write.
 - `.github/workflows/evals.yml`: the workflow.
 
 ## Data and permissions
