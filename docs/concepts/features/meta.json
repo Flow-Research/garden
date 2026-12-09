@@ -19,6 +19,7 @@
     "handbook",
     "meeting-notes",
     "database-load-testing",
-    "model-health-check"
+    "model-health-check",
+    "eval-environment"
   ]
 }

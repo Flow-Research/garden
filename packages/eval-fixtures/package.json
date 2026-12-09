@@ -1,0 +1,27 @@
+{
+  "name": "@garden/eval-fixtures",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "check-db": "node --import tsx src/check-database.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint -c ../../.oxlintrc.json --report-unused-disable-directives .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@garden/db": "workspace:*",
+    "better-result": "^2.9.2",
+    "drizzle-orm": "catalog:",
+    "pg": "^8.20.0"
+  },
+  "devDependencies": {
+    "@garden/tsconfig": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/pg": "^8.15.5",
+    "@typescript/native": "catalog:",
+    "tsx": "4.23.15",
+    "vitest": "catalog:"
+  }
+}
