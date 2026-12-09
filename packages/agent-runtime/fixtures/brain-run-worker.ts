@@ -460,7 +460,6 @@ export default {
         },
         runtimeFailure: (cause: unknown) => new Error(String(cause)),
         readRunStatus: async () => Result.ok('failed'),
-        readWorkflowTurnSummary: async () => ({ workspaceId: null, ownerUserId: null, summary: '' }),
         readWorkflowWait: async () => null,
         aiObservation: { finishTurn: () => {}, discardTurn: () => { discarded++ } },
         clearTurnState: () => {},

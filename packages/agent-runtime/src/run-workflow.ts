@@ -3,7 +3,7 @@ import {
   type AgentWorkflowEvent,
   type AgentWorkflowStep,
 } from 'agents/workflows'
-import { TaggedError } from 'better-result'
+import { Result, TaggedError } from 'better-result'
 import { disposeRpcResult } from '@garden/app-state/platform/rpc'
 import { createGardenLogger } from '@garden/observability/logger'
 import { runFailure, type PublicRunFailure } from '@garden/core/runs/failure'
@@ -212,6 +212,7 @@ export class RunWorkflow extends AgentWorkflow<
             ? { issueId: event.payload.issueId }
             : {}),
         })
+        await this.writeBackBrain({ params: event.payload, step })
         await step.reportComplete({ runId, status: result.status })
         return { runId, status: result.status }
       }
@@ -296,6 +297,52 @@ export class RunWorkflow extends AgentWorkflow<
     })
     await step.reportComplete({ runId, status: 'max_turns_exceeded' })
     return { runId, status: 'max_turns_exceeded' }
+  }
+
+  /**
+   * Files a finished run's knowledge to the Brain before the Workflow reports
+   * the run complete. `step.do` retries a failed write-back and replays a
+   * finished one from its cache. The run's ledger row is already terminal, so
+   * a write-back that still fails is logged and does not change the run's
+   * status.
+   */
+  private async writeBackBrain(input: {
+    params: RunWorkflowParams
+    step: AgentWorkflowStep
+  }) {
+    const logFields = {
+      kind: input.params.kind,
+      runId: input.params.runId,
+      ...(input.params.kind === 'issue'
+        ? { issueId: input.params.issueId }
+        : {}),
+    }
+    const written = await Result.tryPromise(() =>
+      input.step.do<{ status: 'completed' | 'skipped' }>(
+        'brain-write-back',
+        { retries: TURN_RETRIES },
+        async () => {
+          const outcome = disposeRpcResult(
+            await this.agent.writeBackRun(input.params),
+          )
+          return { status: outcome.status }
+        },
+      ),
+    )
+    written.match({
+      ok: ({ status }) => {
+        workflowLogger.info('run_workflow.brain_write_back', {
+          ...logFields,
+          status,
+        })
+      },
+      err: (failure) => {
+        workflowLogger.error('run_workflow.brain_write_back_failed', {
+          ...logFields,
+          message: failure.message,
+        })
+      },
+    })
   }
 
   /**

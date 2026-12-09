@@ -1328,7 +1328,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               })
               .toMatch(
                 new RegExp(
-                  `agent_do\\.brain_write_back\\.(?:completed|trigger_failed)[^\n]*${input.runId}`,
+                  `agent_do\\.brain_write_back\\.(?:completed|failed)[^\n]*${input.runId}`,
                 ),
               )
           const writebackCalls = modelRequests.filter((request) =>
@@ -1716,7 +1716,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             .toContain(
               revoked
                 ? 'agent_runtime.brain_output_denied'
-                : 'agent_do.brain_write_back.trigger_failed',
+                : 'agent_do.brain_write_back.failed',
             )
           const table =
             kind === 'issue' ? schema.issueRun : schema.automationRun
@@ -1786,7 +1786,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           ).toBe(200)
           await expect
             .poll(() => JSON.stringify(harness!.getLogs()), { timeout: 60_000 })
-            .toMatch(/agent_do\.brain_write_back\.(completed|trigger_failed)/)
+            .toMatch(/agent_do\.brain_write_back\.(completed|failed)/)
           expect(handoffCount).toBe(1)
           const neighborhoodResults = modelRequests
             .filter(
@@ -2522,7 +2522,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               .poll(() => JSON.stringify(harness!.getLogs()), {
                 timeout: 60_000,
               })
-              .toContain('agent_do.brain_write_back.trigger_failed')
+              .toContain('agent_do.brain_write_back.failed')
             // The product has no automation wait state. Exercise its actual resume
             // RPC against a persisted running ledger, without claiming Workflow wait.
             await database!.db
