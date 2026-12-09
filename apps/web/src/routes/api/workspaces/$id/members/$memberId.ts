@@ -240,6 +240,13 @@ export const Route = createFileRoute('/api/workspaces/$id/members/$memberId')({
               eq(schema.member.organizationId, params.id),
             ),
           )
+        await auth.api.removeMember({
+          headers: request.headers,
+          body: {
+            memberIdOrEmail: params.memberId,
+            organizationId: params.id,
+          },
+        })
         if (member?.userId) {
           await db
             .update(schema.project)
@@ -252,13 +259,6 @@ export const Route = createFileRoute('/api/workspaces/$id/members/$memberId')({
               ),
             )
         }
-        await auth.api.removeMember({
-          headers: request.headers,
-          body: {
-            memberIdOrEmail: params.memberId,
-            organizationId: params.id,
-          },
-        })
         return new Response(null, { status: 204 })
       },
     },

@@ -1,2 +1,0 @@
-CREATE INDEX "issue_workspace_project_idx" ON "issue" USING btree ("workspace_id","project_id");--> statement-breakpoint
-CREATE INDEX "automation_workspace_project_idx" ON "automation" USING btree ("workspace_id","project_id");

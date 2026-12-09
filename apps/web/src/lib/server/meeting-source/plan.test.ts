@@ -1,0 +1,493 @@
+import { describe, expect, it } from 'vitest'
+import type { GoogleCalendarEvent } from '../google-calendar-reader'
+import { planMeeting } from './plan'
+
+const ada = { id: 'ada', name: 'Ada' }
+const tunde = { id: 'tunde', name: 'Tunde' }
+const members = new Map([
+  ['ada@example.test', ada],
+  ['tunde@example.test', tunde],
+])
+const start = '2026-12-01T14:30:00+01:00'
+const baseEvent: GoogleCalendarEvent = {
+  id: 'ada-calendar-event',
+  iCalUID: 'calendar-uid@google.com',
+  summary: 'Roadmap',
+  start: { dateTime: start },
+  organizer: { email: 'ada@example.test', self: true },
+  attendees: [
+    { email: 'ada@example.test', self: true, responseStatus: 'accepted' },
+    { email: 'TUNDE@EXAMPLE.TEST', responseStatus: 'needsAction' },
+  ],
+}
+const documentMimeType = 'application/vnd.google-apps.document'
+
+describe('planMeeting', () => {
+  it('accepts an ID-only cancellation', () => {
+    expect(
+      planMeeting({ id: 'deleted', status: 'cancelled' }, ada.id, members),
+    ).toEqual({
+      kind: 'cancel',
+      googleEventId: 'deleted',
+    })
+  })
+
+  it.each([
+    'focusTime',
+    'outOfOffice',
+    'workingLocation',
+    'birthday',
+    'fromGmail',
+  ])('skips %s even with eligible attendees', (eventType) => {
+    expect(planMeeting({ ...baseEvent, eventType }, ada.id, members)).toEqual({
+      kind: 'skip',
+      reason: 'unsupported_event_type',
+    })
+  })
+
+  it('uses the same one-off identity and member set on two personal calendars', () => {
+    const organizerCopy = planMeeting(baseEvent, ada.id, members)
+    const guestCopy = planMeeting(
+      {
+        ...baseEvent,
+        id: 'tunde-calendar-event',
+        eventType: 'default',
+        organizer: { email: 'ada@example.test', self: false },
+        attendees: [
+          {
+            email: 'tunde@example.test',
+            self: true,
+            responseStatus: 'needsAction',
+          },
+          { email: 'ada@example.test', responseStatus: 'accepted' },
+        ],
+      },
+      tunde.id,
+      members,
+    )
+    expect(organizerCopy).toMatchObject({
+      kind: 'meeting',
+      key: 'gcal:calendar-uid@google.com',
+      memberUserIds: [ada.id, tunde.id],
+    })
+    expect(organizerCopy).toMatchObject({ isOrganizer: true })
+    expect(guestCopy).toEqual({ ...organizerCopy, isOrganizer: false })
+  })
+
+  it('uses the all-day date without shifting it', () => {
+    expect(
+      planMeeting(
+        { ...baseEvent, start: { date: '2026-12-01' } },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({ kind: 'meeting', occurredAt: '2026-12-01' })
+  })
+
+  it('keeps the key of a moved recurring occurrence and distinguishes other occurrences', () => {
+    const occurrence = {
+      ...baseEvent,
+      recurringEventId: 'series',
+      originalStartTime: { dateTime: start },
+    }
+    expect(planMeeting(occurrence, ada.id, members)).toMatchObject({
+      kind: 'meeting',
+      key: 'gcal:calendar-uid@google.com:2026-12-01T13:30:00.000Z',
+      occurredAt: start,
+    })
+    expect(
+      planMeeting(
+        {
+          ...occurrence,
+          id: 'moved',
+          start: { dateTime: '2026-12-01T16:00:00+01:00' },
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({
+      kind: 'meeting',
+      key: 'gcal:calendar-uid@google.com:2026-12-01T13:30:00.000Z',
+      occurredAt: '2026-12-01T16:00:00+01:00',
+    })
+    expect(
+      planMeeting(
+        {
+          ...occurrence,
+          start: { date: '2026-12-08' },
+          originalStartTime: { date: '2026-12-08' },
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({
+      kind: 'meeting',
+      key: 'gcal:calendar-uid@google.com:2026-12-08',
+    })
+  })
+
+  it('uses the same recurring key for the same instant in different offsets', () => {
+    const occurrence = { ...baseEvent, recurringEventId: 'series' }
+    for (const dateTime of [start, '2026-12-01T08:30:00-05:00']) {
+      expect(
+        planMeeting(
+          { ...occurrence, originalStartTime: { dateTime } },
+          ada.id,
+          members,
+        ),
+      ).toMatchObject({
+        kind: 'meeting',
+        key: 'gcal:calendar-uid@google.com:2026-12-01T13:30:00.000Z',
+      })
+    }
+  })
+
+  it('requires source identity and a start time for active events', () => {
+    expect(
+      planMeeting({ ...baseEvent, iCalUID: undefined }, ada.id, members),
+    ).toEqual({
+      kind: 'skip',
+      reason: 'missing_identity',
+    })
+    expect(
+      planMeeting(
+        { ...baseEvent, recurringEventId: 'series' },
+        ada.id,
+        members,
+      ),
+    ).toEqual({
+      kind: 'skip',
+      reason: 'missing_identity',
+    })
+    expect(
+      planMeeting({ ...baseEvent, start: undefined }, ada.id, members),
+    ).toEqual({
+      kind: 'skip',
+      reason: 'missing_start',
+    })
+  })
+
+  it('includes an organizer alongside the guest, even if the organizer is absent from attendees', () => {
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          attendees: [
+            { email: 'tunde@example.test', responseStatus: 'tentative' },
+          ],
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({ kind: 'meeting', memberUserIds: [ada.id, tunde.id] })
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          organizer: { email: 'ada@example.test' },
+          attendees: [
+            {
+              email: 'tunde@example.test',
+              self: true,
+              responseStatus: 'accepted',
+            },
+          ],
+        },
+        tunde.id,
+        members,
+      ),
+    ).toMatchObject({ kind: 'meeting', memberUserIds: [ada.id, tunde.id] })
+  })
+
+  it('excludes declined members from names and visibility', () => {
+    const event = {
+      ...baseEvent,
+      attendees: [
+        { email: 'ada@example.test', self: true, responseStatus: 'accepted' },
+        { email: 'tunde@example.test', responseStatus: 'declined' },
+        { email: 'jane@example.test', displayName: 'Jane Doe' },
+      ],
+    }
+    expect(planMeeting(event, ada.id, members)).toMatchObject({
+      kind: 'meeting',
+      memberUserIds: [ada.id],
+      body: `Roadmap\nTime: ${start}\nAttendees: Ada, Jane Doe (external)`,
+    })
+  })
+
+  it('skips a declined syncing member and gives existing items the remaining invitees', () => {
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          attendees: [
+            {
+              email: 'ada-different@example.test',
+              self: true,
+              responseStatus: 'declined',
+            },
+            { email: 'tunde@example.test', responseStatus: 'accepted' },
+          ],
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({
+      kind: 'skip',
+      reason: 'syncing_member_declined',
+      reconcile: {
+        key: 'gcal:calendar-uid@google.com',
+        memberUserIds: [tunde.id],
+      },
+    })
+  })
+
+  it('handles a previously synced invite with no eligible member left', () => {
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          attendees: [
+            {
+              email: 'ada@example.test',
+              self: true,
+              responseStatus: 'declined',
+            },
+            { email: 'tunde@example.test', responseStatus: 'declined' },
+          ],
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({
+      kind: 'skip',
+      reason: 'syncing_member_declined',
+      reconcile: { memberUserIds: [] },
+    })
+  })
+
+  it('does not match a syncing member whose Calendar email differs from their Garden email', () => {
+    const event = {
+      ...baseEvent,
+      organizer: { email: 'ada-other@example.test', self: true },
+      attendees: [{ email: 'tunde@example.test' }],
+    }
+    expect(planMeeting(event, ada.id, members)).toMatchObject({
+      kind: 'meeting',
+      memberUserIds: [tunde.id],
+      externalCount: 1,
+    })
+    expect(
+      planMeeting({ ...event, attendees: [] }, ada.id, members),
+    ).toMatchObject({
+      kind: 'skip',
+      reason: 'no_matched_members',
+      reconcile: { memberUserIds: [] },
+    })
+  })
+
+  it('keeps an exact organizer match when the attendee marked self uses another address', () => {
+    const event = {
+      ...baseEvent,
+      attendees: [
+        { email: 'other-calendar@example.test', self: true },
+        { email: 'tunde@example.test' },
+      ],
+    }
+    expect(planMeeting(event, ada.id, members)).toMatchObject({
+      kind: 'meeting',
+      memberUserIds: [ada.id, tunde.id],
+    })
+  })
+
+  it('matches ignoring case and treats dot and plus aliases as external', () => {
+    const aliasMembers = new Map(members).set('janedoe@gmail.com', {
+      id: 'jane',
+      name: 'Jane Doe',
+    })
+    const plan = planMeeting(
+      {
+        ...baseEvent,
+        attendees: [
+          { email: 'TUNDE@EXAMPLE.TEST', displayName: 'Calendar nickname' },
+          { email: 'jane.doe@gmail.com', displayName: 'Dot alias' },
+          { email: 'janedoe+work@gmail.com', displayName: 'Plus alias' },
+        ],
+      },
+      ada.id,
+      aliasMembers,
+    )
+    expect(plan).toMatchObject({
+      kind: 'meeting',
+      memberUserIds: [ada.id, tunde.id],
+      externalNames: ['Dot alias', 'Plus alias'],
+      body: `Roadmap\nTime: ${start}\nAttendees: Ada, Tunde, Dot alias (external), Plus alias (external)`,
+    })
+  })
+
+  it('skips a solo invite even with a resource or other names in the title', () => {
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          summary: 'Roadmap with Tunde',
+          attendees: [{ email: 'tunde@example.test', resource: true }],
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({
+      kind: 'skip',
+      reason: 'solo_without_notes',
+      reconcile: { memberUserIds: [ada.id] },
+    })
+  })
+
+  it('requires the Gemini attachment prefix and Google Docs MIME type for a solo event', () => {
+    const event = { ...baseEvent, attendees: undefined }
+    expect(
+      planMeeting(
+        {
+          ...event,
+          attachments: [
+            { title: 'Agenda', mimeType: documentMimeType },
+            { title: 'Notes by Gemini', mimeType: 'text/plain' },
+          ],
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({ kind: 'skip', reason: 'solo_without_notes' })
+    expect(
+      planMeeting(
+        {
+          ...event,
+          attachments: [
+            {
+              fileId: 'note-document',
+              title: 'Notes by Gemini: Roadmap',
+              mimeType: documentMimeType,
+            },
+          ],
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({
+      kind: 'meeting',
+      memberUserIds: [ada.id],
+      hasGeminiNotes: true,
+    })
+  })
+
+  it('keeps an invite with external guests visible to the member only', () => {
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          attendees: [
+            { email: 'one@example.test' },
+            { email: 'two@example.test' },
+          ],
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({
+      kind: 'meeting',
+      memberUserIds: [ada.id],
+      externalCount: 2,
+      body: `Roadmap\nTime: ${start}\nAttendees: Ada, + 2 external guests`,
+    })
+  })
+
+  it('omits email addresses even when they appear in the visible text fields', () => {
+    const result = planMeeting(
+      {
+        ...baseEvent,
+        summary: 'Roadmap contact@example.test',
+        attendees: [
+          ...(baseEvent.attendees ?? []),
+          { email: 'jane@example.test', displayName: 'Jane Doe' },
+          {
+            email: 'private@example.test',
+            displayName: 'PRIVATE@example.test',
+          },
+        ],
+      },
+      ada.id,
+      members,
+    )
+    expect(result.kind).toBe('meeting')
+    if (result.kind !== 'meeting') return
+    expect(result.title).toBe('Roadmap')
+    expect(result.body).not.toContain('@')
+    expect(result.body).toMatchInlineSnapshot(`
+      "Roadmap
+      Time: 2026-12-01T14:30:00+01:00
+      Attendees: Ada, Tunde, Jane Doe (external), + 1 external guest"
+    `)
+  })
+
+  it('caps the deduplicated member set at 50 and reports only the count', () => {
+    const everyone = new Map([['ada@example.test', ada]])
+    const attendees = Array.from({ length: 50 }, (_, index) => {
+      const email = `member-${index}@example.test`
+      everyone.set(email, { id: `member-${index}`, name: `Member ${index}` })
+      return { email }
+    })
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          attendees: [...attendees.slice(0, 1), ...attendees.slice(0, 49)],
+        },
+        ada.id,
+        everyone,
+      ),
+    ).toMatchObject({ kind: 'meeting' })
+    expect(planMeeting({ ...baseEvent, attendees }, ada.id, everyone)).toEqual({
+      kind: 'skip',
+      reason: 'too_many_members',
+      memberCount: 51,
+      key: 'gcal:calendar-uid@google.com',
+      isOrganizer: true,
+    })
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          organizer: { email: 'external@example.test' },
+          attendees: [
+            ...attendees,
+            { email: 'member-50@example.test' },
+            {
+              email: 'ada@example.test',
+              self: true,
+              responseStatus: 'declined',
+            },
+          ],
+        },
+        ada.id,
+        everyone.set('member-50@example.test', { id: 'm50', name: 'M50' }),
+      ),
+    ).toMatchObject({ kind: 'skip', reason: 'syncing_member_declined' })
+  })
+
+  it.each([
+    { restriction: { guestsCanSeeOtherGuests: false }, incomplete: false },
+    { restriction: { attendeesOmitted: true }, incomplete: true },
+  ])(
+    'omits attendee names when Calendar restricts the guest list with $restriction',
+    ({ restriction, incomplete }) => {
+      expect(
+        planMeeting({ ...baseEvent, ...restriction }, ada.id, members),
+      ).toMatchObject({
+        kind: 'meeting',
+        attendeesIncomplete: incomplete,
+        memberUserIds: [ada.id, tunde.id],
+        body: `Roadmap\nTime: ${start}`,
+      })
+    },
+  )
+})

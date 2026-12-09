@@ -8,6 +8,7 @@ import {
   account,
   agent,
   agentProposalRequest,
+  calendarSyncState,
   chatThread,
   invitation,
   issue,
@@ -388,3 +389,6 @@ export const accountUpdateSchema = createUpdateSchema(account, {
 })
 
 export * from './issue-runs.js'
+
+export const calendarSyncStateSelectSchema =
+  createSelectSchema(calendarSyncState)
