@@ -10,5 +10,5 @@ BEGIN
   GET DIAGNOSTICS issue_count = ROW_COUNT;
   UPDATE automation SET project_id = NULL WHERE project_id IS NOT NULL;
   GET DIAGNOSTICS automation_count = ROW_COUNT;
-  RAISE NOTICE 'Cleared % issue and % automation project references', issue_count, automation_count;
+  RAISE NOTICE 'Cleared orphan project references: % issues, % automations', issue_count, automation_count;
 END $$;
