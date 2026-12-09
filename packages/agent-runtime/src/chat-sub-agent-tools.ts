@@ -8,6 +8,7 @@ import { Result, type Result as ResultValue } from 'better-result'
 import { tool, type ToolSet } from 'ai'
 import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm'
 import { getPooledDb } from '@garden/db/runtime'
+import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import { z } from 'zod'
 import { connectorRegistry } from '@garden/connectors'
 import type { ExecutorCatalog } from '@garden/core/executor/catalog'
@@ -2032,11 +2033,28 @@ export function createChatSubAgentTools({
             threadId,
           })
           if (threadResult.isErr()) return null
+          const thread = threadResult.value
+          const teamIds = await Result.tryPromise(() =>
+            loadBrainViewerTeamIds(thread.db, {
+              workspaceId: thread.workspaceId,
+              userId: thread.ownerUserId,
+            }),
+          )
+          if (teamIds.isErr()) {
+            chatToolsLogger.error('chat_tools.brain_viewer_teams_failed', {
+              threadId: thread.threadId,
+              workspaceId: thread.workspaceId,
+              userId: thread.ownerUserId,
+              errorMessage: String(teamIds.error),
+            })
+            return null
+          }
           return {
-            workspaceId: threadResult.value.workspaceId,
-            agentId: threadResult.value.agentId,
-            runId: threadResult.value.threadId,
-            userId: threadResult.value.ownerUserId,
+            workspaceId: thread.workspaceId,
+            agentId: thread.agentId,
+            runId: thread.threadId,
+            userId: thread.ownerUserId,
+            teamIds: teamIds.value,
           }
         }),
     }),

@@ -1,8 +1,15 @@
 import type { QueryRequest } from '@helix-db/helix-db'
-import { DateTime, Effect } from 'effect'
+import { DateTime, Effect, Exit } from 'effect'
 import { expect, it } from '@effect/vitest'
-import { g, Predicate, PropertyValue, writeBatch } from '@helix-db/helix-db'
-import { EDGES, PROPS, QUERY } from '../src/helix/constants.ts'
+import {
+  g,
+  Predicate,
+  PropertyProjection,
+  PropertyValue,
+  readBatch,
+  writeBatch,
+} from '@helix-db/helix-db'
+import { EDGES, LABELS, PROPS, QUERY } from '../src/helix/constants.ts'
 import {
   CORE_ITEM_TYPES,
   ItemId,
@@ -11,10 +18,11 @@ import {
   type BrainItemType,
 } from '../src/domain/items.ts'
 import { CORE_RELATIONSHIPS } from '../src/domain/relationships.ts'
+import { membersScope, orgScope } from '../src/domain/scope.ts'
 import { HelixError } from '../src/errors.ts'
 import { Brain, makeBrain } from '../src/services/Brain.ts'
 import type { BrainShape } from '../src/services/Brain.ts'
-import { Chunker } from '../src/services/Chunker.ts'
+import { Chunker, type Chunk } from '../src/services/Chunker.ts'
 import { Embeddings } from '../src/services/Embeddings.ts'
 import { Extractor } from '../src/services/ExtractorService.ts'
 import {
@@ -57,6 +65,7 @@ type HelixCall = {
 type IndexFixture = {
   readonly title: string
   readonly body: string
+  readonly chunks?: readonly Chunk[]
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -114,13 +123,15 @@ const testBrainWithClient = (
             }
             return indexFixture === undefined
               ? []
-              : texts.map(() => Array.from({ length: 384 }, () => 0))
+              : texts.map(() =>
+                  Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0)),
+                )
           }),
       }),
     ),
     Effect.provideService(
       Chunker,
-      Chunker.of({ chunk: () => Effect.succeed([]) }),
+      Chunker.of({ chunk: () => Effect.succeed(indexFixture?.chunks ?? []) }),
     ),
     Effect.provideService(
       Extractor,
@@ -492,6 +503,182 @@ it.effect('preserves task properties when a canonical update omits type', () =>
     expect(updated.taskStatus).toBe('in_progress')
     expect(updated.assigneeAgentId).toBe('agent-1')
     expect(calls[0]?.request.toJsonString()).not.toContain('"remove_property"')
+  }),
+)
+
+it.effect('writes a members scope as a string array without a scalar id', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const row = {
+      ...itemRow(1, 'Members note', 'note'),
+      scope_kind: 'members',
+      scope_user_ids: ['u1', 'u2'],
+    }
+    const brain = yield* testBrain(
+      (request) =>
+        request.toJsonString().includes('"query_name":"brain.index"')
+          ? { created: [row] }
+          : { item: [row] },
+      calls,
+    )
+    const scope = membersScope(['u2', 'u1', 'u2'])
+    const added = yield* brain.addItem({
+      tenantId,
+      kind: Kind.make('note'),
+      label: 'Members note',
+      origin: {
+        actor: { _tag: 'Human', userId: 'test-user' },
+        at: yield* DateTime.now,
+      },
+      scope,
+    })
+
+    expect(added.scope).toEqual(scope)
+    const request = calls[0]?.request.toJsonString() ?? ''
+    expect(request).toContain('["scope_kind",{"value":{"string":"members"}}]')
+    expect(request).toContain(
+      '["scope_user_ids",{"value":{"string_array":["u1","u2"]}}]',
+    )
+    expect(request).not.toContain('"scope_id"')
+  }),
+)
+
+it.effect(
+  'rejects oversized members scopes before Helix or embedding work',
+  () =>
+    Effect.gen(function* () {
+      const calls: HelixCall[] = []
+      let embeddingCalls = 0
+      const brain = yield* testBrain(
+        () => ({}),
+        calls,
+        undefined,
+        () =>
+          Effect.sync(() => {
+            embeddingCalls++
+          }),
+      )
+      const input = {
+        tenantId,
+        label: 'Oversized scope',
+        body: 'Body',
+        scope: {
+          kind: 'members' as const,
+          userIds: Array.from({ length: 501 }, (_, index) => `u${index}`),
+        },
+      }
+      const actor = { _tag: 'Human' as const, userId: 'test-user' }
+      const itemError = yield* Effect.flip(
+        brain.addItem({
+          ...input,
+          kind: Kind.make('note'),
+          origin: { actor, at: yield* DateTime.now },
+        }),
+      )
+      const textError = yield* Effect.flip(brain.addText({ ...input, actor }))
+
+      for (const error of [itemError, textError]) {
+        expect(error).toMatchObject({
+          _tag: 'HelixError',
+          message: 'invalid brain item',
+        })
+      }
+      expect(calls).toEqual([])
+      expect(embeddingCalls).toBe(0)
+    }),
+)
+
+it.effect('rejects Meetings outside Note storage before writing to Helix', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(() => ({}), calls)
+    const at = yield* DateTime.now
+    for (const kind of ['file', 'section']) {
+      const error = yield* Effect.flip(
+        brain.addItem({
+          tenantId,
+          kind: Kind.make(kind),
+          type: 'meeting',
+          label: 'Meeting',
+          canonical: { type: 'gcal', value: 'gcal:meeting' },
+          origin: { actor: { _tag: 'Human', userId: 'test-user' }, at },
+        }),
+      )
+      expect(error).toMatchObject({
+        _tag: 'HelixError',
+        message: 'Meeting items require Note storage',
+      })
+    }
+    expect(calls).toEqual([])
+  }),
+)
+
+it.effect(
+  'removes stored scope fields only when a canonical update supplies scope',
+  () =>
+    Effect.gen(function* () {
+      const calls: HelixCall[] = []
+      const existingRow = {
+        ...itemRow(1, 'Members note', 'note'),
+        scope_kind: 'members',
+        scope_user_ids: ['u1', 'u2'],
+      }
+      const orgRow = {
+        ...itemRow(1, 'Members note', 'note'),
+        scope_kind: 'org',
+      }
+      const brain = yield* testBrain((request) => {
+        const row = calls.length <= 2 ? existingRow : orgRow
+        return request.toJsonString().includes('"query_name":"brain.index"')
+          ? { updated: [row] }
+          : { item: [row] }
+      }, calls)
+      const input = {
+        tenantId,
+        kind: Kind.make('note'),
+        label: 'Members note',
+        canonical: { type: 'note', value: 'members-note' },
+        origin: {
+          actor: { _tag: 'Human' as const, userId: 'test-user' },
+          at: yield* DateTime.now,
+        },
+      }
+
+      const unchanged = yield* brain.addItem(input)
+      expect(unchanged.scope).toEqual(membersScope(['u1', 'u2']))
+      const unchangedRequest = calls[0]?.request.toJsonString() ?? ''
+      expect(unchangedRequest).not.toContain('"remove_property"')
+      expect(unchangedRequest).not.toContain('"scope_kind"')
+
+      const updated = yield* brain.addItem({ ...input, scope: orgScope() })
+      expect(updated.scope).toEqual(orgScope())
+      const updatedRequest = calls[2]?.request.toJsonString() ?? ''
+      expect(updatedRequest.match(/"remove_property"/g)).toHaveLength(2)
+      expect(updatedRequest).toContain('"name":"scope_id"')
+      expect(updatedRequest).toContain('"name":"scope_user_ids"')
+    }),
+)
+
+it.effect('rejects a stored members scope with no ids', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(
+      () => ({
+        item: [
+          {
+            ...itemRow(1, 'Invalid members note', 'note'),
+            scope_kind: 'members',
+          },
+        ],
+      }),
+      calls,
+    )
+
+    const error = yield* Effect.flip(brain.read(ItemId.make('1'), tenantId))
+    expect(error).toMatchObject({
+      _tag: 'HelixError',
+      message: 'invalid brain item scope',
+    })
   }),
 )
 
@@ -1052,6 +1239,126 @@ it.effect('sets up the Note label index on the first direct search', () =>
 )
 
 it.live.skipIf(skipHelixIntegration)(
+  'rejects a stale indexing write when membership changes during embedding',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const tenantId = WorkspaceId.make(`ws-index-scope-${crypto.randomUUID()}`)
+      const fixture = {
+        title: 'Scoped file',
+        body: 'Private content',
+        chunks: [{ title: 'Private section', body: 'Private content' }],
+      }
+      const writer = yield* testBrainWithClient(helix, fixture)
+      const item = {
+        tenantId,
+        kind: Kind.make('file'),
+        label: fixture.title,
+        canonical: { type: 'file', value: 'scope-race.txt' },
+        origin: {
+          at: yield* DateTime.now,
+          actor: { _tag: 'Human' as const, userId: 'old-member' },
+        },
+      }
+      const file = yield* writer.addItem({
+        ...item,
+        scope: membersScope(['old-member']),
+      })
+      const scope = membersScope(['new-member'])
+      const indexer = yield* testBrainWithClient(helix, fixture, () =>
+        writer.addItem({ ...item, scope }).pipe(Effect.asVoid),
+      )
+
+      const error = yield* Effect.flip(indexer.index(file.id, tenantId))
+      expect(error).toMatchObject({
+        _tag: 'HelixError',
+        message: 'file changed scope or disappeared while indexing',
+      })
+      const result = yield* helix.run(
+        readBatch()
+          .varAs(
+            'sections',
+            g()
+              .nWithLabel(LABELS.Section)
+              .where(Predicate.eq(PROPS.tenantId, tenantId))
+              .valueMap([PROPS.scopeUserIds]),
+          )
+          .returning(['sections'])
+          .toQueryRequest(),
+      )
+      expect(result.sections).toEqual([])
+
+      expect((yield* writer.index(file.id, tenantId)).scope).toEqual(scope)
+      expect(
+        yield* writer.sectionsOf(file.id, tenantId, {
+          teamIds: new Set(),
+          userId: 'new-member',
+        }),
+      ).toMatchObject([{ label: 'Private section', scope }])
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.live.skipIf(skipHelixIntegration)(
+  'round-trips a string array through Helix valueMap and project',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const userIds = ['a', 'b']
+      const workspaceId = `ws-string-array-${crypto.randomUUID()}`
+      yield* helix.run(
+        writeBatch()
+          .varAs(
+            'created',
+            g().addN(LABELS.Note, {
+              [PROPS.tenantId]: workspaceId,
+              [PROPS.scopeUserIds]: PropertyValue.stringArray(userIds),
+            }),
+          )
+          .returning(['created'])
+          .toQueryRequest(),
+        { awaitDurability: true },
+      )
+
+      const storedNode = () =>
+        g()
+          .nWithLabel(LABELS.Note)
+          .where(Predicate.eq(PROPS.tenantId, workspaceId))
+      const result = yield* helix.run(
+        readBatch()
+          .varAs(
+            'value_map',
+            storedNode().valueMap([...Object.values(PROPS), '$id']),
+          )
+          .varAs(
+            'projection',
+            storedNode().project([
+              PropertyProjection.renamed('$id', 'id'),
+              PropertyProjection.new(PROPS.tenantId),
+              PropertyProjection.new(PROPS.scopeUserIds),
+            ]),
+          )
+          .returning(['value_map', 'projection'])
+          .toQueryRequest(),
+      )
+
+      expect(result.value_map).toEqual([
+        expect.objectContaining({ scope_user_ids: ['a', 'b'] }),
+      ])
+      expect(result.projection).toEqual([
+        expect.objectContaining({ scope_user_ids: ['a', 'b'] }),
+      ])
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.live.skipIf(skipHelixIntegration)(
   'searches Person names within their workspace after creation and rename',
   () =>
     Effect.gen(function* () {
@@ -1087,6 +1394,105 @@ it.live.skipIf(skipHelixIntegration)(
       expect(yield* searchIds(otherWorkspace, 'Lovelace')).toEqual([
         otherPerson.id,
       ])
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.effect.skipIf(skipHelixIntegration)(
+  'saves and deletes a Meeting only at the revision the writer read',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      const tenantId = WorkspaceId.make(`ws-revision-${crypto.randomUUID()}`)
+      const at = yield* DateTime.now
+      const key = `gcal:${crypto.randomUUID()}`
+      const save = (label: string, ifRevision: string | null) =>
+        brain.addItem(
+          {
+            tenantId,
+            kind: Kind.make('note'),
+            type: 'meeting',
+            label,
+            body: label,
+            canonical: { type: 'gcal', value: key },
+            origin: { actor: { _tag: 'Human', userId: 'itest' }, at },
+          },
+          { ifRevision },
+        )
+      const stored = brain.readMeetingByCanonicalKey(tenantId, key)
+      const conflict = expect.objectContaining({ _tag: 'WriteConflict' })
+      const race = (label: string, ifRevision: string | null) =>
+        Effect.forEach(
+          [1, 2, 3, 4, 5, 6, 7, 8],
+          (n) => Effect.exit(save(`${label} ${n}`, ifRevision)),
+          { concurrency: 'unbounded' },
+        ).pipe(
+          Effect.map((exits) =>
+            exits.flatMap((exit) => (Exit.isSuccess(exit) ? [exit.value] : [])),
+          ),
+          Effect.flatMap(([winner, ...others]) =>
+            winner?.revision === undefined || others.length > 0
+              ? Effect.die(`expected one winner, got ${others.length + 1}`)
+              : Effect.succeed({ ...winner, revision: winner.revision }),
+          ),
+        )
+
+      expect(yield* Effect.flip(save('Never saved', 'unknown'))).toEqual(
+        conflict,
+      )
+      expect(yield* stored).toBeNull()
+
+      const created = yield* race('Created', null)
+      expect(yield* stored).toEqual(created)
+      const updated = yield* race('Updated', created.revision)
+      expect(updated.id).toBe(created.id)
+      expect(updated.revision).not.toBe(created.revision)
+      expect(yield* stored).toEqual(updated)
+
+      const deletion = { tenantId, itemId: created.id }
+      expect(
+        yield* Effect.flip(
+          brain.deleteMeeting({ ...deletion, ifRevision: created.revision }),
+        ),
+      ).toEqual(conflict)
+      expect(yield* stored).toEqual(updated)
+      yield* brain.deleteMeeting({ ...deletion, ifRevision: updated.revision })
+      expect(yield* stored).toBeNull()
+      expect(yield* Effect.flip(save('Restored', updated.revision))).toEqual(
+        conflict,
+      )
+      expect(yield* stored).toBeNull()
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.effect.skipIf(skipHelixIntegration)(
+  'deletes a file that was never indexed through local Helix',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-delete-${crypto.randomUUID()}`)
+      const file = yield* brain.addItem({
+        tenantId,
+        kind: Kind.make('file'),
+        label: 'Unindexed file',
+        body: 'Never embedded',
+        origin: {
+          actor: { _tag: 'Human', userId: 'itest' },
+          at: yield* DateTime.now,
+        },
+      })
+      yield* brain.deleteFile(file.id, tenantId)
+      expect(yield* brain.read(file.id, tenantId, null)).toBeNull()
     }).pipe(
       Effect.provide(
         makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),

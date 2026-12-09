@@ -14,7 +14,9 @@
     "product-tour",
     "permissions",
     "brain-item-types",
+    "meeting-source",
     "handbook",
+    "meeting-notes",
     "database-load-testing",
     "model-health-check"
   ]

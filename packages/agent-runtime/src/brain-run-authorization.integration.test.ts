@@ -198,7 +198,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       revokedAtBrainRequest = undefined
       dedupeRevocationRequest = undefined
       database = await startTestDb()
-      helix = await new GenericContainer('ghcr.io/helixdb/helixdb:v0.0.4')
+      helix = await new GenericContainer('ghcr.io/helixdb/helixdb:v0.0.21')
         .withTmpFs({ '/var/lib/helix': 'uid=65532,gid=65532,mode=0700' })
         .withEnvironment({ HELIX_DATA_DIR: '/var/lib/helix' })
         .withExposedPorts(8080)
