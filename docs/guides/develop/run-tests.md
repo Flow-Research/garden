@@ -98,7 +98,7 @@ Some `@garden/brain` and `@garden/web` tests need HelixDB on port 6968. Vitest s
 1. Start Docker, then a disposable HelixDB. If `pnpm offline:up` is running, it already uses that port, so skip this step.
 
    ```bash
-   docker run -d --rm --name garden-itest-helix -p 6968:8080 ghcr.io/helixdb/helixdb:v0.0.4
+   docker run -d --rm --name garden-itest-helix -p 6968:8080 ghcr.io/helixdb/helixdb:v0.0.21
    ```
 
 2. Run the tests:

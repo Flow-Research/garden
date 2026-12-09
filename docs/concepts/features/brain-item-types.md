@@ -32,7 +32,7 @@ Out of scope:
 - Create a Project table or copy Project rows.
 - Add custom types or their registry.
 - Write native Brain links from external records or approved content. Other Garden services own those writes.
-- Add a type filter to search. It needs Helix SDK 4.1.0 `textSearchWith` ([PR #968](https://github.com/HelixDB/helix-db/pull/968)) and a server that supports that operation. Support on the pinned server v0.0.4 is unverified. Keep this as separate work. Do not filter after ranking.
+- Add a type filter to search. It can use Helix SDK 4.1.0 `textSearchWith` ([PR #968](https://github.com/HelixDB/helix-db/pull/968)), which ranks only the type-filtered set. Helix v0.0.21 runs it, locally and in the deployed Brain. Keep this as separate work. Do not filter after ranking.
 
 ## Thin-copy fields
 
@@ -85,5 +85,5 @@ After the Garden-dev apply completes, set the production Helix values. Run the s
 
 ## Gaps and follow-up
 
-- Type-filtered search needs SDK 4.1.0 `textSearchWith` and server support. The pinned server v0.0.4 is unverified. Track this as separate work.
+- Type-filtered search can use SDK 4.1.0 `textSearchWith`. It runs on Helix v0.0.21, locally and in the deployed Brain. Deployed Notes have no `type` yet, so filtering by type needs a backfill first. Track this as separate work.
 - Native thin-copy sync, Google Drive sync, and approved decision extraction remain separate work.
