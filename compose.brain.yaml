@@ -1,6 +1,6 @@
 services:
   helix:
-    image: ghcr.io/helixdb/helixdb:v0.0.4
+    image: ghcr.io/helixdb/helixdb:v0.0.21
     restart: unless-stopped
     environment:
       HELIX_DATA_DIR: /var/lib/helix

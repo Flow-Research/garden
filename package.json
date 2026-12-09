@@ -145,14 +145,14 @@
     },
     "patchedDependencies": {
       "agents@0.34.0": "patches/agents@0.34.0.patch",
-      "@helix-db/helix-db@3.0.2": "patches/@helix-db__helix-db@3.0.2.patch",
       "@executor-js/sdk@1.5.40": "patches/@executor-js__sdk@1.5.40.patch",
       "@executor-js/config@1.5.40": "patches/@executor-js__config@1.5.40.patch",
       "@executor-js/execution@1.5.40": "patches/@executor-js__execution@1.5.40.patch",
       "@executor-js/plugin-graphql@1.5.40": "patches/@executor-js__plugin-graphql@1.5.40.patch",
       "@executor-js/plugin-mcp@1.5.40": "patches/@executor-js__plugin-mcp@1.5.40.patch",
       "@executor-js/plugin-openapi@1.5.40": "patches/@executor-js__plugin-openapi@1.5.40.patch",
-      "better-auth@1.7.16": "patches/better-auth@1.7.16.patch"
+      "better-auth@1.7.16": "patches/better-auth@1.7.16.patch",
+      "@helix-db/helix-db@4.1.0": "patches/@helix-db__helix-db@4.1.0.patch"
     }
   }
 }

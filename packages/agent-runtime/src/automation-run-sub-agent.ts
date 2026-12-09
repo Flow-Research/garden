@@ -16,6 +16,8 @@ import { createExecuteTool } from '@cloudflare/think/tools/execute'
 import { createBrowserTools } from 'agents/browser/ai'
 import { hasToolCall, tool, type ToolSet } from 'ai'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
+import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
+import { getPooledDb } from '@garden/db/runtime'
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
@@ -411,9 +413,28 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     // MCP preparation can overlap revocation; injection requires fresh authority.
     const authority = await this.ensureBrainOutputAuthority(loaded.run.id)
     if (authority.isErr()) return null
+    const teamIds = await Result.tryPromise(() =>
+      loadBrainViewerTeamIds(
+        getPooledDb(this.env.HYPERDRIVE.connectionString),
+        {
+          workspaceId: loaded.run.workspaceId,
+          userId: loaded.agent.ownerUserId,
+        },
+      ),
+    )
+    if (teamIds.isErr()) {
+      automationRunLogger.error('automation_run.brain_viewer_teams_failed', {
+        runId: loaded.run.id,
+        workspaceId: loaded.run.workspaceId,
+        userId: loaded.agent.ownerUserId,
+        errorMessage: String(teamIds.error),
+      })
+      return null
+    }
     return {
       workspaceId: loaded.run.workspaceId,
       userId: loaded.agent.ownerUserId,
+      teamIds: teamIds.value,
     }
   }
 

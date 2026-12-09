@@ -54,7 +54,8 @@
     // Each pattern maps to one job in `scheduledJobs` in src/server.ts:
     // - "0 */12 * * *": issue-run reconciler (stale ledger cleanup).
     // - "0 8 * * *": daily model health check (docs/concepts/features/model-health-check.md).
-    "crons": ["0 */12 * * *", "0 8 * * *"],
+    // Hourly: sync connected personal Google Calendars.
+    "crons": ["0 */12 * * *", "0 8 * * *", "0 * * * *"],
   },
   "dev": {
     "enable_containers": false,
@@ -96,6 +97,11 @@
     ],
   },
   "workflows": [
+    {
+      "name": "garden-calendar-sync-workflow-local",
+      "binding": "CALENDAR_SYNC_WORKFLOW",
+      "class_name": "CalendarSyncWorkflow",
+    },
     {
       "name": "garden-run-workflow-local",
       "binding": "RUN_WORKFLOW",

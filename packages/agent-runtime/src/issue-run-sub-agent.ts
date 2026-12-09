@@ -340,6 +340,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
     return {
       workspaceId: loaded.runState.workspaceId,
       userId: undefined,
+      teamIds: [],
     }
   }
 

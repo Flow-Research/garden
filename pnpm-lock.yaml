@@ -31,8 +31,8 @@ catalogs:
       specifier: 5.20260921.1
       version: 5.20260921.1
     '@helix-db/helix-db':
-      specifier: 3.0.2
-      version: 3.0.2
+      specifier: 4.1.0
+      version: 4.1.0
     '@modelcontextprotocol/server':
       specifier: 2.4.0
       version: 2.4.0
@@ -186,9 +186,9 @@ patchedDependencies:
   '@executor-js/sdk@1.5.40':
     hash: 9dc3eea7f5c26eae26e83250a2962b389bd4bd841a9fa760641efbe7a251dd00
     path: patches/@executor-js__sdk@1.5.40.patch
-  '@helix-db/helix-db@3.0.2':
-    hash: 90daa9597270e6c195e5cd429ba8a9ff6887f2e667b3428c8ca4ecd83f116de1
-    path: patches/@helix-db__helix-db@3.0.2.patch
+  '@helix-db/helix-db@4.1.0':
+    hash: b1d1bae20a7446c5233303169609368e11fd8a8e8ba7aca97f3429b24d77bed7
+    path: patches/@helix-db__helix-db@4.1.0.patch
   agents@0.34.0:
     hash: 4ee8ce0f3b7ea07c4d590b02de18d4b046bbe619def6f042f4be65366fb5d7b5
     path: patches/agents@0.34.0.patch
@@ -907,7 +907,7 @@ importers:
         version: link:../env
       '@helix-db/helix-db':
         specifier: 'catalog:'
-        version: 3.0.2(patch_hash=90daa9597270e6c195e5cd429ba8a9ff6887f2e667b3428c8ca4ecd83f116de1)
+        version: 4.1.0(patch_hash=b1d1bae20a7446c5233303169609368e11fd8a8e8ba7aca97f3429b24d77bed7)
       '@xenova/transformers':
         specifier: 'catalog:'
         version: 2.17.2(@types/node@25.6.0)
@@ -3033,8 +3033,8 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
 
-  '@helix-db/helix-db@3.0.2':
-    resolution: {integrity: sha512-rgpCObmUNamk90kO5ss6xAg9oKkYYGRYoptCgByBZWx5mpdPcx8HWemhXIdvVwYQkohnHwMrBqSiuaH+U9vXZg==}
+  '@helix-db/helix-db@4.1.0':
+    resolution: {integrity: sha512-M6a7PeaK2nbaozE0/2VXnQ6H3K0brhBodTHSyyQbM5WkkapcLPBpBC3nLD2vVr/f0JPD8ydjP7CQ9Ca2pJsKgA==}
     engines: {node: '>=20.0.0'}
 
   '@hono/node-server@2.1.11':
@@ -14388,7 +14388,7 @@ snapshots:
       protobufjs: 7.6.5
       yargs: 17.7.3
 
-  '@helix-db/helix-db@3.0.2(patch_hash=90daa9597270e6c195e5cd429ba8a9ff6887f2e667b3428c8ca4ecd83f116de1)': {}
+  '@helix-db/helix-db@4.1.0(patch_hash=b1d1bae20a7446c5233303169609368e11fd8a8e8ba7aca97f3429b24d77bed7)': {}
 
   '@hono/node-server@2.1.11(hono@4.13.23)':
     dependencies:
