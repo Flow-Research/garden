@@ -27,12 +27,15 @@ import {
 } from '@/lib/server/workspace-permissions'
 import { GARDEN_ANALYTICS_EVENTS } from '@garden/observability/analytics/events'
 import { capturePostHogEvent } from '@/lib/posthog-server'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import {
   automationsListSearchSchema,
   createAutomationBodySchema,
   parseJsonBody,
   parseSearchParams,
 } from '@/lib/server/validation/automations'
+
+const logger = createGardenLogger({ service: 'garden-staging', component: 'automations-api' })
 
 export const Route = createFileRoute('/api/automations')({
   server: {
@@ -217,6 +220,7 @@ export const Route = createFileRoute('/api/automations')({
         if (writeAttempt.isErr()) {
           if (isProjectReferenceError(writeAttempt.error))
             return automationErr('Project not found in this workspace')
+          logger.error('automation.create.write_failed', errorFields(writeAttempt.error))
           return automationErr(
             new AutomationApiError({
               code: 'db_error',

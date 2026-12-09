@@ -125,6 +125,29 @@ export async function updateProject(
           input.lead_id === undefined ? existing.leadId : input.lead_id
         const leadChanged =
           input.lead_type !== undefined || input.lead_id !== undefined
+        if (leadChanged && leadType === 'member' && leadId) {
+          await tx
+            .select({ id: schema.member.id })
+            .from(schema.member)
+            .where(
+              and(
+                eq(schema.member.organizationId, viewer.workspaceId),
+                eq(schema.member.userId, leadId),
+              ),
+            )
+            .for('share')
+        } else if (leadChanged && leadType === 'agent' && leadId) {
+          await tx
+            .select({ id: schema.agent.id })
+            .from(schema.agent)
+            .where(
+              and(
+                eq(schema.agent.workspaceId, viewer.workspaceId),
+                eq(schema.agent.id, leadId),
+              ),
+            )
+            .for('share')
+        }
         if (
           leadChanged &&
           !(await validLead(tx, viewer.workspaceId, leadType, leadId))

@@ -32,6 +32,9 @@ import {
   parseJsonBody,
   updateAutomationBodySchema,
 } from '@/lib/server/validation/automations'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
+
+const logger = createGardenLogger({ service: 'garden-staging', component: 'automation-api' })
 
 export const Route = createFileRoute('/api/automations/$id')({
   server: {
@@ -192,6 +195,7 @@ export const Route = createFileRoute('/api/automations/$id')({
         if (writeAttempt.isErr()) {
           if (isProjectReferenceError(writeAttempt.error))
             return automationErr('Project not found in this workspace')
+          logger.error('automation.update.write_failed', errorFields(writeAttempt.error))
           return automationErr(
             new AutomationApiError({
               code: 'db_error',
