@@ -19,7 +19,10 @@ import {
   parseSearchParams,
 } from '@/lib/server/validation/common'
 
-const logger = createGardenLogger({ component: 'api.projects' })
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'projects-api',
+})
 
 export const Route = createFileRoute('/api/projects')({
   server: {

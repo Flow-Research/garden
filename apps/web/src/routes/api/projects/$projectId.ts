@@ -16,7 +16,10 @@ import { listProjectsForViewer } from '@/lib/server/queries/projects'
 import { isWorkspaceManager } from '@/lib/server/team-access'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 
-const logger = createGardenLogger({ component: 'api.project' })
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'project-api',
+})
 
 export const Route = createFileRoute('/api/projects/$projectId')({
   server: {
