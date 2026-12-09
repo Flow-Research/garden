@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { loadEnvFile } from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -15,26 +15,18 @@ if (existsSync(rootEnvPath)) loadEnvFile(rootEnvPath)
 
 // Windows exposes package-manager shims as `.cmd` files; POSIX exposes
 // executable files without an extension.
-const windowsShim = process.platform === 'win32' && command !== 'node'
-const executable =
-  process.platform !== 'win32'
-    ? command
-    : command === 'node'
-      ? 'node.exe'
-      : `${command}.cmd`
-
-function quoteWindowsArg(arg) {
-  if (!/[\s"&^<>|]/.test(arg)) return arg
-  return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1')}"`
+function resolveExecutable() {
+  if (process.platform !== 'win32') return command
+  if (command === 'node') return 'node.exe'
+  const result = spawnSync('where.exe', [command], { encoding: 'utf8' })
+  const match = result.status === 0 ? result.stdout.split(/\r?\n/)[0] : null
+  return match || command
 }
 
-const child = windowsShim
-  ? spawn(
-      'cmd.exe',
-      ['/d', '/s', '/c', [executable, ...args].map(quoteWindowsArg).join(' ')],
-      { env: process.env, stdio: 'inherit' },
-    )
-  : spawn(executable, args, { env: process.env, stdio: 'inherit' })
+const child = spawn(resolveExecutable(), args, {
+  env: process.env,
+  stdio: 'inherit',
+})
 
 child.on('error', (cause) => {
   console.error(`Failed to start ${command}:`, cause)

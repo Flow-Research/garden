@@ -161,9 +161,10 @@ export async function deleteProject(
           )
           .for('update')
         if (!project) return { kind: 'not_found' as const }
+        const preservedUpdatedAt = new Date()
         await tx
           .update(schema.issue)
-          .set({ projectId: null })
+          .set({ projectId: null, updatedAt: preservedUpdatedAt })
           .where(
             and(
               eq(schema.issue.projectId, projectId),
@@ -172,7 +173,7 @@ export async function deleteProject(
           )
         await tx
           .update(schema.automation)
-          .set({ projectId: null })
+          .set({ projectId: null, updatedAt: preservedUpdatedAt })
           .where(
             and(
               eq(schema.automation.projectId, projectId),

@@ -129,6 +129,7 @@ export const issue = pgTable(
       table.workspaceId,
       table.activeRunId,
     ),
+    index('issue_workspace_project_idx').on(table.workspaceId, table.projectId),
     index('issue_workspace_position_idx').on(
       table.workspaceId,
       table.status,

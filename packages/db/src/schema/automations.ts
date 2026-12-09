@@ -104,6 +104,10 @@ export const automation = pgTable(
       table.workspaceId,
       table.status,
     ),
+    index('automation_workspace_project_idx').on(
+      table.workspaceId,
+      table.projectId,
+    ),
     index('automation_next_run_idx').on(table.nextRunAt),
     index('automation_category_idx').on(table.category),
     index('automation_tags_gin').using('gin', table.tags),

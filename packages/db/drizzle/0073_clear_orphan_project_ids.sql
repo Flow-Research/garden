@@ -3,6 +3,7 @@ DECLARE
   issue_count integer;
   automation_count integer;
 BEGIN
+  LOCK TABLE issue, automation IN SHARE ROW EXCLUSIVE MODE;
   UPDATE issue SET project_id = NULL WHERE project_id IS NOT NULL;
   GET DIAGNOSTICS issue_count = ROW_COUNT;
   UPDATE automation SET project_id = NULL WHERE project_id IS NOT NULL;

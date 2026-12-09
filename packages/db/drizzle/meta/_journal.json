@@ -526,6 +526,13 @@
       "when": 1796384861915,
       "tag": "0074_projects",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1796799727609,
+      "tag": "0075_lucky_shinko_yamashiro",
+      "breakpoints": true
     }
   ]
 }

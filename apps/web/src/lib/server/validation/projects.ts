@@ -1,20 +1,12 @@
 import { projectInsertSchema, uuidSchema } from '@garden/db/validation'
+import {
+  projectPriorityValues,
+  projectStatusValues,
+} from '@garden/db/schema/project-values'
 import { z } from 'zod'
 
-export const projectStatusSchema = z.enum([
-  'planned',
-  'in_progress',
-  'paused',
-  'completed',
-  'cancelled',
-])
-export const projectPrioritySchema = z.enum([
-  'urgent',
-  'high',
-  'medium',
-  'low',
-  'none',
-])
+export const projectStatusSchema = z.enum(projectStatusValues)
+export const projectPrioritySchema = z.enum(projectPriorityValues)
 const leadTypeSchema = z.enum(['member', 'agent']).nullable()
 const projectFields = {
   title: projectInsertSchema.shape.title.trim().min(1).max(300),

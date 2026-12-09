@@ -9,6 +9,8 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core'
 import { organization } from './workspaces.js'
+import { projectPriorityValues, projectStatusValues } from './project-values.js'
+import { sqlValueList } from './sql-values.js'
 
 /** A workspace-owned project grouping issues and automations. */
 export const project = pgTable(
@@ -40,11 +42,11 @@ export const project = pgTable(
     index('project_workspace_idx').on(table.workspaceId),
     check(
       'project_status_check',
-      sql`${table.status} in ('planned', 'in_progress', 'paused', 'completed', 'cancelled')`,
+      sql`${table.status} in (${sqlValueList(projectStatusValues)})`,
     ),
     check(
       'project_priority_check',
-      sql`${table.priority} in ('urgent', 'high', 'medium', 'low', 'none')`,
+      sql`${table.priority} in (${sqlValueList(projectPriorityValues)})`,
     ),
     check(
       'project_lead_check',

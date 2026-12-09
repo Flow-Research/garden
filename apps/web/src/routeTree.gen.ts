@@ -35,7 +35,6 @@ import { Route as ApiInboxRouteImport } from './routes/api/inbox'
 import { Route as ApiIssuesRouteImport } from './routes/api/issues'
 import { Route as ApiMeRouteImport } from './routes/api/me'
 import { Route as ApiProjectsRouteImport } from './routes/api/projects'
-import { Route as ApiProjectsProjectIdRouteImport } from './routes/api/projects/$projectId'
 import { Route as ApiTeamsRouteImport } from './routes/api/teams'
 import { Route as ApiUploadFileRouteImport } from './routes/api/upload-file'
 import { Route as ApiWorkspacesRouteImport } from './routes/api/workspaces'
@@ -87,6 +86,7 @@ import { Route as ApiIssuesIdRouteImport } from './routes/api/issues/$id'
 import { Route as ApiIssuesChildProgressRouteImport } from './routes/api/issues/child-progress'
 import { Route as ApiIssuesSearchRouteImport } from './routes/api/issues/search'
 import { Route as ApiOauthCallbackRouteImport } from './routes/api/oauth/callback'
+import { Route as ApiProjectsProjectIdRouteImport } from './routes/api/projects/$projectId'
 import { Route as ApiRunsIdRouteImport } from './routes/api/runs/$id'
 import { Route as ApiTeamsTeamIdRouteImport } from './routes/api/teams/$teamId'
 import { Route as ApiWorkspacesIdRouteImport } from './routes/api/workspaces/$id'
@@ -307,12 +307,6 @@ const ApiProjectsRoute = ApiProjectsRouteImport.update({
   id: '/api/projects',
   path: '/api/projects',
   getParentRoute: () => rootRouteImport,
-} as any)
-
-const ApiProjectsProjectIdRoute = ApiProjectsProjectIdRouteImport.update({
-  id: '/$projectId',
-  path: '/$projectId',
-  getParentRoute: () => ApiProjectsRoute,
 } as any)
 const ApiTeamsRoute = ApiTeamsRouteImport.update({
   id: '/api/teams',
@@ -578,6 +572,11 @@ const ApiOauthCallbackRoute = ApiOauthCallbackRouteImport.update({
   id: '/api/oauth/callback',
   path: '/api/oauth/callback',
   getParentRoute: () => rootRouteImport,
+} as any)
+const ApiProjectsProjectIdRoute = ApiProjectsProjectIdRouteImport.update({
+  id: '/$projectId',
+  path: '/$projectId',
+  getParentRoute: () => ApiProjectsRoute,
 } as any)
 const ApiRunsIdRoute = ApiRunsIdRouteImport.update({
   id: '/api/runs/$id',
@@ -1102,7 +1101,6 @@ export interface FileRoutesByFullPath {
   '/api/issues': typeof ApiIssuesRouteWithChildren
   '/api/me': typeof ApiMeRoute
   '/api/projects': typeof ApiProjectsRouteWithChildren
-  '/api/projects/$projectId': typeof ApiProjectsProjectIdRoute
   '/api/teams': typeof ApiTeamsRouteWithChildren
   '/api/upload-file': typeof ApiUploadFileRoute
   '/api/workspaces': typeof ApiWorkspacesRouteWithChildren
@@ -1154,6 +1152,7 @@ export interface FileRoutesByFullPath {
   '/api/issues/child-progress': typeof ApiIssuesChildProgressRoute
   '/api/issues/search': typeof ApiIssuesSearchRoute
   '/api/oauth/callback': typeof ApiOauthCallbackRoute
+  '/api/projects/$projectId': typeof ApiProjectsProjectIdRoute
   '/api/runs/$id': typeof ApiRunsIdRoute
   '/api/teams/$teamId': typeof ApiTeamsTeamIdRouteWithChildren
   '/api/workspaces/$id': typeof ApiWorkspacesIdRouteWithChildren
@@ -1270,7 +1269,6 @@ export interface FileRoutesByTo {
   '/api/issues': typeof ApiIssuesRouteWithChildren
   '/api/me': typeof ApiMeRoute
   '/api/projects': typeof ApiProjectsRouteWithChildren
-  '/api/projects/$projectId': typeof ApiProjectsProjectIdRoute
   '/api/teams': typeof ApiTeamsRouteWithChildren
   '/api/upload-file': typeof ApiUploadFileRoute
   '/api/workspaces': typeof ApiWorkspacesRouteWithChildren
@@ -1316,6 +1314,7 @@ export interface FileRoutesByTo {
   '/api/issues/child-progress': typeof ApiIssuesChildProgressRoute
   '/api/issues/search': typeof ApiIssuesSearchRoute
   '/api/oauth/callback': typeof ApiOauthCallbackRoute
+  '/api/projects/$projectId': typeof ApiProjectsProjectIdRoute
   '/api/runs/$id': typeof ApiRunsIdRoute
   '/api/teams/$teamId': typeof ApiTeamsTeamIdRouteWithChildren
   '/api/workspaces/$id': typeof ApiWorkspacesIdRouteWithChildren
@@ -1435,7 +1434,6 @@ export interface FileRoutesById {
   '/api/issues': typeof ApiIssuesRouteWithChildren
   '/api/me': typeof ApiMeRoute
   '/api/projects': typeof ApiProjectsRouteWithChildren
-  '/api/projects/$projectId': typeof ApiProjectsProjectIdRoute
   '/api/teams': typeof ApiTeamsRouteWithChildren
   '/api/upload-file': typeof ApiUploadFileRoute
   '/api/workspaces': typeof ApiWorkspacesRouteWithChildren
@@ -1487,6 +1485,7 @@ export interface FileRoutesById {
   '/api/issues/child-progress': typeof ApiIssuesChildProgressRoute
   '/api/issues/search': typeof ApiIssuesSearchRoute
   '/api/oauth/callback': typeof ApiOauthCallbackRoute
+  '/api/projects/$projectId': typeof ApiProjectsProjectIdRoute
   '/api/runs/$id': typeof ApiRunsIdRoute
   '/api/teams/$teamId': typeof ApiTeamsTeamIdRouteWithChildren
   '/api/workspaces/$id': typeof ApiWorkspacesIdRouteWithChildren
@@ -1605,7 +1604,6 @@ export interface FileRouteTypes {
     | '/api/issues'
     | '/api/me'
     | '/api/projects'
-    | '/api/projects/$projectId'
     | '/api/teams'
     | '/api/upload-file'
     | '/api/workspaces'
@@ -1657,6 +1655,7 @@ export interface FileRouteTypes {
     | '/api/issues/child-progress'
     | '/api/issues/search'
     | '/api/oauth/callback'
+    | '/api/projects/$projectId'
     | '/api/runs/$id'
     | '/api/teams/$teamId'
     | '/api/workspaces/$id'
@@ -1773,7 +1772,6 @@ export interface FileRouteTypes {
     | '/api/issues'
     | '/api/me'
     | '/api/projects'
-    | '/api/projects/$projectId'
     | '/api/teams'
     | '/api/upload-file'
     | '/api/workspaces'
@@ -1819,6 +1817,7 @@ export interface FileRouteTypes {
     | '/api/issues/child-progress'
     | '/api/issues/search'
     | '/api/oauth/callback'
+    | '/api/projects/$projectId'
     | '/api/runs/$id'
     | '/api/teams/$teamId'
     | '/api/workspaces/$id'
@@ -1937,7 +1936,6 @@ export interface FileRouteTypes {
     | '/api/issues'
     | '/api/me'
     | '/api/projects'
-    | '/api/projects/$projectId'
     | '/api/teams'
     | '/api/upload-file'
     | '/api/workspaces'
@@ -1989,6 +1987,7 @@ export interface FileRouteTypes {
     | '/api/issues/child-progress'
     | '/api/issues/search'
     | '/api/oauth/callback'
+    | '/api/projects/$projectId'
     | '/api/runs/$id'
     | '/api/teams/$teamId'
     | '/api/workspaces/$id'
@@ -2321,13 +2320,6 @@ declare module '@tanstack/react-router' {
       fullPath: '/api/me'
       preLoaderRoute: typeof ApiMeRouteImport
       parentRoute: typeof rootRouteImport
-    }
-    '/api/projects/$projectId': {
-      id: '/api/projects/$projectId'
-      path: '/$projectId'
-      fullPath: '/api/projects/$projectId'
-      preLoaderRoute: typeof ApiProjectsProjectIdRouteImport
-      parentRoute: typeof ApiProjectsRoute
     }
     '/api/projects': {
       id: '/api/projects'
@@ -2692,6 +2684,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/api/oauth/callback'
       preLoaderRoute: typeof ApiOauthCallbackRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/api/projects/$projectId': {
+      id: '/api/projects/$projectId'
+      path: '/$projectId'
+      fullPath: '/api/projects/$projectId'
+      preLoaderRoute: typeof ApiProjectsProjectIdRouteImport
+      parentRoute: typeof ApiProjectsRoute
     }
     '/api/runs/$id': {
       id: '/api/runs/$id'
@@ -3704,6 +3703,18 @@ const ApiIssuesRouteWithChildren = ApiIssuesRoute._addFileChildren(
   ApiIssuesRouteChildren,
 )
 
+interface ApiProjectsRouteChildren {
+  ApiProjectsProjectIdRoute: typeof ApiProjectsProjectIdRoute
+}
+
+const ApiProjectsRouteChildren: ApiProjectsRouteChildren = {
+  ApiProjectsProjectIdRoute: ApiProjectsProjectIdRoute,
+}
+
+const ApiProjectsRouteWithChildren = ApiProjectsRoute._addFileChildren(
+  ApiProjectsRouteChildren,
+)
+
 interface ApiTeamsTeamIdMembersRouteChildren {
   ApiTeamsTeamIdMembersMembershipIdRoute: typeof ApiTeamsTeamIdMembersMembershipIdRoute
 }
@@ -3944,18 +3955,6 @@ const ApiGmailDraftsRouteChildren: ApiGmailDraftsRouteChildren = {
 
 const ApiGmailDraftsRouteWithChildren = ApiGmailDraftsRoute._addFileChildren(
   ApiGmailDraftsRouteChildren,
-)
-
-interface ApiProjectsRouteChildren {
-  ApiProjectsProjectIdRoute: typeof ApiProjectsProjectIdRoute
-}
-
-const ApiProjectsRouteChildren: ApiProjectsRouteChildren = {
-  ApiProjectsProjectIdRoute: ApiProjectsProjectIdRoute,
-}
-
-const ApiProjectsRouteWithChildren = ApiProjectsRoute._addFileChildren(
-  ApiProjectsRouteChildren,
 )
 
 const rootRouteChildren: RootRouteChildren = {
