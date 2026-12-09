@@ -162,6 +162,8 @@ export const deploymentTargets = {
     decideAnalysisWorkflowName: 'garden-decide-analysis-workflow-eval',
     githubRepoImportWorkflowId: 'github-repo-import-workflow-eval',
     githubRepoImportWorkflowName: 'garden-github-repo-import-workflow-eval',
+    calendarSyncWorkflowId: 'calendar-sync-workflow-eval',
+    calendarSyncWorkflowName: 'garden-calendar-sync-workflow-eval',
     sandboxId: 'sandbox-eval',
     sandboxName: 'garden-web-sandbox-eval',
     aiGatewayId: 'garden-eval',

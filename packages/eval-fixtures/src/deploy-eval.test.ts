@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { TARGET_CHANGING_ENVIRONMENT } from './database-identity.ts'
 
 const root = resolve(import.meta.dirname, '../../..')
 const pooled = 'ep-billowing-mode-abiagx2w-pooler.eu-west-2.aws.neon.tech'
@@ -21,6 +22,16 @@ function deployEval(env: Record<string, string>) {
       env: {
         PATH: process.env.PATH ?? '',
         HOME: process.env.HOME ?? '',
+        // deploy-eval.mjs loads the root .env but keeps values already set.
+        // Empty strings stop that file from filling in what a case leaves out.
+        ...Object.fromEntries(
+          [
+            'EVAL_DATABASE_URL',
+            'EVAL_HELIX_URL',
+            'EVAL_HELIX_API_KEY',
+            ...TARGET_CHANGING_ENVIRONMENT,
+          ].map((name) => [name, '']),
+        ),
         ...env,
       },
     },

@@ -153,6 +153,8 @@ const uniqueFields = [
   'decideAnalysisWorkflowName',
   'githubRepoImportWorkflowId',
   'githubRepoImportWorkflowName',
+  'calendarSyncWorkflowId',
+  'calendarSyncWorkflowName',
   'sandboxId',
   'sandboxName',
   'aiGatewayId',
