@@ -47,6 +47,29 @@ export async function createProject(
       db.transaction(async (tx): Promise<CreateProjectOutcome> => {
         const leadType = input.lead_type ?? null
         const leadId = input.lead_id ?? null
+        if (leadType === 'member' && leadId) {
+          await tx
+            .select({ id: schema.member.id })
+            .from(schema.member)
+            .where(
+              and(
+                eq(schema.member.organizationId, viewer.workspaceId),
+                eq(schema.member.userId, leadId),
+              ),
+            )
+            .for('share')
+        } else if (leadType === 'agent' && leadId) {
+          await tx
+            .select({ id: schema.agent.id })
+            .from(schema.agent)
+            .where(
+              and(
+                eq(schema.agent.workspaceId, viewer.workspaceId),
+                eq(schema.agent.id, leadId),
+              ),
+            )
+            .for('share')
+        }
         if (!(await validLead(tx, viewer.workspaceId, leadType, leadId)))
           return { kind: 'invalid_lead' }
         const [inserted] = await tx

@@ -30,6 +30,7 @@ import {
   invitation,
   member as memberTable,
   organization as organizationTable,
+  project,
   session,
   user,
   verification,
@@ -572,6 +573,23 @@ export function createBetterAuth(db: AuthDatabase, env: GardenAuthRuntime) {
             return decoratedAccount ? { data: decoratedAccount } : undefined
           },
           after: completeConnectorAccountWrite,
+        },
+      },
+      member: {
+        delete: {
+          before: async (member) => {
+            if (!member.userId) return
+            await db
+              .update(project)
+              .set({ leadType: null, leadId: null })
+              .where(
+                and(
+                  eq(project.workspaceId, member.organizationId),
+                  eq(project.leadType, 'member'),
+                  eq(project.leadId, member.userId),
+                ),
+              )
+          },
         },
       },
     },

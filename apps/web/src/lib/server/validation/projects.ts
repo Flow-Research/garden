@@ -8,7 +8,7 @@ import { z } from 'zod'
 export const projectStatusSchema = z.enum(projectStatusValues)
 export const projectPrioritySchema = z.enum(projectPriorityValues)
 const leadTypeSchema = z.enum(['member', 'agent']).nullable()
-const textWithoutNul = z.string().refine((value) => !value.includes('\\0'), {
+const textWithoutNul = z.string().refine((value) => !value.includes('\0'), {
   message: 'Text cannot contain NUL characters',
 })
 const projectFields = {
