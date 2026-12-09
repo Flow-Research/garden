@@ -22,7 +22,7 @@ jobs:
     # to run a health command, so a later step waits for its port.
     services:
       helix:
-        image: ghcr.io/helixdb/helixdb:v0.0.4
+        image: ghcr.io/helixdb/helixdb:v0.0.21
         ports:
           - 6968:8080
     steps:
@@ -107,7 +107,7 @@ jobs:
         shard: [1, 2]
     services:
       helix:
-        image: ghcr.io/helixdb/helixdb:v0.0.4
+        image: ghcr.io/helixdb/helixdb:v0.0.21
         ports:
           - 6968:8080
     outputs:
