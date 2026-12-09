@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppEnv } from '@/lib/server/env'
 import type * as IssueRunReconciler from '@/lib/server/issue-run-reconciler'
+import type * as CalendarSchedule from '@/lib/server/meeting-source/schedule'
 import type * as ModelHealthCheck from '@/lib/server/model-health-check'
 import { agentsSdk, createAgentTestContext } from '@/test/agents-sdk-fixture'
 
@@ -13,6 +14,7 @@ const harness = vi.hoisted(() => ({
   threadReads: vi.fn(),
   reconcile: vi.fn(),
   modelHealthCheck: vi.fn(),
+  calendarSync: vi.fn(),
 }))
 
 vi.mock('@tanstack/react-start/server-entry', () => ({ default: {} }))
@@ -34,6 +36,13 @@ vi.mock('@garden/agent-runtime', () => ({
   BrainWriteBackSubAgent: class {},
   RunWorkflow: class {},
   WorkspaceRealtimeDO: class {},
+}))
+vi.mock('./calendar-sync-workflow', () => ({
+  CalendarSyncWorkflow: class {},
+}))
+vi.mock('@/lib/server/meeting-source/schedule', async (importOriginal) => ({
+  ...(await importOriginal<typeof CalendarSchedule>()),
+  scheduleCalendarSyncs: harness.calendarSync,
 }))
 vi.mock('./decide-analysis-workflow', () => ({
   DecideAnalysisWorkflow: class {},
@@ -427,7 +436,12 @@ const { ISSUE_RUN_RECONCILE_CRON } =
 const { MODEL_HEALTH_CHECK_CRON } =
   await import('@/lib/server/model-health-check')
 
+const { CALENDAR_SYNC_CRON } =
+  await import('@/lib/server/meeting-source/schedule')
+
 describe('scheduled', () => {
+  const scheduledTime = 1_796_590_800_000
+
   async function fire(cron: string) {
     const pending: Promise<unknown>[] = []
     const ctx = {
@@ -436,7 +450,7 @@ describe('scheduled', () => {
       },
     } as ExecutionContext
     await worker.scheduled(
-      { cron, scheduledTime: Date.now(), noRetry: () => {} },
+      { cron, scheduledTime, noRetry: () => {} },
       {} as AppEnv,
       ctx,
     )
@@ -467,6 +481,17 @@ describe('scheduled', () => {
     expect(harness.reconcile).not.toHaveBeenCalled()
   })
 
+  it('dispatches Calendar sync using the scheduled delivery time', async () => {
+    await fire(CALENDAR_SYNC_CRON)
+
+    expect(harness.calendarSync).toHaveBeenCalledWith(
+      expect.anything(),
+      scheduledTime,
+    )
+    expect(harness.reconcile).not.toHaveBeenCalled()
+    expect(harness.modelHealthCheck).not.toHaveBeenCalled()
+  })
+
   it('logs a job that throws instead of failing the invocation', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     harness.modelHealthCheck.mockRejectedValue(new Error('boom'))
@@ -494,7 +519,11 @@ describe('scheduled', () => {
   })
 
   it('deploys exactly the crons that have jobs', () => {
-    const jobs = [ISSUE_RUN_RECONCILE_CRON, MODEL_HEALTH_CHECK_CRON].sort()
+    const jobs = [
+      ISSUE_RUN_RECONCILE_CRON,
+      MODEL_HEALTH_CHECK_CRON,
+      CALENDAR_SYNC_CRON,
+    ].sort()
     const wrangler = readFileSync(
       new URL('../wrangler.jsonc', import.meta.url),
       'utf8',

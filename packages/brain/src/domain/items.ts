@@ -82,6 +82,8 @@ export class BrainItem extends Schema.Class<BrainItem>('BrainItem')({
   body: Schema.optional(Schema.String),
   scope: Schema.optional(BrainScope),
   occurredAt: Schema.optional(Schema.DateTimeUtc),
+  /** Identifies the last conditional save of an item that writers share. */
+  revision: Schema.optional(Schema.String),
 }) {}
 
 /** Decodes semantic type fields without making old or malformed rows unreadable. */
