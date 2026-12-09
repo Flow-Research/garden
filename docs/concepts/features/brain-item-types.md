@@ -3,7 +3,7 @@ title: Brain item types
 description: How Brain uses semantic item types beside its storage labels.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-08
 ---
 
 ## What the feature does
@@ -14,7 +14,7 @@ Brain items can carry one of seven semantic types: `person`, `team`, `project`, 
 
 The semantic type is a separate top-level property. Garden validates it on write. A missing or unknown type on read becomes no type. Garden does not store a special value for an untyped item.
 
-The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write. Tasks can also carry `taskStatus` and `assigneeAgentId`.
+The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write. `revision` identifies the last save of an item that several writers share, such as a Meeting. Tasks can also carry `taskStatus` and `assigneeAgentId`.
 
 ## Scope
 
@@ -40,7 +40,7 @@ Out of scope:
 - **Team:** Use `team.id` as the source id, `team.name` as the searchable `label`, and `team.description` as searchable `body`. Links connect Teams to members and tasks.
 - **Project:** Declare the type. Do not create a copy in C2.
 - **Task:** Use `issue.id` as the source id. Map `issue.title` to the searchable `label`, `issue.description` to searchable `body`, and `issue.status` to `taskStatus`. Map `issue.assignee_id` to `assigneeAgentId` only when `issue.assignee_type` is `agent`. Links connect the Task to its Team, parent Task, Project, and human assignee.
-- **Meeting:** Use the calendar source and event id in `canonical`. Put the title in `label`, the event time in `occurredAt`, and the title, time, and attendee names in searchable `body`. Keep notes in a linked Document through `HAS_NOTES`.
+- **Meeting:** Store Meetings under the Note storage label. Set `canonical.type` to `gcal` and use `gcal:<iCalUID>` for a single event or `gcal:<iCalUID>:<originalStartTime>` for one recurring occurrence. Set `members` scope to the eligible workspace members. Put the title in `label`, the event time in `occurredAt`, and the title, time, and attendee names in searchable `body`. Omit the names when the organizer hides the guest list. See [Google Calendar meeting source](./meeting-source.md).
 - **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as the searchable `label` and text as searchable `body`. Garden uploads use their existing canonical key as the source id and their existing Brain file route for the link. Do not add a URL field in C2. Drive sync will store the provider's own link. Uploads do not use the chat `document` table.
 - **Decision:** Use the decision statement as the searchable title and supporting text as the searchable body. Create the item only after approval. Set `origin.actor` and `origin.at` to the approver and approval time.
 
@@ -86,4 +86,4 @@ After the Garden-dev apply completes, set the production Helix values. Run the s
 ## Gaps and follow-up
 
 - Type-filtered search needs SDK 4.1.0 `textSearchWith` and server support. The pinned server v0.0.4 is unverified. Track this as separate work.
-- Native thin-copy sync, calendar ingestion, Google Drive sync, and approved decision extraction remain separate work.
+- Native thin-copy sync, Google Drive sync, and approved decision extraction remain separate work.

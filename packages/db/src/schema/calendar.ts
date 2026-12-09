@@ -1,0 +1,110 @@
+import { sql } from 'drizzle-orm'
+import {
+  boolean,
+  check,
+  index,
+  integer,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uuid,
+} from 'drizzle-orm/pg-core'
+import { user } from './users.js'
+import { organization } from './workspaces.js'
+
+const calendarSyncStatuses = [
+  'idle',
+  'syncing',
+  'failed',
+  'needs_reconnect',
+] as const
+
+export const calendarSyncState = pgTable(
+  'calendar_sync_state',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    calendarKey: text('calendar_key'),
+    syncToken: text('sync_token'),
+    runId: text('run_id'),
+    windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
+    status: text('status', { enum: calendarSyncStatuses })
+      .notNull()
+      .default('idle'),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.userId] }),
+    check(
+      'calendar_sync_state_status_check',
+      sql`${table.status} in ('idle', 'syncing', 'failed', 'needs_reconnect')`,
+    ),
+  ],
+)
+
+export const calendarEventLink = pgTable(
+  'calendar_event_link',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    calendarKey: text('calendar_key').notNull(),
+    googleEventId: text('google_event_id').notNull(),
+    meetingKey: text('meeting_key').notNull(),
+    meetingItemId: text('meeting_item_id'),
+    cancelled: boolean('cancelled').notNull().default(false),
+  },
+  (table) => [
+    primaryKey({
+      name: 'calendar_event_link_pkey',
+      columns: [
+        table.workspaceId,
+        table.userId,
+        table.calendarKey,
+        table.googleEventId,
+      ],
+    }),
+    index('calendar_event_link_meeting_idx').on(
+      table.workspaceId,
+      table.meetingKey,
+    ),
+  ],
+)
+
+/** Guards saves of a Meeting, whose content lives in the Brain. */
+export const calendarMeeting = pgTable(
+  'calendar_meeting',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    meetingKey: text('meeting_key').notNull(),
+    /**
+     * Grows with each save that can take access away. The row outlives its
+     * Meeting, so a save decided before the Meeting was deleted cannot bring
+     * it back.
+     */
+    version: integer('version').notNull().default(0),
+    /** Whether the Meeting's last lead copy had an incomplete guest list. */
+    attendeesIncomplete: boolean('attendees_incomplete')
+      .notNull()
+      .default(false),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.meetingKey] })],
+)

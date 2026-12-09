@@ -12,6 +12,11 @@ import {
   RunWorkflow,
   WorkspaceRealtimeDO,
 } from '@garden/agent-runtime'
+import { CalendarSyncWorkflow } from './calendar-sync-workflow'
+import {
+  CALENDAR_SYNC_CRON,
+  scheduleCalendarSyncs,
+} from '@/lib/server/meeting-source/schedule'
 import { DecideAnalysisWorkflow } from './decide-analysis-workflow'
 import { GitHubRepoImportWorkflow } from './github-repo-import-workflow'
 import { proxyToSandbox, Sandbox } from '@cloudflare/sandbox'
@@ -66,6 +71,7 @@ export { IssueRunSubAgent }
 export { RunWorkflow }
 export { Sandbox }
 export { WorkspaceRealtimeDO }
+export { CalendarSyncWorkflow }
 export { DecideAnalysisWorkflow }
 export { GitHubRepoImportWorkflow }
 export { ExecutorMcpExecutionOwnerDirectory, ExecutorMcpSession }
@@ -358,7 +364,10 @@ async function logReturnedErrorResponse(input: {
  * independently. Keep these keys equal to the crons in `wrangler.jsonc` and
  * `alchemy.run.ts`; `server.test.ts` checks both.
  */
-const scheduledJobs: Record<string, (env: ServerEnv) => Promise<void>> = {
+const scheduledJobs: Record<
+  string,
+  (env: ServerEnv, scheduledTime: number) => Promise<void>
+> = {
   [ISSUE_RUN_RECONCILE_CRON]: async (env) => {
     const result = await reconcile(env)
     if (result.isErr()) {
@@ -367,6 +376,7 @@ const scheduledJobs: Record<string, (env: ServerEnv) => Promise<void>> = {
       })
     }
   },
+  [CALENDAR_SYNC_CRON]: scheduleCalendarSyncs,
   [MODEL_HEALTH_CHECK_CRON]: async (env) => {
     await runModelHealthCheck(env)
   },
@@ -387,7 +397,7 @@ export default {
     }
     ctx.waitUntil(
       Result.tryPromise({
-        try: async () => await job(env),
+        try: async () => await job(env, controller.scheduledTime),
         catch: (cause) => cause,
       }).then((result) => {
         if (result.isErr()) {

@@ -8,6 +8,8 @@ import {
 } from '@/lib/server/control-plane'
 import { syncCapabilities } from '@/lib/server/capability-sync'
 import { mirrorExecutorConnection } from '@/lib/server/executor-engine/connection-mirror'
+import { appEnv } from '@/lib/server/env'
+import { startCalendarSync } from '@/lib/server/meeting-source/schedule'
 import { executorProgram } from '@/lib/server/executor-runtime'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 
@@ -19,6 +21,7 @@ const logger = createGardenLogger({
 const callbackHtml = (result: {
   readonly ok: boolean
   readonly error?: string
+  readonly warning?: string
 }) =>
   `<!doctype html><html><body><script>
 const result = ${JSON.stringify(result).replace(/</g, '\\u003c')};
@@ -54,6 +57,9 @@ export const settleOAuthCallback = Effect.fn('ExecutorOAuth.settleCallback')(
       }
     }
 
+    let connected: { readonly ok: true; readonly warning?: string } = {
+      ok: true,
+    }
     const code = input.code
     const connection = yield* executorProgram(input.identity, (executor) =>
       executor.oauth.complete({
@@ -85,7 +91,27 @@ export const settleOAuthCallback = Effect.fn('ExecutorOAuth.settleCallback')(
           }),
         )
       } else if (Option.isSome(mirrorResult.success)) {
-        const connectorId = mirrorResult.success.value
+        const { connectorId, mirroredAt } = mirrorResult.success.value
+        if (String(connection.integration) === 'google_calendar') {
+          const started = yield* Effect.promise(() =>
+            startCalendarSync(
+              appEnv,
+              {
+                workspaceId: input.identity.tenant,
+                userId: input.identity.subject,
+              },
+              { kind: 'connect', mirroredAt },
+            ),
+          )
+          if (started.isErr()) {
+            connected = {
+              ok: true,
+              warning:
+                'Google Calendar is connected, but its first sync could not start. Garden will try again within an hour.',
+            }
+          }
+        }
+        if (connectorId === undefined) return connected
         const syncResult = yield* Effect.result(
           syncCapabilities(
             connectorId,
@@ -104,7 +130,7 @@ export const settleOAuthCallback = Effect.fn('ExecutorOAuth.settleCallback')(
         }
       }
     }
-    return { ok: true as const }
+    return connected
   },
 )
 

@@ -53,7 +53,7 @@ describe('brainToolViewer', () => {
 describe('createBrainTools', () => {
   it('passes the context Teams to search, item reads and neighborhood', async () => {
     const seen: string[][] = []
-    const record = (viewer: { teamIds: ReadonlySet<string> } | undefined) => {
+    const record = (viewer: Parameters<BrainToolOperations['read']>[2]) => {
       seen.push([...(viewer?.teamIds ?? [])])
     }
     const brain: BrainToolOperations = {

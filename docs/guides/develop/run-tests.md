@@ -3,7 +3,7 @@ title: Run the tests
 description: Run all Garden tests, one package's tests, a single test file, or the Postgres integration tests.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-08
 ---
 
 Garden uses Vitest in every package. The root `pnpm test` script runs `turbo run test`, which runs `vitest run` in each package that has a `test` script.
@@ -16,7 +16,7 @@ From the repository root, run:
 pnpm test
 ```
 
-CI splits this work across jobs in `.github/workflows/ci.yml`. The `Checks` job runs every package except `@garden/web` and `@garden/agent-sdk-call-budget`. The `Web tests (1/2)` and `Web tests (2/2)` jobs run `@garden/web` as two Vitest shards in parallel, and the `Agent SDK call budget` job runs that package alone. The required `Verify` check requires `Checks` to pass and both shards to report that their Vitest step passed.
+CI splits this work across jobs in `.github/workflows/ci.yml`. The `Checks` job runs every package except `@garden/web` and `@garden/agent-sdk-call-budget`. The `Web tests (1/2)` and `Web tests (2/2)` jobs run `@garden/web` as two Vitest shards in parallel, and the `Agent SDK call budget` job runs that package alone. The required `Verify` check requires `Checks` to pass and both shards to report that their Vitest step passed. `Checks` and the web shards also start HelixDB, and CI sets `GARDEN_ITEST_HELIX=1` for the `@garden/brain` and `@garden/web` tests.
 
 To reproduce one web shard locally:
 
@@ -91,9 +91,35 @@ To run these four suites:
 pnpm --filter @garden/agent-runtime test src/runtime-mcp-controller.approval.test.ts src/runtime-mcp-controller.executor.test.ts src/runtime-mcp-controller.github-assignees.test.ts src/skills-assignments.test.ts
 ```
 
+## Run the Helix integration tests
+
+Some `@garden/brain` and `@garden/web` tests need HelixDB on port 6968. Vitest skips them unless `GARDEN_ITEST_HELIX=1`.
+
+1. Start Docker, then a disposable HelixDB. If `pnpm offline:up` is running, it already uses that port, so skip this step.
+
+   ```bash
+   docker run -d --rm --name garden-itest-helix -p 6968:8080 ghcr.io/helixdb/helixdb:v0.0.4
+   ```
+
+2. Run the tests:
+
+   ```bash
+   GARDEN_ITEST_HELIX=1 pnpm --filter @garden/brain test
+   ```
+
+   ```bash
+   GARDEN_ITEST_HELIX=1 pnpm --filter @garden/web test src/lib/server/meeting-source src/lib/server/brain-person.integration.test.ts
+   ```
+
+3. Stop the disposable HelixDB:
+
+   ```bash
+   docker stop garden-itest-helix
+   ```
+
 ## Run native Brain authority tests
 
-These tests use disposable Postgres and Helix containers and a real Worker runtime. Model responses come from a controlled loopback server. No model-provider credentials are required. The fixture validates its test-only bindings before it uses a fault or synthetic endpoint.
+CI skips these tests. They use disposable Postgres and Helix containers and a real Worker runtime. Model responses come from a controlled loopback server. No model-provider credentials are required. The fixture validates its test-only bindings before it uses a fault or synthetic endpoint.
 
 ```bash
 GARDEN_ITEST_HELIX=1 pnpm --filter @garden/agent-runtime exec vitest run src/brain-run-authorization.integration.test.ts --maxWorkers=1

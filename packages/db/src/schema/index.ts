@@ -16,3 +16,5 @@ export * from './capabilities.js'
 export * from './audit.js'
 export * from './github.js'
 export * from './discord.js'
+
+export * from './calendar.js'
