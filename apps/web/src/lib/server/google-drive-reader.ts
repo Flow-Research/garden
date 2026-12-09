@@ -50,6 +50,11 @@ const authDetailsSchema = z.object({
 })
 
 /** A failed Drive read that the caller may retry. */
+/** Gemini names its notes `<meeting> - <date time> - Notes by Gemini`. */
+export function isGeminiNotesTitle(title: string): boolean {
+  return title.endsWith(' - Notes by Gemini')
+}
+
 export class GoogleDriveReadError extends Schema.TaggedError<GoogleDriveReadError>()(
   'GoogleDriveReadError',
   { message: Schema.String },
@@ -183,7 +188,7 @@ const readConnection = Effect.fn('GoogleDrive.readConnection')(function* (
   if (
     trashed ||
     mimeType !== 'application/vnd.google-apps.document' ||
-    !name.endsWith(' - Notes by Gemini')
+    !isGeminiNotesTitle(name)
   ) {
     return unavailable
   }
