@@ -73,6 +73,14 @@ The C2 field mapping and open implementation choices are in [Brain item types](.
 
 Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) stores Meeting titles, times and attendee names as keyword-searchable metadata with an attendee-only scope. Agents read back what their workspace and scope allow.
 
+## When a run is written back
+
+A finished issue or automation run adds what it learned to the Brain in a step of its own `RunWorkflow`. The step, `brain-write-back`, runs after the turn that ends the run and before the Workflow reports the run complete. It calls `AgentDO.writeBackRun`, which reads the run's status, workspace, owner and summary again from the run facet. It skips runs with no workspace or an empty summary, and runs whose status is not `succeeded` or `blocked` (issues) or `completed` (automations). Otherwise it starts the one-shot write-back facet and waits for its turn to finish.
+
+Workflow owns the retries. A failed write-back is tried again with the same retry policy as a turn. A write-back that succeeded is replayed from the step cache and does not run again. A write-back that still fails after its retries is logged as `run_workflow.brain_write_back_failed`, and the run keeps its status.
+
+The run's ledger row is final before this step starts. The facet writes `succeeded` or `completed` during the run's last turn, so the board shows a run as finished while its write-back may still be running. Read the Brain after the Workflow instance completes, not after the run row changes. [Known gaps](../../reference/known-gaps.md) tracks the visible half of this.
+
 ## Storage is local for now
 
 HelixDB stores data in the `helix-data` volume through `HELIX_DATA_DIR`. HelixDB can use S3-compatible storage such as R2 instead, but not both at once. Switching does not copy existing data. The [deploy Brain guide](../../guides/operate/deploy-brain.md) has the steps.
