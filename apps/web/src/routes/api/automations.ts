@@ -224,7 +224,10 @@ export const Route = createFileRoute('/api/automations')({
           if (isProjectReferenceError(writeAttempt.error))
             return automationErr('Project not found in this workspace')
           logger.error('automation.create.write_failed', {
-            errorType: writeAttempt.error.constructor.name,
+            errorType:
+              writeAttempt.error instanceof Error
+                ? writeAttempt.error.name
+                : typeof writeAttempt.error,
           })
           return automationErr(
             new AutomationApiError({
