@@ -13,10 +13,13 @@ import {
 } from '@/lib/server/validation/projects'
 import { listProjectsForViewer } from '@/lib/server/queries/projects'
 import { isWorkspaceManager } from '@/lib/server/team-access'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import {
   parseJsonBody,
   parseSearchParams,
 } from '@/lib/server/validation/common'
+
+const logger = createGardenLogger({ component: 'api.projects' })
 
 export const Route = createFileRoute('/api/projects')({
   server: {
@@ -82,7 +85,10 @@ export const Route = createFileRoute('/api/projects')({
                 )
             }
           },
-          err: () => json({ error: 'Project creation failed' }, 500),
+          err: (error) => {
+            logger.error('project.create.failed', errorFields(error))
+            return json({ error: 'Project creation failed' }, 500)
+          },
         })
       },
     },

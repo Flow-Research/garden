@@ -14,6 +14,9 @@ import { updateProjectBodySchema } from '@/lib/server/validation/projects'
 import { parseJsonBody } from '@/lib/server/validation/common'
 import { listProjectsForViewer } from '@/lib/server/queries/projects'
 import { isWorkspaceManager } from '@/lib/server/team-access'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
+
+const logger = createGardenLogger({ component: 'api.project' })
 
 export const Route = createFileRoute('/api/projects/$projectId')({
   server: {
@@ -60,7 +63,10 @@ export const Route = createFileRoute('/api/projects/$projectId')({
             outcome.kind === 'deleted'
               ? new Response(null, { status: 204 })
               : notFound('Project not found'),
-          err: () => json({ error: 'Project deletion failed' }, 500),
+          err: (error) => {
+            logger.error('project.delete.failed', errorFields(error))
+            return json({ error: 'Project deletion failed' }, 500)
+          },
         })
       },
       PATCH: async ({ context, request, params }) => {
@@ -103,7 +109,10 @@ export const Route = createFileRoute('/api/projects/$projectId')({
                 return notFound('Project not found')
             }
           },
-          err: () => json({ error: 'Project update failed' }, 500),
+          err: (error) => {
+            logger.error('project.update.failed', errorFields(error))
+            return json({ error: 'Project update failed' }, 500)
+          },
         })
       },
     },

@@ -9,6 +9,7 @@ import {
 import { schema } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import {
+  AutomationApiError,
   automationErr,
   automationOk,
   ensureAgentInWorkspace,
@@ -191,7 +192,14 @@ export const Route = createFileRoute('/api/automations/$id')({
         if (writeAttempt.isErr()) {
           if (isProjectReferenceError(writeAttempt.error))
             return automationErr('Project not found in this workspace')
-          return automationErr('Automation write failed', 500)
+          return automationErr(
+            new AutomationApiError({
+              code: 'db_error',
+              message: 'Automation write failed',
+              cause: writeAttempt.error,
+            }),
+            500,
+          )
         }
         const writeResult = writeAttempt.value
         if (writeResult.isErr()) return automationErr(writeResult.error)
