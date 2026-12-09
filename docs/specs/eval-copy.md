@@ -52,7 +52,7 @@ Automatic deploys come from Cloudflare Workers Builds. `scripts/deploy-ci.mjs` r
 
 The Worker gets Helix from two build-time variables with fixed names: `HELIX_URL: plainEnv('HELIX_URL')` and `HELIX_API_KEY: Config.redacted('HELIX_API_KEY')` (`alchemy.run.ts:197–198`). Unlike Postgres, there is no per-target variable. Each target gets whatever value its Workers Builds trigger holds.
 
-Dev and staging share one Helix. The code cannot show this, because the values live in the Cloudflare dashboard. Samuel checked in the Cloudflare dashboard on 4 December 2026: `HELIX_URL` is the same on the production and non-production triggers. The deploy guide names that one gateway, `https://brain-api.flowresearch.tech` (`docs/guides/operate/deploy-brain.md:30,39`).
+Dev and staging share one Helix. The code cannot show this, because the values live in the Cloudflare dashboard. Samuel checked in the Cloudflare dashboard on 4 December 2026: `HELIX_URL` is the same on the production and non-production triggers. Eval therefore needs its own Helix stack, pinned by decision 16.
 
 Helix runs as `compose.brain.yaml` on Coolify: HelixDB behind a Caddy gateway that checks `Authorization: Bearer <secret>` (`compose.brain.yaml:1–55`). A new Helix database means a second Coolify stack with its own volume and secret.
 
@@ -181,7 +181,7 @@ Add `scripts/deploy-eval.mjs`, modelled on `deploy-dev.mjs`. It:
    - The environment does not set `PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGDATABASE`, `PGSERVICE` or `PGOPTIONS`.
 
    Dev and staging use other hosts, so their URLs always fail here.
-3. Fails if the host of `EVAL_HELIX_URL` is `brain-api.flowresearch.tech`, the shared gateway.
+3. Checks `EVAL_HELIX_URL` with `helixUrlRefusal` from `deploy-targets.mjs` against `deploymentTargets.eval.helixHostSha256` (decision 16). It fails unless the protocol is `https`; the URL has no username, password, query or fragment and no path other than `/`; the port is empty or `443`; and the SHA-256 of the hostname, lowercased with any trailing dot removed, equals the pin. The refusal names the failed rule and never echoes the URL. The script runs this after the child process for steps 2 and 5, and before `deploy:migrate`.
 4. Copies the eval values onto `DATABASE_URL`, `HELIX_URL` and `HELIX_API_KEY` for its child processes only.
 5. Runs the reset's database check against `EVAL_DATABASE_URL`. It fails unless every `organization` slug starts with `garden-eval`. This is a second guard behind step 2, and the same function as reset guard 5. An empty database passes, so the first deploy works. A dev or staging database fails, because it holds real workspaces.
 6. Runs `deploy:migrate`, then `deploy:eval:alchemy`. Both database checks run before the migration, so a wrong URL is caught before any schema change.
@@ -239,7 +239,7 @@ Before it touches anything, it runs these guards in order. If any fails, it exit
 
 1. `GARDEN_DEPLOY_TARGET` must equal `eval`.
 2. `EVAL_DATABASE_URL` must be set and must pass `checkEvalDatabaseUrl`, the same function as deploy step 2: one pinned host, the `garden-eval` database, `sslmode=require` or stronger, and no option that could change the target. The script never reads `DATABASE_URL` or `DEV_DATABASE_URL`.
-3. `EVAL_HELIX_URL` must be set, and its host must not be `brain-api.flowresearch.tech`.
+3. `EVAL_HELIX_URL` must be set and must pass `helixUrlRefusal` against `helixHostSha256`, the same check as deploy step 3.
 4. Bucket names come from `deploymentTargets.eval`, never from the environment.
 5. Every row in `organization` must have a slug that starts with `garden-eval`. A dev or staging database has real workspaces, so this check fails there even if a URL is wrong. The check is a prefix check. A workspace like `garden-eval-test` passes it, and the wipe deletes it with the rest.
 6. Helix must hold exactly one marker node: label `eval_target`, with properties `target: "eval"` and `marker_id: "garden-eval-helix-v1"`. The reset never drops it, so the check still passes after a wipe that stopped halfway. Dev and staging Helix never get this node, so the reset refuses there even if `EVAL_HELIX_URL` is wrong. Step M2 creates it.
@@ -356,7 +356,7 @@ Changes to `scripts/verify-deploy-config.mjs`:
 - Assert that `eval.databaseUrlEnv` is `EVAL_DATABASE_URL`, that `eval.branch` is `null`, and that `deploymentTargetFromBranch` never returns eval.
 - Assert that `deploy:eval:alchemy` uses `GARDEN_DEPLOY_TARGET=eval` and `--stage eval`.
 - Assert that `databaseEnvForTarget(eval)` throws without `EVAL_DATABASE_URL`.
-- Assert that `helixEnvForTarget(eval)` throws without the eval Helix values or with the shared host.
+- Assert that `helixEnvForTarget(eval)` throws without the eval Helix values or with a host that does not match `helixHostSha256`, that `eval.helixHostSha256` is a 64-character hex string, and that no shared-host denylist export exists.
 - Assert that `.github/workflows/evals.yml` has no `pull_request` trigger.
 
 Docs:
@@ -373,7 +373,7 @@ Samuel does the setup and every manual step below, not Michael. These steps need
 
 - **M0. Confirm the Helix sharing.** In Cloudflare, open the `garden-staging` Worker, then Settings > Build > Variables and secrets. Check `HELIX_URL` on the production and non-production triggers. Tell me whether they match. **Done.** Samuel checked in the Cloudflare dashboard on 4 December 2026: they match, so dev and staging share one Helix.
 - **M1. Create the Neon branch.** **Done.** Samuel created branch `garden-eval` (schema only, no expiry), database `garden-eval`, endpoint `ep-billowing-mode-abiagx2w` in `eu-west-2`. Its direct and pooled host names are pinned in `deploy-targets.mjs` (part 1). Copy its pooled connection string, with `sslmode=require`, for M5. Migrations run on deploy. If the branch is ever recreated, its endpoint changes, and the pin in `deploy-targets.mjs` changes in the same PR. Until then, the deploy and the reset refuse to run.
-- **M2. Create the eval Helix stack and its marker.** In Coolify, create a second Docker Compose resource from `compose.brain.yaml`, named `garden-brain-eval`. Generate a secret with `openssl rand -hex 32` and set it as `BRAIN_API_SECRET`. Assign a domain such as `brain-eval-api.flowresearch.tech` to the `gateway` service only, port 3000. Run the `/healthz` and `/readyz` checks from `deploy-brain.md`. Then run `pnpm --filter @garden/eval-fixtures mark-helix` once from your machine, with `EVAL_HELIX_URL` and `EVAL_HELIX_API_KEY` set to the new stack's values. It refuses if the host is `brain-api.flowresearch.tech`, or if Helix already holds any `file`, `section` or `note` node, so it can only mark an empty Helix. It creates the `eval_target` node from reset guard 6 and reads it back. Running it twice is safe: it does nothing if the marker exists.
+- **M2. Create the eval Helix stack and its marker.** In Coolify, create a second Docker Compose resource from `compose.brain.yaml`, named `garden-brain-eval`. Generate a secret with `openssl rand -hex 32` and set it as `BRAIN_API_SECRET`. Expose the `gateway` service only, on port 3000. Coolify serves it over https at a generated address. That address is not written anywhere in the repo, because it contains the IP of the server that also runs production; `deploy-targets.mjs` holds only its SHA-256 (decision 16). Run the `/healthz` and `/readyz` checks from `deploy-brain.md`. Then run `pnpm --filter @garden/eval-fixtures mark-helix` once from your machine, with `EVAL_HELIX_URL` and `EVAL_HELIX_API_KEY` set to the new stack's values. It refuses unless `EVAL_HELIX_URL` passes `helixUrlRefusal` (decision 16), or if Helix already holds any `file`, `section` or `note` node, so it can only mark an empty Helix. It creates the `eval_target` node from reset guard 6 and reads it back. Running it twice is safe: it does nothing if the marker exists.
 - **M4. Create a Cloudflare API token** for the eval deploy. It needs the permissions Alchemy uses for Workers, R2, D1, Hyperdrive, Workflows, Containers and AI Gateway, plus whatever Alchemy's `Cloudflare.state()` store needs. I will confirm the exact list from the installed Alchemy source while phase 1 is built. Use a new token, not the Workers Builds one.
 - **M5. Create the GitHub environment** `eval`, limited to the `dev` branch, and add these secrets:
   - `CLOUDFLARE_API_TOKEN`
@@ -409,7 +409,7 @@ Phase 1:
 
 1. `pnpm run verify:deploy-config` passes and lists four targets.
 2. `pnpm --filter @garden/eval-fixtures test` passes, including the refusal tests below. It runs `vitest run`, the same runner `@garden/brain` and `@garden/agent-runtime` use.
-3. `pnpm deploy:eval` exits non-zero before `deploy:migrate` in each of these cases: `EVAL_DATABASE_URL` unset; `EVAL_DATABASE_URL` that fails `checkEvalDatabaseUrl` (check 14); `EVAL_HELIX_URL` on the shared host; a database with a workspace slug that does not start with `garden-eval`.
+3. `pnpm deploy:eval` exits non-zero before `deploy:migrate` in each of these cases: `EVAL_DATABASE_URL` unset; `EVAL_DATABASE_URL` that fails `checkEvalDatabaseUrl` (check 14); `EVAL_HELIX_URL` that fails `helixUrlRefusal`; a database with a workspace slug that does not start with `garden-eval`.
 4. After M6, the Cloudflare dashboard shows `garden-eval`, `garden-eval-tail`, the three `-eval` buckets, `garden-database-eval`, `harnessy-connectors-eval`, three `-eval` Workflows, `garden-web-sandbox-eval` and the `garden-eval` AI Gateway. No dev or staging resource changed.
 5. `curl -fsS https://garden-eval.<subdomain>.workers.dev/api/health` returns 200.
 6. Two `pnpm eval:reset` runs with the same run key, task and repeat produce the same row, node and object counts and the same IDs. Two resets that differ in any of the three produce different agent and workspace IDs. Two local resets without `--run-key` produce different IDs.
@@ -437,7 +437,7 @@ The guards get unit tests that need no network. They use a fake environment, a f
 
 - target `dev`, `staging`, `preview` or unset: refuses;
 - `EVAL_DATABASE_URL` unset, or failing any rule of `checkEvalDatabaseUrl` (host, database, `sslmode`, query options, `PG*` variables): refuses;
-- `EVAL_HELIX_URL` on `brain-api.flowresearch.tech`: refuses;
+- `EVAL_HELIX_URL` failing any rule of `helixUrlRefusal` (protocol, credentials, path, query, fragment, port, host hash): refuses;
 - a database with any workspace slug that does not start with `garden-eval`: refuses;
 - Helix with no `eval_target` marker, or with two: refuses;
 - all checks pass: returns the plan.
@@ -473,7 +473,7 @@ This adds the paid resources below. I have not priced them, because the prices d
 
 ## Open decisions
 
-Each decision has my proposed answer and the reason. Samuel decided decisions 8 and 10–15.
+Each decision has my proposed answer and the reason. Samuel decided decisions 8 and 10–16.
 
 **1. Deploy on every dev merge, or at the start of each eval run?**
 Proposed: at the start of each eval run, from GitHub Actions. The report then names the exact commit it tested, and a merge cannot change the Worker in the middle of a run. It also leaves Workers Builds and `deploy-ci.mjs` alone, because a branch can map to only one target there. The cost is a few extra minutes per run.
@@ -598,6 +598,14 @@ Considered, not chosen:
 - **A marker row in the eval database.** Not chosen because it adds a manual step to create the row, and an empty database would have to be special-cased before the first migration.
 - **Look the branch up through the Neon API.** Not chosen because it needs a new Neon API secret in the `eval` environment.
 
+**16. How the deploy and the reset prove they have the eval Helix. Decided: pin the host by its SHA-256.**
+The first build refused one shared gateway name. Production does not use that name, so the denylist protected nothing, and a denylist can only refuse the hosts someone thought to list. Now that the eval Helix exists (M2), `deploymentTargets.eval.helixHostSha256` pins it the way decision 15 pins the database: `helixUrlRefusal` accepts only an https URL, port empty or 443, with no credentials, path other than `/`, query or fragment, whose lowercased hostname without a trailing dot hashes to the pin. The pin is a hash, not the hostname, because the repo is public and the eval Helix address contains the IP of the server that also runs production. A hash keeps that address out of the repo and still refuses every other host. The deploy and the reset call the same function. The `eval_target` marker (reset guard 6) stays as a second guard.
+
+Considered, not chosen:
+
+- **Keep the shared-host denylist.** Not chosen because it refused a name production does not use.
+- **Pin the hostname in plain text.** Not chosen because it would publish the production server's IP.
+
 ## Handover to the evals team
 
 This section is for someone who has not read the discussion behind this spec. Read it first, then the parts it points to.
@@ -631,6 +639,7 @@ Garden's evals give Garden real tasks through its public APIs and score the resu
 - **Decision 13:** every reset empties the three eval R2 buckets. Leftover Durable Object storage is accepted for now.
 - **Decision 14:** a new workspace ID for every trial, so a late Brain write-back cannot reach the next trial.
 - **Decision 15:** the eval database's full Neon host names and database name are pinned in `deploy-targets.mjs`, with `sslmode=require` and no target-changing options.
+- **Decision 16:** the eval Helix host is pinned by its SHA-256 in `deploy-targets.mjs`, over https on port 443 with no credentials, path, query or fragment.
 
 ### Proposed, waiting for Samuel
 

@@ -6,7 +6,7 @@ const root = resolve(import.meta.dirname, '../../..')
 const pooled = 'ep-billowing-mode-abiagx2w-pooler.eu-west-2.aws.neon.tech'
 const password = 'not-a-real-password'
 const evalHelix = {
-  EVAL_HELIX_URL: 'https://brain-eval-api.example.test',
+  EVAL_HELIX_URL: 'https://helix.example.test',
   EVAL_HELIX_API_KEY: 'not-a-real-key',
 }
 
@@ -47,16 +47,6 @@ describe('scripts/deploy-eval.mjs', () => {
     })
     expectRefusedBeforeMigrate(result)
     expect(result.output).toContain('EVAL_HELIX_URL must be set')
-  })
-
-  it('refuses the shared Helix gateway', () => {
-    const result = deployEval({
-      EVAL_DATABASE_URL: `postgresql://eval:${password}@${pooled}/garden-eval?sslmode=require`,
-      EVAL_HELIX_URL: 'https://brain-api.flowresearch.tech',
-      EVAL_HELIX_API_KEY: 'not-a-real-key',
-    })
-    expectRefusedBeforeMigrate(result)
-    expect(result.output).toContain('shared Helix gateway')
   })
 
   it.each([

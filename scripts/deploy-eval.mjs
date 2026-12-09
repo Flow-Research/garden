@@ -6,6 +6,7 @@ import {
   databaseEnvForTarget,
   deploymentTargets,
   helixEnvForTarget,
+  helixUrlRefusal,
 } from '../deploy-targets.mjs'
 
 /**
@@ -41,9 +42,6 @@ for (const name of [
   if (!process.env[name]) fail(`${name} must be set.`)
 }
 
-const databaseEnv = databaseEnvForTarget(target)
-const deployEnv = helixEnvForTarget(target, databaseEnv)
-
 step('checking the eval database identity and workspaces')
 const check = spawnSync(
   process.execPath,
@@ -57,6 +55,14 @@ const check = spawnSync(
 if (check.error)
   fail(`could not start the database check (${check.error.code}).`)
 if (check.status !== 0) fail('the eval database check did not pass.')
+
+step('checking the eval Helix URL')
+const helixRefusal = helixUrlRefusal(
+  process.env[target.helixUrlEnv],
+  target.helixHostSha256,
+)
+if (helixRefusal) fail(`${target.helixUrlEnv} ${helixRefusal}.`)
+const deployEnv = helixEnvForTarget(target, databaseEnvForTarget(target))
 
 for (const script of ['deploy:migrate', 'deploy:eval:alchemy']) {
   step(`running ${script}`)

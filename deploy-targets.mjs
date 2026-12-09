@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 /**
  * Alchemy deployment metadata. Remote targets share one application shape while
  * keeping every Cloudflare resource independently named and destructible.
@@ -171,6 +173,11 @@ export const deploymentTargets = {
     // shared HELIX_URL/HELIX_API_KEY names that alchemy.run.ts reads.
     helixUrlEnv: 'EVAL_HELIX_URL',
     helixApiKeyEnv: 'EVAL_HELIX_API_KEY',
+    // SHA-256 of the eval Helix hostname (lowercase, no trailing dot). The
+    // host is kept out of this public repo because it names a server that
+    // also runs production; the hash pins it without revealing it.
+    helixHostSha256:
+      '23f33a782133a7a36a4b39bc6252eb4f1bb36cb166e00d53fba25cf50dd6f3f5',
     // The eval database's identity. Not secret: host names and a database
     // name grant no access. Recreating the Neon branch changes the endpoint,
     // and these values must change in the same PR.
@@ -182,9 +189,6 @@ export const deploymentTargets = {
     neonDatabaseName: 'garden-eval',
   },
 }
-
-/** The Helix gateway shared by dev and staging. Eval must never use it. */
-export const SHARED_HELIX_HOST = 'brain-api.flowresearch.tech'
 
 export function deploymentTargetFromEnv(
   value = process.env.GARDEN_DEPLOY_TARGET,
@@ -231,11 +235,34 @@ export function databaseEnvForTarget(target, env = process.env) {
 }
 
 /**
+ * Checks a Helix gateway URL against a pinned host hash. Accepts only an
+ * https origin (no credentials, path, query or fragment; port empty or 443)
+ * whose lowercased hostname, without trailing dots, hashes to
+ * expectedHostSha256. Returns the failed rule's message, or null when the
+ * URL passes. Messages never include the URL.
+ */
+export function helixUrlRefusal(url, expectedHostSha256) {
+  if (!URL.canParse(url)) return 'must be a valid URL'
+  const parsed = new URL(url)
+  if (parsed.protocol !== 'https:') return 'must use https'
+  if (parsed.username || parsed.password) return 'must not carry credentials'
+  if (parsed.port !== '' && parsed.port !== '443') return 'must use port 443'
+  if (parsed.pathname !== '/') return 'must not have a path'
+  if (parsed.search) return 'must not have a query'
+  if (parsed.hash) return 'must not have a fragment'
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '')
+  const hash = createHash('sha256').update(host).digest('hex')
+  if (hash !== expectedHostSha256) return 'host is not the pinned eval Helix'
+  return null
+}
+
+/**
  * Returns the deploy-process environment for a target's own Helix stack.
  * Only eval declares helixUrlEnv; other targets keep the HELIX_URL and
  * HELIX_API_KEY their Workers Builds trigger provides. For eval, both values
- * are required, the shared dev/staging gateway is refused, and the values are
- * copied onto the HELIX_URL/HELIX_API_KEY names that alchemy.run.ts reads.
+ * are required, the URL must pass helixUrlRefusal against helixHostSha256,
+ * and the values are copied onto the HELIX_URL/HELIX_API_KEY names that
+ * alchemy.run.ts reads.
  */
 export function helixEnvForTarget(target, env = process.env) {
   if (!target.helixUrlEnv) return env
@@ -246,15 +273,7 @@ export function helixEnvForTarget(target, env = process.env) {
       `${target.helixUrlEnv} and ${target.helixApiKeyEnv} must be set to deploy ${target.workerName}`,
     )
   }
-  if (!URL.canParse(url)) {
-    throw new Error(`${target.helixUrlEnv} must be a valid URL`)
-  }
-  // A fully qualified name with trailing dots reaches the same host.
-  const host = new URL(url).hostname.toLowerCase().replace(/\.+$/, '')
-  if (host === SHARED_HELIX_HOST) {
-    throw new Error(
-      `${target.helixUrlEnv} must not point at the shared Helix gateway ${SHARED_HELIX_HOST}`,
-    )
-  }
+  const refusal = helixUrlRefusal(url, target.helixHostSha256)
+  if (refusal) throw new Error(`${target.helixUrlEnv} ${refusal}`)
   return { ...env, HELIX_URL: url, HELIX_API_KEY: apiKey }
 }

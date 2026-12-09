@@ -7,8 +7,8 @@ import {
   deploymentTargetFromBranch,
   deploymentTargetFromEnv,
   helixEnvForTarget,
-  SHARED_HELIX_HOST,
 } from '../deploy-targets.mjs'
+import * as deployTargetsModule from '../deploy-targets.mjs'
 import { optionalCredentialPairIsConfigured } from '../deploy-env.mjs'
 
 const root = resolve(import.meta.dirname, '..')
@@ -493,40 +493,19 @@ assert.throws(
   () => helixEnvForTarget(evalTarget, {}),
   /EVAL_HELIX_URL and EVAL_HELIX_API_KEY must be set/,
 )
+// Eval pins its Helix host by hash, not by a denylist of other hosts.
+assert.match(evalTarget.helixHostSha256, /^[0-9a-f]{64}$/)
+assert.ok(
+  !Object.hasOwn(deployTargetsModule, 'SHARED_HELIX_HOST'),
+  'the shared-host denylist must stay removed',
+)
 assert.throws(
   () =>
     helixEnvForTarget(evalTarget, {
-      EVAL_HELIX_URL: `https://${SHARED_HELIX_HOST}`,
+      EVAL_HELIX_URL: 'https://helix.example.test',
       EVAL_HELIX_API_KEY: 'x',
     }),
-  /shared Helix gateway/,
-)
-for (const host of [
-  `${SHARED_HELIX_HOST}.`,
-  `${SHARED_HELIX_HOST}..`,
-  SHARED_HELIX_HOST.toUpperCase(),
-]) {
-  assert.throws(
-    () =>
-      helixEnvForTarget(evalTarget, {
-        EVAL_HELIX_URL: `https://${host}`,
-        EVAL_HELIX_API_KEY: 'x',
-      }),
-    /shared Helix gateway/,
-    `${host} must be refused`,
-  )
-}
-assert.deepEqual(
-  helixEnvForTarget(evalTarget, {
-    EVAL_HELIX_URL: 'https://brain-eval.example.test',
-    EVAL_HELIX_API_KEY: 'x',
-  }),
-  {
-    EVAL_HELIX_URL: 'https://brain-eval.example.test',
-    EVAL_HELIX_API_KEY: 'x',
-    HELIX_URL: 'https://brain-eval.example.test',
-    HELIX_API_KEY: 'x',
-  },
+  /^Error: EVAL_HELIX_URL host is not the pinned eval Helix$/,
 )
 for (const target of ['staging', 'dev', 'preview']) {
   const env = { HELIX_URL: 'https://helix.example.test' }

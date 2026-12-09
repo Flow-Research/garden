@@ -37,6 +37,7 @@ export interface DeploymentTarget {
   readonly emptyBucketsOnDestroy: boolean
   readonly helixUrlEnv?: string
   readonly helixApiKeyEnv?: string
+  readonly helixHostSha256?: string
   readonly neonEndpointId?: string
   readonly neonHosts?: readonly string[]
   readonly neonDatabaseName?: string
@@ -50,7 +51,10 @@ export function deploymentTargetFromEnv(value?: string): DeploymentTarget
 
 export function deploymentTargetFromBranch(branch?: string): DeploymentTarget
 
-export const SHARED_HELIX_HOST: string
+export function helixUrlRefusal(
+  url: string,
+  expectedHostSha256: string | undefined,
+): string | null
 
 export function helixEnvForTarget(
   target: DeploymentTarget,

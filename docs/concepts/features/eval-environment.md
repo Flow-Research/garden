@@ -18,6 +18,7 @@ This page covers the deploy target and its guards, which are built. The per-tria
 
 - **Nothing is shared with dev or staging.** An eval writes issues, chats, documents and Brain notes. A shared database or Helix stack would mix test data with the team's real data. Each eval resource has its own name in `deploy-targets.mjs`, and `scripts/verify-deploy-config.mjs` fails CI if two targets share one.
 - **The deploy proves it has the eval database before it migrates.** `deploy-targets.mjs` pins the database identity: the direct and pooled host names of Neon endpoint `ep-billowing-mode-abiagx2w` and the database name `garden-eval`. A URL with another host, a host list, no `sslmode=require` or stronger, or a query option that can redirect the connection is refused. A second guard refuses any database that holds a workspace whose slug does not start with `garden-eval`. Comparing against dev's URL was rejected because the eval environment does not hold dev's URL.
+- **The deploy proves it has the eval Helix.** `deploy-targets.mjs` pins the eval Helix host by its SHA-256, not by name, because the address contains the IP of a server that also runs production and the repo is public. `helixUrlRefusal` accepts only an https URL on port 443 with no credentials, path, query or fragment whose host hashes to the pin. Refusals name the failed rule and never print the URL.
 - **The two guards live in one place.** `packages/eval-fixtures` owns them. A root script cannot import a workspace package, so `scripts/deploy-eval.mjs` starts `packages/eval-fixtures/src/check-database.ts` with `node --import tsx`. The reset will call the same functions.
 - **GitHub Actions deploys eval, not Workers Builds.** `eval.branch` is `null`, so `scripts/deploy-ci.mjs` never selects it. Deploying at the start of a run lets the report name the exact `dev` commit it tested.
 
@@ -44,7 +45,7 @@ Out of scope here, and specified in the spec:
 
 ## Where it lives
 
-- `deploy-targets.mjs`: the `eval` target, the pinned database identity, `helixEnvForTarget` and `SHARED_HELIX_HOST`.
+- `deploy-targets.mjs`: the `eval` target, the pinned database identity, the pinned Helix host hash (`helixHostSha256`), `helixUrlRefusal` and `helixEnvForTarget`.
 - `scripts/deploy-eval.mjs`: the deploy script.
 - `packages/eval-fixtures/src/database-identity.ts`: `checkEvalDatabaseUrl`.
 - `packages/eval-fixtures/src/workspace-guard.ts`: `checkOnlyEvalWorkspaces`.
@@ -57,8 +58,8 @@ The deploy reads the `organization` table of the eval database and then migrates
 
 ## How to verify it
 
-- `pnpm verify:deploy-config` checks the target list, unique names, the eval branch, the eval scripts, `helixEnvForTarget` refusals and the workflow's triggers.
-- `pnpm --filter @garden/eval-fixtures test` covers every database refusal, runs the workspace guard against a test Postgres, and runs `scripts/deploy-eval.mjs` to check it stops before `deploy:migrate`.
+- `pnpm verify:deploy-config` checks the target list, unique names, the eval branch, the eval scripts, the eval Helix pin, `helixEnvForTarget` refusals and the workflow's triggers.
+- `pnpm --filter @garden/eval-fixtures test` covers every database refusal and every Helix URL refusal, runs the workspace guard against a test Postgres, and runs `scripts/deploy-eval.mjs` to check it stops before `deploy:migrate`.
 - After the first deploy, `curl -fsS <eval URL>/api/health` returns 200.
 
 ## Gaps and follow-up

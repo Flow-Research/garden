@@ -37,7 +37,7 @@ The `staging` target keeps the `garden-production` stack and `production` stage 
 
 The `staging` and `preview` targets read their Postgres origin from `DATABASE_URL`. The `dev` target reads `DEV_DATABASE_URL`, which points at its own Neon branch, and `scripts/deploy-dev.mjs` fails if that variable is unset instead of falling back to the shared database. The `preview` target shares the staging Postgres origin. Its Cloudflare resources and Executor storage stay separate.
 
-The `eval` target reads `EVAL_DATABASE_URL`, `EVAL_HELIX_URL` and `EVAL_HELIX_API_KEY`. It shares no database, Helix stack or Cloudflare resource with another target. `deploy-targets.mjs` pins its database identity: the direct and pooled host names of Neon endpoint `ep-billowing-mode-abiagx2w` (`eu-west-2`) and the database name `garden-eval`. `scripts/deploy-eval.mjs` refuses any other database before it migrates. See [Eval environment](../concepts/features/eval-environment.md).
+The `eval` target reads `EVAL_DATABASE_URL`, `EVAL_HELIX_URL` and `EVAL_HELIX_API_KEY`. It shares no database, Helix stack or Cloudflare resource with another target. `deploy-targets.mjs` pins its database identity: the direct and pooled host names of Neon endpoint `ep-billowing-mode-abiagx2w` (`eu-west-2`) and the database name `garden-eval`. It pins the eval Helix host by SHA-256 only (`helixHostSha256`), so the address stays out of the repo. `scripts/deploy-eval.mjs` refuses any other database before it migrates. See [Eval environment](../concepts/features/eval-environment.md).
 
 ## Scripts
 
@@ -52,7 +52,7 @@ These scripts are in the root `package.json`.
 | `deploy:dev:alchemy`     | `alchemy deploy --stage dev --yes` with `GARDEN_DEPLOY_TARGET=dev`.                           |
 | `deploy:preview`         | `pnpm typecheck`, then `deploy:preview:alchemy`.                                               |
 | `deploy:preview:alchemy` | `alchemy deploy --stage preview --yes` with `GARDEN_DEPLOY_TARGET=preview`.                   |
-| `deploy:eval`            | `pnpm typecheck`, then `scripts/deploy-eval.mjs`: requires the eval database and Helix values, refuses the shared Helix gateway, runs the eval database checks, then `deploy:migrate` and `deploy:eval:alchemy`. |
+| `deploy:eval`            | `pnpm typecheck`, then `scripts/deploy-eval.mjs`: requires the eval database and Helix values, runs the eval database checks, checks `EVAL_HELIX_URL` against the pinned host hash, then `deploy:migrate` and `deploy:eval:alchemy`. |
 | `deploy:eval:alchemy`    | `alchemy deploy --stage eval --yes` with `GARDEN_DEPLOY_TARGET=eval`.                         |
 | `destroy:preview`        | `alchemy destroy --stage preview --yes` with `GARDEN_DEPLOY_TARGET=preview`.                  |
 | `deploy:ci`              | `node scripts/deploy-ci.mjs`                                                                  |

@@ -71,7 +71,7 @@ NODE_OPTIONS=--max-old-space-size=8192 pnpm run deploy:eval
 Before it migrates anything, `scripts/deploy-eval.mjs` refuses to continue when:
 
 - any of the three eval values is unset;
-- `EVAL_HELIX_URL` points at the shared dev and staging gateway, `brain-api.flowresearch.tech`;
+- `EVAL_HELIX_URL` is not an https URL on port 443 with no credentials, path, query or fragment, or its host does not match the SHA-256 pinned in `deploy-targets.mjs` (`helixHostSha256`);
 - `EVAL_DATABASE_URL` is not one of the pinned eval Neon hosts with database `garden-eval` and `sslmode=require` or stronger, or it carries a query option such as `host` or `options`, or a `PG*` variable such as `PGHOST` is set;
 - the database holds a workspace whose slug does not start with `garden-eval`.
 
