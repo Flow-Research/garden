@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 /**
  * Alchemy deployment metadata. Remote targets share one application shape while
  * keeping every Cloudflare resource independently named and destructible.
@@ -129,6 +131,65 @@ export const deploymentTargets = {
     environment: 'development',
     emptyBucketsOnDestroy: true,
   },
+  eval: {
+    key: 'eval',
+    // Workers Builds never deploys eval. GitHub Actions runs deploy:eval at the
+    // start of each eval run (docs/specs/eval-copy.md, decision 1).
+    branch: null,
+    stackName: 'garden-eval',
+    stage: 'eval',
+    workerId: 'web-eval',
+    workerName: 'garden-eval',
+    tailWorkerId: 'tail-eval',
+    tailWorkerName: 'garden-eval-tail',
+    filesId: 'files-eval',
+    filesBucket: 'garden-files-eval',
+    brainFilesId: 'brain-files-eval',
+    brainFilesBucket: 'org-brain-eval',
+    databaseId: 'database-eval',
+    databaseName: 'garden-database-eval',
+    databaseUrlEnv: 'EVAL_DATABASE_URL',
+    executorDatabaseId: 'executor-connectors-db-eval',
+    executorDatabaseName: 'harnessy-connectors-eval',
+    executorBlobsId: 'executor-blobs-eval',
+    executorBlobsBucket: 'harnessy-connectors-blobs-eval',
+    agentDoId: 'agent-do-eval',
+    workspaceRealtimeId: 'workspace-realtime-eval',
+    automationTriggerId: 'AUTOMATION_TRIGGER',
+    workflowId: 'run-workflow-eval',
+    workflowName: 'garden-run-workflow-eval',
+    decideAnalysisWorkflowId: 'decide-analysis-workflow-eval',
+    decideAnalysisWorkflowName: 'garden-decide-analysis-workflow-eval',
+    githubRepoImportWorkflowId: 'github-repo-import-workflow-eval',
+    githubRepoImportWorkflowName: 'garden-github-repo-import-workflow-eval',
+    calendarSyncWorkflowId: 'calendar-sync-workflow-eval',
+    calendarSyncWorkflowName: 'garden-calendar-sync-workflow-eval',
+    sandboxId: 'sandbox-eval',
+    sandboxName: 'garden-web-sandbox-eval',
+    aiGatewayId: 'garden-eval',
+    environment: 'development',
+    // Eval data is rebuilt before every trial, so nothing in these buckets
+    // needs to outlive the stack.
+    emptyBucketsOnDestroy: true,
+    // Eval has its own Helix stack. The deploy script maps these onto the
+    // shared HELIX_URL/HELIX_API_KEY names that alchemy.run.ts reads.
+    helixUrlEnv: 'EVAL_HELIX_URL',
+    helixApiKeyEnv: 'EVAL_HELIX_API_KEY',
+    // SHA-256 of the eval Helix hostname (lowercase, no trailing dot). The
+    // host is kept out of this public repo because it names a server that
+    // also runs production; the hash pins it without revealing it.
+    helixHostSha256:
+      '23f33a782133a7a36a4b39bc6252eb4f1bb36cb166e00d53fba25cf50dd6f3f5',
+    // The eval database's identity. Not secret: host names and a database
+    // name grant no access. Recreating the Neon branch changes the endpoint,
+    // and these values must change in the same PR.
+    neonEndpointId: 'ep-billowing-mode-abiagx2w',
+    neonHosts: [
+      'ep-billowing-mode-abiagx2w.eu-west-2.aws.neon.tech',
+      'ep-billowing-mode-abiagx2w-pooler.eu-west-2.aws.neon.tech',
+    ],
+    neonDatabaseName: 'garden-eval',
+  },
 }
 
 export function deploymentTargetFromEnv(
@@ -173,4 +234,48 @@ export function databaseEnvForTarget(target, env = process.env) {
     )
   }
   return { ...env, DATABASE_URL: url }
+}
+
+/**
+ * Checks a Helix gateway URL against a pinned host hash. Accepts only an
+ * https origin (no credentials, path, query or fragment; port empty or 443)
+ * whose lowercased hostname, without trailing dots, hashes to
+ * expectedHostSha256. Returns the failed rule's message, or null when the
+ * URL passes. Messages never include the URL.
+ */
+export function helixUrlRefusal(url, expectedHostSha256) {
+  if (!URL.canParse(url)) return 'must be a valid URL'
+  const parsed = new URL(url)
+  if (parsed.protocol !== 'https:') return 'must use https'
+  if (parsed.username || parsed.password) return 'must not carry credentials'
+  if (parsed.port !== '' && parsed.port !== '443') return 'must use port 443'
+  if (parsed.pathname !== '/') return 'must not have a path'
+  if (parsed.search) return 'must not have a query'
+  if (parsed.hash) return 'must not have a fragment'
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '')
+  const hash = createHash('sha256').update(host).digest('hex')
+  if (hash !== expectedHostSha256) return 'host is not the pinned eval Helix'
+  return null
+}
+
+/**
+ * Returns the deploy-process environment for a target's own Helix stack.
+ * Only eval declares helixUrlEnv; other targets keep the HELIX_URL and
+ * HELIX_API_KEY their Workers Builds trigger provides. For eval, both values
+ * are required, the URL must pass helixUrlRefusal against helixHostSha256,
+ * and the values are copied onto the HELIX_URL/HELIX_API_KEY names that
+ * alchemy.run.ts reads.
+ */
+export function helixEnvForTarget(target, env = process.env) {
+  if (!target.helixUrlEnv) return env
+  const url = env[target.helixUrlEnv]
+  const apiKey = env[target.helixApiKeyEnv]
+  if (!url || !apiKey) {
+    throw new Error(
+      `${target.helixUrlEnv} and ${target.helixApiKeyEnv} must be set to deploy ${target.workerName}`,
+    )
+  }
+  const refusal = helixUrlRefusal(url, target.helixHostSha256)
+  if (refusal) throw new Error(`${target.helixUrlEnv} ${refusal}`)
+  return { ...env, HELIX_URL: url, HELIX_API_KEY: apiKey }
 }

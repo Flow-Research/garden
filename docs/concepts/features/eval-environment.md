@@ -1,0 +1,68 @@
+---
+title: Eval environment
+description: The isolated eval deploy target that Garden's evals run against, and the checks that keep it apart from dev and staging.
+status: current
+owner: "@Umoren"
+last_reviewed: 2026-12-07
+---
+
+Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Flow-Research/garden/blob/dev/docs/specs/eval-copy.md). Decision: [Isolated eval deploy target](../../decisions/2026-12-eval-deploy-target.md).
+
+## What the feature does
+
+Garden's evals give Garden real tasks through its public APIs and score the results. They run against `garden-eval`, a fourth deploy target with its own Worker, Cloudflare resources, Neon branch and Helix stack. A maintainer deploys the current `dev` commit to it from the **Evals** GitHub Actions workflow.
+
+This page covers the deploy target and its guards, which are built. The per-trial reset and the nightly eval run are specified in the spec and are not built yet.
+
+## Why it works this way
+
+- **Nothing is shared with dev or staging.** An eval writes issues, chats, documents and Brain notes. A shared database or Helix stack would mix test data with the team's real data. Each eval resource has its own name in `deploy-targets.mjs`, and `scripts/verify-deploy-config.mjs` fails CI if two targets share one.
+- **The deploy proves it has the eval database before it migrates.** `deploy-targets.mjs` pins the database identity: the direct and pooled host names of Neon endpoint `ep-billowing-mode-abiagx2w` and the database name `garden-eval`. A URL with another host, a host list, no `sslmode=require` or stronger, or a query option that can redirect the connection is refused. A second guard refuses any database that holds a workspace whose slug does not start with `garden-eval`. Comparing against dev's URL was rejected because the eval environment does not hold dev's URL.
+- **The deploy proves it has the eval Helix.** `deploy-targets.mjs` pins the eval Helix host by its SHA-256, not by name, because the address contains the IP of a server that also runs production and the repo is public. `helixUrlRefusal` accepts only an https URL on port 443 with no credentials, path, query or fragment whose host hashes to the pin. Refusals name the failed rule and never print the URL.
+- **The two guards live in one place.** `packages/eval-fixtures` owns them. A root script cannot import a workspace package, so `scripts/deploy-eval.mjs` starts `packages/eval-fixtures/src/check-database.ts` with `node --import tsx`. The reset will call the same functions.
+- **GitHub Actions deploys eval, not Workers Builds.** `eval.branch` is `null`, so `scripts/deploy-ci.mjs` never selects it. Deploying at the start of a run lets the report name the exact `dev` commit it tested.
+
+## Scope
+
+In scope:
+
+- the `eval` entry in `deploy-targets.mjs` and `helixEnvForTarget`;
+- `pnpm deploy:eval` and its guards;
+- the **Evals** workflow, run by hand, with a health check;
+- the database checks in `packages/eval-fixtures`.
+
+Out of scope here, and specified in the spec:
+
+- the per-trial reset, the Helix wipe and the minimal seed;
+- the promptfoo `beforeEach` hook, sign-in and the nightly schedule;
+- the test company and Brain seeding (phase 2).
+
+## What the user sees
+
+1. A maintainer opens **Actions > Evals > Run workflow** on `dev`.
+2. The workflow deploys `dev` to `garden-eval`, then calls `/api/health` up to 5 times, 10 seconds apart.
+3. A refused deploy stops before `deploy:migrate` and prints the rule that failed, never the connection string.
+
+## Where it lives
+
+- `deploy-targets.mjs`: the `eval` target, the pinned database identity, the pinned Helix host hash (`helixHostSha256`), `helixUrlRefusal` and `helixEnvForTarget`.
+- `scripts/deploy-eval.mjs`: the deploy script.
+- `packages/eval-fixtures/src/database-identity.ts`: `checkEvalDatabaseUrl`.
+- `packages/eval-fixtures/src/workspace-guard.ts`: `checkOnlyEvalWorkspaces`.
+- `packages/eval-fixtures/src/check-database.ts`: the command the deploy script starts.
+- `.github/workflows/evals.yml`: the workflow.
+
+## Data and permissions
+
+The deploy reads the `organization` table of the eval database and then migrates it. It writes nothing else outside Alchemy's own resources. Secrets live only in the GitHub `eval` environment, limited to the `dev` branch. The workflow has no `pull_request` trigger, so forks cannot reach them.
+
+## How to verify it
+
+- `pnpm verify:deploy-config` checks the target list, unique names, the eval branch, the eval scripts, the eval Helix pin, `helixEnvForTarget` refusals and the workflow's triggers.
+- `pnpm --filter @garden/eval-fixtures test` covers every database refusal and every Helix URL refusal, runs the workspace guard against a test Postgres, and runs `scripts/deploy-eval.mjs` to check it stops before `deploy:migrate`.
+- After the first deploy, `curl -fsS <eval URL>/api/health` returns 200.
+
+## Gaps and follow-up
+
+- The reset, the nightly run and the eval step in the workflow are not built yet.
+- The end-to-end path where a pinned-host URL reaches a database with a non-eval workspace runs only on the real eval branch. Tests cover the workspace guard against a test Postgres.
