@@ -20,7 +20,12 @@ function resolveExecutable() {
   if (command === 'node') return 'node.exe'
   const result = spawnSync('where.exe', [command], { encoding: 'utf8' })
   const match = result.status === 0 ? result.stdout.split(/\r?\n/)[0] : null
-  return match || command
+  if (!match) return command
+  if (/\.(exe|cmd|bat)$/i.test(match)) return match
+  for (const suffix of ['.cmd', '.bat', '.exe']) {
+    if (existsSync(`${match}${suffix}`)) return `${match}${suffix}`
+  }
+  return match
 }
 
 const executable = resolveExecutable()
