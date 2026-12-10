@@ -108,3 +108,26 @@ export const calendarMeeting = pgTable(
   },
   (table) => [primaryKey({ columns: [table.workspaceId, table.meetingKey] })],
 )
+
+/** Tracks confirmed lead attachments so notes edits can sync without event edits. */
+export const meetingNotes = pgTable(
+  'meeting_notes',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    meetingKey: text('meeting_key').notNull(),
+    fileId: text('file_id').notNull(),
+    leadUserId: uuid('lead_user_id').notNull(),
+    calendarKey: text('calendar_key').notNull(),
+    googleEventId: text('google_event_id').notNull(),
+    modifiedTime: text('modified_time'),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.workspaceId, table.meetingKey, table.fileId],
+    }),
+    index('meeting_notes_lead_idx').on(table.workspaceId, table.leadUserId),
+    index('meeting_notes_file_idx').on(table.workspaceId, table.fileId),
+  ],
+)
