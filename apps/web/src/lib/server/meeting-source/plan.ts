@@ -48,9 +48,8 @@ export type MeetingPlan =
 
 const googleDocMimeType = 'application/vnd.google-apps.document'
 
-// A local-part run without a domain still matches, then is kept. Consuming the
-// whole run stops the engine from rescanning every suffix of a long token, which
-// made an unanchored email pattern quadratic on exported notes.
+// Matches a whole local-part run, with or without a domain, so a long token is
+// scanned once instead of once per suffix; runs without a domain are kept.
 const emailOrLocalRun =
   /"[^"\r\n]+"@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)?/gu
 
