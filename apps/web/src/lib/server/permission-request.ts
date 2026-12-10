@@ -44,6 +44,8 @@ export type ResolveConnectorWritePermissionInput = {
 
 export type ResolveConnectorWritePermissionOutcome = {
   permissionRequestIds: string[]
+  /** Issue runs that raised the resolved requests. */
+  runIds: string[]
   retryToolCalls: Array<{
     argsJson: unknown
     capabilityId: string
@@ -309,6 +311,7 @@ export async function resolveConnectorWritePermissionRequests(
           .returning({
             argsJson: schema.permissionRequest.argsJson,
             capabilityId: schema.permissionRequest.capabilityId,
+            runId: schema.permissionRequest.runId,
             toolCallId: schema.permissionRequest.toolCallId,
           })
         if (auditRows.length > 0) {
@@ -342,6 +345,13 @@ export async function resolveConnectorWritePermissionRequests(
 
   return Result.ok({
     permissionRequestIds: matchingRequestIds,
+    runIds: [
+      ...new Set(
+        updateResult.value.flatMap((request) =>
+          request.runId ? [request.runId] : [],
+        ),
+      ),
+    ],
     retryToolCalls,
     toolCallIds: updateResult.value.map((request) => request.toolCallId),
   })
