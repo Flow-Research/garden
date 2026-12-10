@@ -308,6 +308,23 @@ it.effect.skipIf(skipHelixIntegration)(
         edge: 'HAS_NOTES',
         actor: { _tag: 'Human', userId: 'reader' },
       })
+      // neighborhood() drops edges to missing items, so read the raw edges.
+      const notesEdges = () =>
+        helix
+          .run(
+            readBatch()
+              .varAs(
+                'edges',
+                g()
+                  .n([Number(meeting.id)])
+                  .outE('HAS_NOTES')
+                  .project([PropertyProjection.renamed('$id', 'id')]),
+              )
+              .returning(['edges'])
+              .toQueryRequest(),
+          )
+          .pipe(Effect.map((result) => result.edges))
+      expect(yield* notesEdges()).toHaveLength(1)
       const updated = yield* brain.addItem(
         { ...input, body: 'Edited notes', scope: membersScope(['reader']) },
         { ifRevision: created.revision ?? '' },
@@ -342,14 +359,7 @@ it.effect.skipIf(skipHelixIntegration)(
           input.canonical.value,
         ),
       ).toBeNull()
-      const links = yield* brain.neighborhood({
-        tenantId,
-        itemId: meeting.id,
-        edge: 'HAS_NOTES',
-        direction: 'outgoing',
-        viewer: null,
-      })
-      expect(links.edges).toEqual([])
+      expect(yield* notesEdges()).toEqual([])
       expect(yield* brain.read(uploaded.id, tenantId, null)).toEqual(uploaded)
       yield* brain.deleteFile(uploaded.id, tenantId)
     }).pipe(
