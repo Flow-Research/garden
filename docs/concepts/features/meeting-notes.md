@@ -1,21 +1,56 @@
 ---
-title: Google Drive meeting notes reader
-description: How Garden reads a Gemini notes document through a member's Google Drive connection.
+title: Google Drive meeting notes
+description: How Garden saves attached Gemini notes as Documents with the Meeting’s audience and keeps them current.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-10
 ---
 
-The meeting notes reader takes a Drive file ID, an ordered list of eligible workspace members, and the last known Drive modification time. It checks each member's personal Google Drive connections in order and stops at the first unchanged document or successful export. Only tests call the reader today. C7 part 4b will connect it to Meetings. [Related issue #512](https://github.com/Flow-Research/garden/issues/512)
+## What the feature does
 
-## Data and permissions
+Garden reads Gemini notes attached to the confirmed lead copy of a [Meeting](./meeting-source.md), saves one Brain Document per Drive file, and links it with `HAS_NOTES`. The Document is visible to the Meeting’s current audience. If several Meetings attach the same file, only people in every audience can read it. [Part of #512](https://github.com/Flow-Research/garden/issues/512).
 
-The caller decides which members are eligible. For each listed member, the reader opens an Executor session scoped to the workspace and that member. It reuses the member's existing Google Drive connection and OAuth grant. The reader allows only `drive.files.get` for metadata and `drive.files.export` for plain text. Workspace-owned connections are excluded. [Connector architecture](../architecture/connectors.md)
+## Finding and refreshing notes
 
-Before exporting, the reader checks Drive metadata for the requested file, including on shared drives. The file must be an untrashed Google Doc whose Drive name ends with `- Notes by Gemini`. Checking the name in Drive prevents someone from bypassing the filter by changing a Calendar attachment title.
+The event attachment must be a Google Doc whose title ends with ` - Notes by Gemini` and has a file ID. `plan.ts` and the Drive reader share `isGeminiNotesTitle`. A title that merely starts with `Notes by Gemini` does not qualify. A non-lead guest’s private attachment cannot create a tracking row.
 
-If the modification time matches the caller's last known value, the reader skips the export. A successful export returns the text, Drive name, member ID, and modification time from before the export so a concurrent edit can be picked up on the next read. The reader writes no data and keeps document content and names out of logs and errors.
+Postgres `meeting_notes` records the workspace, Meeting key and file ID, the lead member’s ID, calendar fingerprint and Google event ID, and a nullable Drive modification time. It stores no notes text, titles or emails. A confirmed attachment is reserved before Brain writes so concurrent access reconciliation can see it; the Meeting writer’s final guarded transaction completes the lead and attachment changes. Workspace deletion cascades to these rows.
+
+Editing a Doc does not update its Calendar event. After Calendar’s `finish` step saves the new sync token and marks the calendar idle, separate Workflow steps refresh rows led by the syncing member. The work is batched like full-sync missing-event checks. Each batch attempts every Doc before retrying temporary failures, so one bad Doc does not stop the others. Notes failures never mark Calendar sync failed or roll back its token.
+
+First Garden rereads the lead’s event and confirms that it is active and still carries the attachment. Otherwise it skips the read and lets Calendar sync reconcile the change. The Drive reader tries the lead first, then the rest of the Meeting’s current audience who still belong to the workspace. Nobody outside that audience supplies a credential. It opens an Executor session under each eligible member’s workspace and identity and uses only personal connections with `drive.files.get` and `drive.files.export`. Existing Google permissions are unchanged. [Connector architecture](../architecture/connectors.md).
+
+## Owner and content checks
+
+Drive metadata must identify the requested file as an untrashed Google Doc with a Gemini notes title. Before export, at least one visible owner email must equal the event organizer’s email, ignoring case. The organizer address comes from the fresh Calendar read and is never stored or logged. Google saves Gemini notes in the meeting organizer’s Drive. [Google Meet notes](https://support.google.com/meet/answer/14754931). Matching that owner prevents someone from attaching another Meeting’s file ID and borrowing an invited member’s access. No visible owner or no match returns `unavailable`, including shared-drive files. Drive does not populate `owners` for shared-drive files. [Drive file metadata](https://developers.google.com/workspace/drive/api/reference/rest/v3/files).
+
+An unchanged modification time skips export. `unchanged` and `unavailable` preserve the last saved version. Temporary failures return a typed error for the Workflow step to retry. A successful export carries its pre-export modification time so a concurrent edit is found on the next read. Workflow step results contain no notes text, titles or emails.
+
+## Saving and access
+
+The writer calls `addItem` with type `document`, Note storage and canonical `{ type: 'gdrive', value: 'gdrive:<fileId>' }`. The Drive file name becomes the label and exported text becomes the body. The member whose connection read the Doc is the Human origin actor. The shared email pattern removes email addresses from both label and body while preserving body line breaks. This path does not call `addText`, `index` or embedding services.
+
+A new Document starts as an empty placeholder with a generic label, no body, and only the reading member in scope. Filling it reads the Document revision first, then the Meeting, confirms the row still exists and the reading member is still in the audience, and saves with `ifRevision`. `linkItems` creates `HAS_NOTES`. The modification time is saved last, after content and link, so a partial save causes a reread.
+
+Every Meeting update attempt uses the same notes-access reconciliation after its Meeting write, even when that Meeting did not change or no longer exists. It also reads Document and revision before the Meeting. It updates the Document scope with `ifRevision`; taking access away forces a new revision even when scope already matches. Conflicts restart from fresh reads. This makes a retry repair an interruption between the Meeting write and notes reconciliation, including deletion.
+
+Shared files use the intersection of all their Meetings’ audiences. If no members remain, Garden deletes the Document. A deleted Meeting deletes its notes Document with a revision check and retains the tracking row for retry. Whole-Meeting cancellation retains the notes, link and row. Removing an attachment from an active lead copy unlinks it through `unlinkItems`, deletes the Document if no other row uses that file, and then removes the row. Brain’s source-Document deletion matches only Note storage, `type = document` and a `gdrive:` key. It cannot delete uploaded files.
+
+Helix accepts at most 16 MiB for the complete serialized request, not just the text body. Garden checks the complete Document write request before sending it. Longer notes are rejected explicitly; the previous version and modification time stay intact. Notes are never silently truncated. [Helix request bound](https://github.com/HelixDB/helix-db/blob/v3.9.0/crates/server/src/lib.rs#L32).
+
+## What the user sees
+
+In **Connections**, a member with a personal Calendar connection and no personal Drive connection sees **Connect Google Drive to bring in meeting notes** beside Calendar. Clicking starts the existing Drive connection flow. Garden waits for connection data to load, and recognizes Drive’s native `google-drive` provider ID as well as its Executor identity.
+
+Meeting and notes content can be found through Brain tools by members in scope. This feature adds no approval request, Inbox item, approved snapshot, workspace sharing or dedicated notes editor.
 
 ## How to verify it
 
-Run `pnpm --filter @garden/web test google-drive-reader read-notes`. The tests exercise the metadata check, export, personal connection scoping, and member order. If all eligible connections are unavailable, the reader returns `unavailable`. If any attempt fails temporarily and no connection succeeds, the reader returns a typed error for the caller to retry.
+Follow the [meeting source verification path](../../../.agents/skills/verify/features/meeting-source.md). Run the reader and notes-sync tests for file filtering, owner matching, eligible-member order, modification times and content sanitization. Use real Postgres and Helix for access, deletion and interleaved saves; a mocked scope write cannot prove the revision boundary.
+
+## Gaps and follow-up
+
+- Refresh depends on the lead’s Calendar staying connected. Calendar lead replacement requires another member’s active copy to sync.
+- Shared-drive notes are skipped because they expose no individual owner for the organizer check.
+- Calendars synced before notes storage need a one-time full resync to discover older attached notes. Before [PR #530](https://github.com/Flow-Research/garden/pull/530), Garden did not detect real Gemini notes titles at all.
+- Full Drive sync, other notes providers, embeddings and approval are separate work.

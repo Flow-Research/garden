@@ -3,7 +3,7 @@ title: Brain keeps HelixDB private behind a gateway and Garden's server
 description: How Garden's Brain reaches HelixDB through an authenticated Caddy gateway, and why workspace isolation lives in Garden's server code rather than the gateway.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-10
 ---
 
 Brain is Garden's graph and vector memory. It stores workspace knowledge in HelixDB. HelixDB accepts query payloads that the caller builds, so whoever can reach it can read or write any record. The whole design follows from that fact: HelixDB is never public, and only Garden's server builds queries.
@@ -71,7 +71,7 @@ The C2 field mapping and open implementation choices are in [Brain item types](.
 
 ![Brain flow](../../diagrams/brain-flow.drawio.svg)
 
-Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) stores Meeting titles, times and attendee names as keyword-searchable metadata with an attendee-only scope. Agents read back what their workspace and scope allow.
+Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) stores Meeting titles, times and attendee names as keyword-searchable metadata with an attendee-only scope. [Attached Gemini notes](../features/meeting-notes.md) become Note storage Documents keyed `gdrive:<fileId>`, linked through `HAS_NOTES`. Revision-guarded writes and deletes keep notes within the Meeting audience, intersecting audiences for shared files. Agents read back what their workspace and scope allow.
 
 ## Storage is local for now
 
