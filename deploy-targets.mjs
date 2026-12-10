@@ -47,6 +47,10 @@ export const deploymentTargets = {
     sandboxId: 'sandbox',
     sandboxName: 'garden-web-sandbox-staging',
     aiGatewayId: 'garden-staging',
+    // These gateways predate Cloudflare's authentication rule. Turning auth
+    // on cannot be undone; HTTP callers would then need a cf-aig-authorization
+    // token, while AI binding calls are pre-authenticated.
+    aiGatewayAuthentication: false,
     environment: 'production',
     emptyBucketsOnDestroy: false,
   },
@@ -87,6 +91,10 @@ export const deploymentTargets = {
     sandboxId: 'sandbox-dev',
     sandboxName: 'garden-web-sandbox-dev',
     aiGatewayId: 'garden-dev',
+    // These gateways predate Cloudflare's authentication rule. Turning auth
+    // on cannot be undone; HTTP callers would then need a cf-aig-authorization
+    // token, while AI binding calls are pre-authenticated.
+    aiGatewayAuthentication: false,
     environment: 'development',
     emptyBucketsOnDestroy: false,
   },
@@ -128,6 +136,10 @@ export const deploymentTargets = {
     sandboxId: 'sandbox-preview',
     sandboxName: 'garden-web-sandbox-preview',
     aiGatewayId: 'garden-preview',
+    // These gateways predate Cloudflare's authentication rule. Turning auth
+    // on cannot be undone; HTTP callers would then need a cf-aig-authorization
+    // token, while AI binding calls are pre-authenticated.
+    aiGatewayAuthentication: false,
     environment: 'development',
     emptyBucketsOnDestroy: true,
   },
@@ -167,6 +179,8 @@ export const deploymentTargets = {
     sandboxId: 'sandbox-eval',
     sandboxName: 'garden-web-sandbox-eval',
     aiGatewayId: 'garden-eval',
+    // Cloudflare rejects new gateways without authentication (error 7001).
+    aiGatewayAuthentication: true,
     environment: 'development',
     // Eval data is rebuilt before every trial, so nothing in these buckets
     // needs to outlive the stack.

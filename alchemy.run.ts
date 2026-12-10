@@ -124,6 +124,7 @@ const githubRepoImportWorkflow = Cloudflare.WorkflowResource(
  */
 const aiGateway = Cloudflare.AI.Gateway(`${deployTarget.workerId}-ai-gateway`, {
   id: deployTarget.aiGatewayId,
+  authentication: deployTarget.aiGatewayAuthentication,
   collectLogs: true,
 })
 
