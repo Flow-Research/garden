@@ -1,5 +1,5 @@
 import { schema, type GardenDatabase } from '@garden/db'
-import { and, eq, inArray, like, sql } from 'drizzle-orm'
+import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
 import { EvalTargetRefused } from './database-identity.ts'
 import type { trialIdentity } from './trial-identity.ts'
 import { EVAL_WORKSPACE_SLUG_PREFIX } from './workspace-guard.ts'
@@ -20,6 +20,23 @@ function workspaceIds(db: ResetDatabase) {
     .select({ id: schema.organization.id })
     .from(schema.organization)
     .where(evalSlug)
+}
+
+function evalAgentDependencies(db: ResetDatabase) {
+  const ids = db
+    .select({ id: schema.agent.id })
+    .from(schema.agent)
+    .where(inArray(schema.agent.workspaceId, workspaceIds(db)))
+  return {
+    proposals: or(
+      inArray(schema.agentProposalRequest.agentId, ids),
+      inArray(schema.agentProposalRequest.pendingAgentId, ids),
+    ),
+    permissionGrants: inArray(schema.permissionGrant.agentId, ids),
+    connectionGrants: inArray(schema.connectionGrant.agentId, ids),
+    permissionRequests: inArray(schema.permissionRequest.agentId, ids),
+    invocations: inArray(schema.invocationLog.agentId, ids),
+  }
 }
 
 function documentIds(db: ResetDatabase) {
@@ -48,6 +65,7 @@ export async function evalOwnerId(db: ResetDatabase, email: string) {
 /** Counts explicitly deleted rows and key records removed by cascade. */
 export async function countPostgres(db: ResetDatabase) {
   const ids = workspaceIds(db)
+  const dependencies = evalAgentDependencies(db)
   return {
     organization: await db.$count(schema.organization, evalSlug),
     brain_retrieval: await db.$count(
@@ -65,6 +83,26 @@ export async function countPostgres(db: ResetDatabase) {
     document: await db.$count(
       schema.document,
       inArray(schema.document.workspaceId, ids),
+    ),
+    agent_proposal_request: await db.$count(
+      schema.agentProposalRequest,
+      dependencies.proposals,
+    ),
+    permission_grant: await db.$count(
+      schema.permissionGrant,
+      dependencies.permissionGrants,
+    ),
+    connection_grant: await db.$count(
+      schema.connectionGrant,
+      dependencies.connectionGrants,
+    ),
+    permission_request: await db.$count(
+      schema.permissionRequest,
+      dependencies.permissionRequests,
+    ),
+    invocation_log: await db.$count(
+      schema.invocationLog,
+      dependencies.invocations,
     ),
     issue: await db.$count(
       schema.issue,
@@ -113,6 +151,16 @@ export async function wipePostgres(tx: ResetTransaction) {
   await tx
     .delete(schema.documentVersion)
     .where(inArray(schema.documentVersion.documentId, documentIds(tx)))
+  const dependencies = evalAgentDependencies(tx)
+  await tx.delete(schema.agentProposalRequest).where(dependencies.proposals)
+  await tx.delete(schema.permissionGrant).where(dependencies.permissionGrants)
+  await tx.delete(schema.connectionGrant).where(dependencies.connectionGrants)
+  await tx
+    .delete(schema.permissionRequest)
+    .where(dependencies.permissionRequests)
+  await tx.delete(schema.invocationLog).where(dependencies.invocations)
+  // A team cannot be deleted while an issue still references it.
+  await tx.delete(schema.issue).where(inArray(schema.issue.workspaceId, ids))
   await tx.delete(schema.organization).where(evalSlug)
 }
 

@@ -56,7 +56,12 @@ export async function readHelixMarkers(
   const { marker } = await read(
     client,
     readBatch()
-      .varAs('marker', g().nWithLabel(EVAL_HELIX_MARKER.label))
+      .varAs(
+        'marker',
+        g()
+          .nWithLabel(EVAL_HELIX_MARKER.label)
+          .valueMap(['$id', 'target', 'marker_id']),
+      )
       .returning(['marker'])
       .toQueryRequest({ queryName: 'eval.read_marker' }),
   )

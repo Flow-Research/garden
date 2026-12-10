@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { schema } from '@garden/db'
 import { startTestDb } from '@garden/db/testing'
 import { eq } from 'drizzle-orm'
@@ -30,6 +31,68 @@ it('repeats the reset without changing counts, trial IDs or the eval account', a
     const trial = trialIdentity('42-1', 'answers.brief', 2)
     await db.transaction(async (tx) => {
       await seedPostgres(tx, original, user.id)
+      const pendingAgentId = randomUUID()
+      const capabilityId = randomUUID()
+      const teamId = randomUUID()
+      const issueId = randomUUID()
+
+      await tx.insert(schema.team).values({
+        id: teamId,
+        workspaceId: original.workspaceId,
+        name: 'Eval team',
+        ownerUserId: user.id,
+        createdBy: user.id,
+      })
+      await tx.insert(schema.issue).values({
+        id: issueId,
+        workspaceId: original.workspaceId,
+        teamId,
+        number: 1,
+        title: 'Team-assigned eval issue',
+        createdBy: user.id,
+      })
+      await tx.insert(schema.agent).values({
+        id: pendingAgentId,
+        workspaceId: original.workspaceId,
+        ownerUserId: user.id,
+        name: 'Proposed eval agent',
+        status: 'pending_approval',
+      })
+      await tx.insert(schema.agentProposalRequest).values({
+        id: randomUUID(),
+        agentId: original.agentId,
+        pendingAgentId,
+        issueId,
+      })
+      await tx.insert(schema.capability).values({
+        id: capabilityId,
+        connectorType: 'eval-test',
+        name: 'read',
+      })
+      await tx.insert(schema.permissionGrant).values({
+        id: randomUUID(),
+        agentId: original.agentId,
+        capabilityId,
+        grantedBy: user.id,
+      })
+      await tx.insert(schema.connectionGrant).values({
+        id: randomUUID(),
+        agentId: pendingAgentId,
+        connectorId: 'eval-test',
+        grantedBy: user.id,
+      })
+      await tx.insert(schema.permissionRequest).values({
+        id: randomUUID(),
+        agentId: original.agentId,
+        issueId,
+        capabilityId,
+      })
+      await tx.insert(schema.invocationLog).values({
+        id: randomUUID(),
+        agentId: original.agentId,
+        capabilityId,
+      })
+
       const [document] = await tx
         .insert(schema.document)
         .values({
@@ -83,6 +146,12 @@ it('repeats the reset without changing counts, trial IDs or the eval account', a
       brain_write_proposal: 0,
       document: 0,
       document_version: 0,
+      agent_proposal_request: 0,
+      permission_grant: 0,
+      connection_grant: 0,
+      permission_request: 0,
+      invocation_log: 0,
+      issue: 0,
     })
     expect(await reset()).toEqual(first)
     expect(
