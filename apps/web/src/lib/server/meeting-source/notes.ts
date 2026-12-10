@@ -34,6 +34,14 @@ type NotesText = {
   text: string
   modifiedTime: string
 }
+type Reconcile = {
+  restricts: boolean
+  /** The Meeting whose Calendar writer is removing this file. */
+  detachedMeeting?: string | undefined
+  text?: NotesText | undefined
+  /** Keeps only members who can already read the Document. */
+  narrowOnly?: boolean
+}
 
 /** Marks an unfilled placeholder so retries export despite a stale ledger time. */
 export const MEETING_NOTES_PLACEHOLDER_LABEL = 'Meeting notes'
@@ -75,9 +83,7 @@ const retryNotesConflicts = <A, E extends { readonly _tag: string }>(
 const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   { db, brain, workspaceId }: Store,
   fileId: string,
-  restricts: boolean,
-  detachedMeeting?: string,
-  text?: NotesText,
+  { restricts, detachedMeeting, text, narrowOnly = false }: Reconcile,
 ) {
   const key = `gdrive:${fileId}`
   const document = yield* brain.readMeetingNotesByCanonicalKey(workspaceId, key)
@@ -89,8 +95,10 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     brain.readMeetingByCanonicalKey(workspaceId, row.meetingKey),
   )
   const [first, ...rest] = meetings
-  const userIds = audience(first ?? null).filter((id) =>
-    rest.every((item) => audience(item).includes(id)),
+  const userIds = audience(first ?? null).filter(
+    (id) =>
+      rest.every((item) => audience(item).includes(id)) &&
+      (!narrowOnly || audience(document).includes(id)),
   )
 
   if (document !== null && detachedMeeting !== undefined) {
@@ -298,11 +306,19 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
       const detached =
         !rows.some((row) => row.fileId === fileId) ||
         (fileIds !== undefined && !fileIds.includes(fileId))
-      yield* reconcileFile(
-        store,
-        fileId,
-        restricts,
-        detached ? meetingKey : undefined,
+      const reconcile = (narrowOnly: boolean) =>
+        reconcileFile(store, fileId, {
+          restricts,
+          detachedMeeting: detached ? meetingKey : undefined,
+          narrowOnly,
+        })
+      // New members can push a saved body past Helix's request limit. Keep the
+      // saved version for members who already read it instead of failing sync.
+      yield* reconcile(false).pipe(
+        Effect.catchIf(
+          (error) => error instanceof MeetingNotesTooLarge,
+          () => reconcile(true),
+        ),
       )
     }
   },
@@ -314,7 +330,7 @@ export const saveMeetingNotes = Effect.fn('MeetingNotes.save')(function* (
   text: NotesText,
 ) {
   return yield* retryNotesConflicts(
-    reconcileFile(store, text.row.fileId, false, undefined, text),
+    reconcileFile(store, text.row.fileId, { restricts: false, text }),
   ).pipe(
     Effect.catchIf(
       (error) => error instanceof MeetingNotesTooLarge,

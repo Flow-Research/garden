@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { ItemId, WorkspaceId } from '@garden/brain/domain'
 import { membersScope } from '@garden/brain/domain/scope'
-import { HelixError } from '@garden/brain/errors'
+import { HelixError, MeetingNotesTooLarge } from '@garden/brain/errors'
 import { LABELS, PROPS, SOURCE_KEY_PROP } from '@garden/brain/helix'
 import { Brain, type BrainShape } from '@garden/brain/services/brain'
 import { EMBEDDING_DIM } from '@garden/brain/services/embeddings'
@@ -980,6 +980,47 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(row()).resolves.toMatchObject({
         modifiedTime: firstModifiedTime,
       })
+    })
+
+    it('keeps saved notes for current readers when a wider audience exceeds the Helix limit', async () => {
+      const context = await setup(testDb.db)
+      const { ada, tunde, third, brain, write, save, document, meeting, read } =
+        context
+      await write(ada.id)
+      await save()
+      const original = await document()
+      if (original === null) throw new Error('Missing notes Document')
+      const writer: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          args[0].type === 'document' &&
+          args[0].scope?.kind === 'members' &&
+          args[0].scope.userIds.includes(third.id)
+            ? Effect.fail(
+                new MeetingNotesTooLarge(17 * 1024 * 1024, 16 * 1024 * 1024),
+              )
+            : brain.addItem(...args),
+      }
+      const invited = context.event(ada.id, {
+        attendees: [ada, tunde, third].map(({ id, email }) => ({
+          email,
+          self: id === ada.id,
+          responseStatus: 'accepted',
+        })),
+      })
+
+      await expect(write(ada.id, invited, writer)).resolves.toEqual({
+        kind: 'processed',
+      })
+      expect((await meeting())?.scope).toEqual(
+        membersScope([ada.id, tunde.id, third.id]),
+      )
+      await expect(document()).resolves.toMatchObject({
+        body: original.body,
+        scope: membersScope([ada.id, tunde.id]),
+      })
+      await expect(read(original.id, tunde.id)).resolves.not.toBeNull()
+      await expect(read(original.id, third.id)).resolves.toBeNull()
     })
 
     it('holds no Postgres transaction open across notes reads, writes or links', async () => {
