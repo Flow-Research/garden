@@ -22,7 +22,6 @@ curl -fsS 'http://localhost:3000/cdn-cgi/handler/scheduled?cron=0%20%2A%20%2A%20
 
 Report `PASS`, `FAIL`, or `INCONCLUSIVE` for the scenario. A missing OAuth connection, missing search tool invocation, or unavailable database or model prevents a complete user-flow check.
 
-
 ## Gemini notes user path
 
 Use the same organizer and invitees with Google Drive API enabled. Connect personal Calendar for the member whose copy becomes lead. Start with that member’s Drive disconnected. Use real Gemini notes when available. A test Google Doc must be owned by the event organizer, named `Test - Notes by Gemini`, and attached to the organizer’s event. Put a unique search phrase, two lines, and a test email address in the Doc. Never include notes text, titles, emails, tokens or credentials in logs or committed evidence.
@@ -36,7 +35,7 @@ Use the same organizer and invitees with Google Drive API enabled. Connect perso
 7. Attach a Gemini-titled Doc owned by somebody other than the organizer, then one from a shared drive. Neither may be exported. Other attached Docs, prefix-only Gemini titles and missing file IDs must be ignored. A non-lead guest’s private attachment must not create a row. Sync a new confirmed lead and check that stored lead columns change.
 8. Force one notes read to fail temporarily while another Doc succeeds. Calendar must remain idle with its new token, and the other Doc must still refresh. A Doc exceeding the complete serialized Helix request limit must preserve its last version and modification time, with no truncation.
 
-Run the real Postgres and Helix integration suite for interleavings that are not reproducible through normal clicks: removal during fetch, placeholder creation and immediately before text save; failure after a Meeting write but before notes access reconciliation; deletion and retry; and a narrow source delete refusing uploaded files. Inspect the Document revision before the Meeting read in those tests. A mocked Brain cannot prove these access races.
+Run the real Postgres and Helix integration suite for interleavings that are not reproducible through normal clicks: removal during fetch, placeholder creation and immediately before text save; failure after a Meeting write but before notes access reconciliation, where the removed member must already have lost notes access; a deleted Meeting sharing a file with another Meeting; an older export saved after a newer one; deletion and retry; and a narrow source delete refusing uploaded files. Inspect the Document revision before the Meeting read in those tests. A mocked Brain cannot prove these access races.
 
 Before testing calendars synced before this feature, perform one full Calendar resync to discover attachments on older Meetings. Before PR #530, no real Gemini notes were detected by the attachment title rule.
 
