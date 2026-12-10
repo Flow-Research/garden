@@ -199,17 +199,22 @@ describe('meeting notes Drive prompt', () => {
     )
   })
 
-  it.each(['executor:google_drive', 'google-drive'])(
-    'hides when personal Drive uses provider ID %s',
-    async (providerId) => {
-      renderPage([
-        integration('google_calendar'),
-        integration('google_drive', 'user', true, providerId),
-      ])
-      await screen.findByRole('heading', { name: 'Personal connections' })
-      expect(screen.queryByRole('button', { name: PROMPT })).toBeNull()
-    },
-  )
+  it('hides when the personal Drive integration notes read is connected', async () => {
+    renderPage([
+      integration('google_calendar'),
+      integration('google_drive', 'user', true),
+    ])
+    await screen.findByRole('heading', { name: 'Personal connections' })
+    expect(screen.queryByRole('button', { name: PROMPT })).toBeNull()
+  })
+
+  it('shows when only another Drive integration is connected', async () => {
+    renderPage([
+      integration('google_calendar'),
+      integration('drive_mirror', 'user', true, 'google-drive'),
+    ])
+    expect(await screen.findByRole('button', { name: PROMPT })).toBeVisible()
+  })
 
   it('workspace Drive does not hide the personal prompt', async () => {
     renderPage([

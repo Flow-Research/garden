@@ -233,22 +233,16 @@ export function ConnectionsPage({
         health?.status !== 'degraded'
       )
     })
-  const driveIntegrations = integrations.filter(
-    (integration) =>
-      integration.providerId === 'executor:google_drive' ||
-      integration.providerId === 'google-drive' ||
-      Option.getOrUndefined(integration.gardenConnectorId) === 'google-drive',
+  // Meeting notes read Drive only through this integration's personal tools.
+  const installedDrive = integrations.find(
+    (integration) => integration.slug === 'google_drive',
   )
   const needsMeetingNotesDrive =
     snapshotQuery.isSuccess &&
     connectionOwner === 'user' &&
-    !driveIntegrations.some(hasPersonalConnection)
+    !(installedDrive !== undefined && hasPersonalConnection(installedDrive))
   const findDriveEntry = (entries: readonly RegistryEntry[] = []) =>
     entries.find((entry) => entry.providerId === 'executor:google_drive')
-  const installedDrive =
-    driveIntegrations.find(
-      (integration) => integration.protocol === 'google-api',
-    ) ?? driveIntegrations[0]
   const connectMeetingNotesDrive = async () => {
     // The connect action reports success for any existing connection, including
     // an expired personal or a workspace one, so only the drawer can authorize.
