@@ -74,6 +74,7 @@ import { renderCommentTriggerReason } from './issue-run-trigger'
 import { objectOrNull } from './runtime-utils'
 import {
   approvedCallsResumeNote,
+  endsOnApprovalRequest,
   holdIssueRunForApproval,
   settleIssueRunApprovalWait,
 } from './issue-run-approval-wait'
@@ -529,6 +530,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
   protected override async holdForPendingApproval(
     runId: string,
   ): Promise<ResultValue<boolean, RunSubAgentError>> {
+    if (!endsOnApprovalRequest(this.messages)) return Result.ok(false)
     const runStateResult = await this.loadRunState(runId)
     if (runStateResult.isErr()) return Result.err(runStateResult.error)
     const held = await holdIssueRunForApproval({

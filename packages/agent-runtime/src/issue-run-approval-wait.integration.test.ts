@@ -4,8 +4,10 @@ import { eq } from 'drizzle-orm'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import type { IssueRunToolState } from './agent-tools/issue-run-tool-context'
+import type { UIMessage } from 'ai'
 import {
   approvedCallsResumeNote,
+  endsOnApprovalRequest,
   holdIssueRunForApproval,
   settleIssueRunApprovalWait,
 } from './issue-run-approval-wait'
@@ -231,5 +233,47 @@ describe('approvedCallsResumeNote', () => {
       '- github.add_issue_comment with arguments {"body":"Shipped"}',
     )
     expect(note).toContain('exactly the same arguments')
+  })
+})
+
+describe('endsOnApprovalRequest', () => {
+  const toolPart = (state: string) =>
+    ({
+      type: 'tool-github__add_issue_comment',
+      toolCallId: 'call-1',
+      state,
+      input: { body: 'Shipped' },
+      approval: { id: 'approval-1' },
+    }) as UIMessage['parts'][number]
+  const message = (
+    role: UIMessage['role'],
+    parts: UIMessage['parts'],
+  ): UIMessage => ({ id: randomUUID(), role, parts })
+
+  it('is true when the last assistant message waits on an approval', () => {
+    expect(
+      endsOnApprovalRequest([
+        message('user', [{ type: 'text', text: 'Comment on the PR' }]),
+        message('assistant', [toolPart('approval-requested')]),
+      ]),
+    ).toBe(true)
+  })
+
+  it('is false when the turn ended without an approval request', () => {
+    expect(
+      endsOnApprovalRequest([
+        message('assistant', [toolPart('output-available')]),
+      ]),
+    ).toBe(false)
+    expect(endsOnApprovalRequest([])).toBe(false)
+  })
+
+  it('ignores an approval request in an earlier message', () => {
+    expect(
+      endsOnApprovalRequest([
+        message('assistant', [toolPart('approval-requested')]),
+        message('user', [{ type: 'text', text: 'Resume' }]),
+      ]),
+    ).toBe(false)
   })
 })

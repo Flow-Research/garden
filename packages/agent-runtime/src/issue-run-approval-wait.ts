@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { Result, type Result as ResultValue } from 'better-result'
+import type { UIMessage } from 'ai'
 import { z } from 'zod'
 import * as schema from '@garden/db/schema'
 import {
@@ -25,6 +26,21 @@ export type IssueRunApprovalWaitOutcome =
   | { kind: 'pending' }
   | { kind: 'denied'; requestId: string }
   | { kind: 'approved'; calls: ApprovedConnectorCall[] }
+
+/**
+ * Whether the transcript's last message ends a turn on a tool call waiting for
+ * a person's approval. Checked before {@link holdIssueRunForApproval} so a turn
+ * that asked for nothing costs no database round trip.
+ */
+export function endsOnApprovalRequest(messages: readonly UIMessage[]) {
+  const last = messages.at(-1)
+  return (
+    last?.role === 'assistant' &&
+    last.parts.some(
+      (part) => 'state' in part && part.state === 'approval-requested',
+    )
+  )
+}
 
 /**
  * Moves a running issue run to `waiting_for_approval` when its settled turn
