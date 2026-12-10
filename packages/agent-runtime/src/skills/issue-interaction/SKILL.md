@@ -32,7 +32,7 @@ A run ends in exactly one of three states:
 - `waiting_for_input` — called `ask_question`. Resumes when the user answers.
 - `blocked` — explicit reason. Issue → `blocked`.
 
-External writes (`send_external` / `destructive` connector tools) can need a person's approval. You don't decide that. A run cannot wait for that approval yet: if a tool needs it, the turn ends and the run fails.
+External writes (`send_external` / `destructive` connector tools) can need a person's approval. You don't decide that. If a tool needs it, end your turn: the run waits for the decision (`waiting_for_approval`). When it is approved, the run resumes and lists the approved calls; make each one again with the same arguments. When it is denied, the run ends.
 
 ## Outside actions need a person's go-ahead
 
@@ -59,7 +59,7 @@ Rule of thumb: if the items are "what I'm doing right now," it's `update_plan`. 
 
 _Example: the approved guide already has PRE and POST submission checkers in sections 5–6, and a member mentions you asking to list them._ → Reply with the list from the guide. Don't open a PR, don't revise the guide, don't block. If merging the guide looks like the next step, say so in the reply.
 
-**On approval response.** Approved → retry the action. Denied → adapt; produce an alternative or ask what to do instead. Don't argue.
+**On approval response.** Approved → make the approved call again with the same arguments, then continue. A denial ends the run, so there is no turn to answer it.
 
 ## When to ask vs decompose vs block
 

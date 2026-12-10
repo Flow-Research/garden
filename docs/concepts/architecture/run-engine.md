@@ -35,7 +35,7 @@ A run moves through these steps:
 5. **Wait durably.** If the submission is not already terminal, the Workflow calls `step.waitForEvent` on the event type `run-turn-complete-<submissionId>`, with every character outside `[a-zA-Z0-9_-]` replaced by `_`. Cloudflare Workflows rejects event types outside that set in production, and local miniflare does not check it. No timer or in-memory waiter exists in the DO. Each wait lasts at most 5 minutes, and after each one the Workflow reads Think's submission status. After 72 checks (6 hours) with no end, it fails the run with `turn_timed_out`.
 6. **Wake.** When a submission ends, Think calls the facet's `onSubmissionStatus` override. The facet reads the run id from metadata and sends the event to the Workflow instance.
 7. **Close the turn.** The Workflow calls `AgentDO.completeRunTurn` or `completeAutomationRunTurn`. The facet inspects the submission and writes the product status. An `error` or `skipped` submission fails the run. An `aborted` submission cancels the run if cancel was requested and fails it otherwise. A `completed` submission that leaves the run `queued` or `running`, with no Decide wait, fails the run with cause `turn_ended_without_resolution` and an `issue_run:failed` event. This covers a turn that stopped on a failed resolution tool, such as a `revise_work_product` database error (FLO-150).
-8. **Branch on the status.** A terminal status (`succeeded`, `completed`, `failed`, `cancelled`, `blocked`, or `skipped`) ends the Workflow. An awaiting status (`waiting_for_input`, or `waiting_for_approval`, which no code writes yet) makes the Workflow wait for a `run-control` event. An automation turn that returns `waitingOn: { kind: "decide_analysis", decideRunId }` makes the Workflow wait for `decide-analysis-finished:<decideRunId>`, bounded by `DECIDE_ANALYSIS_OWNER_WAIT_MS`, then run the next turn in resume mode. See [Decide](../features/decide.md#in-an-automation-the-run-pauses-and-resumes). Any other status means the run row is still live: the Workflow fails the run with cause `workflow_ended_with_live_run` before it ends, so an instance never completes while its run looks in progress.
+8. **Branch on the status.** A terminal status (`succeeded`, `completed`, `failed`, `cancelled`, `blocked`, or `skipped`) ends the Workflow. An awaiting status (`waiting_for_input` or `waiting_for_approval`) makes the Workflow wait for a `run-control` event. An automation turn that returns `waitingOn: { kind: "decide_analysis", decideRunId }` makes the Workflow wait for `decide-analysis-finished:<decideRunId>`, bounded by `DECIDE_ANALYSIS_OWNER_WAIT_MS`, then run the next turn in resume mode. See [Decide](../features/decide.md#in-an-automation-the-run-pauses-and-resumes). Any other status means the run row is still live: the Workflow fails the run with cause `workflow_ended_with_live_run` before it ends, so an instance never completes while its run looks in progress.
 
 9. **Hit the cap.** After 200 turns with no end, the Workflow reports `max_turns_exceeded`.
 
@@ -69,10 +69,10 @@ Recheck this cap after the Agents SDK 0.34 upgrade. The current call measurement
 
 The two surfaces keep separate ledgers and status words:
 
-| Surface     | Ledger           | Statuses                                                                                                        | Pauses for people                                                                                          |
-| ----------- | ---------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Issues      | `issue_run`      | `queued`, `running`, `waiting_for_input`, `waiting_for_approval`, `succeeded`, `failed`, `cancelled`, `blocked` | Yes, on a question (`waiting_for_input`). `mark_blocked` ends the run. A connector approval request fails the turn with `turn_ended_without_resolution`. |
-| Automations | `automation_run` | `pending`, `queued`, `running`, `completed`, `failed`, `cancelled`, `skipped`                                   | Not for people. A run can pause while a Decide analysis it started runs, and resumes when Decide finishes. |
+| Surface     | Ledger           | Statuses                                                                                                        | Pauses for people                                                                                                                                                             |
+| ----------- | ---------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Issues      | `issue_run`      | `queued`, `running`, `waiting_for_input`, `waiting_for_approval`, `succeeded`, `failed`, `cancelled`, `blocked` | Yes, on a question (`waiting_for_input`) or a connector approval (`waiting_for_approval`, see [below](#connector-approvals-pause-an-issue-run)). `mark_blocked` ends the run. |
+| Automations | `automation_run` | `pending`, `queued`, `running`, `completed`, `failed`, `cancelled`, `skipped`                                   | Not for people. A run can pause while a Decide analysis it started runs, and resumes when Decide finishes.                                                                    |
 
 `pending` is only the `automation_run` column default. Runs are inserted as `queued` or `skipped`.
 
@@ -97,6 +97,20 @@ await instance.sendEvent({
 ```
 
 A `resume` payload starts the next turn in resume mode. A `cancel` payload, or a wait that ends with no event, runs the cancel branch. `AgentDO.cancelIssueRun` and `AgentDO.cancelAutomationRun` also call `abortSubAgent` so that in-flight model and tool work stops at once instead of at the next Workflow step.
+
+### Connector approvals pause an issue run
+
+A connector tool that needs a person's approval writes a pending `permission_request` with the run id. Think then ends the turn with the tool call in `approval-requested` state and reports the submission `completed`. When the turn settles, `IssueRunSubAgent.holdForPendingApproval` (through `holdIssueRunForApproval` in `packages/agent-runtime/src/issue-run-approval-wait.ts`) moves the run from `running` to `waiting_for_approval` and appends `issue_run:approval_requested` with the ids of the pending requests. It runs in `finishSettledTurn` before the no-resolution nudge, and again in `completeWorkflowTurn`. A second hold leaves the run and its events unchanged. The Workflow then waits on `run-control` like a question.
+
+`POST /api/permission-requests/:id/resolve` records the decision, then calls `resumeIssueRunsAfterApproval` (`packages/server/src/issues/run-service.ts`). For each run that raised the decided requests, it does nothing while any request of the run is still pending. Otherwise it appends an `issue_run:message` event with payload kind `approval_resolved` under the run's advisory lock, and sends a `resume`. That event lets a repeated or concurrent decision send only one resume.
+
+The resume turn settles the wait in `executeWorkflowTurn` before it drives the model:
+
+- Any denied request fails the run with `approval_denied`.
+- A request still pending keeps the run in `waiting_for_approval`, and the Workflow waits again.
+- When every request is approved, the resume prompt lists each approved call with its arguments, and the agent makes the calls again. The connector runtime lets an approved request through for the rest of the run that raised it. Outside that run, the same arguments are reused only within `PERMISSION_APPROVAL_REUSE_WINDOW_MS`.
+
+A wait with no decision ends like any other Workflow wait: the cancel branch runs when the wait times out. The stale-approval sweep fails a run whose request is still pending 24 hours after it was raised, with `approval_stale`. Automation runs do not pause on approvals.
 
 ## Schedules start runs but are not the engine
 
