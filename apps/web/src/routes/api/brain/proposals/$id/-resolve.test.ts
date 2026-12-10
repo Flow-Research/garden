@@ -40,8 +40,11 @@ vi.mock('@garden/brain/services/web', async () => {
           updateIndexStatus: () => Effect.die('unused updateIndexStatus'),
           readMeetingByCanonicalKey: () =>
             Effect.die('unused readMeetingByCanonicalKey'),
+          readMeetingNotesByCanonicalKey: () =>
+            Effect.die('unused readMeetingNotesByCanonicalKey'),
           deleteMeeting: () => Effect.die('unused deleteMeeting'),
           deleteItemByKey: () => Effect.die('unused deleteItemByKey'),
+          deleteMeetingNotes: () => Effect.die('unused deleteMeetingNotes'),
           deleteFile: () => Effect.die('unused deleteFile'),
           replaceFileContent: () => Effect.die('unused replaceFileContent'),
           updateItemMetadata: () => Effect.die('unused updateItemMetadata'),
