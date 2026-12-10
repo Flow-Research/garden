@@ -455,20 +455,61 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       retires ||
       attendeesIncomplete !== row.attendeesIncomplete
     let { version } = row
-    const restrict = async (tx: MeetingTransaction) => {
+    /** `pending` replaces the fenced audience; undefined leaves it alone. */
+    const restrict = async (
+      tx: MeetingTransaction,
+      pending?: readonly string[] | null,
+    ) => {
       await tx
         .update(calendarMeeting)
-        .set({ version: version + 1, attendeesIncomplete })
+        .set({
+          version: version + 1,
+          attendeesIncomplete,
+          ...(pending !== undefined && {
+            pendingUserIds: pending === null ? null : [...pending],
+          }),
+        })
         .where(meetingFilter(workspaceId, key))
     }
+    // Whether notes reconciliation must use this save's audience before its
+    // Meeting write lands: it removes members, or attaches a file that another
+    // Meeting's audience already limits.
+    let fenced = false
 
     if (change.item || deletes || restricts) {
       const guarded = yield* guardMeeting(store, key, version, async (tx) => {
+        fenced = narrows
+        const fileIds = change.notes?.fileIds ?? []
+        if (!fenced && fileIds.length > 0) {
+          const attached = await tx
+            .select({
+              meetingKey: meetingNotes.meetingKey,
+              fileId: meetingNotes.fileId,
+            })
+            .from(meetingNotes)
+            .where(
+              and(
+                eq(meetingNotes.workspaceId, workspaceId),
+                inArray(meetingNotes.fileId, [...fileIds]),
+                eq(meetingNotes.detaching, false),
+              ),
+            )
+          const own = new Set(
+            attached
+              .filter((row) => row.meetingKey === key)
+              .map((row) => row.fileId),
+          )
+          fenced = attached.some(
+            (row) => row.meetingKey !== key && !own.has(row.fileId),
+          )
+        }
         if (restricts) {
           const latest = await readCopies(tx)
           if (JSON.stringify(latest) !== JSON.stringify(copies))
             return 'conflict'
-          await restrict(tx)
+          // A restricting save holds the next version, so it also replaces a
+          // fence that an earlier, abandoned attempt left behind.
+          await restrict(tx, fenced ? (nextAudience ?? []) : null)
         }
         // Reservations are visible before any Brain write can narrow shared
         // notes, and a detach commits before reconciliation widens them.
@@ -516,7 +557,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       if (restricts) version += 1
     }
 
-    if (narrows) yield* narrowMeetingNotes(store, key, nextAudience ?? [])
+    if (fenced) yield* narrowMeetingNotes(store, key)
 
     let item = stored
     const ifRevision = stored === null ? null : (stored.revision ?? '')
@@ -555,10 +596,16 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     yield* reconcileMeetingNotes(store, key, { restricts: Boolean(restricts) })
 
     const { eventLinks, notes } = change
-    if (eventLinks === undefined && !deletes && notes === undefined && !retires)
+    if (
+      eventLinks === undefined &&
+      !deletes &&
+      notes === undefined &&
+      !retires &&
+      !fenced
+    )
       return processed
     const guarded = yield* guardMeeting(store, key, version, async (tx) => {
-      if (restricts) await restrict(tx)
+      if (restricts) await restrict(tx, fenced ? null : undefined)
       if (deletes) {
         await tx
           .update(calendarEventLink)

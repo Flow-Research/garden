@@ -2,7 +2,7 @@ import { Kind, type BrainItem, type WorkspaceId } from '@garden/brain/domain'
 import { membersScope, scopeKey } from '@garden/brain/domain/scope'
 import { MeetingNotesTooLarge, WriteConflict } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
-import { meetingNotes, member } from '@garden/db/schema'
+import { calendarMeeting, meetingNotes, member } from '@garden/db/schema'
 import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import { DateTime, Effect, Schedule, Schema } from 'effect'
 import type { Db } from '../db'
@@ -41,8 +41,6 @@ type Reconcile = {
   text?: NotesText | undefined
   /** Keeps only members who can already read the Document. */
   narrowOnly?: boolean | undefined
-  /** An audience about to be saved, used before its Meeting write lands. */
-  planned?: { meetingKey: string; userIds: readonly string[] } | undefined
 }
 
 /** Marks an unfilled placeholder so retries export despite a stale ledger time. */
@@ -64,6 +62,27 @@ const fileFilter = (workspaceId: string, fileId: string) =>
 const audience = (item: BrainItem | null): readonly string[] =>
   item?.scope?.kind === 'members' ? item.scope.userIds : []
 
+/**
+ * Reads a file's rows with each Meeting's pending audience in one snapshot. A
+ * narrowing save commits that audience before it touches Brain, so a
+ * reconciliation that reads it cannot restore a member being removed.
+ */
+const readLedger = (db: Db, workspaceId: string, fileId: string) =>
+  notesQuery(() =>
+    db
+      .select({ row: meetingNotes, pending: calendarMeeting.pendingUserIds })
+      .from(meetingNotes)
+      .leftJoin(
+        calendarMeeting,
+        and(
+          eq(calendarMeeting.workspaceId, meetingNotes.workspaceId),
+          eq(calendarMeeting.meetingKey, meetingNotes.meetingKey),
+        ),
+      )
+      .where(fileFilter(workspaceId, fileId))
+      .orderBy(meetingNotes.meetingKey),
+  )
+
 const conflict = () =>
   new WriteConflict({ message: 'Meeting notes changed during reconciliation.' })
 
@@ -80,28 +99,32 @@ const retryNotesConflicts = <A, E extends { readonly _tag: string }>(
 /**
  * Makes one file match every attached Meeting. Document revision is read
  * before the ledger and Meetings so a concurrent restriction fences this save.
- * A detaching row no longer limits the audience or keeps its link. Only the
+ * A Meeting's pending audience limits it while a narrowing save is in flight,
+ * and stands in for a Meeting that save has not published yet. A detaching row no longer limits the audience or keeps its link. Only the
  * Calendar writer that committed the detach deletes the row.
  */
 const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   { db, brain, workspaceId }: Store,
   fileId: string,
-  { restricts, unlinkedMeeting, text, narrowOnly = false, planned }: Reconcile,
+  { restricts, unlinkedMeeting, text, narrowOnly = false }: Reconcile,
 ) {
   const key = `gdrive:${fileId}`
   const document = yield* brain.readMeetingNotesByCanonicalKey(workspaceId, key)
-  const rows = yield* notesQuery(() =>
-    db.select().from(meetingNotes).where(fileFilter(workspaceId, fileId)),
-  )
-  const attached = rows.filter((row) => !row.detaching)
+  const ledger = yield* readLedger(db, workspaceId, fileId)
+  const rows = ledger.map(({ row }) => row)
+  const attachedLedger = ledger.filter(({ row }) => !row.detaching)
+  const attached = attachedLedger.map(({ row }) => row)
   const meetings = yield* Effect.forEach(attached, (row) =>
     brain.readMeetingByCanonicalKey(workspaceId, row.meetingKey),
   )
-  const [first = [], ...rest] = meetings.map((item, index) =>
-    planned !== undefined && attached[index]?.meetingKey === planned.meetingKey
-      ? planned.userIds
-      : audience(item),
-  )
+  const audiences = meetings.map((item, index) => {
+    const pending = attachedLedger[index]?.pending ?? null
+    if (item === null) return pending ?? []
+    return pending === null
+      ? audience(item)
+      : audience(item).filter((id) => pending.includes(id))
+  })
+  const [first = [], ...rest] = audiences
   const userIds = first.filter(
     (id) =>
       rest.every((ids) => ids.includes(id)) &&
@@ -149,7 +172,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     const sourceIndex = attached.findIndex(
       (row) => row.meetingKey === text.row.meetingKey,
     )
-    const sourceAudience = audience(meetings[sourceIndex] ?? null)
+    const sourceAudience = audiences[sourceIndex] ?? []
     const [membership] = yield* notesQuery(() =>
       db
         .select({ userId: member.userId })
@@ -240,9 +263,8 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
         actor: saved.origin.actor,
       })
   }
-  const latestRows = yield* notesQuery(() =>
-    db.select().from(meetingNotes).where(fileFilter(workspaceId, fileId)),
-  )
+  const latestLedger = yield* readLedger(db, workspaceId, fileId)
+  const latestRows = latestLedger.map(({ row }) => row)
   for (const meeting of meetings) {
     if (
       meeting !== null &&
@@ -266,7 +288,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     brain.readMeetingByCanonicalKey(workspaceId, row.meetingKey),
   )
   if (
-    JSON.stringify(latestRows) !== JSON.stringify(rows) ||
+    JSON.stringify(latestLedger) !== JSON.stringify(ledger) ||
     latestDocument?.revision !== saved.revision ||
     latestMeetings.some(
       (item, index) => item?.revision !== meetings[index]?.revision,
@@ -307,12 +329,9 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
     {
       restricts,
       narrowOnly = false,
-      audience: planned,
     }: {
       restricts: boolean
       narrowOnly?: boolean
-      /** The Meeting audience that a pending write will save. */
-      audience?: readonly string[]
     },
   ) {
     const rows = yield* notesQuery(() =>
@@ -351,10 +370,6 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
             ? undefined
             : meetingKey,
           narrowOnly: narrow,
-          planned:
-            planned === undefined
-              ? undefined
-              : { meetingKey, userIds: planned },
         })
       // New members can push a saved body past Helix's request limit. Keep the
       // saved version for members who already read it instead of failing sync.
@@ -369,19 +384,14 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
 )
 
 /**
- * Cuts every notes Document of a Meeting to the audience its pending write
- * saves. It runs before that write, so a later failure cannot leave notes
- * readable by members the Meeting has just removed.
+ * Cuts every notes Document of a Meeting to the pending audience its save has
+ * committed. It runs before that save writes the Meeting, so a later failure
+ * cannot leave notes readable by members the Meeting is removing.
  */
-export const narrowMeetingNotes = (
-  store: Store,
-  meetingKey: string,
-  userIds: readonly string[],
-) =>
+export const narrowMeetingNotes = (store: Store, meetingKey: string) =>
   reconcileMeetingNotes(store, meetingKey, {
     restricts: true,
     narrowOnly: true,
-    audience: userIds,
   })
 
 /** Saves fetched text only through a fresh Document revision and current audience. */

@@ -7,6 +7,7 @@ import { Brain, type BrainShape } from '@garden/brain/services/brain'
 import { EMBEDDING_DIM } from '@garden/brain/services/embeddings'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import {
+  calendarMeeting,
   calendarSyncState,
   meetingNotes,
   member,
@@ -840,6 +841,128 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         )
       },
     )
+
+    it('keeps a removed member out when a refresh saves between narrowing and a failed Meeting write', async () => {
+      const {
+        db,
+        workspaceId,
+        brain,
+        key,
+        ada,
+        tunde,
+        write,
+        save,
+        document,
+        decline,
+        read,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      let written = false
+      const broken: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (args[0].type !== 'meeting') return yield* brain.addItem(...args)
+            // The refresh reads the narrowed Document but the old Meeting.
+            yield* Effect.promise(() =>
+              save({
+                text: 'Concurrent refresh',
+                modifiedTime: editedModifiedTime,
+              }),
+            )
+            const item = yield* brain.addItem(...args)
+            written = true
+            return item
+          }),
+        readMeetingNotesByCanonicalKey: (...args) =>
+          written
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected notes read failure',
+                  status: 503,
+                }),
+              )
+            : brain.readMeetingNotesByCanonicalKey(...args),
+      }
+      await expect(
+        write(ada.id, decline(ada.id), broken),
+      ).rejects.toBeInstanceOf(HelixError)
+      expect(written).toBe(true)
+      const refreshed = await document()
+      if (refreshed === null) throw new Error('Missing notes Document')
+      expect(refreshed.body).toBe('Concurrent refresh')
+      await expect(read(refreshed.id, tunde.id)).resolves.toBeNull()
+      await expect(read(refreshed.id, ada.id)).resolves.not.toBeNull()
+
+      await write(ada.id, decline(ada.id))
+      const [fence] = await db
+        .select({ pending: calendarMeeting.pendingUserIds })
+        .from(calendarMeeting)
+        .where(
+          and(
+            eq(calendarMeeting.workspaceId, workspaceId),
+            eq(calendarMeeting.meetingKey, key),
+          ),
+        )
+      expect(fence?.pending).toBeNull()
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([ada.id]),
+      })
+    })
+
+    it('narrows a shared file before a Meeting that attaches it publishes', async () => {
+      const { brain, ada, tunde, third, event, write, save, document, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const original = await document()
+      if (original === null) throw new Error('Missing notes Document')
+      const attendees = [tunde, third].map(({ id, email }) => ({
+        email,
+        self: id === tunde.id,
+        responseStatus: 'accepted',
+      }))
+      const second = event(tunde.id, {
+        iCalUID: randomUUID(),
+        organizer: { email: tunde.email, self: true },
+        attendees,
+      })
+      let written = false
+      const broken: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          brain.addItem(...args).pipe(
+            Effect.tap(() =>
+              args[0].type === 'meeting'
+                ? Effect.sync(() => {
+                    written = true
+                  })
+                : Effect.void,
+            ),
+          ),
+        readMeetingNotesByCanonicalKey: (...args) =>
+          written
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected notes read failure',
+                  status: 503,
+                }),
+              )
+            : brain.readMeetingNotesByCanonicalKey(...args),
+      }
+      await expect(write(tunde.id, second, broken)).rejects.toBeInstanceOf(
+        HelixError,
+      )
+      expect(written).toBe(true)
+      await expect(read(original.id, ada.id)).resolves.toBeNull()
+      await expect(read(original.id, tunde.id)).resolves.not.toBeNull()
+
+      await write(tunde.id, second)
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([tunde.id]),
+      })
+    })
 
     it('unlinks and deletes a detached document before removing its row', async () => {
       const { ada, event, write, save, document, rows, noteLinks } =
