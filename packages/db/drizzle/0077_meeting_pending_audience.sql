@@ -1,0 +1,1 @@
+ALTER TABLE "calendar_meeting" ADD COLUMN "pending_user_ids" uuid[];

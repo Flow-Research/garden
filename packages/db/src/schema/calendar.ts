@@ -105,6 +105,12 @@ export const calendarMeeting = pgTable(
     attendeesIncomplete: boolean('attendees_incomplete')
       .notNull()
       .default(false),
+    /**
+     * The audience a narrowing save is about to write. Brain has no
+     * transaction across items, so notes reconciliation intersects with this
+     * until that save finishes, and cannot restore a member it is removing.
+     */
+    pendingUserIds: uuid('pending_user_ids').array(),
   },
   (table) => [primaryKey({ columns: [table.workspaceId, table.meetingKey] })],
 )
