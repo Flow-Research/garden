@@ -964,6 +964,62 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
     })
 
+    it('restarts a notes save when its Meeting is deleted before linking', async () => {
+      const { brain, ada, write, save, meeting, noteLinks } = await setup(
+        testDb.db,
+      )
+      await write(ada.id)
+      let deleted = false
+      const writer: BrainShape = {
+        ...brain,
+        linkItems: (...args) =>
+          Effect.gen(function* () {
+            if (!deleted) {
+              deleted = true
+              const item = yield* Effect.promise(() => meeting())
+              if (item !== null)
+                yield* brain.deleteMeeting({
+                  tenantId: item.tenantId,
+                  itemId: item.id,
+                  ifRevision: item.revision ?? '',
+                })
+            }
+            return yield* brain.linkItems(...args)
+          }),
+      }
+      await expect(save({ writer })).resolves.toBeDefined()
+      expect(deleted).toBe(true)
+      await expect(meeting()).resolves.toBeNull()
+      await expect(noteLinks()).resolves.toEqual([])
+    })
+
+    it('keeps the version and notes revision when the lead saves unchanged attachments', async () => {
+      const { db, workspaceId, key, ada, write, save, document, row } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const version = () =>
+        db
+          .select({ version: calendarMeeting.version })
+          .from(calendarMeeting)
+          .where(
+            and(
+              eq(calendarMeeting.workspaceId, workspaceId),
+              eq(calendarMeeting.meetingKey, key),
+            ),
+          )
+      const before = await version()
+      const saved = await document()
+      await write(ada.id)
+      await expect(version()).resolves.toEqual(before)
+      await expect(document()).resolves.toMatchObject({
+        revision: saved?.revision,
+      })
+      await expect(row()).resolves.toMatchObject({
+        occurredAt: new Date('2026-12-01T14:00:00Z'),
+      })
+    })
+
     it('unlinks and deletes a detached document before removing its row', async () => {
       const { ada, event, write, save, document, rows, noteLinks } =
         await setup(testDb.db)
@@ -1298,6 +1354,46 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(row()).resolves.toMatchObject({
         modifiedTime: firstModifiedTime,
       })
+    })
+
+    it('deletes the placeholder when the first export exceeds the Helix limit', async () => {
+      const { ada, write, save, document, noteLinks } = await setup(testDb.db)
+      await write(ada.id)
+      await expect(
+        save({ text: '\u0000'.repeat(3 * 1024 * 1024) }),
+      ).resolves.toEqual({ kind: 'oversized' })
+      await expect(document()).resolves.toBeNull()
+      await expect(noteLinks()).resolves.toEqual([])
+    })
+
+    it('keeps an unfilled placeholder private and unlinked through Meeting saves', async () => {
+      const { brain, ada, tunde, write, save, document, noteLinks, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      const broken: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          args[0].type === 'document' && args[0].body !== ''
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected fill failure',
+                  status: 503,
+                }),
+              )
+            : brain.addItem(...args),
+      }
+      await expect(save({ writer: broken })).rejects.toBeInstanceOf(HelixError)
+      await write(ada.id)
+      const placeholder = await document()
+      if (placeholder === null) throw new Error('Missing placeholder')
+      expect(placeholder.scope).toEqual(membersScope([ada.id]))
+      await expect(read(placeholder.id, tunde.id)).resolves.toBeNull()
+      await expect(noteLinks()).resolves.toEqual([])
+      await save()
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([ada.id, tunde.id]),
+      })
+      await expect(noteLinks()).resolves.toHaveLength(1)
     })
 
     it('keeps saved notes for current readers when a wider audience exceeds the Helix limit', async () => {

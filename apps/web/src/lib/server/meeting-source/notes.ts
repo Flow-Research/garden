@@ -1,6 +1,10 @@
 import { Kind, type BrainItem, type WorkspaceId } from '@garden/brain/domain'
 import { membersScope, scopeKey } from '@garden/brain/domain/scope'
-import { MeetingNotesTooLarge, WriteConflict } from '@garden/brain/errors'
+import {
+  HelixError,
+  MeetingNotesTooLarge,
+  WriteConflict,
+} from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { calendarMeeting, meetingNotes, member } from '@garden/db/schema'
 import { and, eq, isNull, or, sql } from 'drizzle-orm'
@@ -45,6 +49,9 @@ type Reconcile = {
 
 /** Marks an unfilled placeholder so retries export despite a stale ledger time. */
 export const MEETING_NOTES_PLACEHOLDER_LABEL = 'Meeting notes'
+
+const isPlaceholder = (document: BrainItem) =>
+  document.label === MEETING_NOTES_PLACEHOLDER_LABEL && document.body === ''
 
 /** Selects the persisted attachments of a Meeting, including deletion repair work. */
 export const notesMeetingFilter = (workspaceId: string, key: string) =>
@@ -125,10 +132,41 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       : audience(item).filter((id) => pending.includes(id))
   })
   const [first = [], ...rest] = audiences
+  // Until text fills it, a placeholder reveals that notes exist, so only its
+  // exporter's save may share it.
+  const sharing =
+    text !== undefined || document === null || !isPlaceholder(document)
+  // Brain reports an edge endpoint deleted since our reads as a plain
+  // HelixError; a concurrent delete is a conflict to retry from fresh reads.
+  const linking = <A, E>(
+    effect: Effect.Effect<A, E | HelixError>,
+    meeting: BrainItem,
+    documentId: BrainItem['id'],
+  ) =>
+    effect.pipe(
+      Effect.catchIf(
+        (error): error is HelixError => error instanceof HelixError,
+        (error) =>
+          Effect.gen(function* () {
+            const [current, notes] = yield* Effect.all([
+              brain.readMeetingByCanonicalKey(
+                workspaceId,
+                meeting.canonical?.value ?? '',
+              ),
+              brain.readMeetingNotesByCanonicalKey(workspaceId, key),
+            ])
+            return yield* Effect.fail(
+              current?.id === meeting.id && notes?.id === documentId
+                ? error
+                : conflict(),
+            )
+          }),
+      ),
+    )
   const userIds = first.filter(
     (id) =>
       rest.every((ids) => ids.includes(id)) &&
-      (!narrowOnly || audience(document).includes(id)),
+      ((!narrowOnly && sharing) || audience(document).includes(id)),
   )
 
   if (document !== null) {
@@ -142,12 +180,16 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
         meetingKey,
       )
       if (meeting !== null)
-        yield* brain.unlinkItems({
-          tenantId: workspaceId,
-          from: meeting.id,
-          to: document.id,
-          edge: 'HAS_NOTES',
-        })
+        yield* linking(
+          brain.unlinkItems({
+            tenantId: workspaceId,
+            from: meeting.id,
+            to: document.id,
+            edge: 'HAS_NOTES',
+          }),
+          meeting,
+          document.id,
+        )
     }
   }
   if (userIds.length === 0) {
@@ -253,15 +295,19 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       { ifRevision: document.revision ?? '' },
     )
   }
-  for (const meeting of meetings) {
+  for (const meeting of sharing ? meetings : []) {
     if (meeting !== null)
-      yield* brain.linkItems({
-        tenantId: workspaceId,
-        from: meeting.id,
-        to: saved.id,
-        edge: 'HAS_NOTES',
-        actor: saved.origin.actor,
-      })
+      yield* linking(
+        brain.linkItems({
+          tenantId: workspaceId,
+          from: meeting.id,
+          to: saved.id,
+          edge: 'HAS_NOTES',
+          actor: saved.origin.actor,
+        }),
+        meeting,
+        saved.id,
+      )
   }
   const latestLedger = yield* readLedger(db, workspaceId, fileId)
   const latestRows = latestLedger.map(({ row }) => row)
@@ -272,12 +318,16 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
         (row) => !row.detaching && row.meetingKey === meeting.canonical?.value,
       )
     ) {
-      yield* brain.unlinkItems({
-        tenantId: workspaceId,
-        from: meeting.id,
-        to: saved.id,
-        edge: 'HAS_NOTES',
-      })
+      yield* linking(
+        brain.unlinkItems({
+          tenantId: workspaceId,
+          from: meeting.id,
+          to: saved.id,
+          edge: 'HAS_NOTES',
+        }),
+        meeting,
+        saved.id,
+      )
     }
   }
   const latestDocument = yield* brain.readMeetingNotesByCanonicalKey(
@@ -404,7 +454,34 @@ export const saveMeetingNotes = Effect.fn('MeetingNotes.save')(function* (
   ).pipe(
     Effect.catchIf(
       (error) => error instanceof MeetingNotesTooLarge,
-      () => Effect.succeed({ kind: 'oversized' } as const),
+      () =>
+        discardPlaceholder(store, text.row.fileId).pipe(
+          Effect.as({ kind: 'oversized' } as const),
+        ),
     ),
   )
 })
+
+/** An oversized first export leaves no empty Document behind. */
+const discardPlaceholder = Effect.fn('MeetingNotes.discardPlaceholder')(
+  function* ({ brain, workspaceId }: Store, fileId: string) {
+    const document = yield* brain.readMeetingNotesByCanonicalKey(
+      workspaceId,
+      `gdrive:${fileId}`,
+    )
+    if (document === null || !isPlaceholder(document)) return
+    // A concurrent save that filled it wins.
+    yield* brain
+      .deleteMeetingNotes({
+        tenantId: workspaceId,
+        itemId: document.id,
+        ifRevision: document.revision ?? '',
+      })
+      .pipe(
+        Effect.catchIf(
+          (error) => error instanceof WriteConflict,
+          () => Effect.void,
+        ),
+      )
+  },
+)
