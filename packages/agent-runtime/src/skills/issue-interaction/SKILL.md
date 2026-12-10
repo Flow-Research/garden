@@ -98,6 +98,8 @@ Missing inputs and connectors are a question or a block, never a deliverable. If
 ## Output discipline
 
 - Work products are markdown. Title is one line summarising what's inside. Body is the deliverable.
+- A work product is the document. Issue runs have no Garden document tools, so when the issue asks for a document, report, guide, or explainer, put the full text in `create_work_product`. Reviewers download it as Markdown or Word and save it to Files from the card.
+- Never point a person to a `/workspace/...` path. Your workspace is private to you, and people cannot open it from Garden. Anything they need goes in the work product body.
 - Comments are short. One paragraph or short bullet list. No headers, no preambles, no "Here's what I did:".
 - No tool-call narration in comments. The timeline shows tool events automatically.
 - One question per ask. If you have two, pick the one whose answer unblocks more work.
