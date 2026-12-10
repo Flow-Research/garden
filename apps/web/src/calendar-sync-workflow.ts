@@ -21,6 +21,11 @@ import {
 import { failureFields } from '@/lib/server/meeting-source/failure-fields'
 import { planMeeting } from '@/lib/server/meeting-source/plan'
 import { writeMeeting } from '@/lib/server/meeting-source/write-meeting'
+import { readMeetingNotes } from '@/lib/server/meeting-source/read-notes'
+import {
+  saveMeetingNotes,
+  type NotesRow,
+} from '@/lib/server/meeting-source/notes'
 import {
   beginCalendarSync,
   bindCalendarSource,
@@ -47,16 +52,22 @@ async function withDb<T>(
   env: AppEnv,
   owner: CalendarSyncParams,
   run: (db: Db) => Promise<T>,
+  phase: 'calendar' | 'notes' = 'calendar',
 ) {
   const client = await createRuntimeDbClient(env.HYPERDRIVE)
   const result = await Result.tryPromise(() => run(client.db))
   await Result.tryPromise(() => client.close())
   if (result.isErr()) {
     // A step boundary can drop error types, so log each attempt here.
-    logger.warn('calendar_sync.attempt_failed', {
-      ...owner,
-      ...failureFields(result.error.cause),
-    })
+    logger.warn(
+      phase === 'notes'
+        ? 'meeting_notes.attempt_failed'
+        : 'calendar_sync.attempt_failed',
+      {
+        ...owner,
+        ...failureFields(result.error.cause),
+      },
+    )
     throw result.error.cause
   }
   return result.value
@@ -271,7 +282,10 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       )
       return { status: applied ? status : ('superseded' as const) }
     })
-    if (execution.isOk()) return execution.value
+    if (execution.isOk()) {
+      if (execution.value.status === 'idle') await this.syncNotes(owner, step)
+      return execution.value
+    }
 
     const failedCursor = cursor
     logger.error('calendar_sync.failed', {
@@ -289,6 +303,163 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       )
     }
     return { status: 'failed' as const }
+  }
+
+  /** Notes steps run after the durable Calendar token has been committed. */
+  private async syncNotes(owner: CalendarSyncParams, step: WorkflowStep) {
+    const loaded = await Result.tryPromise(() =>
+      step.do('notes-load', () =>
+        withDb(
+          this.env,
+          owner,
+          (db) =>
+            db
+              .select()
+              .from(schema.meetingNotes)
+              .where(
+                and(
+                  eq(schema.meetingNotes.workspaceId, owner.workspaceId),
+                  eq(schema.meetingNotes.leadUserId, owner.userId),
+                ),
+              )
+              .orderBy(
+                schema.meetingNotes.meetingKey,
+                schema.meetingNotes.fileId,
+              ),
+          'notes',
+        ),
+      ),
+    )
+    await loaded.match({
+      err: async (error) => {
+        logger.error('meeting_notes.failed', {
+          ...owner,
+          ...failureFields(error.cause),
+        })
+      },
+      ok: async (rows) => {
+        for (
+          let start = 0;
+          start < rows.length;
+          start += missingEventsPerStep
+        ) {
+          const batch = rows.slice(start, start + missingEventsPerStep)
+          const result = await Result.tryPromise(() =>
+            step.do(`notes-batch-${start}`, () =>
+              withDb(
+                this.env,
+                owner,
+                async (db) => {
+                  const results = []
+                  for (const row of batch)
+                    results.push(
+                      await Result.tryPromise(() =>
+                        this.syncNote(db, owner, row),
+                      ),
+                    )
+                  // Process every document before retrying a batch containing failures.
+                  const [, errors] = Result.partition(results)
+                  if (errors[0] !== undefined) throw errors[0].cause
+                  return { processed: results.length }
+                },
+                'notes',
+              ),
+            ),
+          )
+          result.tapError((error) =>
+            logger.error('meeting_notes.failed', {
+              ...owner,
+              ...failureFields(error.cause),
+            }),
+          )
+        }
+      },
+    })
+  }
+
+  private async syncNote(db: Db, owner: CalendarSyncParams, row: NotesRow) {
+    const members = await db
+      .select({
+        id: schema.user.id,
+        name: schema.user.name,
+        email: schema.user.email,
+      })
+      .from(schema.member)
+      .innerJoin(schema.user, eq(schema.member.userId, schema.user.id))
+      .where(eq(schema.member.organizationId, owner.workspaceId))
+    if (!members.some(({ id }) => id === row.leadUserId)) return
+    const copy = await runExecutorForEnv(
+      this.env,
+      { tenant: owner.workspaceId, subject: row.leadUserId },
+      (executor) =>
+        Effect.gen(function* () {
+          const source = yield* findGoogleCalendar(executor, row.calendarKey)
+          if (source.kind !== 'ok' || source.value.key !== row.calendarKey)
+            return null
+          return yield* makeGoogleCalendarReader(executor, {
+            connection: source.value.connection,
+          }).getEvent(source.value.id, row.googleEventId)
+        }),
+    )
+    if (copy?.kind !== 'ok') return
+    const membersByEmail = new Map(
+      members.map((member) => [member.email.toLowerCase(), member]),
+    )
+    const plan = planMeeting(copy.value, row.leadUserId, membersByEmail)
+    if (
+      plan.kind !== 'meeting' ||
+      plan.key !== row.meetingKey ||
+      !plan.notesFileIds.includes(row.fileId)
+    )
+      return
+    const baseUrl = this.env.HELIX_URL
+    if (baseUrl === undefined)
+      throw new CalendarSyncError('Brain is missing HELIX_URL.')
+    const live = makeWebBrainLive({
+      baseUrl,
+      apiKey: this.env.HELIX_API_KEY,
+      ai: this.env.AI,
+      files: this.env.BRAIN_FILES,
+    })
+    const env = this.env
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const brain = yield* Brain
+        const workspaceId = WorkspaceId.make(owner.workspaceId)
+        const meeting = yield* brain.readMeetingByCanonicalKey(
+          workspaceId,
+          row.meetingKey,
+        )
+        if (meeting?.scope?.kind !== 'members') return
+        const document = yield* brain.readMeetingNotesByCanonicalKey(
+          workspaceId,
+          `gdrive:${row.fileId}`,
+        )
+        const eligible = new Set(members.map(({ id }) => id))
+        const memberIds = [
+          ...new Set([row.leadUserId, ...meeting.scope.userIds]),
+        ].filter(
+          (id) =>
+            eligible.has(id) &&
+            meeting.scope?.kind === 'members' &&
+            meeting.scope.userIds.includes(id),
+        )
+        const outcome = yield* readMeetingNotes(env, {
+          workspaceId,
+          memberIds,
+          fileId: row.fileId,
+          lastModifiedTime: document === null ? null : row.modifiedTime,
+          organizerEmail: copy.value.organizer?.email ?? '',
+        })
+        if (outcome.kind !== 'notes') return
+        const result = yield* saveMeetingNotes(
+          { db, brain, workspaceId },
+          { ...outcome, row },
+        )
+        if (result.kind === 'oversized')
+          logger.warn('meeting_notes.oversized', { ...owner })
+      }).pipe(Effect.provide(live)),
+    )
   }
 
   private async syncPages(

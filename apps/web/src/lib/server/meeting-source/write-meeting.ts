@@ -16,13 +16,15 @@ import {
   calendarEventLink,
   calendarMeeting,
   calendarSyncState,
+  meetingNotes,
   member,
 } from '@garden/db/schema'
-import { and, eq, getTableColumns, sql } from 'drizzle-orm'
+import { and, eq, getTableColumns, inArray, notInArray, sql } from 'drizzle-orm'
 import { DateTime, Effect, Schedule, Schema } from 'effect'
 import { writeBrainPerson } from '../brain-person'
 import type { Db } from '../db'
 import type { MeetingPlan } from './plan'
+import { notesMeetingFilter, reconcileMeetingNotes } from './notes'
 import {
   calendarIsFresh,
   lockCalendarCursor,
@@ -89,6 +91,13 @@ type MeetingChange = {
   attendeesIncomplete?: boolean
   /** Makes the attendee links match the audience, using these People for new ones. */
   people?: ReadonlyMap<string, ItemId>
+  /** Only confirmMembers.details may supply this lead attachment set. */
+  notes?: {
+    fileIds: readonly string[]
+    leadUserId: string
+    calendarKey: string
+    googleEventId: string
+  }
   /** Updates the Meeting's event links. */
   eventLinks?: (
     tx: MeetingTransaction,
@@ -420,6 +429,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     const nextAudience = change.item ? meetingAudience(change.item) : undefined
     const restricts =
       change.restricts ||
+      change.notes !== undefined ||
       deletes ||
       attendeesIncomplete !== row.attendeesIncomplete ||
       (nextAudience !== undefined &&
@@ -434,10 +444,27 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
 
     if (change.item || deletes || restricts) {
       const guarded = yield* guardMeeting(store, key, version, async (tx) => {
-        if (!restricts) return 'saved'
-        const latest = await readCopies(tx)
-        if (JSON.stringify(latest) !== JSON.stringify(copies)) return 'conflict'
-        await restrict(tx)
+        if (restricts) {
+          const latest = await readCopies(tx)
+          if (JSON.stringify(latest) !== JSON.stringify(copies))
+            return 'conflict'
+          await restrict(tx)
+        }
+        if (change.notes !== undefined && change.notes.fileIds.length > 0) {
+          const { fileIds, ...lead } = change.notes
+          // Reservations are visible before any Brain write can narrow shared notes.
+          await tx
+            .insert(meetingNotes)
+            .values(
+              fileIds.map((fileId) => ({
+                workspaceId,
+                meetingKey: key,
+                fileId,
+                ...lead,
+              })),
+            )
+            .onConflictDoNothing()
+        }
         return 'saved'
       })
       if (guarded === 'superseded') return superseded
@@ -478,8 +505,16 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       }
     }
 
-    const { eventLinks } = change
-    if (eventLinks === undefined && !deletes) return processed
+    yield* reconcileMeetingNotes(
+      store,
+      key,
+      Boolean(restricts),
+      change.notes?.fileIds,
+    )
+
+    const { eventLinks, notes } = change
+    if (eventLinks === undefined && !deletes && notes === undefined)
+      return processed
     const guarded = yield* guardMeeting(store, key, version, async (tx) => {
       if (restricts) await restrict(tx)
       if (deletes) {
@@ -489,6 +524,29 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
           .where(meetingLinksFilter(workspaceId, key))
       }
       await eventLinks?.(tx, item?.id ?? null)
+      if (notes !== undefined) {
+        const { fileIds, ...lead } = notes
+        if (fileIds.length > 0)
+          await tx
+            .update(meetingNotes)
+            .set(lead)
+            .where(
+              and(
+                notesMeetingFilter(workspaceId, key),
+                inArray(meetingNotes.fileId, [...fileIds]),
+              ),
+            )
+        await tx
+          .delete(meetingNotes)
+          .where(
+            and(
+              notesMeetingFilter(workspaceId, key),
+              fileIds.length === 0
+                ? undefined
+                : notInArray(meetingNotes.fileId, [...fileIds]),
+            ),
+          )
+      }
       return 'saved'
     })
     return guarded === 'superseded' ? superseded : processed
@@ -797,6 +855,14 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       (declined(plan) && meetingAuthor(item) === userId)
     const change: MeetingChange = {
       restricts: declined(plan),
+      ...(details !== undefined && {
+        notes: {
+          fileIds: details.notesFileIds,
+          leadUserId: userId,
+          calendarKey: cursor.calendarKey,
+          googleEventId,
+        },
+      }),
       ...(wholeAudience && {
         attendeesIncomplete:
           (details ?? candidate)?.attendeesIncomplete ?? false,
