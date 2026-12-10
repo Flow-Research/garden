@@ -519,6 +519,20 @@
       "when": 1796740294985,
       "tag": "0073_calendar_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1796825527643,
+      "tag": "0074_clear_orphan_project_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1796825527644,
+      "tag": "0075_projects",
+      "breakpoints": true
     }
   ]
 }

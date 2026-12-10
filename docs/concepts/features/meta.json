@@ -2,6 +2,7 @@
   "title": "Features",
   "pages": [
     "issues",
+    "projects",
     "github-webhook-sync",
     "github-issue-sync",
     "chat",
