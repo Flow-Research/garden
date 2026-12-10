@@ -10,7 +10,7 @@ import {
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
-import { Brain } from '@garden/brain'
+import { Brain } from '@garden/brain/services/brain'
 import {
   afterAll,
   beforeAll,
