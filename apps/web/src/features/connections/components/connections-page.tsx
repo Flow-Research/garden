@@ -224,6 +224,45 @@ export function ConnectionsPage({
       ),
     [integrations],
   )
+  const hasPersonalConnection = (integration: ExecutorIntegrationItem) =>
+    integration.connections.some((connection) => {
+      const health = Option.getOrUndefined(connection.health)
+      return (
+        connection.owner === 'user' &&
+        health?.status !== 'expired' &&
+        health?.status !== 'degraded'
+      )
+    })
+  const driveIntegrations = integrations.filter(
+    (integration) =>
+      integration.providerId === 'executor:google_drive' ||
+      integration.providerId === 'google-drive' ||
+      Option.getOrUndefined(integration.gardenConnectorId) === 'google-drive',
+  )
+  const needsMeetingNotesDrive =
+    snapshotQuery.isSuccess &&
+    connectionOwner === 'user' &&
+    !driveIntegrations.some(hasPersonalConnection)
+  const driveEntry = featuredQuery.data?.entries.find(
+    (entry) => entry.providerId === 'executor:google_drive',
+  )
+  const installedDrive =
+    driveIntegrations.find(
+      (integration) => integration.protocol === 'google-api',
+    ) ?? driveIntegrations[0]
+  const connectMeetingNotesDrive = () => {
+    if (installedDrive) {
+      startInstalledConnection(installedDrive)
+    } else if (driveEntry) {
+      directConnectMutation.mutate({
+        entry: driveEntry,
+        source: driveEntry.sources.includes('openapi')
+          ? 'openapi'
+          : driveEntry.sources[0],
+        owner: 'user',
+      })
+    }
+  }
   const scopedIntegrations = useMemo(
     () =>
       installedIntegrations.filter(
@@ -505,6 +544,18 @@ export function ConnectionsPage({
                       busy={false}
                       onInspect={() => undefined}
                       onManage={() => manageIntegration(integration.slug)}
+                      onConnectDrive={
+                        needsMeetingNotesDrive &&
+                        integration.providerId === 'executor:google_calendar' &&
+                        hasPersonalConnection(integration)
+                          ? connectMeetingNotesDrive
+                          : undefined
+                      }
+                      connectingDrive={
+                        connectionMutation.isPending ||
+                        directConnectMutation.isPending ||
+                        (!driveEntry && !installedDrive)
+                      }
                     />
                   ))}
                 </ul>
