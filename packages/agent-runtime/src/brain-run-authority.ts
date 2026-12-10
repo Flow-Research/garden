@@ -60,6 +60,22 @@ export function isHistoryUnverifiedMessage(reason: string) {
   return historyUnverifiedMessages.has(reason)
 }
 
+/**
+ * Whether an authority check failed because its database query failed, as
+ * opposed to a refusal. `queryBrainAuthority` sets `cause` only for a failed
+ * query, so callers can retry the one and respect the other.
+ */
+export function isTransientBrainAuthorityFailure(error: unknown): boolean {
+  if (BrainRunAuthorityError.is(error)) return error.cause !== undefined
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'cause' in error &&
+    BrainRunAuthorityError.is(error.cause) &&
+    error.cause.cause !== undefined
+  )
+}
+
 /** Each fresh authorization query owns and closes its invocation-local socket. */
 async function queryBrainAuthority<T>(
   databaseUrl: string,

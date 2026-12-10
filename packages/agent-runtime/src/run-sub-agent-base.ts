@@ -985,8 +985,7 @@ export abstract class RunSubAgentBase<
     const entry = await this.verifyRunEntry(runId)
     if (entry.isErr()) throw entry.error
     const statusResult = await this.readRunStatus(runId)
-    if (statusResult.isErr())
-      throw await this.errorForOutput(runId, statusResult.error)
+    if (statusResult.isErr()) throw statusResult.error
     return {
       status: statusResult.value,
       ...(await this.readWorkflowTurnSummary(runId)),

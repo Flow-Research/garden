@@ -75,9 +75,15 @@ Files, finished runs and personal calendars add knowledge to the Brain. Write-ba
 
 ## When a run is written back
 
-A finished issue or automation run adds what it learned to the Brain in a step of its own `RunWorkflow`. The step, `brain-write-back`, runs after the turn that ends the run and before the Workflow reports the run complete. It calls `AgentDO.writeBackRun`, which reads the run's status, workspace, owner and summary again from the run facet. It skips runs with no workspace or an empty summary, and runs whose status is not `succeeded` or `blocked` (issues) or `completed` (automations). Otherwise it starts the one-shot write-back facet and waits for its turn to finish.
+A finished issue or automation run adds what it learned to the Brain before its `RunWorkflow` reports the run complete. Only a run whose last turn ends `succeeded` or `blocked` (issues) or `completed` (automations) is written back. That turn's completion carries the issue context generation that produced the run's summary.
 
-Workflow owns the retries. A failed write-back is tried again with the same retry policy as a turn. A write-back that succeeded is replayed from the step cache and does not run again. A write-back that still fails after its retries is logged as `run_workflow.brain_write_back_failed`, and the run keeps its status.
+The write-back has the same submit-and-wait shape as a run turn:
+
+1. `brain-write-back-submit` calls `AgentDO.submitBrainWriteBack`. It skips a run already written back, then reads the run's status, workspace, owner and summary from the issue facet of that context generation, so a later context reset cannot move the check to another context. It skips runs with no workspace or an empty summary. Otherwise it submits one write-back turn to the run's write-back facet, with the submission id `brain-write-back:<kind>:<runId>`.
+2. The Workflow waits for the write-back facet's `onSubmissionStatus` event, bounded the way a run turn's wait is, reading Think's submission status after each timeout.
+3. `brain-write-back-finish` calls `AgentDO.finishBrainWriteBack`, which reads how the turn ended and deletes the facet. A completed write-back is recorded in the AgentDO table `brain_written_back_runs`.
+
+A run is written back at most once. A retried or overlapping submit reattaches to the same submission instead of starting a second model pass, and Think's submission recovery resumes a turn cut off by an eviction. The `brain_written_back_runs` row stops a restarted Workflow instance, whose step cache is gone, from writing the run back again. A summary read that fails on the database throws, so the submit step retries it. A refused Brain grant skips the run. A write-back turn that ends in error is not run again; it is logged as `run_workflow.brain_write_back_failed`, and the run keeps its status.
 
 The run's ledger row is final before this step starts. The facet writes `succeeded` or `completed` during the run's last turn, so the board shows a run as finished while its write-back may still be running. Read the Brain after the Workflow instance completes, not after the run row changes. [Known gaps](../../reference/known-gaps.md) tracks the visible half of this.
 

@@ -6,6 +6,7 @@ import {
 import {
   Session,
   Think,
+  type ThinkSubmissionInspection,
   type TurnConfig,
   type TurnContext,
 } from '@cloudflare/think'
@@ -18,11 +19,18 @@ import { thinkTurnTelemetry } from './think-telemetry'
 import {
   BRAIN_WRITE_BACK_SYSTEM_PROMPT,
   BRAIN_WRITE_BACK_TOOL_NAMES,
+  brainWriteBackSubmissionId,
   brainWriteBackToolContext,
   createBrainWriteBackMessage,
   createBrainWriteBackTools,
   type BrainWriteBackRunInput,
 } from './brain-write-back'
+import {
+  getRunWorkflowTurnCompleteEventType,
+  type RunWorkflowBinding,
+  type RunWorkflowTurnCompleteEvent,
+} from './run-workflow'
+import { isTerminalSubmissionStatus } from './runtime-utils'
 
 type AgentRuntimeEnv = Cloudflare.Env & {
   AI: Ai
@@ -31,6 +39,7 @@ type AgentRuntimeEnv = Cloudflare.Env & {
   BRAIN_FILES: R2Bucket
   FILES: R2Bucket
   HYPERDRIVE: Hyperdrive
+  RUN_WORKFLOW: RunWorkflowBinding
   HELIX_URL?: string
   HELIX_API_KEY?: string
   VITE_PUBLIC_POSTHOG_HOST?: string
@@ -201,56 +210,81 @@ export class BrainWriteBackSubAgent extends Think<AgentRuntimeEnv> {
     )
   }
 
+  /**
+   * Submits the write-back turn and returns while it runs. The submission id
+   * is fixed per run, so a repeated call reattaches to the same turn, and
+   * Think's submission recovery resumes it after an eviction instead of
+   * starting a second pass.
+   */
   async runWriteBack(
     input: BrainWriteBackRunInput,
-  ): Promise<{ status: 'completed' }> {
-    return Effect.runPromise(
-      Effect.sync(() => {
-        this.configure<BrainWriteBackConfig>({
-          ...brainWriteBackToolContext(input),
-          origin: {
-            runtimeName: this.parentPath.at(-1)?.name ?? '',
-            objectId: input.originObjectId,
-            runId: input.runId,
-            runKind: input.runKind,
-            agentId: input.agentId,
-            workspaceId: input.workspaceId,
-            ownerUserId: input.ownerUserId,
-          },
-          originGeneration: input.originGeneration,
-          ...(input.runKind === 'issue'
-            ? { readAudience: 'org' as const }
-            : {}),
-        })
-        const message: UIMessage = {
-          id: `brain-write-back:${input.runKind}:${input.runId}:summary`,
-          role: 'user',
-          parts: [{ type: 'text', text: createBrainWriteBackMessage(input) }],
-        }
-        return message
-      }).pipe(
-        Effect.andThen((message) =>
-          Effect.tryPromise({
-            try: () => this.saveMessages([message]),
-            catch: () =>
-              new BrainWriteBackTurnError({
-                operation: 'save write-back messages',
-                message: 'Brain write-back turn failed.',
-              }),
-          }),
-        ),
-        Effect.flatMap((result) => {
-          if (result.status === 'completed') {
-            return Effect.succeed({ status: 'completed' as const })
-          }
-          return Effect.fail(
-            new BrainWriteBackTurnError({
-              operation: 'complete write-back turn',
-              message: `Brain write-back turn ${result.status}`,
-            }),
-          )
-        }),
-      ),
+  ): Promise<{ submissionId: string; status: string }> {
+    this.configure<BrainWriteBackConfig>({
+      ...brainWriteBackToolContext(input),
+      origin: {
+        runtimeName: this.parentPath.at(-1)?.name ?? '',
+        objectId: input.originObjectId,
+        runId: input.runId,
+        runKind: input.runKind,
+        agentId: input.agentId,
+        workspaceId: input.workspaceId,
+        ownerUserId: input.ownerUserId,
+      },
+      originGeneration: input.originGeneration,
+      ...(input.runKind === 'issue' ? { readAudience: 'org' as const } : {}),
+    })
+    const submissionId = brainWriteBackSubmissionId(input)
+    const message: UIMessage = {
+      id: `${submissionId}:summary`,
+      role: 'user',
+      parts: [{ type: 'text', text: createBrainWriteBackMessage(input) }],
+    }
+    const submitted = await this.submitMessages([message], {
+      submissionId,
+      idempotencyKey: submissionId,
+      metadata: { runId: input.runId },
+    })
+    return { submissionId: submitted.submissionId, status: submitted.status }
+  }
+
+  /** Think's status for the write-back turn, or null before it was submitted. */
+  async readWriteBackStatus(
+    submissionId: string,
+  ): Promise<{ status: string | null }> {
+    const inspection = await this.inspectSubmission(submissionId)
+    return { status: inspection?.status ?? null }
+  }
+
+  /**
+   * Wakes the run's Workflow when the write-back turn settles. Workflow also
+   * polls `readWriteBackStatus`, so a lost event delays it rather than
+   * stranding it.
+   */
+  override async onSubmissionStatus(submission: ThinkSubmissionInspection) {
+    if (!isTerminalSubmissionStatus(submission.status)) return
+    const runId = submission.metadata?.runId
+    if (typeof runId !== 'string') return
+    const payload: RunWorkflowTurnCompleteEvent = {
+      submissionId: submission.submissionId,
+      status: submission.status,
+    }
+    const sent = await Result.tryPromise(
+      {
+        try: async () => {
+          const instance = await this.env.RUN_WORKFLOW.get(runId)
+          await instance.sendEvent({
+            type: getRunWorkflowTurnCompleteEventType(submission.submissionId),
+            payload,
+          })
+        },
+        catch: (cause) => cause,
+      },
+      { retry: { times: 3, delayMs: 250, backoff: 'exponential' } },
     )
+    if (sent.isErr())
+      console.warn('brain_write_back.workflow_notify_failed', {
+        runId,
+        submissionId: submission.submissionId,
+      })
   }
 }
