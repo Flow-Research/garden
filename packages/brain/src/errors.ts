@@ -25,6 +25,18 @@ export class HelixError extends BrainError<'HelixError'> {
   }
 }
 
+/** A Drive notes write exceeds Helix's serialized request limit. */
+export class MeetingNotesTooLarge extends HelixError {
+  readonly requestBytes: number
+  readonly limitBytes: number
+
+  constructor(requestBytes: number, limitBytes: number) {
+    super({ message: 'Meeting notes exceed the Brain request size limit.' })
+    this.requestBytes = requestBytes
+    this.limitBytes = limitBytes
+  }
+}
+
 export class WriteConflict extends BrainError<'WriteConflict'> {
   readonly _tag = 'WriteConflict' as const
 }
