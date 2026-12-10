@@ -32,6 +32,7 @@ export interface DeploymentTarget {
   readonly sandboxId: string
   readonly sandboxName: string
   readonly aiGatewayId: string
+  readonly aiGatewayAuthentication: boolean
   readonly environment: 'production' | 'development'
   readonly bindConfiguredBetterAuthUrl: boolean
   readonly emptyBucketsOnDestroy: boolean

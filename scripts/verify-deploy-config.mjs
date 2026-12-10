@@ -57,6 +57,22 @@ assert.equal(deploymentTargets.staging.emptyBucketsOnDestroy, false)
 assert.equal(deploymentTargets.preview.emptyBucketsOnDestroy, true)
 assert.equal(deploymentTargets.preview.databaseUrlEnv, 'DATABASE_URL')
 
+for (const [key, target] of Object.entries(deploymentTargets)) {
+  assert.equal(
+    typeof target.aiGatewayAuthentication,
+    'boolean',
+    `${key} must choose AI Gateway authentication explicitly`,
+  )
+}
+for (const key of ['staging', 'dev', 'preview']) {
+  assert.equal(
+    deploymentTargets[key].aiGatewayAuthentication,
+    false,
+    `${key} AI Gateway authentication cannot be enabled by this deploy config`,
+  )
+}
+assert.equal(deploymentTargets.eval.aiGatewayAuthentication, true)
+
 assert.match(publicWranglerSources[0], /"name": "garden-staging"/)
 assert.match(publicWranglerSources[1], /"name": "garden-local"/)
 
@@ -210,6 +226,10 @@ assert.match(
 )
 assert.match(alchemySource, /BROWSER:\s*Cloudflare\.Workers\.Browser\(\)/)
 assert.match(alchemySource, /AI:\s*Cloudflare\.Workers\.AI\(\)/)
+assert.match(
+  alchemySource,
+  /authentication:\s*deployTarget\.aiGatewayAuthentication/,
+)
 assert.match(alchemySource, /\.bind\(deployTarget\.automationTriggerId,\s*\{/)
 assert.match(
   alchemySource,
