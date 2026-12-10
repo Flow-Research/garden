@@ -135,6 +135,11 @@ export type RunKind = 'issue' | 'automation'
 
 export type RunTurnMode = 'start' | 'resume'
 
+/** How a person-approval wait ended before a resume turn. */
+export type ApprovalWaitSettlement =
+  | { kind: 'continue'; note: string | null }
+  | { kind: 'stop'; status: string }
+
 export type RunTurnInput = {
   runId: string
   turn: number
@@ -411,6 +416,28 @@ export abstract class RunSubAgentBase<
   }
 
   /**
+   * Moves the run to a person-approval wait when its settled turn left
+   * approvals pending, and reports whether the run is waiting on one. Run
+   * kinds without an approval wait keep the default.
+   */
+  protected async holdForPendingApproval(
+    _runId: string,
+  ): Promise<ResultValue<boolean, RunSubAgentError>> {
+    return Result.ok(false)
+  }
+
+  /**
+   * Settles a person-approval wait before the resume turn of a run that was
+   * `waiting_for_approval`. `continue` carries the text the resume prompt
+   * adds; `stop` names the run status to report without starting a turn.
+   */
+  protected async settleApprovalWait(
+    _runId: string,
+  ): Promise<ResultValue<ApprovalWaitSettlement, RunSubAgentError>> {
+    return Result.ok({ kind: 'continue', note: null })
+  }
+
+  /**
    * What a settled turn left the run waiting on outside the agent loop.
    * `RunWorkflow` waits on it before the next turn. Run kinds that never
    * pause this way keep the default.
@@ -441,8 +468,12 @@ export abstract class RunSubAgentBase<
   protected async buildTurnPrompt(
     mode: RunTurnMode,
     _input: TInput,
+    approvalNote: string | null = null,
   ): Promise<ResultValue<string, RunSubAgentError>> {
-    return Result.ok(this.turnPrompt(mode))
+    const prompt = this.turnPrompt(mode)
+    return Result.ok(
+      approvalNote === null ? prompt : `${prompt}\n\n${approvalNote}`,
+    )
   }
 
   /**
@@ -851,7 +882,19 @@ export abstract class RunSubAgentBase<
       return { kind: 'run_status', status: 'cancelled' }
     }
 
-    const driveResult = await this.driveTurn(mode, input)
+    let approvalNote: string | null = null
+    if (mode === 'resume' && runRow?.status === 'waiting_for_approval') {
+      const settled = await this.settleApprovalWait(input.runId)
+      if (settled.isErr()) {
+        await this.closeFailedRun(input.runId, settled.error.message)
+        throw await this.errorForOutput(input.runId, settled.error)
+      }
+      if (settled.value.kind === 'stop')
+        return { kind: 'run_status', status: settled.value.status }
+      approvalNote = settled.value.note
+    }
+
+    const driveResult = await this.driveTurn(mode, input, approvalNote)
     if (
       driveResult.isErr() &&
       driveResult.error.code === 'history_unverified' &&
@@ -957,6 +1000,14 @@ export abstract class RunSubAgentBase<
       if (failedResult.isErr())
         throw await this.errorForOutput(input.runId, failedResult.error)
       this.clearTurnState()
+    }
+
+    if (inspection.status === 'completed') {
+      const held = await this.holdForPendingApproval(input.runId)
+      if (held.isErr()) {
+        await this.closeFailedRun(input.runId, held.error.message)
+        throw await this.errorForOutput(input.runId, held.error)
+      }
     }
 
     const statusResult = await this.readRunStatus(input.runId)
@@ -1114,6 +1165,7 @@ export abstract class RunSubAgentBase<
   private async driveTurn(
     mode: RunTurnMode,
     input: TInput,
+    approvalNote: string | null,
   ): Promise<ResultValue<DriveTurnResult, RunSubAgentError>> {
     const loadedResult = await this.loadTurnContext(input.runId)
     if (loadedResult.isErr()) return Result.err(loadedResult.error)
@@ -1137,7 +1189,7 @@ export abstract class RunSubAgentBase<
     this.currentPermissions = loadedResult.value.permissions
     this.activateRun(loadedResult.value)
 
-    const promptResult = await this.buildTurnPrompt(mode, input)
+    const promptResult = await this.buildTurnPrompt(mode, input, approvalNote)
     if (promptResult.isErr()) return Result.err(promptResult.error)
 
     const submissionId = `${this.runConfig().kind}-run:${input.runId}:${input.turn}:${mode}`
