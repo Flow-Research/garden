@@ -2,13 +2,13 @@ import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Option, Schema } from 'effect'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkspaceIdProvider } from '@garden/app-state/hooks'
 import {
   ExecutorIntegrationItem,
   ExecutorRegistryEntry,
 } from '@/lib/executor-contract'
-import { connectIntegration } from '@/lib/api/executor'
+import { connectIntegration, searchRegistry } from '@/lib/api/executor'
 import { listConnections, mutateConnection } from '@/lib/api'
 import { workspaceKeys } from '@/lib/workspace/queries'
 import { ConnectionsPage } from './connections-page'
@@ -68,6 +68,7 @@ function integration(
   owner: 'user' | 'org' = 'user',
   connected = true,
   providerId = `executor:${slug}`,
+  health?: { status: string; checkedAt: number },
 ) {
   return Schema.decodeUnknownSync(ExecutorIntegrationItem)({
     slug,
@@ -80,7 +81,14 @@ function integration(
     canRefresh: true,
     authMethods: [],
     connections: connected
-      ? [{ owner, name: 'default', address: `tools.${slug}.${owner}.default` }]
+      ? [
+          {
+            owner,
+            name: 'default',
+            address: `tools.${slug}.${owner}.default`,
+            ...(health && { health }),
+          },
+        ]
       : [],
     tools: [],
   })
@@ -126,6 +134,10 @@ describe('ConnectionsPage focused connector', () => {
 })
 
 describe('meeting notes Drive prompt', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
   it('starts personal Drive installation beside a connected Calendar', async () => {
     renderPage([integration('google_calendar')])
     const prompt = await screen.findByRole('button', { name: PROMPT })
@@ -143,14 +155,47 @@ describe('meeting notes Drive prompt', () => {
     )
   })
 
-  it('reuses the installed Drive connection action', async () => {
-    renderPage([
-      integration('google_calendar'),
-      integration('google_drive', 'user', false),
-    ])
-    fireEvent.click(await screen.findByRole('button', { name: PROMPT }))
+  it.each([
+    {
+      name: 'no connection',
+      items: [integration('google_drive', 'user', false)],
+    },
+    {
+      name: 'an expired personal connection',
+      items: [
+        integration('google_drive', 'user', true, undefined, {
+          status: 'expired',
+          checkedAt: 0,
+        }),
+      ],
+    },
+    {
+      name: 'a workspace connection',
+      items: [integration('google_drive', 'org')],
+    },
+  ])(
+    'opens the installed Drive for personal authorization with $name',
+    async ({ items }) => {
+      renderPage([integration('google_calendar'), ...items])
+      fireEvent.click(await screen.findByRole('button', { name: PROMPT }))
+      expect(
+        await screen.findByRole('button', { name: 'Close manage drawer' }),
+      ).toBeVisible()
+      expect(mutateConnection).not.toHaveBeenCalled()
+    },
+  )
+
+  it('retries the catalog when Drive could not be loaded', async () => {
+    vi.mocked(searchRegistry).mockRejectedValueOnce(new Error('offline'))
+    renderPage([integration('google_calendar')])
+    const prompt = await screen.findByRole('button', { name: PROMPT })
+    expect(prompt).toBeEnabled()
+    fireEvent.click(prompt)
     await waitFor(() =>
-      expect(mutateConnection).toHaveBeenCalledWith('google_drive', 'connect'),
+      expect(connectIntegration).toHaveBeenCalledWith(
+        { entry: driveEntry, source: 'openapi', owner: 'user' },
+        expect.anything(),
+      ),
     )
   })
 

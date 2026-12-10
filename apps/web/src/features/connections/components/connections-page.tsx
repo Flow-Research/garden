@@ -243,25 +243,33 @@ export function ConnectionsPage({
     snapshotQuery.isSuccess &&
     connectionOwner === 'user' &&
     !driveIntegrations.some(hasPersonalConnection)
-  const driveEntry = featuredQuery.data?.entries.find(
-    (entry) => entry.providerId === 'executor:google_drive',
-  )
+  const findDriveEntry = (entries: readonly RegistryEntry[] = []) =>
+    entries.find((entry) => entry.providerId === 'executor:google_drive')
   const installedDrive =
     driveIntegrations.find(
       (integration) => integration.protocol === 'google-api',
     ) ?? driveIntegrations[0]
-  const connectMeetingNotesDrive = () => {
+  const connectMeetingNotesDrive = async () => {
+    // The connect action reports success for any existing connection, including
+    // an expired personal or a workspace one, so only the drawer can authorize.
     if (installedDrive) {
-      startInstalledConnection(installedDrive)
-    } else if (driveEntry) {
-      directConnectMutation.mutate({
-        entry: driveEntry,
-        source: driveEntry.sources.includes('openapi')
-          ? 'openapi'
-          : driveEntry.sources[0],
-        owner: 'user',
-      })
+      manageIntegration(installedDrive.slug)
+      return
     }
+    const driveEntry =
+      findDriveEntry(featuredQuery.data?.entries) ??
+      findDriveEntry((await featuredQuery.refetch()).data?.entries)
+    if (!driveEntry) {
+      toast.error('Garden could not load Google Drive. Try again.')
+      return
+    }
+    directConnectMutation.mutate({
+      entry: driveEntry,
+      source: driveEntry.sources.includes('openapi')
+        ? 'openapi'
+        : driveEntry.sources[0],
+      owner: 'user',
+    })
   }
   const scopedIntegrations = useMemo(
     () =>
@@ -548,13 +556,12 @@ export function ConnectionsPage({
                         needsMeetingNotesDrive &&
                         integration.providerId === 'executor:google_calendar' &&
                         hasPersonalConnection(integration)
-                          ? connectMeetingNotesDrive
+                          ? () => void connectMeetingNotesDrive()
                           : undefined
                       }
                       connectingDrive={
-                        connectionMutation.isPending ||
                         directConnectMutation.isPending ||
-                        (!driveEntry && !installedDrive)
+                        (!installedDrive && featuredQuery.isFetching)
                       }
                     />
                   ))}
