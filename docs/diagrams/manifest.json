@@ -12,10 +12,7 @@
     },
     "garden-deployment": {
       "title": "Deployment and storage",
-      "watches": [
-        "apps/web/wrangler.jsonc",
-        "alchemy.run.ts"
-      ]
+      "watches": ["apps/web/wrangler.jsonc", "alchemy.run.ts"]
     },
     "garden-issue-run": {
       "title": "Garden run and context",
@@ -27,21 +24,15 @@
     },
     "garden-member-connector": {
       "title": "Member connector access",
-      "watches": [
-        "apps/web/src/lib/server/executor-engine/"
-      ]
+      "watches": ["apps/web/src/lib/server/executor-engine/"]
     },
     "garden-host-launch": {
       "title": "Host launch protocol",
-      "watches": [
-        "packages/server/src/execution-hosts/"
-      ]
+      "watches": ["packages/server/src/execution-hosts/"]
     },
     "garden-host-intervention": {
       "title": "Intervention and recovery",
-      "watches": [
-        "packages/server/src/execution-hosts/"
-      ]
+      "watches": ["packages/server/src/execution-hosts/"]
     },
     "garden-overview": {
       "title": "Garden overview",
@@ -148,6 +139,8 @@
         "packages/brain/src/services/write-back.ts",
         "packages/brain/src/domain/scope.ts",
         "apps/web/src/lib/server/meeting-source/write-meeting.ts",
+        "apps/web/src/lib/server/meeting-source/notes.ts",
+        "packages/db/src/schema/calendar.ts",
         "packages/agent-runtime/src/brain-write-back.ts",
         "packages/agent-runtime/src/brain-injection.ts",
         "packages/agent-runtime/src/agent-tools/brain.ts",
@@ -164,6 +157,8 @@
         "apps/web/src/lib/server/executor-engine/plugins.ts",
         "apps/web/src/lib/server/executor-engine/direct-decide-mcp.ts",
         "apps/web/src/lib/server/google-calendar-reader.ts",
+        "apps/web/src/lib/server/google-drive-reader.ts",
+        "apps/web/src/lib/server/meeting-source/read-notes.ts",
         "apps/web/src/calendar-sync-workflow.ts",
         "apps/web/wrangler.jsonc",
         "packages/core/src/teams/"
