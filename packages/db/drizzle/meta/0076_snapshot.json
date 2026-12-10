@@ -1,5 +1,5 @@
 {
-  "id": "bf3ed426-e007-4824-a311-1e30660ed66a",
+  "id": "ae06e658-df05-4992-b3f7-da3ed9f93096",
   "prevId": "2374a244-baa9-41de-aa01-eac9df46bff0",
   "version": "7",
   "dialect": "postgresql",
@@ -9061,6 +9061,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "detaching": {
+          "name": "detaching",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {

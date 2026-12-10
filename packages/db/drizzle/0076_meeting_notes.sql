@@ -9,6 +9,7 @@ CREATE TABLE "meeting_notes" (
 	"calendar_key" text NOT NULL,
 	"google_event_id" text NOT NULL,
 	"modified_time" text,
+	"detaching" boolean DEFAULT false NOT NULL,
 	CONSTRAINT "meeting_notes_workspace_id_meeting_key_file_id_pk" PRIMARY KEY("workspace_id","meeting_key","file_id")
 );
 --> statement-breakpoint

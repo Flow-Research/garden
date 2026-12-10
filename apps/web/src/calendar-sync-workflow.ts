@@ -321,6 +321,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                 and(
                   eq(schema.meetingNotes.workspaceId, owner.workspaceId),
                   eq(schema.meetingNotes.leadUserId, owner.userId),
+                  eq(schema.meetingNotes.detaching, false),
                 ),
               )
               .orderBy(

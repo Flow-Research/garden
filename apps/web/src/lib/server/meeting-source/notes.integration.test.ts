@@ -477,8 +477,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
     })
 
-    it('deletes notes with a Meeting and retains the row for retry repair', async () => {
-      const { ada, tunde, event, write, save, document, meeting, row } =
+    it('deletes notes and their row with a Meeting', async () => {
+      const { ada, tunde, event, write, save, document, meeting, rows } =
         await setup(testDb.db)
       await write(ada.id)
       await save()
@@ -492,9 +492,89 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await write(ada.id, declined)
       await expect(meeting()).resolves.toBeNull()
       await expect(document()).resolves.toBeNull()
-      await expect(row()).resolves.toMatchObject({ modifiedTime: null })
+      await expect(rows()).resolves.toEqual([])
       await write(ada.id, declined)
       await expect(document()).resolves.toBeNull()
+    })
+
+    it('keeps a shared file for the other Meeting when one Meeting is deleted', async () => {
+      const {
+        ada,
+        tunde,
+        third,
+        event,
+        write,
+        save,
+        document,
+        meeting,
+        rows,
+        noteLinks,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const secondUid = randomUUID()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: secondUid,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'accepted' }],
+        }),
+      )
+      const shared = await document()
+      expect(shared?.scope).toEqual(membersScope([tunde.id]))
+      await write(
+        ada.id,
+        event(ada.id, {
+          attendees: [ada, tunde].map(({ email }) => ({
+            email,
+            self: email === ada.email,
+            responseStatus: 'declined',
+          })),
+        }),
+      )
+      await expect(meeting()).resolves.toBeNull()
+      expect((await rows()).map((value) => value.meetingKey)).toEqual([
+        `gcal:${secondUid}`,
+      ])
+      await expect(document()).resolves.toMatchObject({
+        id: shared?.id,
+        body: shared?.body,
+        scope: membersScope([tunde.id, third.id]),
+      })
+      await expect(noteLinks(`gcal:${secondUid}`)).resolves.toEqual([
+        shared?.id,
+      ])
+    })
+
+    it('retires a reservation whose Meeting never published', async () => {
+      const { db, ada, tunde, key, event, write, save, document, row, rows } =
+        await setup(testDb.db)
+      await write(ada.id)
+      const abandonedUid = randomUUID()
+      const abandoned = event(ada.id, {
+        iCalUID: abandonedUid,
+        attendees: [ada, tunde].map(({ email }) => ({
+          email,
+          self: email === ada.email,
+          responseStatus: 'declined',
+        })),
+      })
+      // A Calendar writer reserved the file, then stopped before its Meeting.
+      await db.insert(meetingNotes).values({
+        ...(await row()),
+        meetingKey: `gcal:${abandonedUid}`,
+        googleEventId: abandoned.id,
+      })
+      await save()
+      await expect(document()).resolves.toBeNull()
+      await write(ada.id, abandoned)
+      expect((await rows()).map((value) => value.meetingKey)).toEqual([key])
+      await save()
+      await expect(document()).resolves.toMatchObject({
+        body: 'Decisions\nNext steps\n',
+        scope: membersScope([ada.id, tunde.id]),
+      })
     })
 
     it('skips fetched text when the reading member was removed before save', async () => {
@@ -549,14 +629,24 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               return yield* brain.addItem(...args)
             }),
         }
-        await save({ memberId: tunde.id, text: 'Fetched private text', writer })
+        await save({
+          memberId: tunde.id,
+          text: 'Fetched private text',
+          modifiedTime: editedModifiedTime,
+          writer,
+        })
         expect(interleaved).toBe(true)
         const saved = await document()
-        expect(saved?.body).not.toBe('Fetched private text')
-        expect(saved?.scope).toEqual(membersScope([ada.id]))
-        if (saved === null)
-          throw new Error('Missing document after restriction')
-        await expect(read(saved.id, tunde.id)).resolves.toBeNull()
+        // Narrowing the placeholder to readers it already had leaves nobody,
+        // so it is deleted before the Meeting removes Tunde.
+        if (boundary === 'placeholder creation') expect(saved).toBeNull()
+        else {
+          expect(saved?.body).toBe('Decisions\nNext steps\n')
+          expect(saved?.scope).toEqual(membersScope([ada.id]))
+          if (saved === null)
+            throw new Error('Missing document after restriction')
+          await expect(read(saved.id, tunde.id)).resolves.toBeNull()
+        }
       },
     )
 
@@ -618,20 +708,114 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(document()).resolves.toBeNull()
     })
 
+    it('skips and unlinks a save from an attachment being removed', async () => {
+      const {
+        db,
+        workspaceId,
+        ada,
+        tunde,
+        third,
+        key,
+        event,
+        write,
+        save,
+        document,
+        noteLinks,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const secondUid = randomUUID()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: secondUid,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'accepted' }],
+        }),
+      )
+      const shared = await document()
+      // A Calendar writer committed the detach, then stopped before reconciling.
+      await db
+        .update(meetingNotes)
+        .set({ detaching: true })
+        .where(
+          and(
+            eq(meetingNotes.workspaceId, workspaceId),
+            eq(meetingNotes.meetingKey, key),
+          ),
+        )
+      await expect(
+        save({
+          text: 'Detached private text',
+          modifiedTime: editedModifiedTime,
+        }),
+      ).resolves.toEqual({ kind: 'skipped' })
+      await expect(document()).resolves.toMatchObject({
+        id: shared?.id,
+        body: shared?.body,
+      })
+      await expect(noteLinks()).resolves.toEqual([])
+      await expect(noteLinks(`gcal:${secondUid}`)).resolves.toEqual([
+        shared?.id,
+      ])
+    })
+
+    it('keeps the newer body and checkpoint when an older export saves late', async () => {
+      const { ada, write, save, document, row } = await setup(testDb.db)
+      await write(ada.id)
+      await save({ text: 'Edited\nnotes', modifiedTime: editedModifiedTime })
+      await expect(save({ text: 'Older export' })).resolves.toEqual({
+        kind: 'saved',
+      })
+      await expect(document()).resolves.toMatchObject({ body: 'Edited\nnotes' })
+      await expect(row()).resolves.toMatchObject({
+        modifiedTime: editedModifiedTime,
+      })
+    })
+
     it.each(['restriction', 'deletion'] as const)(
-      'repairs failure between Meeting and notes writes after %s',
+      'revokes notes before a failure after the Meeting %s, then repairs on retry',
       async (operation) => {
-        const { brain, ada, tunde, event, write, save, document, decline } =
-          await setup(testDb.db)
+        const {
+          brain,
+          ada,
+          tunde,
+          event,
+          write,
+          save,
+          document,
+          decline,
+          read,
+        } = await setup(testDb.db)
         await write(ada.id)
         await save()
-        const fail = new HelixError({
-          message: 'Injected notes read failure',
-          status: 503,
+        const original = await document()
+        if (original === null) throw new Error('Missing notes Document')
+        let written = false
+        const wrote = Effect.sync(() => {
+          written = true
         })
         const broken: BrainShape = {
           ...brain,
-          readMeetingNotesByCanonicalKey: () => Effect.fail(fail),
+          addItem: (...args) =>
+            brain
+              .addItem(...args)
+              .pipe(
+                Effect.tap(() =>
+                  args[0].type === 'meeting' ? wrote : Effect.void,
+                ),
+              ),
+          deleteMeeting: (...args) =>
+            brain.deleteMeeting(...args).pipe(Effect.tap(() => wrote)),
+          readMeetingNotesByCanonicalKey: (...args) =>
+            written
+              ? Effect.fail(
+                  new HelixError({
+                    message: 'Injected notes read failure',
+                    status: 503,
+                  }),
+                )
+              : brain.readMeetingNotesByCanonicalKey(...args),
         }
         const copy =
           operation === 'restriction'
@@ -646,6 +830,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         await expect(write(ada.id, copy, broken)).rejects.toBeInstanceOf(
           HelixError,
         )
+        expect(written).toBe(true)
+        await expect(read(original.id, tunde.id)).resolves.toBeNull()
         await write(ada.id, copy)
         const repaired = await document()
         expect(repaired === null).toBe(operation === 'deletion')
@@ -741,8 +927,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(read(saved.id, tunde.id)).resolves.not.toBeNull()
     })
 
-    it('resets the ledger on retry after a crash immediately after Document deletion', async () => {
-      const { brain, ada, tunde, event, write, save, document, row } =
+    it('retires the ledger on retry after a crash immediately after Document deletion', async () => {
+      const { brain, ada, tunde, event, write, save, document, row, rows } =
         await setup(testDb.db)
       await write(ada.id)
       await save()
@@ -769,10 +955,15 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(document()).resolves.toBeNull()
       await expect(row()).resolves.toMatchObject({
         modifiedTime: firstModifiedTime,
+        detaching: true,
       })
       await write(ada.id, declined)
-      await expect(row()).resolves.toMatchObject({ modifiedTime: null })
+      await expect(rows()).resolves.toEqual([])
       await write(ada.id)
+      await expect(row()).resolves.toMatchObject({
+        modifiedTime: null,
+        detaching: false,
+      })
       await save()
       await expect(document()).resolves.toMatchObject({
         body: 'Decisions\nNext steps\n',
@@ -960,7 +1151,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             return yield* brain.addItem(...args)
           }),
       }
-      await save({ text: 'Outdated audience', writer })
+      await save({
+        text: 'Outdated audience',
+        modifiedTime: editedModifiedTime,
+        writer,
+      })
       expect(interleaved).toBe(true)
       await expect(document()).resolves.toBeNull()
     })

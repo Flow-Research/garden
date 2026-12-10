@@ -3,7 +3,7 @@ import { membersScope, scopeKey } from '@garden/brain/domain/scope'
 import { MeetingNotesTooLarge, WriteConflict } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { meetingNotes, member } from '@garden/db/schema'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import { DateTime, Effect, Schedule, Schema } from 'effect'
 import type { Db } from '../db'
 import { removeEmails } from './plan'
@@ -36,11 +36,13 @@ type NotesText = {
 }
 type Reconcile = {
   restricts: boolean
-  /** The Meeting whose Calendar writer is removing this file. */
-  detachedMeeting?: string | undefined
+  /** A Meeting still linked to the Document after its row was deleted. */
+  unlinkedMeeting?: string | undefined
   text?: NotesText | undefined
   /** Keeps only members who can already read the Document. */
-  narrowOnly?: boolean
+  narrowOnly?: boolean | undefined
+  /** An audience about to be saved, used before its Meeting write lands. */
+  planned?: { meetingKey: string; userIds: readonly string[] } | undefined
 }
 
 /** Marks an unfilled placeholder so retries export despite a stale ledger time. */
@@ -76,43 +78,54 @@ const retryNotesConflicts = <A, E extends { readonly _tag: string }>(
   })
 
 /**
- * Makes one file match every associated Meeting. Document revision is read
+ * Makes one file match every attached Meeting. Document revision is read
  * before the ledger and Meetings so a concurrent restriction fences this save.
- * Detached rows are omitted only by the Calendar writer removing them.
+ * A detaching row no longer limits the audience or keeps its link. Only the
+ * Calendar writer that committed the detach deletes the row.
  */
 const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   { db, brain, workspaceId }: Store,
   fileId: string,
-  { restricts, detachedMeeting, text, narrowOnly = false }: Reconcile,
+  { restricts, unlinkedMeeting, text, narrowOnly = false, planned }: Reconcile,
 ) {
   const key = `gdrive:${fileId}`
   const document = yield* brain.readMeetingNotesByCanonicalKey(workspaceId, key)
   const rows = yield* notesQuery(() =>
     db.select().from(meetingNotes).where(fileFilter(workspaceId, fileId)),
   )
-  const attached = rows.filter((row) => row.meetingKey !== detachedMeeting)
+  const attached = rows.filter((row) => !row.detaching)
   const meetings = yield* Effect.forEach(attached, (row) =>
     brain.readMeetingByCanonicalKey(workspaceId, row.meetingKey),
   )
-  const [first, ...rest] = meetings
-  const userIds = audience(first ?? null).filter(
+  const [first = [], ...rest] = meetings.map((item, index) =>
+    planned !== undefined && attached[index]?.meetingKey === planned.meetingKey
+      ? planned.userIds
+      : audience(item),
+  )
+  const userIds = first.filter(
     (id) =>
-      rest.every((item) => audience(item).includes(id)) &&
+      rest.every((ids) => ids.includes(id)) &&
       (!narrowOnly || audience(document).includes(id)),
   )
 
-  if (document !== null && detachedMeeting !== undefined) {
-    const meeting = yield* brain.readMeetingByCanonicalKey(
-      workspaceId,
-      detachedMeeting,
-    )
-    if (meeting !== null)
-      yield* brain.unlinkItems({
-        tenantId: workspaceId,
-        from: meeting.id,
-        to: document.id,
-        edge: 'HAS_NOTES',
-      })
+  if (document !== null) {
+    const detached = rows
+      .filter((row) => row.detaching)
+      .map((row) => row.meetingKey)
+    if (unlinkedMeeting !== undefined) detached.push(unlinkedMeeting)
+    for (const meetingKey of detached) {
+      const meeting = yield* brain.readMeetingByCanonicalKey(
+        workspaceId,
+        meetingKey,
+      )
+      if (meeting !== null)
+        yield* brain.unlinkItems({
+          tenantId: workspaceId,
+          from: meeting.id,
+          to: document.id,
+          edge: 'HAS_NOTES',
+        })
+    }
   }
   if (userIds.length === 0) {
     if (document !== null) {
@@ -179,10 +192,21 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     return yield* Effect.fail(conflict())
   }
 
+  // Leads of different Meetings export the same file independently, so the
+  // Document keeps the Drive version of its body and refuses an older export.
+  const newer =
+    text !== undefined &&
+    (document.occurredAt === undefined ||
+      DateTime.isLessThan(
+        document.occurredAt,
+        DateTime.makeUnsafe(text.modifiedTime),
+      ))
+      ? text
+      : undefined
   const scope = membersScope(userIds)
   let saved = document
   if (
-    text !== undefined ||
+    newer !== undefined ||
     restricts ||
     document.scope === undefined ||
     scopeKey(document.scope) !== scopeKey(scope)
@@ -191,13 +215,14 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       {
         ...document,
         scope,
-        ...(text === undefined
+        ...(newer === undefined
           ? {}
           : {
-              label: removeEmails(text.name),
-              body: removeEmails(text.text),
+              label: removeEmails(newer.name),
+              body: removeEmails(newer.text),
+              occurredAt: DateTime.makeUnsafe(newer.modifiedTime),
               origin: {
-                actor: { _tag: 'Human' as const, userId: text.memberId },
+                actor: { _tag: 'Human' as const, userId: newer.memberId },
                 at: yield* DateTime.now,
               },
             }),
@@ -221,7 +246,9 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   for (const meeting of meetings) {
     if (
       meeting !== null &&
-      !latestRows.some((row) => row.meetingKey === meeting.canonical?.value)
+      !latestRows.some(
+        (row) => !row.detaching && row.meetingKey === meeting.canonical?.value,
+      )
     ) {
       yield* brain.unlinkItems({
         tenantId: workspaceId,
@@ -259,6 +286,12 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             eq(meetingNotes.leadUserId, text.row.leadUserId),
             eq(meetingNotes.calendarKey, text.row.calendarKey),
             eq(meetingNotes.googleEventId, text.row.googleEventId),
+            // The body never moves to an older version, so neither may a
+            // checkpoint written late by a slower save.
+            or(
+              isNull(meetingNotes.modifiedTime),
+              sql`${meetingNotes.modifiedTime}::timestamptz < ${text.modifiedTime}::timestamptz`,
+            ),
           ),
         ),
     )
@@ -271,8 +304,16 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
   function* (
     store: Store,
     meetingKey: string,
-    restricts: boolean,
-    fileIds?: readonly string[],
+    {
+      restricts,
+      narrowOnly = false,
+      audience: planned,
+    }: {
+      restricts: boolean
+      narrowOnly?: boolean
+      /** The Meeting audience that a pending write will save. */
+      audience?: readonly string[]
+    },
   ) {
     const rows = yield* notesQuery(() =>
       store.db
@@ -303,18 +344,21 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
       }
     }
     for (const fileId of files) {
-      const detached =
-        !rows.some((row) => row.fileId === fileId) ||
-        (fileIds !== undefined && !fileIds.includes(fileId))
-      const reconcile = (narrowOnly: boolean) =>
+      const reconcile = (narrow: boolean) =>
         reconcileFile(store, fileId, {
           restricts,
-          detachedMeeting: detached ? meetingKey : undefined,
-          narrowOnly,
+          unlinkedMeeting: rows.some((row) => row.fileId === fileId)
+            ? undefined
+            : meetingKey,
+          narrowOnly: narrow,
+          planned:
+            planned === undefined
+              ? undefined
+              : { meetingKey, userIds: planned },
         })
       // New members can push a saved body past Helix's request limit. Keep the
       // saved version for members who already read it instead of failing sync.
-      yield* reconcile(false).pipe(
+      yield* reconcile(narrowOnly).pipe(
         Effect.catchIf(
           (error) => error instanceof MeetingNotesTooLarge,
           () => reconcile(true),
@@ -323,6 +367,22 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
     }
   },
 )
+
+/**
+ * Cuts every notes Document of a Meeting to the audience its pending write
+ * saves. It runs before that write, so a later failure cannot leave notes
+ * readable by members the Meeting has just removed.
+ */
+export const narrowMeetingNotes = (
+  store: Store,
+  meetingKey: string,
+  userIds: readonly string[],
+) =>
+  reconcileMeetingNotes(store, meetingKey, {
+    restricts: true,
+    narrowOnly: true,
+    audience: userIds,
+  })
 
 /** Saves fetched text only through a fresh Document revision and current audience. */
 export const saveMeetingNotes = Effect.fn('MeetingNotes.save')(function* (

@@ -24,7 +24,11 @@ import { DateTime, Effect, Schedule, Schema } from 'effect'
 import { writeBrainPerson } from '../brain-person'
 import type { Db } from '../db'
 import type { MeetingPlan } from './plan'
-import { notesMeetingFilter, reconcileMeetingNotes } from './notes'
+import {
+  narrowMeetingNotes,
+  notesMeetingFilter,
+  reconcileMeetingNotes,
+} from './notes'
 import {
   calendarIsFresh,
   lockCalendarCursor,
@@ -427,13 +431,29 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     const deletes = change.item === null && stored !== null
     const { attendeesIncomplete = row.attendeesIncomplete } = change
     const nextAudience = change.item ? meetingAudience(change.item) : undefined
+    const narrows =
+      deletes ||
+      (nextAudience !== undefined &&
+        meetingAudience(stored).some((id) => !nextAudience.includes(id)))
+    // With no Meeting left, its attachments, including a reservation whose
+    // Meeting never published, must stop limiting shared notes.
+    const gone = change.item === null || (!change.item && stored === null)
+    const retires =
+      gone &&
+      !deletes &&
+      (yield* fromPromise(() =>
+        db
+          .select({ fileId: meetingNotes.fileId })
+          .from(meetingNotes)
+          .where(notesMeetingFilter(workspaceId, key))
+          .limit(1),
+      )).length > 0
     const restricts =
       change.restricts ||
       change.notes !== undefined ||
-      deletes ||
-      attendeesIncomplete !== row.attendeesIncomplete ||
-      (nextAudience !== undefined &&
-        meetingAudience(stored).some((id) => !nextAudience.includes(id)))
+      narrows ||
+      retires ||
+      attendeesIncomplete !== row.attendeesIncomplete
     let { version } = row
     const restrict = async (tx: MeetingTransaction) => {
       await tx
@@ -450,26 +470,53 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
             return 'conflict'
           await restrict(tx)
         }
-        if (change.notes !== undefined && change.notes.fileIds.length > 0) {
+        // Reservations are visible before any Brain write can narrow shared
+        // notes, and a detach commits before reconciliation widens them.
+        if (change.notes !== undefined) {
           const { fileIds, ...lead } = change.notes
-          // Reservations are visible before any Brain write can narrow shared notes.
+          if (fileIds.length > 0)
+            await tx
+              .insert(meetingNotes)
+              .values(
+                fileIds.map((fileId) => ({
+                  workspaceId,
+                  meetingKey: key,
+                  fileId,
+                  ...lead,
+                })),
+              )
+              .onConflictDoUpdate({
+                target: [
+                  meetingNotes.workspaceId,
+                  meetingNotes.meetingKey,
+                  meetingNotes.fileId,
+                ],
+                set: { detaching: false },
+              })
           await tx
-            .insert(meetingNotes)
-            .values(
-              fileIds.map((fileId) => ({
-                workspaceId,
-                meetingKey: key,
-                fileId,
-                ...lead,
-              })),
+            .update(meetingNotes)
+            .set({ detaching: true })
+            .where(
+              and(
+                notesMeetingFilter(workspaceId, key),
+                fileIds.length === 0
+                  ? undefined
+                  : notInArray(meetingNotes.fileId, [...fileIds]),
+              ),
             )
-            .onConflictDoNothing()
         }
+        if (gone)
+          await tx
+            .update(meetingNotes)
+            .set({ detaching: true })
+            .where(notesMeetingFilter(workspaceId, key))
         return 'saved'
       })
       if (guarded === 'superseded') return superseded
       if (restricts) version += 1
     }
+
+    if (narrows) yield* narrowMeetingNotes(store, key, nextAudience ?? [])
 
     let item = stored
     const ifRevision = stored === null ? null : (stored.revision ?? '')
@@ -505,15 +552,10 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       }
     }
 
-    yield* reconcileMeetingNotes(
-      store,
-      key,
-      Boolean(restricts),
-      change.notes?.fileIds,
-    )
+    yield* reconcileMeetingNotes(store, key, { restricts: Boolean(restricts) })
 
     const { eventLinks, notes } = change
-    if (eventLinks === undefined && !deletes && notes === undefined)
+    if (eventLinks === undefined && !deletes && notes === undefined && !retires)
       return processed
     const guarded = yield* guardMeeting(store, key, version, async (tx) => {
       if (restricts) await restrict(tx)
@@ -524,29 +566,28 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
           .where(meetingLinksFilter(workspaceId, key))
       }
       await eventLinks?.(tx, item?.id ?? null)
-      if (notes !== undefined) {
+      if (notes !== undefined && notes.fileIds.length > 0) {
         const { fileIds, ...lead } = notes
-        if (fileIds.length > 0)
-          await tx
-            .update(meetingNotes)
-            .set(lead)
-            .where(
-              and(
-                notesMeetingFilter(workspaceId, key),
-                inArray(meetingNotes.fileId, [...fileIds]),
-              ),
-            )
         await tx
-          .delete(meetingNotes)
+          .update(meetingNotes)
+          .set(lead)
           .where(
             and(
               notesMeetingFilter(workspaceId, key),
-              fileIds.length === 0
-                ? undefined
-                : notInArray(meetingNotes.fileId, [...fileIds]),
+              inArray(meetingNotes.fileId, [...fileIds]),
             ),
           )
       }
+      // Reconciliation above has unlinked these files and dropped them from
+      // every shared audience. A newer lead's reattachment clears the flag.
+      await tx
+        .delete(meetingNotes)
+        .where(
+          and(
+            notesMeetingFilter(workspaceId, key),
+            eq(meetingNotes.detaching, true),
+          ),
+        )
       return 'saved'
     })
     return guarded === 'superseded' ? superseded : processed

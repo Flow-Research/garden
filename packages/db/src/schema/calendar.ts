@@ -122,6 +122,8 @@ export const meetingNotes = pgTable(
     calendarKey: text('calendar_key').notNull(),
     googleEventId: text('google_event_id').notNull(),
     modifiedTime: text('modified_time'),
+    /** Removed from the Meeting; reconciliation excludes it until the writer deletes it. */
+    detaching: boolean('detaching').notNull().default(false),
   },
   (table) => [
     primaryKey({
