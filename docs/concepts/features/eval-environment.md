@@ -12,7 +12,7 @@ Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Fl
 
 Garden's evals give Garden real tasks through its public APIs and score the results. They run against `garden-eval`, a fourth deploy target with its own Worker, Cloudflare resources, Neon branch and Helix stack. A maintainer deploys the current `dev` commit to it from the **Evals** GitHub Actions workflow.
 
-The deploy target and its guards are built. The reset preflight checks target identity before any wipe, and the spec defines the remaining reset and nightly workflow.
+The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The nightly workflow will call this command before each trial.
 
 ## Why it works this way
 
@@ -30,11 +30,10 @@ In scope:
 - the `eval` entry in `deploy-targets.mjs` and `helixEnvForTarget`;
 - `pnpm deploy:eval` and its guards;
 - the **Evals** workflow, run by hand, with a health check;
-- the database checks in `packages/eval-fixtures`.
+- the database checks, Helix marker, and per-trial reset and minimal seed.
 
 Out of scope here, and specified in the spec:
 
-- the per-trial reset, the Helix wipe and the minimal seed;
 - the promptfoo `beforeEach` hook, sign-in and the nightly schedule;
 - the test company and Brain seeding (phase 2).
 
@@ -54,6 +53,10 @@ Out of scope here, and specified in the spec:
 - `packages/eval-fixtures/src/reset-guards.ts`: verifies deployment and store identity before the reset can write.
 - `.github/workflows/evals.yml`: the workflow.
 
+## Reset a trial
+
+Run `pnpm eval:reset --dry-run --task <task-id> --repeat 1` to check the eval stores and count records without deleting them. The Helix stack must be marked first with `pnpm --filter @garden/eval-fixtures mark-helix`. The marker command accepts an empty eval graph, or the existing valid marker. Remove `--dry-run` to perform the reset with the same guards. The successful reset prints one JSON line with the workspace and agent IDs and reset timing.
+
 ## Data and permissions
 
 The deploy reads the `organization` table of the eval database and then migrates it. It writes nothing else outside Alchemy's own resources. Secrets live only in the GitHub `eval` environment, limited to the `dev` branch. The workflow has no `pull_request` trigger, so forks cannot reach them.
@@ -66,5 +69,5 @@ The deploy reads the `organization` table of the eval database and then migrates
 
 ## Gaps and follow-up
 
-- The reset, the nightly run and the eval step in the workflow are not built yet.
+- The nightly schedule, sign-in, and eval step are still follow-up work.
 - The end-to-end path where a pinned-host URL reaches a database with a non-eval workspace runs only on the real eval branch. Tests cover the workspace guard against a test Postgres.

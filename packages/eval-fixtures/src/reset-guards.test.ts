@@ -4,9 +4,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { EvalTargetRefused } from './database-identity.ts'
 import { checkHelixMarker, checkResetTarget } from './reset-guards.ts'
 
-vi.mock('../../../deploy-targets.mjs', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../../deploy-targets.mjs')>()
+vi.mock(import('../../../deploy-targets.mjs'), async (importOriginal) => {
+  const actual = await importOriginal()
   return {
     ...actual,
     deploymentTargets: {
