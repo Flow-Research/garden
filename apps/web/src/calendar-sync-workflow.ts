@@ -23,6 +23,7 @@ import { planMeeting } from '@/lib/server/meeting-source/plan'
 import { writeMeeting } from '@/lib/server/meeting-source/write-meeting'
 import { readMeetingNotes } from '@/lib/server/meeting-source/read-notes'
 import {
+  MEETING_NOTES_PLACEHOLDER_LABEL,
   saveMeetingNotes,
   type NotesRow,
 } from '@/lib/server/meeting-source/notes'
@@ -448,7 +449,12 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           workspaceId,
           memberIds,
           fileId: row.fileId,
-          lastModifiedTime: document === null ? null : row.modifiedTime,
+          lastModifiedTime:
+            document === null ||
+            (document.label === MEETING_NOTES_PLACEHOLDER_LABEL &&
+              document.body === '')
+              ? null
+              : row.modifiedTime,
           organizerEmail: copy.value.organizer?.email ?? '',
         })
         if (outcome.kind !== 'notes') return

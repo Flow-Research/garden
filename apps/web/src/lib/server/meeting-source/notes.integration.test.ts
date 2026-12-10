@@ -708,6 +708,171 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
     })
 
+    it('accepts a reader in the source Meeting while keeping a shared file limited to the intersection', async () => {
+      const { ada, tunde, third, event, write, save, document, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const original = await document()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: randomUUID(),
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'accepted' }],
+        }),
+      )
+      await expect(
+        save({
+          memberId: ada.id,
+          text: 'Updated through source attendee',
+          modifiedTime: editedModifiedTime,
+        }),
+      ).resolves.toEqual({ kind: 'saved' })
+      const saved = await document()
+      expect(saved).toMatchObject({
+        id: original?.id,
+        body: 'Updated through source attendee',
+        scope: membersScope([tunde.id]),
+        origin: { actor: { _tag: 'Human', userId: ada.id } },
+      })
+      if (saved === null) throw new Error('Missing shared notes')
+      await expect(read(saved.id, ada.id)).resolves.toBeNull()
+      await expect(read(saved.id, third.id)).resolves.toBeNull()
+      await expect(read(saved.id, tunde.id)).resolves.not.toBeNull()
+    })
+
+    it('resets the ledger on retry after a crash immediately after Document deletion', async () => {
+      const { brain, ada, tunde, event, write, save, document, row } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const broken: BrainShape = {
+        ...brain,
+        deleteMeetingNotes: (...args) =>
+          Effect.gen(function* () {
+            yield* brain.deleteMeetingNotes(...args)
+            return yield* Effect.fail(
+              new HelixError({ message: 'Injected crash after deletion' }),
+            )
+          }),
+      }
+      const declined = event(ada.id, {
+        attendees: [ada, tunde].map(({ email }) => ({
+          email,
+          self: email === ada.email,
+          responseStatus: 'declined',
+        })),
+      })
+      await expect(write(ada.id, declined, broken)).rejects.toBeInstanceOf(
+        HelixError,
+      )
+      await expect(document()).resolves.toBeNull()
+      await expect(row()).resolves.toMatchObject({
+        modifiedTime: firstModifiedTime,
+      })
+      await write(ada.id, declined)
+      await expect(row()).resolves.toMatchObject({ modifiedTime: null })
+      await write(ada.id)
+      await save()
+      await expect(document()).resolves.toMatchObject({
+        body: 'Decisions\nNext steps\n',
+        scope: membersScope([ada.id, tunde.id]),
+      })
+    })
+
+    it('fills an unfinished placeholder after deletion left an older modification timestamp', async () => {
+      const { brain, workspaceId, ada, write, save, document, row } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const previous = await document()
+      if (previous?.revision === undefined)
+        throw new Error('Missing saved document revision')
+      await Effect.runPromise(
+        brain.deleteMeetingNotes({
+          tenantId: workspaceId,
+          itemId: previous.id,
+          ifRevision: previous.revision,
+        }),
+      )
+      const broken: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            const saved = yield* brain.addItem(...args)
+            if (args[0].type === 'document' && args[0].body === '')
+              return yield* Effect.fail(
+                new HelixError({
+                  message: 'Injected crash after placeholder insert',
+                }),
+              )
+            return saved
+          }),
+      }
+      await expect(save({ writer: broken })).rejects.toBeInstanceOf(HelixError)
+      await expect(row()).resolves.toMatchObject({
+        modifiedTime: firstModifiedTime,
+      })
+      const placeholder = await document()
+      expect(placeholder).toMatchObject({ label: 'Meeting notes', body: '' })
+      await save({ text: 'Restored by another export' })
+      await expect(document()).resolves.toMatchObject({
+        id: placeholder?.id,
+        body: 'Restored by another export',
+      })
+    })
+
+    it('repairs a stale HAS_NOTES link even after its attachment row was removed', async () => {
+      const {
+        brain,
+        workspaceId,
+        ada,
+        tunde,
+        third,
+        event,
+        write,
+        save,
+        document,
+        meeting,
+        noteLinks,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const secondUid = randomUUID()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: secondUid,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'accepted' }],
+        }),
+      )
+      const detached = event(ada.id, { attachments: [] })
+      await write(ada.id, detached)
+      const firstMeeting = await meeting()
+      const shared = await document()
+      if (firstMeeting === null || shared === null)
+        throw new Error('Missing link endpoints')
+      await Effect.runPromise(
+        brain.linkItems({
+          tenantId: workspaceId,
+          from: firstMeeting.id,
+          to: shared.id,
+          edge: 'HAS_NOTES',
+          actor: { _tag: 'Human', userId: ada.id },
+        }),
+      )
+      await expect(noteLinks()).resolves.toEqual([shared.id])
+      await write(ada.id, detached)
+      await expect(noteLinks()).resolves.toEqual([])
+      await expect(noteLinks(`gcal:${secondUid}`)).resolves.toEqual([shared.id])
+      await expect(document()).resolves.toMatchObject({
+        id: shared.id,
+        scope: membersScope([tunde.id, third.id]),
+      })
+    })
+
     it('deletes a shared file when Meetings have no audience in common', async () => {
       const { ada, tunde, third, event, write, save, document, rows } =
         await setup(testDb.db)

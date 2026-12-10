@@ -35,6 +35,9 @@ type NotesText = {
   modifiedTime: string
 }
 
+/** Marks an unfilled placeholder so retries export despite a stale ledger time. */
+export const MEETING_NOTES_PLACEHOLDER_LABEL = 'Meeting notes'
+
 /** Selects the persisted attachments of a Meeting, including deletion repair work. */
 export const notesMeetingFilter = (workspaceId: string, key: string) =>
   and(
@@ -153,7 +156,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
         tenantId: workspaceId,
         kind: Kind.make('note'),
         type: 'document',
-        label: 'Meeting notes',
+        label: MEETING_NOTES_PLACEHOLDER_LABEL,
         body: '',
         canonical: { type: 'gdrive', value: key },
         scope: membersScope([text.memberId]),
