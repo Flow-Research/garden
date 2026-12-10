@@ -48,11 +48,16 @@ export type MeetingPlan =
 
 const googleDocMimeType = 'application/vnd.google-apps.document'
 
+// A local-part run without a domain still matches, then is kept. Consuming the
+// whole run stops the engine from rescanning every suffix of a long token, which
+// made an unanchored email pattern quadratic on exported notes.
+const emailOrLocalRun =
+  /"[^"\r\n]+"@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)?/gu
+
 /** Removes invite email syntax without changing whitespace in notes. */
 export const removeEmails = (value: string) =>
-  value.replace(
-    /(?:"[^"\r\n]+"|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+)@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*/gu,
-    '',
+  value.replace(emailOrLocalRun, (match, domain?: string) =>
+    match.startsWith('"') || domain !== undefined ? '' : match,
   )
 
 // A Meeting body holds one line per field, so titles and names must not add lines.

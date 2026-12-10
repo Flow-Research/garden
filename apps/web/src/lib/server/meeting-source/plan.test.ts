@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
-import { planMeeting } from './plan'
+import { planMeeting, removeEmails } from './plan'
 
 const ada = { id: 'ada', name: 'Ada' }
 const tunde = { id: 'tunde', name: 'Tunde' }
@@ -552,4 +552,25 @@ describe('planMeeting', () => {
       })
     },
   )
+})
+
+describe('removeEmails', () => {
+  it('removes plain and quoted addresses and keeps line breaks', () => {
+    expect(
+      removeEmails(
+        'Ada <ada@example.test>\n"Tunde Bello"@example.test said hi\nx.y+z@a-b.c.d.',
+      ),
+    ).toBe('Ada <>\n said hi\n.')
+  })
+
+  it('removes an address inside a quoted phrase that is not an address', () => {
+    expect(removeEmails('"write to ada@example.test" today')).toBe(
+      '"write to " today',
+    )
+  })
+
+  it('keeps a long token without an address in linear time', () => {
+    const token = 'a'.repeat(1_000_000)
+    expect(removeEmails(`${token}\n${token}@`)).toBe(`${token}\n${token}@`)
+  })
 })
