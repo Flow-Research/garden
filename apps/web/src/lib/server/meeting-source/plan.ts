@@ -1,5 +1,6 @@
 import { MAX_MEMBERS_SCOPE_USER_IDS } from '@garden/brain/domain/scope'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
+import { isGeminiNotesTitle } from '../google-drive-reader'
 
 type WorkspaceMember = { readonly id: string; readonly name: string }
 type CalendarPerson = NonNullable<GoogleCalendarEvent['attendees']>[number]
@@ -174,8 +175,8 @@ export function planMeeting(
   const hasGeminiNotes =
     event.attachments?.some(
       (attachment) =>
-        attachment.title?.startsWith('Notes by Gemini') &&
-        attachment.mimeType === googleDocMimeType,
+        attachment.mimeType === googleDocMimeType &&
+        isGeminiNotesTitle(attachment.title ?? ''),
     ) ?? false
   const title = cleanText(event.summary)
   const attendees = [
