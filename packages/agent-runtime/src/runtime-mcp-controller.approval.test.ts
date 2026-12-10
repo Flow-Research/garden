@@ -85,12 +85,17 @@ async function seedBase(): Promise<Seeded> {
   return { ownerId, workspaceId, agentId, capabilityId }
 }
 
-function makeController(seeded: Seeded, agentId: string = seeded.agentId) {
+function makeController(
+  seeded: Seeded,
+  agentId: string = seeded.agentId,
+  run?: { issueId: string; runId: string },
+) {
   const identity: ThreadRuntimeIdentity = {
     threadId: randomUUID(),
     workspaceId: seeded.workspaceId,
     userId: randomUUID(),
     agentId,
+    ...run,
   }
 
   const host = {
@@ -128,17 +133,65 @@ async function insertPermissionRequest(input: {
   agentId?: string
   toolCallId: string
   status: 'pending' | 'approved' | 'denied'
+  runId?: string
+  resolvedAt?: Date
 }) {
   await testDb.db.insert(schema.permissionRequest).values({
     id: randomUUID(),
     agentId: input.agentId ?? input.seeded.agentId,
     kind: 'connector_write',
     capabilityId: input.seeded.capabilityId,
+    context: `${CONNECTOR_ID}.${TOOL_NAME}`,
     argsJson: TOOL_ARGS,
     toolCallId: input.toolCallId,
     status: input.status,
-    resolvedAt: input.status === 'pending' ? null : new Date(),
+    runId: input.runId ?? null,
+    resolvedAt:
+      input.status === 'pending' ? null : (input.resolvedAt ?? new Date()),
   })
+}
+
+/** Seeds another agent that must ask before using the seeded capability. */
+async function seedAskAgent(base: Seeded): Promise<Seeded> {
+  const agentId = randomUUID()
+  await testDb.db.insert(schema.agent).values({
+    id: agentId,
+    workspaceId: base.workspaceId,
+    ownerUserId: base.ownerId,
+    name: 'Run approvals',
+    isDefault: false,
+  })
+  await testDb.db.insert(schema.permissionGrant).values({
+    id: randomUUID(),
+    agentId,
+    capabilityId: base.capabilityId,
+    trustLevel: 'ask',
+    grantedBy: base.ownerId,
+  })
+  return { ...base, agentId }
+}
+
+/** Seeds an issue run for the agent so approvals can be bound to it. */
+async function seedIssueRun(seeded: Seeded) {
+  const issueId = randomUUID()
+  const runId = randomUUID()
+  await testDb.db.insert(schema.issue).values({
+    id: issueId,
+    workspaceId: seeded.workspaceId,
+    number: Math.floor(Math.random() * 1_000_000),
+    title: 'Approval run',
+    createdBy: seeded.ownerId,
+  })
+  await testDb.db.insert(schema.issueRun).values({
+    id: runId,
+    workspaceId: seeded.workspaceId,
+    issueId,
+    agentId: seeded.agentId,
+    hostName: seeded.agentId,
+    status: 'running',
+    workflowInstanceId: runId,
+  })
+  return { issueId, runId }
 }
 
 async function needsApprovalFor(
@@ -225,6 +278,46 @@ describe('connector tool approval gate (integration)', () => {
     await expect(needsApprovalFor(controller, toolCallId)).rejects.toThrow(
       /denied/i,
     )
+  })
+
+  it('reuses an approval for the rest of the issue run that requested it', async () => {
+    // A fresh agent keeps other cases' recent approvals out of the lookup.
+    const runAgent = await seedAskAgent(seeded)
+    const run = await seedIssueRun(runAgent)
+    await insertPermissionRequest({
+      seeded: runAgent,
+      toolCallId: `approved-${randomUUID()}`,
+      status: 'approved',
+      runId: run.runId,
+      resolvedAt: new Date(Date.now() - 30 * 60 * 1000),
+    })
+
+    await expect(
+      needsApprovalFor(
+        makeController(runAgent, runAgent.agentId, run),
+        `resumed-${randomUUID()}`,
+      ),
+    ).resolves.toBe(false)
+  })
+
+  it('asks again when an old approval belongs to another run', async () => {
+    const runAgent = await seedAskAgent(seeded)
+    const approvedRun = await seedIssueRun(runAgent)
+    const otherRun = await seedIssueRun(runAgent)
+    await insertPermissionRequest({
+      seeded: runAgent,
+      toolCallId: `approved-${randomUUID()}`,
+      status: 'approved',
+      runId: approvedRun.runId,
+      resolvedAt: new Date(Date.now() - 30 * 60 * 1000),
+    })
+
+    await expect(
+      needsApprovalFor(
+        makeController(runAgent, runAgent.agentId, otherRun),
+        `other-${randomUUID()}`,
+      ),
+    ).resolves.toBe(true)
   })
 
   describe('connection grant fallback', () => {
