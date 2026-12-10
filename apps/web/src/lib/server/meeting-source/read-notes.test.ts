@@ -16,6 +16,7 @@ import { readMeetingNotes } from './read-notes'
 const integration = IntegrationSlug.make('google_drive')
 const workspaceId = 'workspace'
 const fileId = 'drive-file'
+const organizerEmail = 'organizer@example.test'
 const name = 'Planning - 2026/12/07 10:58 WAT - Notes by Gemini'
 const modifiedTime = '2026-12-07T12:00:00Z'
 const text = 'Decisions and next steps'
@@ -31,6 +32,7 @@ const metadata = ToolResult.ok({
   mimeType: 'application/vnd.google-apps.document',
   modifiedTime,
   trashed: false,
+  owners: [{ emailAddress: organizerEmail }],
 })
 const exported = ToolResult.ok({
   _tag: 'ToolFile',
@@ -107,7 +109,13 @@ vi.mock('../executor-runtime', () => ({
 const env = {} as ExecutorRuntimeEnv
 const read = (memberIds: readonly string[], lastModifiedTime?: string) =>
   Effect.runPromise(
-    readMeetingNotes(env, { workspaceId, fileId, memberIds, lastModifiedTime }),
+    readMeetingNotes(env, {
+      workspaceId,
+      fileId,
+      organizerEmail,
+      memberIds,
+      lastModifiedTime,
+    }),
   )
 
 beforeEach(() => {

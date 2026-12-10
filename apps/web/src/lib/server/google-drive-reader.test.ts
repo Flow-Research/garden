@@ -23,6 +23,7 @@ import {
 const integration = IntegrationSlug.make('google_drive')
 const connection = ConnectionName.make('personal')
 const fileId = 'drive-file'
+const organizerEmail = 'organizer@example.test'
 const modifiedTime = '2026-12-07T12:00:00Z'
 const metadata = {
   id: fileId,
@@ -30,6 +31,7 @@ const metadata = {
   mimeType: 'application/vnd.google-apps.document',
   modifiedTime,
   trashed: false,
+  owners: [{ emailAddress: organizerEmail }],
 }
 const text = 'Décisions 📝\n次の手順\n'
 
@@ -82,7 +84,9 @@ describe('Google Drive notes reader', () => {
     async (name) => {
       const executor = driveExecutor(undefined, undefined, [tool(name)])
       await expect(
-        Effect.runPromise(readGoogleDriveNotes(executor, { fileId })),
+        Effect.runPromise(
+          readGoogleDriveNotes(executor, { fileId, organizerEmail }),
+        ),
       ).resolves.toEqual({ kind: 'unavailable' })
       expect(executor.execute).not.toHaveBeenCalled()
     },
@@ -97,7 +101,9 @@ describe('Google Drive notes reader', () => {
     ])
 
     await expect(
-      Effect.runPromise(readGoogleDriveNotes(executor, { fileId })),
+      Effect.runPromise(
+        readGoogleDriveNotes(executor, { fileId, organizerEmail }),
+      ),
     ).resolves.toEqual({ kind: 'unavailable' })
     expect(executor.execute).not.toHaveBeenCalled()
   })
@@ -109,7 +115,11 @@ describe('Google Drive notes reader', () => {
 
       await expect(
         Effect.runPromise(
-          readGoogleDriveNotes(executor, { fileId, lastModifiedTime }),
+          readGoogleDriveNotes(executor, {
+            fileId,
+            organizerEmail,
+            lastModifiedTime,
+          }),
         ),
       ).resolves.toEqual({
         kind: 'notes',
@@ -119,7 +129,7 @@ describe('Google Drive notes reader', () => {
       })
       expect(executor.execute).toHaveBeenNthCalledWith(1, getTool.address, {
         fileId,
-        fields: 'id,name,mimeType,modifiedTime,trashed',
+        fields: 'id,name,mimeType,modifiedTime,trashed,owners(emailAddress)',
         supportsAllDrives: true,
       })
       expect(executor.execute).toHaveBeenNthCalledWith(2, exportTool.address, {
@@ -137,6 +147,7 @@ describe('Google Drive notes reader', () => {
       Effect.runPromise(
         readGoogleDriveNotes(executor, {
           fileId,
+          organizerEmail,
           lastModifiedTime: modifiedTime,
         }),
       ),
@@ -147,8 +158,79 @@ describe('Google Drive notes reader', () => {
     )
   })
 
+  it('matches any visible owner to the organizer ignoring case', async () => {
+    const executor = driveExecutor(
+      Effect.succeed(
+        ToolResult.ok({
+          ...metadata,
+          owners: [
+            { emailAddress: 'other@example.test' },
+            { emailAddress: 'ORGANIZER@EXAMPLE.TEST' },
+          ],
+        }),
+      ),
+    )
+
+    await expect(
+      Effect.runPromise(
+        readGoogleDriveNotes(executor, {
+          fileId,
+          organizerEmail: 'Organizer@Example.Test',
+        }),
+      ),
+    ).resolves.toEqual({
+      kind: 'notes',
+      text,
+      name: metadata.name,
+      modifiedTime,
+    })
+    expect(executor.execute).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['no owners field', undefined],
+    ['no owners', []],
+    ['no visible owner email', [{}]],
+    ['empty owner email', [{ emailAddress: '' }]],
+    ['different owner', [{ emailAddress: 'another-organizer@example.test' }]],
+  ])(
+    'returns unavailable with %s even at the saved modification time',
+    async (_label, owners) => {
+      const executor = driveExecutor(
+        Effect.succeed(ToolResult.ok({ ...metadata, owners })),
+      )
+
+      await expect(
+        Effect.runPromise(
+          readGoogleDriveNotes(executor, {
+            fileId,
+            organizerEmail,
+            lastModifiedTime: modifiedTime,
+          }),
+        ),
+      ).resolves.toEqual({ kind: 'unavailable' })
+      expect(executor.execute).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('cannot match an empty organizer email to an empty owner email', async () => {
+    const executor = driveExecutor(
+      Effect.succeed(
+        ToolResult.ok({ ...metadata, owners: [{ emailAddress: '' }] }),
+      ),
+    )
+
+    await expect(
+      Effect.runPromise(
+        readGoogleDriveNotes(executor, { fileId, organizerEmail: '' }),
+      ),
+    ).resolves.toEqual({ kind: 'unavailable' })
+    expect(executor.execute).toHaveBeenCalledTimes(1)
+  })
+
   it.each([
     ['wrong name', { name: 'Private document' }],
+    ['Gemini prefix only', { name: 'Notes by Gemini - Planning' }],
     [
       'Gemini suffix in the middle of the name',
       { name: 'Planning - Notes by Gemini - Archive' },
@@ -164,6 +246,7 @@ describe('Google Drive notes reader', () => {
       Effect.runPromise(
         readGoogleDriveNotes(executor, {
           fileId,
+          organizerEmail,
           lastModifiedTime: modifiedTime,
         }),
       ),
@@ -186,7 +269,9 @@ describe('Google Drive notes reader', () => {
     )
 
     await expect(
-      Effect.runPromise(readGoogleDriveNotes(executor, { fileId })),
+      Effect.runPromise(
+        readGoogleDriveNotes(executor, { fileId, organizerEmail }),
+      ),
     ).resolves.toEqual({ kind: 'unavailable' })
     expect(executor.execute).toHaveBeenCalledTimes(1)
   })
@@ -210,7 +295,9 @@ describe('Google Drive notes reader', () => {
     const executor = driveExecutor(Effect.fail(error))
 
     await expect(
-      Effect.runPromise(readGoogleDriveNotes(executor, { fileId })),
+      Effect.runPromise(
+        readGoogleDriveNotes(executor, { fileId, organizerEmail }),
+      ),
     ).resolves.toEqual({ kind: 'unavailable' })
   })
 
@@ -234,7 +321,9 @@ describe('Google Drive notes reader', () => {
     )
 
     await expect(
-      Effect.runPromise(readGoogleDriveNotes(executor, { fileId })),
+      Effect.runPromise(
+        readGoogleDriveNotes(executor, { fileId, organizerEmail }),
+      ),
     ).resolves.toEqual({ kind: 'unavailable' })
     expect(executor.execute).toHaveBeenCalledTimes(2)
   })
@@ -253,7 +342,9 @@ describe('Google Drive notes reader', () => {
     ])
 
     await expect(
-      Effect.runPromise(readGoogleDriveNotes(executor, { fileId })),
+      Effect.runPromise(
+        readGoogleDriveNotes(executor, { fileId, organizerEmail }),
+      ),
     ).resolves.toEqual({ kind: 'unavailable' })
     expect(executor.execute).toHaveBeenCalledExactlyOnceWith(
       getTool.address,
@@ -275,7 +366,9 @@ describe('Google Drive notes reader', () => {
       )
 
       await expect(
-        Effect.runPromise(readGoogleDriveNotes(executor, { fileId })),
+        Effect.runPromise(
+          readGoogleDriveNotes(executor, { fileId, organizerEmail }),
+        ),
       ).rejects.toBeInstanceOf(GoogleDriveReadError)
     },
   )
@@ -292,7 +385,7 @@ describe('Google Drive notes reader', () => {
       ),
     )
     const outcome = Effect.runPromise(
-      readGoogleDriveNotes(executor, { fileId }),
+      readGoogleDriveNotes(executor, { fileId, organizerEmail }),
     )
 
     await expect(outcome).rejects.toBeInstanceOf(GoogleDriveReadError)
@@ -306,7 +399,9 @@ describe('Google Drive notes reader', () => {
     )
 
     await expect(
-      Effect.runPromise(readGoogleDriveNotes(executor, { fileId })),
+      Effect.runPromise(
+        readGoogleDriveNotes(executor, { fileId, organizerEmail }),
+      ),
     ).rejects.toBeInstanceOf(GoogleDriveReadError)
   })
 })

@@ -27,6 +27,7 @@ const metadataSchema = z.object({
   mimeType: z.string(),
   modifiedTime: z.iso.datetime({ offset: true }),
   trashed: z.boolean(),
+  owners: z.array(z.object({ emailAddress: z.string().optional() })).optional(),
 })
 
 const exportedFileSchema = z.object({
@@ -66,6 +67,7 @@ type DriveExecutor = Pick<GardenExecutor, 'execute'> & {
 
 type DriveNotesInput = {
   readonly fileId: string
+  readonly organizerEmail: string
   readonly lastModifiedTime?: string | null
 }
 
@@ -165,7 +167,7 @@ const readConnection = Effect.fn('GoogleDrive.readConnection')(function* (
   executor: DriveExecutor,
   tools: readonly Tool[],
   connection: ConnectionName,
-  { fileId, lastModifiedTime }: DriveNotesInput,
+  { fileId, organizerEmail, lastModifiedTime }: DriveNotesInput,
 ) {
   const metadata = yield* callGoogleDriveReadTool(
     executor,
@@ -174,7 +176,7 @@ const readConnection = Effect.fn('GoogleDrive.readConnection')(function* (
     metadataTool,
     {
       fileId,
-      fields: 'id,name,mimeType,modifiedTime,trashed',
+      fields: 'id,name,mimeType,modifiedTime,trashed,owners(emailAddress)',
       supportsAllDrives: true,
     },
   )
@@ -184,11 +186,16 @@ const readConnection = Effect.fn('GoogleDrive.readConnection')(function* (
   if (!parsed.success || parsed.data.id !== fileId) {
     return yield* unexpectedResponse()
   }
-  const { name, mimeType, modifiedTime, trashed } = parsed.data
+  const { name, mimeType, modifiedTime, trashed, owners } = parsed.data
   if (
     trashed ||
     mimeType !== 'application/vnd.google-apps.document' ||
-    !isGeminiNotesTitle(name)
+    !isGeminiNotesTitle(name) ||
+    !owners?.some(
+      (owner) =>
+        owner.emailAddress &&
+        owner.emailAddress.toLowerCase() === organizerEmail.toLowerCase(),
+    )
   ) {
     return unavailable
   }
