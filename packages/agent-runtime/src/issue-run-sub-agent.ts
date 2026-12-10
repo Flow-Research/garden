@@ -125,7 +125,6 @@ const ISSUE_RUN_TERMINAL_TOOL_STOP_CONDITIONS = [
   hasToolCall('create_work_product'),
   hasToolCall('revise_work_product'),
   hasToolCall('mark_blocked'),
-  hasToolCall('create_child_issue'),
 ]
 
 let cachedIssueInteractionSkillMarkdown: string | null = null
