@@ -16,6 +16,7 @@ export const RUN_FAILURE_CAUSES = [
   'no_output',
   'brain_output_authority_denied',
   'approval_stale',
+  'approval_denied',
   'turn_aborted',
   'turn_skipped',
   'workflow_ended_with_live_run',
@@ -182,6 +183,13 @@ export const RUN_FAILURE_DEFINITIONS = {
     retryable: true,
     title: 'The run waited too long for approval and was closed.',
     nextStep: "Start the run again when you're ready to approve.",
+  },
+  approval_denied: {
+    category: 'approval',
+    retryable: false,
+    title: 'A member denied the connector action this run was waiting on.',
+    nextStep:
+      'Change the issue or the agent’s permissions, then start the run again.',
   },
   turn_aborted: {
     category: 'unknown',

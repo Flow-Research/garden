@@ -13,6 +13,7 @@ import {
 import { schema, type Db } from '@/lib/server/db'
 import { json } from '@/lib/server/control-plane'
 import { parseJsonBody } from '@/lib/server/validation/common'
+import { resumeIssueRunsAfterApproval } from '@garden/server/issues/run-service'
 import {
   resolveConnectorWritePermissionRequests,
   teamOwnerApprovalScope,
@@ -249,6 +250,38 @@ export const Route = createFileRoute('/api/permission-requests/$id/resolve')({
           workspaceId: connectorRequest.workspaceId,
           itemKeys: [`approval:${connectorRequest.id}`],
         })
+
+        const { runIds } = resolutionResult.value
+        const resumeResult =
+          runIds.length === 0
+            ? Result.ok({ resumedRunIds: [] })
+            : await resumeIssueRunsAfterApproval(appEnv, {
+                workspaceId: connectorRequest.workspaceId,
+                runIds,
+                permissionRequestIds:
+                  resolutionResult.value.permissionRequestIds,
+                approved: bodyResult.value.approved,
+                actor: { type: 'member', id: access.session.user.id },
+              })
+        if (resumeResult.isErr()) {
+          capturePostHogHandledError(appContext, {
+            distinctId: access.session.user.id,
+            workspaceId: connectorRequest.workspaceId,
+            error: resumeResult.error,
+            properties: {
+              operation: 'approval_resume_run',
+              approval_kind: 'connector_write',
+              approval_id: connectorRequest.id,
+            },
+          })
+          return json(
+            {
+              error:
+                'Your decision was saved, but the waiting run did not resume. Stop the run and start it again.',
+            },
+            502,
+          )
+        }
 
         return Response.json({
           ok: true,

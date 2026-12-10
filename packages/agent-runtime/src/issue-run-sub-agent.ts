@@ -73,8 +73,15 @@ import { createChatSubAgentTools } from './chat-sub-agent-tools'
 import { renderCommentTriggerReason } from './issue-run-trigger'
 import { objectOrNull } from './runtime-utils'
 import {
+  approvedCallsResumeNote,
+  endsOnApprovalRequest,
+  holdIssueRunForApproval,
+  settleIssueRunApprovalWait,
+} from './issue-run-approval-wait'
+import {
   RunSubAgentBase,
   RunTurnStopped,
+  type ApprovalWaitSettlement,
   type RunSubAgentConfig,
   type RunSubAgentError,
   type RunSubAgentErrorFields,
@@ -515,6 +522,58 @@ export class IssueRunSubAgent extends RunSubAgentBase<
     }
   }
 
+  /**
+   * Think ends a turn whose connector tool needs approval as `completed`.
+   * This moves the run to `waiting_for_approval` so the Workflow waits for
+   * the decision, instead of failing it as unresolved.
+   */
+  protected override async holdForPendingApproval(
+    runId: string,
+  ): Promise<ResultValue<boolean, RunSubAgentError>> {
+    if (!endsOnApprovalRequest(this.messages)) return Result.ok(false)
+    const runStateResult = await this.loadRunState(runId)
+    if (runStateResult.isErr()) return Result.err(runStateResult.error)
+    const held = await holdIssueRunForApproval({
+      db: getIssueRunDb(this.env.HYPERDRIVE.connectionString),
+      run: runStateResult.value,
+    })
+    return held.mapError((error) =>
+      this.dbError('hold issue run for approval', error),
+    )
+  }
+
+  /**
+   * A denied approval fails the run with `approval_denied`. An approval left
+   * pending keeps the run waiting. Approved calls are named in the resume
+   * prompt so the agent makes them again.
+   */
+  protected override async settleApprovalWait(
+    runId: string,
+  ): Promise<ResultValue<ApprovalWaitSettlement, RunSubAgentError>> {
+    const outcomeResult = await settleIssueRunApprovalWait({
+      db: getIssueRunDb(this.env.HYPERDRIVE.connectionString),
+      runId,
+    })
+    if (outcomeResult.isErr())
+      return Result.err(
+        this.dbError('settle issue run approval wait', outcomeResult.error),
+      )
+    const outcome = outcomeResult.value
+    if (outcome.kind === 'pending')
+      return Result.ok({ kind: 'stop', status: 'waiting_for_approval' })
+    if (outcome.kind === 'approved')
+      return Result.ok({
+        kind: 'continue',
+        note: approvedCallsResumeNote(outcome.calls),
+      })
+    const closed = await this.forceCloseFailed(
+      runId,
+      runFailure('approval_denied'),
+    )
+    if (closed.isErr()) return Result.err(closed.error)
+    return Result.ok({ kind: 'stop', status: 'failed' })
+  }
+
   protected async finishCancelledRun(
     runId: string,
     reason: string,
@@ -745,21 +804,17 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       return
     }
 
-    const guardResult = await this.enforceResolutionGuard(runId)
-    if (guardResult.isErr()) {
-      this.logRunWarning('resolution_guard_failed', {
+    // A turn that ended on a connector approval waits for the person; the
+    // no-resolution nudge below must not push the agent past it.
+    const held = await this.holdForPendingApproval(runId)
+    if (held.isErr()) {
+      this.logRunWarning('approval_hold_failed', {
         runId,
-        ...errorFields(guardResult.error),
+        ...errorFields(held.error),
       })
+      return
     }
-
-    const finalizeChildResult = await this.finalizeChildIssueResolution(runId)
-    if (finalizeChildResult.isErr()) {
-      this.logRunWarning('child_resolution_finalize_failed', {
-        runId,
-        ...errorFields(finalizeChildResult.error),
-      })
-    }
+    if (!held.value) await this.resolveSettledTurn(runId)
 
     const finalStatusResult = await this.readRunStatus(runId)
     if (finalStatusResult.isOk()) {
@@ -778,6 +833,24 @@ export class IssueRunSubAgent extends RunSubAgentBase<
           { status: finalStatus },
         )
       }
+    }
+  }
+
+  private async resolveSettledTurn(runId: string) {
+    const guardResult = await this.enforceResolutionGuard(runId)
+    if (guardResult.isErr()) {
+      this.logRunWarning('resolution_guard_failed', {
+        runId,
+        ...errorFields(guardResult.error),
+      })
+    }
+
+    const finalizeChildResult = await this.finalizeChildIssueResolution(runId)
+    if (finalizeChildResult.isErr()) {
+      this.logRunWarning('child_resolution_finalize_failed', {
+        runId,
+        ...errorFields(finalizeChildResult.error),
+      })
     }
   }
 
