@@ -547,6 +547,13 @@
       "when": 1796932431364,
       "tag": "0077_meeting_pending_audience",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1796934560542,
+      "tag": "0078_meeting_notes_window",
+      "breakpoints": true
     }
   ]
 }

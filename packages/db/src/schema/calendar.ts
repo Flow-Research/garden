@@ -124,9 +124,16 @@ export const meetingNotes = pgTable(
       .references(() => organization.id, { onDelete: 'cascade' }),
     meetingKey: text('meeting_key').notNull(),
     fileId: text('file_id').notNull(),
-    leadUserId: uuid('lead_user_id').notNull(),
+    leadUserId: uuid('lead_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
     calendarKey: text('calendar_key').notNull(),
     googleEventId: text('google_event_id').notNull(),
+    /**
+     * The Meeting start from the lead copy. Notes refresh covers only the
+     * Calendar sync window; null until the lead next saves the Meeting.
+     */
+    occurredAt: timestamp('occurred_at', { withTimezone: true }),
     modifiedTime: text('modified_time'),
     /** Removed from the Meeting; reconciliation excludes it until the writer deletes it. */
     detaching: boolean('detaching').notNull().default(false),
