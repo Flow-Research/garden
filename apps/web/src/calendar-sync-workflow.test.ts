@@ -41,6 +41,7 @@ import {
 import type { writeMeeting as writeMeetingEffect } from '@/lib/server/meeting-source/write-meeting'
 import {
   beginCalendarSync,
+  calendarWindowStart,
   bindCalendarSource,
   compareAndSetCalendarSync,
 } from '@/lib/server/meeting-source/sync-state'
@@ -144,6 +145,15 @@ afterAll(async () => {
 })
 beforeEach(async () => {
   vi.clearAllMocks()
+  // clearAllMocks keeps implementations a test installed.
+  for (const mock of [
+    getEvent,
+    readMeeting,
+    readDocument,
+    notesReader,
+    notesWriter,
+  ])
+    mock.mockReset()
   getPrimaryCalendar.mockReturnValue(
     Effect.succeed({ kind: 'ok', value: primary }),
   )
@@ -238,7 +248,7 @@ describe('Calendar sync', () => {
       reader.mockReturnValueOnce(
         page({ items: [], nextSyncToken: 'saved-token' }),
       )
-      const fileIds = ['bad', 'good']
+      const fileIds = ['bad', 'good', 'old']
       await database.db.insert(meetingNotes).values(
         fileIds.map((fileId) => ({
           workspaceId,
@@ -247,6 +257,10 @@ describe('Calendar sync', () => {
           leadUserId: userId,
           calendarKey: primary.key,
           googleEventId: fileId,
+          occurredAt:
+            fileId === 'old'
+              ? new Date(calendarWindowStart(new Date()).getTime() - 1)
+              : new Date(),
           modifiedTime: '2026-12-01T10:00:00Z',
         })),
       )

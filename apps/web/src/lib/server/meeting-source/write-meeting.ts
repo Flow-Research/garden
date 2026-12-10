@@ -101,6 +101,7 @@ type MeetingChange = {
     leadUserId: string
     calendarKey: string
     googleEventId: string
+    occurredAt: Date
   }
   /** Updates the Meeting's event links. */
   eventLinks?: (
@@ -414,16 +415,18 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
   let unconfirmed = false
   const attempt = Effect.gen(function* () {
     // Reading the version first makes any later restriction fail this save.
-    const [row = { version: 0, attendeesIncomplete: false }] =
-      yield* fromPromise(() =>
-        db
-          .select({
-            version: calendarMeeting.version,
-            attendeesIncomplete: calendarMeeting.attendeesIncomplete,
-          })
-          .from(calendarMeeting)
-          .where(meetingFilter(workspaceId, key)),
-      )
+    const [
+      row = { version: 0, attendeesIncomplete: false, pendingUserIds: null },
+    ] = yield* fromPromise(() =>
+      db
+        .select({
+          version: calendarMeeting.version,
+          attendeesIncomplete: calendarMeeting.attendeesIncomplete,
+          pendingUserIds: calendarMeeting.pendingUserIds,
+        })
+        .from(calendarMeeting)
+        .where(meetingFilter(workspaceId, key)),
+    )
     const stored = yield* brain.readMeetingByCanonicalKey(workspaceId, key)
     const copies = yield* fromPromise(() => readCopies(db))
     const change = yield* decide({ ...row, item: stored, unconfirmed }, copies)
@@ -448,9 +451,41 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
           .where(notesMeetingFilter(workspaceId, key))
           .limit(1),
       )).length > 0
+    // Read after the version, so a concurrent reservation fails the guard.
+    const notesRows =
+      change.notes === undefined
+        ? []
+        : yield* fromPromise(() =>
+            db
+              .select()
+              .from(meetingNotes)
+              .where(notesMeetingFilter(workspaceId, key)),
+          )
+    const reserved = new Set(
+      notesRows.filter((row) => !row.detaching).map((row) => row.fileId),
+    )
+    // Only a changed attachment set moves shared notes access.
+    const reservesNotes =
+      change.notes !== undefined &&
+      (notesRows.some((row) => row.detaching) ||
+        reserved.size !== new Set(change.notes.fileIds).size ||
+        change.notes.fileIds.some((fileId) => !reserved.has(fileId)))
+    const notesLead = change.notes
+    const movesLead =
+      notesLead !== undefined &&
+      notesRows.some(
+        (row) =>
+          row.leadUserId !== notesLead.leadUserId ||
+          row.calendarKey !== notesLead.calendarKey ||
+          row.googleEventId !== notesLead.googleEventId ||
+          row.occurredAt?.getTime() !== notesLead.occurredAt.getTime(),
+      )
     const restricts =
       change.restricts ||
-      change.notes !== undefined ||
+      // A fence left by an abandoned save is replaced or cleared under the
+      // next version.
+      row.pendingUserIds !== null ||
+      reservesNotes ||
       narrows ||
       retires ||
       attendeesIncomplete !== row.attendeesIncomplete
@@ -479,7 +514,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     if (change.item || deletes || restricts) {
       const guarded = yield* guardMeeting(store, key, version, async (tx) => {
         fenced = narrows
-        const fileIds = change.notes?.fileIds ?? []
+        const fileIds = reservesNotes ? (change.notes?.fileIds ?? []) : []
         if (!fenced && fileIds.length > 0) {
           const attached = await tx
             .select({
@@ -513,7 +548,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
         }
         // Reservations are visible before any Brain write can narrow shared
         // notes, and a detach commits before reconciliation widens them.
-        if (change.notes !== undefined) {
+        if (change.notes !== undefined && reservesNotes) {
           const { fileIds, ...lead } = change.notes
           if (fileIds.length > 0)
             await tx
@@ -599,7 +634,8 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     if (
       eventLinks === undefined &&
       !deletes &&
-      notes === undefined &&
+      !reservesNotes &&
+      !movesLead &&
       !retires &&
       !fenced
     )
@@ -949,6 +985,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
           leadUserId: userId,
           calendarKey: cursor.calendarKey,
           googleEventId,
+          occurredAt: new Date(details.occurredAt),
         },
       }),
       ...(wholeAudience && {

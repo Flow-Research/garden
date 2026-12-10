@@ -5,7 +5,7 @@ import {
 } from 'cloudflare:workers'
 import { Result } from 'better-result'
 import { Effect } from 'effect'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, gt, gte, inArray, or } from 'drizzle-orm'
 import { Brain } from '@garden/brain/services/brain'
 import { WorkspaceId } from '@garden/brain/domain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
@@ -86,6 +86,19 @@ const reconnectRequired = 'Google Calendar needs reconnecting.'
 // Each missing event needs its own Google read, so a step handles fewer of
 // them than the 250 events in a listed page.
 const missingEventsPerStep = 50
+
+type NotesMember = { id: string; name: string; email: string }
+
+const workspaceMembers = (db: Db, workspaceId: string) =>
+  db
+    .select({
+      id: schema.user.id,
+      name: schema.user.name,
+      email: schema.user.email,
+    })
+    .from(schema.member)
+    .innerJoin(schema.user, eq(schema.member.userId, schema.user.id))
+    .where(eq(schema.member.organizationId, workspaceId))
 
 async function isWorkflowRunning(env: AppEnv, instanceId: string) {
   const status = await Result.tryPromise({
@@ -306,89 +319,85 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     return { status: 'failed' as const }
   }
 
-  /** Notes steps run after the durable Calendar token has been committed. */
+  /**
+   * Notes steps run after the durable Calendar token has been committed. Each
+   * step reads its own page of rows, so a step result stays small and a retry
+   * starts from the stored export times. Only Meetings inside the Calendar
+   * sync window are refreshed.
+   */
   private async syncNotes(owner: CalendarSyncParams, step: WorkflowStep) {
-    const loaded = await Result.tryPromise(() =>
-      step.do('notes-load', () =>
-        withDb(
-          this.env,
-          owner,
-          (db) =>
-            db
-              .select()
-              .from(schema.meetingNotes)
-              .where(
-                and(
-                  eq(schema.meetingNotes.workspaceId, owner.workspaceId),
-                  eq(schema.meetingNotes.leadUserId, owner.userId),
-                  eq(schema.meetingNotes.detaching, false),
-                ),
-              )
-              .orderBy(
-                schema.meetingNotes.meetingKey,
-                schema.meetingNotes.fileId,
-              ),
-          'notes',
+    let after: { meetingKey: string; fileId: string } | null = null
+    for (let page = 0; ; page += 1) {
+      const from = after
+      const result = await Result.tryPromise(() =>
+        step.do(`notes-page-${page}`, () =>
+          withDb(
+            this.env,
+            owner,
+            async (db) => {
+              const notes = schema.meetingNotes
+              const rows = await db
+                .select()
+                .from(notes)
+                .where(
+                  and(
+                    eq(notes.workspaceId, owner.workspaceId),
+                    eq(notes.leadUserId, owner.userId),
+                    eq(notes.detaching, false),
+                    gte(notes.occurredAt, calendarWindowStart(new Date())),
+                    from === null
+                      ? undefined
+                      : or(
+                          gt(notes.meetingKey, from.meetingKey),
+                          and(
+                            eq(notes.meetingKey, from.meetingKey),
+                            gt(notes.fileId, from.fileId),
+                          ),
+                        ),
+                  ),
+                )
+                .orderBy(notes.meetingKey, notes.fileId)
+                .limit(missingEventsPerStep)
+              const members = await workspaceMembers(db, owner.workspaceId)
+              const results = []
+              for (const row of rows)
+                results.push(
+                  await Result.tryPromise(() =>
+                    this.syncNote(db, owner, members, row),
+                  ),
+                )
+              // Process every document before retrying a page containing failures.
+              const [, errors] = Result.partition(results)
+              if (errors[0] !== undefined) throw errors[0].cause
+              const last = rows.at(-1)
+              return rows.length < missingEventsPerStep || last === undefined
+                ? null
+                : { meetingKey: last.meetingKey, fileId: last.fileId }
+            },
+            'notes',
+          ),
         ),
-      ),
-    )
-    await loaded.match({
-      err: async (error) => {
-        logger.error('meeting_notes.failed', {
-          ...owner,
-          ...failureFields(error.cause),
-        })
-      },
-      ok: async (rows) => {
-        for (
-          let start = 0;
-          start < rows.length;
-          start += missingEventsPerStep
-        ) {
-          const batch = rows.slice(start, start + missingEventsPerStep)
-          const result = await Result.tryPromise(() =>
-            step.do(`notes-batch-${start}`, () =>
-              withDb(
-                this.env,
-                owner,
-                async (db) => {
-                  const results = []
-                  for (const row of batch)
-                    results.push(
-                      await Result.tryPromise(() =>
-                        this.syncNote(db, owner, row),
-                      ),
-                    )
-                  // Process every document before retrying a batch containing failures.
-                  const [, errors] = Result.partition(results)
-                  if (errors[0] !== undefined) throw errors[0].cause
-                  return { processed: results.length }
-                },
-                'notes',
-              ),
-            ),
-          )
-          result.tapError((error) =>
-            logger.error('meeting_notes.failed', {
-              ...owner,
-              ...failureFields(error.cause),
-            }),
-          )
-        }
-      },
-    })
+      )
+      after = result.match({
+        ok: (next) => next,
+        err: (error) => {
+          logger.error('meeting_notes.failed', {
+            ...owner,
+            ...failureFields(error.cause),
+          })
+          return null
+        },
+      })
+      if (after === null) return
+    }
   }
 
-  private async syncNote(db: Db, owner: CalendarSyncParams, row: NotesRow) {
-    const members = await db
-      .select({
-        id: schema.user.id,
-        name: schema.user.name,
-        email: schema.user.email,
-      })
-      .from(schema.member)
-      .innerJoin(schema.user, eq(schema.member.userId, schema.user.id))
-      .where(eq(schema.member.organizationId, owner.workspaceId))
+  private async syncNote(
+    db: Db,
+    owner: CalendarSyncParams,
+    members: readonly NotesMember[],
+    row: NotesRow,
+  ) {
     if (!members.some(({ id }) => id === row.leadUserId)) return
     const copy = await runExecutorForEnv(
       this.env,
