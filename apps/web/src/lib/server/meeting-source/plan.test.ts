@@ -364,6 +364,7 @@ describe('planMeeting', () => {
         kind: 'meeting',
         memberUserIds: [ada.id],
         hasGeminiNotes: true,
+        notesFileIds: ['note-document'],
       })
     }
 
@@ -380,6 +381,65 @@ describe('planMeeting', () => {
     expect(
       withAttachment('Planning - Notes by Gemini', 'text/plain'),
     ).toMatchObject({ kind: 'skip', reason: 'solo_without_notes' })
+  })
+
+  it('returns only matching attachment IDs, skipping missing IDs without changing qualification', () => {
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          attendees: undefined,
+          attachments: [
+            { title: 'Planning - Notes by Gemini', mimeType: documentMimeType },
+          ],
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({ kind: 'meeting', hasGeminiNotes: true, notesFileIds: [] })
+
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          attachments: [
+            {
+              fileId: 'first',
+              title: 'Planning - Notes by Gemini',
+              mimeType: documentMimeType,
+            },
+            {
+              fileId: 'first',
+              title: 'Planning - Notes by Gemini',
+              mimeType: documentMimeType,
+            },
+            {
+              fileId: 'second',
+              title: 'Followup - Notes by Gemini',
+              mimeType: documentMimeType,
+            },
+            {
+              fileId: 'prefix',
+              title: 'Notes by Gemini - Planning',
+              mimeType: documentMimeType,
+            },
+            { fileId: 'agenda', title: 'Agenda', mimeType: documentMimeType },
+            {
+              fileId: 'pdf',
+              title: 'Planning - Notes by Gemini',
+              mimeType: 'application/pdf',
+            },
+            {
+              fileId: '',
+              title: 'Planning - Notes by Gemini',
+              mimeType: documentMimeType,
+            },
+          ],
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({ kind: 'meeting', notesFileIds: ['first', 'second'] })
   })
 
   it('keeps an invite with external guests visible to the member only', () => {
