@@ -647,12 +647,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           HelixError,
         )
         await write(ada.id, copy)
-        if (operation === 'deletion')
-          await expect(document()).resolves.toBeNull()
-        else
-          await expect(document()).resolves.toMatchObject({
-            scope: membersScope([ada.id]),
-          })
+        const repaired = await document()
+        expect(repaired === null).toBe(operation === 'deletion')
+        expect(repaired?.scope ?? null).toEqual(
+          operation === 'deletion' ? null : membersScope([ada.id]),
+        )
       },
     )
 
