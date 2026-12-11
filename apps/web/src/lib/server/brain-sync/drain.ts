@@ -25,11 +25,17 @@ const logger = createGardenLogger({
  * `batchSize / writerConcurrency * max(pg_hold_ms)` so a batch finishes
  * before another run can claim its notes.
  */
-export const BRAIN_SYNC_DEFAULTS = {
+export const BRAIN_SYNC_DEFAULTS: BrainSyncDrainOptions = {
   batchSize: 50,
   leaseSeconds: 600,
   writerConcurrency: 4,
-} as const
+}
+
+export type BrainSyncDrainOptions = {
+  readonly batchSize: number
+  readonly leaseSeconds: number
+  readonly writerConcurrency: number
+}
 
 /** Attempts after which a note is logged as `brain_sync.stuck` each time it fails. */
 export const BRAIN_SYNC_STUCK_ATTEMPTS = 10
@@ -104,7 +110,7 @@ const database = <A>(what: string, query: () => Promise<A>) =>
 const claim = (
   db: Db,
   runToken: string,
-  options: typeof BRAIN_SYNC_DEFAULTS & { workspaceId?: string },
+  options: BrainSyncDrainOptions & { workspaceId?: string },
 ) =>
   database('claim Brain sync notes', () =>
     db.execute<{
@@ -203,7 +209,7 @@ export const drainBrainSync = Effect.fn('BrainSync.drain')(function* (input: {
   db: Db
   brain: BrainShape
   workspaceId?: string
-  options?: Partial<typeof BRAIN_SYNC_DEFAULTS>
+  options?: Partial<BrainSyncDrainOptions>
 }) {
   const { db, brain } = input
   const options = { ...BRAIN_SYNC_DEFAULTS, ...input.options }

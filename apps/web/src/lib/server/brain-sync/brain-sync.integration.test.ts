@@ -35,9 +35,9 @@ const makeBrain = (baseUrl: string) =>
         makeWorkerBrainLive({
           baseUrl,
           ai: {
-            run: (_model: string, input: { text: readonly string[] }) =>
+            run: (_model: string, input: unknown) =>
               Promise.resolve({
-                data: input.text.map(() =>
+                data: (input as { text: readonly string[] }).text.map(() =>
                   Array.from({ length: EMBEDDING_DIM }, () => 0.1),
                 ),
               }),

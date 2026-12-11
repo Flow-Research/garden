@@ -31,7 +31,12 @@ function drain(deployTarget: AppRequestContext['env']['DEPLOY_TARGET']) {
     request,
     db: vi.fn(),
     close: vi.fn(),
-    auth: { getAuth: vi.fn(), getSession: vi.fn() },
+    waitUntil: vi.fn(),
+    auth: {
+      getAuth: vi.fn(),
+      getSession: vi.fn(),
+      getCachedSession: vi.fn(),
+    },
   }
   return invokeRouteHandler(Route, 'POST', {
     context,
