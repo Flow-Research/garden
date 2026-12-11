@@ -4,7 +4,7 @@ import {
   type WorkflowStep,
 } from 'cloudflare:workers'
 import { Result } from 'better-result'
-import { Effect } from 'effect'
+import { DateTime, Effect } from 'effect'
 import { and, eq, gt, gte, inArray, or } from 'drizzle-orm'
 import { Brain } from '@garden/brain/services/brain'
 import { WorkspaceId } from '@garden/brain/domain'
@@ -23,7 +23,6 @@ import { planMeeting } from '@/lib/server/meeting-source/plan'
 import { writeMeeting } from '@/lib/server/meeting-source/write-meeting'
 import { readMeetingNotes } from '@/lib/server/meeting-source/read-notes'
 import {
-  MEETING_NOTES_PLACEHOLDER_LABEL,
   saveMeetingNotes,
   type NotesRow,
 } from '@/lib/server/meeting-source/notes'
@@ -100,6 +99,44 @@ const workspaceMembers = (db: Db, workspaceId: string) =>
     .from(schema.member)
     .innerJoin(schema.user, eq(schema.member.userId, schema.user.id))
     .where(eq(schema.member.organizationId, workspaceId))
+
+/** Reads the next page of a lead's notes rows inside the Calendar window. */
+const readNotesPage = (
+  db: Db,
+  owner: CalendarSyncParams,
+  from: NotesCursor | null,
+) => {
+  const notes = schema.meetingNotes
+  return db
+    .select()
+    .from(notes)
+    .where(
+      and(
+        eq(notes.workspaceId, owner.workspaceId),
+        eq(notes.leadUserId, owner.userId),
+        eq(notes.detaching, false),
+        gte(notes.occurredAt, calendarWindowStart(new Date())),
+        from === null
+          ? undefined
+          : or(
+              gt(notes.meetingKey, from.meetingKey),
+              and(
+                eq(notes.meetingKey, from.meetingKey),
+                gt(notes.fileId, from.fileId),
+              ),
+            ),
+      ),
+    )
+    .orderBy(notes.meetingKey, notes.fileId)
+    .limit(missingEventsPerStep)
+}
+
+const notesPageEnd = (rows: readonly NotesRow[]): NotesCursor | null => {
+  const last = rows.at(-1)
+  return rows.length < missingEventsPerStep || last === undefined
+    ? null
+    : { meetingKey: last.meetingKey, fileId: last.fileId }
+}
 
 async function isWorkflowRunning(env: AppEnv, instanceId: string) {
   const status = await Result.tryPromise({
@@ -336,29 +373,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             this.env,
             owner,
             async (db): Promise<NotesCursor | null> => {
-              const notes = schema.meetingNotes
-              const rows = await db
-                .select()
-                .from(notes)
-                .where(
-                  and(
-                    eq(notes.workspaceId, owner.workspaceId),
-                    eq(notes.leadUserId, owner.userId),
-                    eq(notes.detaching, false),
-                    gte(notes.occurredAt, calendarWindowStart(new Date())),
-                    from === null
-                      ? undefined
-                      : or(
-                          gt(notes.meetingKey, from.meetingKey),
-                          and(
-                            eq(notes.meetingKey, from.meetingKey),
-                            gt(notes.fileId, from.fileId),
-                          ),
-                        ),
-                  ),
-                )
-                .orderBy(notes.meetingKey, notes.fileId)
-                .limit(missingEventsPerStep)
+              const rows = await readNotesPage(db, owner, from)
               const members = await workspaceMembers(db, owner.workspaceId)
               const results = []
               for (const row of rows)
@@ -370,23 +385,39 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
               // Process every document before retrying a page containing failures.
               const [, errors] = Result.partition(results)
               if (errors[0] !== undefined) throw errors[0].cause
-              const last = rows.at(-1)
-              return rows.length < missingEventsPerStep || last === undefined
-                ? null
-                : { meetingKey: last.meetingKey, fileId: last.fileId }
+              return notesPageEnd(rows)
             },
             'notes',
           ),
         ),
       )
-      after = result.match({
-        ok: (next) => next,
-        err: (error) => {
+      after = await result.match({
+        ok: async (next) => next,
+        err: async (error): Promise<NotesCursor | null> => {
           logger.error('meeting_notes.failed', {
             ...owner,
             ...failureFields(error.cause),
           })
-          return null
+          // A page whose rows keep failing must not hide the pages after it.
+          const end = await Result.tryPromise(() =>
+            step.do(`notes-page-${page}-end`, () =>
+              withDb(
+                this.env,
+                owner,
+                async (db): Promise<NotesCursor | null> =>
+                  notesPageEnd(await readNotesPage(db, owner, from)),
+                'notes',
+              ),
+            ),
+          )
+          return end
+            .tapError((cause) =>
+              logger.error('meeting_notes.failed', {
+                ...owner,
+                ...failureFields(cause.cause),
+              }),
+            )
+            .unwrapOr(null)
         },
       })
       if (after === null) return
@@ -460,12 +491,16 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           workspaceId,
           memberIds,
           fileId: row.fileId,
+          // A checkpoint can outlive the Document it was saved to, so it skips
+          // export only when it names the Drive version of the current body.
+          // An unfilled placeholder has no body version.
           lastModifiedTime:
-            document === null ||
-            (document.label === MEETING_NOTES_PLACEHOLDER_LABEL &&
-              document.body === '')
-              ? null
-              : row.modifiedTime,
+            row.modifiedTime !== null &&
+            document?.occurredAt !== undefined &&
+            DateTime.toEpochMillis(document.occurredAt) ===
+              Date.parse(row.modifiedTime)
+              ? row.modifiedTime
+              : null,
           organizerEmail: copy.value.organizer?.email ?? '',
         })
         if (outcome.kind !== 'notes') return

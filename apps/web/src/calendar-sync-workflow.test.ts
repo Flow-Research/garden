@@ -110,7 +110,6 @@ vi.mock('@/lib/server/meeting-source/read-notes', () => ({
 }))
 vi.mock('@/lib/server/meeting-source/notes', () => ({
   saveMeetingNotes: notesWriter,
-  MEETING_NOTES_PLACEHOLDER_LABEL: 'Meeting notes',
 }))
 vi.mock(
   '@/lib/server/meeting-source/expire-access',
@@ -228,6 +227,86 @@ const seedCursor = (
     windowStart: savedWindow,
   })
 
+const savedModifiedTime = '2026-12-01T10:00:00Z'
+
+const notesRows = (fileIds: readonly string[], occurredAt = new Date()) =>
+  fileIds.map((fileId) => ({
+    workspaceId,
+    meetingKey: `gcal:${fileId}`,
+    fileId,
+    leadUserId: userId,
+    calendarKey: primary.key,
+    googleEventId: fileId,
+    occurredAt,
+    modifiedTime: savedModifiedTime,
+  }))
+
+/** Serves each notes row a lead copy that attaches its file, and its Meeting. */
+function mockNotesSources() {
+  getEvent.mockImplementation((_calendar, id) =>
+    Effect.succeed({
+      kind: 'ok',
+      value: {
+        id,
+        iCalUID: id,
+        start: { date: '2026-12-10' },
+        organizer: { email: `${userId}@example.test`, self: true },
+        attachments: [
+          {
+            fileId: id,
+            title: 'Test - Notes by Gemini',
+            mimeType: 'application/vnd.google-apps.document',
+          },
+        ],
+      },
+    }),
+  )
+  readMeeting.mockImplementation((_workspace, key) =>
+    Effect.succeed(
+      new BrainItem({
+        id: ItemId.make(key),
+        tenantId: WorkspaceId.make(workspaceId),
+        kind: Kind.make('note'),
+        type: 'meeting',
+        label: 'Test',
+        indexed: false,
+        scope: { kind: 'members', userIds: [userId] },
+        origin: {
+          actor: { _tag: 'Human', userId },
+          at: DateTime.makeUnsafe('2026-12-10'),
+        },
+      }),
+    ),
+  )
+}
+
+/** An unfilled placeholder unless `values` fill it. */
+const notesDocument = (
+  values: Partial<ConstructorParameters<typeof BrainItem>[0]> = {},
+) =>
+  new BrainItem({
+    id: ItemId.make('notes'),
+    tenantId: WorkspaceId.make(workspaceId),
+    kind: Kind.make('note'),
+    type: 'document',
+    label: 'Meeting notes',
+    body: '',
+    indexed: false,
+    scope: { kind: 'members', userIds: [userId] },
+    origin: {
+      actor: { _tag: 'Human', userId },
+      at: DateTime.makeUnsafe('2026-12-10'),
+    },
+    ...values,
+  })
+
+const exportedNotes = {
+  kind: 'notes' as const,
+  name: 'Private title',
+  text: 'Private notes',
+  modifiedTime: '2026-12-10T10:00:00Z',
+}
+
 async function claim(runId: string, now: Date, endedRunId?: string) {
   const cursor = await beginCalendarSync(
     database.db,
@@ -248,76 +327,18 @@ describe('Calendar sync', () => {
       reader.mockReturnValueOnce(
         page({ items: [], nextSyncToken: 'saved-token' }),
       )
-      const fileIds = ['bad', 'good', 'old']
-      await database.db.insert(meetingNotes).values(
-        fileIds.map((fileId) => ({
-          workspaceId,
-          meetingKey: `gcal:${fileId}`,
-          fileId,
-          leadUserId: userId,
-          calendarKey: primary.key,
-          googleEventId: fileId,
-          occurredAt:
-            fileId === 'old'
-              ? new Date(calendarWindowStart(new Date()).getTime() - 1)
-              : new Date(),
-          modifiedTime: '2026-12-01T10:00:00Z',
-        })),
-      )
-      getEvent.mockImplementation((_calendar, id) =>
-        Effect.succeed({
-          kind: 'ok',
-          value: {
-            id,
-            iCalUID: id,
-            start: { date: '2026-12-10' },
-            organizer: { email: `${userId}@example.test`, self: true },
-            attachments: [
-              {
-                fileId: id,
-                title: 'Test - Notes by Gemini',
-                mimeType: 'application/vnd.google-apps.document',
-              },
-            ],
-          },
-        }),
-      )
-      readMeeting.mockImplementation((_workspace, key) =>
-        Effect.succeed(
-          new BrainItem({
-            id: ItemId.make(key),
-            tenantId: WorkspaceId.make(workspaceId),
-            kind: Kind.make('note'),
-            type: 'meeting',
-            label: 'Test',
-            indexed: false,
-            scope: { kind: 'members', userIds: [userId] },
-            origin: {
-              actor: { _tag: 'Human', userId },
-              at: DateTime.makeUnsafe('2026-12-10'),
-            },
-          }),
-        ),
-      )
+      await database.db
+        .insert(meetingNotes)
+        .values([
+          ...notesRows(['bad', 'good']),
+          ...notesRows(
+            ['old'],
+            new Date(calendarWindowStart(new Date()).getTime() - 1),
+          ),
+        ])
+      mockNotesSources()
       readDocument.mockReturnValue(
-        Effect.succeed(
-          documentKind === 'missing'
-            ? null
-            : new BrainItem({
-                id: ItemId.make('placeholder'),
-                tenantId: WorkspaceId.make(workspaceId),
-                kind: Kind.make('note'),
-                type: 'document',
-                label: 'Meeting notes',
-                body: '',
-                indexed: false,
-                scope: { kind: 'members', userIds: [userId] },
-                origin: {
-                  actor: { _tag: 'Human', userId },
-                  at: DateTime.makeUnsafe('2026-12-10'),
-                },
-              }),
-        ),
+        Effect.succeed(documentKind === 'missing' ? null : notesDocument()),
       )
       notesReader.mockImplementation((_env, input) =>
         Effect.promise(async () => {
@@ -334,13 +355,7 @@ describe('Calendar sync', () => {
               ? Effect.fail(
                   new GoogleDriveReadError({ message: 'Temporary failure.' }),
                 )
-              : Effect.succeed({
-                  kind: 'notes' as const,
-                  memberId: userId,
-                  name: 'Private title',
-                  text: 'Private notes',
-                  modifiedTime: '2026-12-10T10:00:00Z',
-                }),
+              : Effect.succeed({ ...exportedNotes, memberId: userId }),
           ),
         ),
       )
@@ -358,6 +373,81 @@ describe('Calendar sync', () => {
         syncToken: 'saved-token',
       })
       expect(JSON.stringify(persisted)).not.toMatch(/Private|@example/)
+    },
+  )
+
+  it('continues to later notes pages after a page exhausts its retries', async () => {
+    await seedCursor('previous')
+    reader.mockReturnValueOnce(
+      page({ items: [], nextSyncToken: 'saved-token' }),
+    )
+    // `bad` sorts first, so it fails the first full page and one row is left.
+    const good = Array.from(
+      { length: 50 },
+      (_, index) => `good-${String(index).padStart(2, '0')}`,
+    )
+    await database.db.insert(meetingNotes).values(notesRows(['bad', ...good]))
+    mockNotesSources()
+    readDocument.mockReturnValue(Effect.succeed(null))
+    notesReader.mockImplementation((_env, input) =>
+      input.fileId === 'bad'
+        ? Effect.fail(
+            new GoogleDriveReadError({ message: 'Temporary failure.' }),
+          )
+        : Effect.succeed({ ...exportedNotes, memberId: userId }),
+    )
+    notesWriter.mockReturnValue(Effect.succeed({ kind: 'saved' }))
+    const steps = new Map<string, unknown>()
+
+    await expect(
+      runWorkflow((name, result) => {
+        if (name.startsWith('notes-')) steps.set(name, result)
+      }),
+    ).resolves.toEqual({ status: 'idle' })
+    expect(notesWriter).toHaveBeenCalledTimes(50)
+    expect(notesWriter).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        row: expect.objectContaining({ fileId: 'good-49' }),
+      }),
+    )
+    expect(steps).toEqual(
+      new Map([
+        ['notes-page-0-end', { meetingKey: 'gcal:good-48', fileId: 'good-48' }],
+        ['notes-page-1', null],
+      ]),
+    )
+    expect(JSON.stringify([...steps])).not.toMatch(/Private|@example/)
+  })
+
+  it.each([
+    ['names', '2026-12-01T10:00:00.000Z', savedModifiedTime],
+    ['does not name', '2026-12-05T10:00:00Z', null],
+  ] as const)(
+    'skips export only when the checkpoint %s the saved body version',
+    async (_case, bodyVersion, lastModifiedTime) => {
+      await seedCursor('previous')
+      reader.mockReturnValueOnce(
+        page({ items: [], nextSyncToken: 'saved-token' }),
+      )
+      await database.db.insert(meetingNotes).values(notesRows(['notes']))
+      mockNotesSources()
+      readDocument.mockReturnValue(
+        Effect.succeed(
+          notesDocument({
+            label: 'Planning - Notes by Gemini',
+            body: 'Saved notes',
+            occurredAt: DateTime.makeUnsafe(bodyVersion),
+          }),
+        ),
+      )
+      notesReader.mockReturnValue(Effect.succeed({ kind: 'unchanged' }))
+
+      await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+      expect(notesReader).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({ lastModifiedTime }),
+      )
     },
   )
 
