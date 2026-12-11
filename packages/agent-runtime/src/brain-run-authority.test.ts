@@ -3,6 +3,7 @@ import { AgentPermissionsSchema } from '@garden/core/agents/permissions'
 import {
   HISTORY_UNVERIFIED_MESSAGES,
   ensureBrainRunHistory,
+  loadBrainRunTeamIds,
   isBrainRunToolAllowed,
 } from './brain-run-authority'
 
@@ -223,6 +224,32 @@ describe('durable Brain history provenance', () => {
     expect(left.isErr() && left.error.message).toBe(
       HISTORY_UNVERIFIED_MESSAGES.teamUnavailable,
     )
+  })
+  it('starts a new run with no Teams to record', async () => {
+    // No user means no Team lookup, so an unreachable database is never used.
+    const teamIds = await loadBrainRunTeamIds(
+      'postgres://unreachable.invalid',
+      {
+        workspaceId: 'workspace',
+        agentId: 'agent',
+        runId: 'run',
+      },
+    )
+    expect(teamIds.isOk() && teamIds.value).toEqual([])
+    let marker: unknown
+    const result = await ensureBrainRunHistory({
+      identity,
+      teamIds: [],
+      permissions: allowed,
+      exposeTool: 'brain_search',
+      marker,
+      persist: (next) => {
+        marker = next
+      },
+      readDurableHistory: async () => [],
+    })
+    expect(result.isOk()).toBe(true)
+    expect(marker).toEqual({ identity, tools: ['brain_search'], teamIds: [] })
   })
   it('fails closed when history or provenance storage fails', async () => {
     const history = await ensureBrainRunHistory({

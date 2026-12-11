@@ -1167,6 +1167,26 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
     }
 
+    /** Reads an automation run's stored output, trace and error. */
+    async function automationRecord(id: string) {
+      const [row] = await database!.db
+        .select({
+          resultJson: schema.automationRun.resultJson,
+          error: schema.automationRun.error,
+        })
+        .from(schema.automationRun)
+        .where(eq(schema.automationRun.id, id))
+      const result = (row?.resultJson ?? null) as {
+        output?: unknown
+        observability?: { trace?: unknown[] }
+      } | null
+      return {
+        output: JSON.stringify(result?.output ?? null),
+        trace: result?.observability?.trace ?? [],
+        error: row?.error ?? null,
+      }
+    }
+
     async function seedAutomation(
       automationRunId: string = crypto.randomUUID(),
     ) {
@@ -2585,6 +2605,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           if (teamState)
             expect(JSON.stringify(modelRequests)).toContain(teamMarker)
           const beforeEffects = externalEffects.length
+          const beforeRecord = await automationRecord(input.runId)
           if (state === 'revoked-before-exposure')
             grantScenario.revokeBeforeExposure = true
           else if (state === 'team-left')
@@ -2660,6 +2681,17 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               HISTORY_UNVERIFIED_MESSAGES.teamUnavailable,
             )
             expect(externalEffects.length).toBe(beforeEffects)
+            // The first run's trace can hold the marker (#540). Nothing
+            // written after the refused resume may.
+            const afterRecord = await automationRecord(input.runId)
+            expect(
+              JSON.stringify(
+                afterRecord.trace.slice(beforeRecord.trace.length),
+              ),
+            ).not.toContain(teamMarker)
+            if (afterRecord.output !== beforeRecord.output)
+              expect(afterRecord.output).not.toContain(teamMarker)
+            expect(afterRecord.error ?? '').not.toContain(teamMarker)
           }
           expect(
             await database!.db.select().from(schema.brainWriteProposal),
