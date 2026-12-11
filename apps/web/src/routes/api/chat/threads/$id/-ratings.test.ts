@@ -49,10 +49,7 @@ function request(method: 'GET' | 'PUT', body?: object) {
     params: { id: access.thread.id },
     request: new Request(
       'https://garden.test/api/chat/threads/thread-one/ratings',
-      {
-        method,
-        body: body ? JSON.stringify(body) : undefined,
-      },
+      method === 'PUT' ? { method, body: JSON.stringify(body) } : undefined,
     ),
   })
 }
