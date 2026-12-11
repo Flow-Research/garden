@@ -242,8 +242,14 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       !sourceAudience.includes(text.memberId)
     ) {
       // Only a save with text can share a placeholder, so one this reader's
-      // earlier attempt inserted would otherwise stay readable to them.
-      if (document !== null && isPlaceholder(document))
+      // earlier attempt inserted would otherwise stay readable to them. Another
+      // reader's placeholder is theirs to fill.
+      if (
+        document !== null &&
+        isPlaceholder(document) &&
+        document.origin.actor._tag === 'Human' &&
+        document.origin.actor.userId === text.memberId
+      )
         yield* brain.deleteMeetingNotes({
           tenantId: workspaceId,
           itemId: document.id,

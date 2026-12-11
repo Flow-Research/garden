@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { ItemId, WorkspaceId } from '@garden/brain/domain'
+import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { membersScope } from '@garden/brain/domain/scope'
 import { HelixError, MeetingNotesTooLarge } from '@garden/brain/errors'
 import { LABELS, PROPS, SOURCE_KEY_PROP } from '@garden/brain/helix'
@@ -16,7 +16,7 @@ import {
 } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq, sql } from 'drizzle-orm'
-import { Effect } from 'effect'
+import { DateTime, Effect } from 'effect'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { Db } from '../db'
@@ -684,6 +684,49 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(document()).resolves.toMatchObject({
         body: 'Current audience only',
         scope: membersScope([ada.id]),
+      })
+    })
+
+    it('leaves another reader’s placeholder when a removed reader’s save is skipped', async () => {
+      const {
+        brain,
+        workspaceId,
+        fileId,
+        ada,
+        tunde,
+        write,
+        save,
+        document,
+        decline,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await write(tunde.id, decline(tunde.id))
+      // Ada's save has inserted its placeholder and is about to fill it.
+      await Effect.runPromise(
+        brain.addItem(
+          {
+            tenantId: workspaceId,
+            kind: Kind.make('note'),
+            type: 'document',
+            label: 'Meeting notes',
+            body: '',
+            canonical: { type: 'gdrive', value: `gdrive:${fileId}` },
+            scope: membersScope([ada.id]),
+            origin: {
+              actor: { _tag: 'Human', userId: ada.id },
+              at: DateTime.makeUnsafe(new Date()),
+            },
+          },
+          { ifRevision: null },
+        ),
+      )
+      const placeholder = await document()
+      await expect(
+        save({ memberId: tunde.id, text: 'Fetched while invited' }),
+      ).resolves.toEqual({ kind: 'skipped' })
+      await expect(document()).resolves.toMatchObject({
+        id: placeholder?.id,
+        revision: placeholder?.revision,
       })
     })
 
