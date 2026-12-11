@@ -10,6 +10,7 @@ import {
 } from '../deploy-targets.mjs'
 import * as deployTargetsModule from '../deploy-targets.mjs'
 import { optionalCredentialPairIsConfigured } from '../deploy-env.mjs'
+import { brainSyncCronProblems } from './brain-sync-cron.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const alchemySource = readFileSync(resolve(root, 'alchemy.run.ts'), 'utf8')
@@ -550,6 +551,18 @@ assert.match(
   evalWorkflowSource,
   /github\.repository == 'Flow-Research\/garden'/,
 )
+
+assert.deepEqual(
+  brainSyncCronProblems({
+    targets: deploymentTargets,
+    alchemySource,
+    serverSource: readFileSync(resolve(root, 'apps/web/src/server.ts'), 'utf8'),
+    registeredCrons: deployTargetsModule.brainSyncCrons,
+  }),
+  [],
+)
+assert.equal(deploymentTargets.staging.brainSyncCron, '* * * * *')
+assert.equal(deploymentTargets.dev.brainSyncCron, '*/30 * * * *')
 
 console.log(
   'deploy config passed: garden-staging, garden-dev, garden-preview, and garden-eval are isolated Alchemy targets',

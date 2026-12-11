@@ -188,10 +188,17 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       persist: true,
     },
   },
-  // Keep the base list aligned with `triggers.crons` in apps/web/wrangler.jsonc.
-  crons: ['0 */12 * * *', '0 8 * * *', '0 * * * *'].filter(
-    (cron) => calendarSyncEnabled || cron !== '0 * * * *',
-  ),
+  // The shared crons must match `triggers.crons` in apps/web/wrangler.jsonc.
+  // The Brain sync drain cron is per target and never runs locally.
+  // Cloudflare replaces a Worker's crons with the full list it is given.
+  crons: [
+    ...['0 */12 * * *', '0 8 * * *', '0 * * * *'].filter(
+      (cron) => calendarSyncEnabled || cron !== '0 * * * *',
+    ),
+    ...(deployTarget.brainSyncCron === null
+      ? []
+      : [deployTarget.brainSyncCron]),
+  ],
   // Use the stable script name here. Passing the Worker declaration can
   // resolve to `undefined` while Alchemy plans another direct resource.
   tailConsumers: [deployTarget.tailWorkerName],
@@ -244,6 +251,7 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     // https://alchemy.run/cloudflare/frontend/vite/#the-sites-own-url
     BETTER_AUTH_URL: Cloudflare.Worker.URL,
     ENVIRONMENT: deployTarget.environment,
+    DEPLOY_TARGET: deployTarget.key,
     GOOGLE_CLIENT_ID: plainEnv('GOOGLE_CLIENT_ID'),
     ...optionalCredentialPairBindings(
       'GOOGLE_AUTH_CLIENT_ID',
