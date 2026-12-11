@@ -3,7 +3,7 @@ title: Brain item types
 description: How Brain uses semantic item types beside its storage labels.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-08
 ---
 
 ## What the feature does
@@ -14,7 +14,7 @@ Brain items can carry one of seven semantic types: `person`, `team`, `project`, 
 
 The semantic type is a separate top-level property. Garden validates it on write. A missing or unknown type on read becomes no type. Garden does not store a special value for an untyped item.
 
-The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write. Tasks can also carry `taskStatus` and `assigneeAgentId`.
+The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write. `revision` identifies the last save of an item that several writers share, such as a Meeting. Tasks can also carry `taskStatus` and `assigneeAgentId`.
 
 ## Scope
 
@@ -32,15 +32,15 @@ Out of scope:
 - Create a Project table or copy Project rows.
 - Add custom types or their registry.
 - Write native Brain links from external records or approved content. Other Garden services own those writes.
-- Add a type filter to search. It needs Helix SDK 4.1.0 `textSearchWith` ([PR #968](https://github.com/HelixDB/helix-db/pull/968)) and a server that supports that operation. Support on the pinned server v0.0.4 is unverified. Keep this as separate work. Do not filter after ranking.
+- Add a type filter to search. It can use Helix SDK 4.1.0 `textSearchWith` ([PR #968](https://github.com/HelixDB/helix-db/pull/968)), which ranks only the type-filtered set. Helix v0.0.21 runs it, locally and in the deployed Brain. Keep this as separate work. Do not filter after ranking.
 
 ## Thin-copy fields
 
-- **Person:** Use `user.id` as the source id and `user.name` as the searchable `label`. Do not copy email addresses. Match calendar attendees against the database during ingestion.
+- **Person:** Set `canonical.value` to `user:<user.id>` and store `user.name` in `label`. Brain keyword search uses the workspace-scoped Note label index, so renaming a Person updates the name that matches search. All Person writes go through `apps/web/src/lib/server/brain-person.ts`. The writer checks workspace membership and holds a Postgres transaction-scoped advisory lock for the workspace and user until the Brain write completes. Email stays in Postgres. Match calendar attendees against the database during ingestion.
 - **Team:** Use `team.id` as the source id, `team.name` as the searchable `label`, and `team.description` as searchable `body`. Links connect Teams to members and tasks.
 - **Project:** Declare the type. Do not create a copy in C2.
 - **Task:** Use `issue.id` as the source id. Map `issue.title` to the searchable `label`, `issue.description` to searchable `body`, and `issue.status` to `taskStatus`. Map `issue.assignee_id` to `assigneeAgentId` only when `issue.assignee_type` is `agent`. Links connect the Task to its Team, parent Task, Project, and human assignee.
-- **Meeting:** Use the calendar source and event id in `canonical`. Put the title in `label`, the event time in `occurredAt`, and the title, time, and attendee names in searchable `body`. Keep notes in a linked Document through `HAS_NOTES`.
+- **Meeting:** Store Meetings under the Note storage label. Set `canonical.type` to `gcal` and use `gcal:<iCalUID>` for a single event or `gcal:<iCalUID>:<originalStartTime>` for one recurring occurrence. Set `members` scope to the eligible workspace members. Put the title in `label`, the event time in `occurredAt`, and the title, time, and attendee names in searchable `body`. Omit the names when the organizer hides the guest list. See [Google Calendar meeting source](./meeting-source.md).
 - **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as the searchable `label` and text as searchable `body`. Garden uploads use their existing canonical key as the source id and their existing Brain file route for the link. Do not add a URL field in C2. Drive sync will store the provider's own link. Uploads do not use the chat `document` table.
 - **Decision:** Use the decision statement as the searchable title and supporting text as the searchable body. Create the item only after approval. Set `origin.actor` and `origin.at` to the approver and approval time.
 
@@ -52,6 +52,8 @@ Out of scope:
 
 `linkItems` checks the endpoint types before it writes a listed relationship. For other names, it rejects the write only when the endpoint type pair matches a listed pair in either direction. For example, an unlisted name between a project and a task is rejected because `PART_OF` covers that pair. An unlisted name between two documents remains allowed. `HAS_SECTION`, `MENTIONS`, and `SAME_AS` keep their current behavior. If an item has no core type, the service allows an unlisted name.
 
+Server code uses `unlinkItems` to remove the edge that matches the source, target, and label in a workspace. Both nodes and all other links remain intact. A retry returns `removed: false` once the edge is gone. Removal skips type validation, and agent tools have no access to this operation.
+
 Agent tools cannot write the 13 listed names. They can write an unlisted name when the endpoint type pair is not covered, or when one endpoint has no core type. `brain_neighborhood` can return one exact relationship name in one direction. It applies the same tenant and scope filters as the regular neighborhood read.
 
 Future custom types can use a registry entry with a namespaced id, version, field schema, owner, and validation rules. C2 does not add that registry.
@@ -62,11 +64,17 @@ There is no new user-facing type editor. Existing Brain notes and sections witho
 
 ## Where it lives
 
-The type lives in `packages/brain/src/domain/items.ts`. The relationship list lives beside it in `packages/brain/src/domain/relationships.ts`. `packages/brain/src/services/Brain.ts` reads and writes types and links. File parents get the Document type in `apps/web/src/lib/server/brain-file-ingestion.ts` and `packages/brain/src/services/PageIndex.ts`. The standalone backfill is `scripts/backfill-brain-document-type.mjs`.
+The type lives in `packages/brain/src/domain/items.ts`. The relationship list lives beside it in `packages/brain/src/domain/relationships.ts`. `packages/brain/src/services/Brain.ts` reads and writes types and links. File parents get the Document type in `apps/web/src/lib/server/brain-file-ingestion.ts` and `packages/brain/src/services/PageIndex.ts`. The standalone backfill is `scripts/backfill-brain-document-type.mjs`. Reserved Note key prefixes live in `packages/brain/src/domain/keys.ts`.
 
 ## Data and permissions
 
-Garden code validates types on write. It rejects task-only fields on items whose type is not `task`. Reads ignore unknown type values and malformed task fields. Agent tools, write-back approval, and `updateItemMetadata` do not accept or change the type field. Indexing writes extracted body, summary, index status, index error, embedding, and indexed state on the source file. It fills the summary from the extracted title only when the stored summary is absent at the indexing write. It preserves a summary changed while extraction or embedding runs. It leaves the source file's type, task fields, kind, label, scope, and origin to their write paths. Section items come from extracted chunks and inherit the source item's scope and origin. The backfill selects every Brain node with the File storage label, whatever its `kind`, and changes only its `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
+Garden code validates types on write. It rejects task-only fields on items whose type is not `task`. Reads ignore unknown type values and malformed task fields. Agent tools, write-back approval, and `updateItemMetadata` do not accept or change the type field. Indexing writes extracted body, summary, index status, index error, embedding, and indexed state on the source file. It fills the summary from the extracted title only when the stored summary is absent at the indexing write. It preserves a summary changed while extraction or embedding runs. It leaves the source file's type, task fields, kind, label, scope, and origin to their write paths. Section items come from extracted chunks and inherit the source item's scope and origin. A file scope update changes all linked sections in the same write. Indexing checks the source scope when it saves and links sections. If the scope changed during extraction or embedding, the indexing write fails and can be retried with the current scope. The backfill selects every Brain node with the File storage label, whatever its `kind`, and changes only its `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
+
+Team-scoped items follow the Team issue rule in `packages/db/src/team-issue-visibility.ts`. `loadBrainViewerTeamIds` in `packages/db/src/brain-viewer.ts` gives workspace owners and admins every Team in the workspace, gives other members the Teams they belong to, and gives a user without a workspace `member` row no Teams. Chat runs, automation runs, and their write-back read the Brain with the run owner's Teams. This covers search, neighborhood reads, the visibility check before an agent links or annotates an item, per-turn Brain injection, and the write-back duplicate search. Issue runs read with the org audience, so they see no user or Team items. File reads (`brain_read_file` and Decide analysis) still pass no Teams, because no Team-scoped files exist.
+
+Garden's database sync owns four Note key prefixes: `user:`, `team:`, `task:` and `project:`. Each prefix belongs to one canonical type with the same name. Garden rejects a Note write that uses one of these prefixes with any other canonical type. The rule covers Notes only, because File and Section keys live under other storage labels.
+
+`deleteItemByKey` deletes every Note in one workspace whose canonical value matches. It removes each Note's incoming and outgoing links, returns how many it deleted, and returns 0 when nothing matches, so a retry is safe. It never touches Files, Sections, or another workspace. It relies on Helix v0.0.21, where a Note without a vector can be dropped while the Brain indexes exist.
 
 ## How to verify it
 
@@ -81,5 +89,5 @@ After the Garden-dev apply completes, set the production Helix values. Run the s
 
 ## Gaps and follow-up
 
-- Type-filtered search needs SDK 4.1.0 `textSearchWith` and server support. The pinned server v0.0.4 is unverified. Track this as separate work.
-- Native thin-copy sync, calendar ingestion, Google Drive sync, and approved decision extraction remain separate work.
+- Type-filtered search can use SDK 4.1.0 `textSearchWith`. It runs on Helix v0.0.21, locally and in the deployed Brain. Deployed Notes have no `type` yet, so filtering by type needs a backfill first. Track this as separate work.
+- Native thin-copy sync is specified in #528. `deleteItemByKey` and the reserved prefixes are its first part. Google Drive sync and approved decision extraction remain separate work.

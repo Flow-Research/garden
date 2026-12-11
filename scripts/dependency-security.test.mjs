@@ -7,6 +7,59 @@ const require = createRequire(import.meta.url)
 const proxyaddr = require('proxy-addr')
 const { quote } = require('shell-quote')
 
+test('ONNX model schemas round-trip through their installed Protobuf runtime', () => {
+  const transformersRequire = createRequire(
+    require.resolve('@xenova/transformers'),
+  )
+  const onnxRuntimeRequire = createRequire(
+    transformersRequire.resolve('onnxruntime-web'),
+  )
+  const { onnx } = onnxRuntimeRequire('onnx-proto')
+  const Long = onnxRuntimeRequire('long')
+  const model = {
+    irVersion: 8,
+    producerName: 'Garden',
+    graph: {
+      name: 'identity',
+      initializer: [{ name: 'weights', dataType: 1, dims: [2, 2 ** 33] }],
+    },
+  }
+  const decoded = onnx.ModelProto.decode(onnx.ModelProto.encode(model).finish())
+  // ONNX Runtime Web converts int64 fields with its own `long` release.
+  const toNumber = (value) => (Long.isLong(value) ? value.toNumber() : value)
+  assert.equal(decoded.producerName, 'Garden')
+  assert.equal(decoded.graph.name, 'identity')
+  assert.equal(toNumber(decoded.irVersion), 8)
+  assert.deepEqual(decoded.graph.initializer[0].dims.map(toNumber), [
+    2,
+    2 ** 33,
+  ])
+})
+
+test('GraphQL Yoga reads directive variables through its installed executor', async () => {
+  const graphqlPluginRequire = createRequire(
+    import.meta.resolve('@executor-js/plugin-graphql'),
+  )
+  const { createSchema, createYoga } = graphqlPluginRequire('graphql-yoga')
+  const yoga = createYoga({
+    logging: false,
+    schema: createSchema({
+      typeDefs: 'type Query { name: String, count: Int }',
+      resolvers: { Query: { name: () => 'Garden', count: () => 2 } },
+    }),
+  })
+  const response = await yoga.fetch('http://localhost/graphql', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      query:
+        'query ($withName: Boolean!, $withoutCount: Boolean!) { name @include(if: $withName) count @skip(if: $withoutCount) }',
+      variables: { withName: true, withoutCount: true },
+    }),
+  })
+  assert.deepEqual(await response.json(), { data: { name: 'Garden' } })
+})
+
 test('Seroval retains ordinary structured values and settled promises', async () => {
   const value = {
     date: new Date('2026-11-21T00:00:00Z'),

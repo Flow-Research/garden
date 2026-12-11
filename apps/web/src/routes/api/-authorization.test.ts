@@ -64,6 +64,9 @@ const MEMBER_LEVEL_ROUTES: Record<string, string> = {
   'executor/preview.ts': 'read-only preview of a catalog integration',
   'executor/decide/diagnose.ts':
     "read-only health check for the caller's Decide connection",
+  'projects.ts': 'workspace members may create projects',
+  'projects/$projectId.ts':
+    'members may update; deletion checks for owner or admin',
   'brain/files.ts': 'members may add files to the workspace brain',
   'brain/files/$id.ts': 'members may manage workspace brain files',
   'brain/folders.ts': 'members may create brain folders',

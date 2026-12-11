@@ -24,7 +24,9 @@ export const PROPS = {
   body: 'body',
   scopeKind: 'scope_kind',
   scopeId: 'scope_id',
+  scopeUserIds: 'scope_user_ids',
   occurredAt: 'occurred_at',
+  revision: 'revision',
 } as const
 
 export const MENTION_PROPS = {
@@ -48,6 +50,7 @@ export const QUERY = {
   read: 'brain.read',
   listFiles: 'brain.list_files',
   ensureIndexes: 'brain.ensure_indexes',
+  ensureNoteLabelIndex: 'brain.ensure_note_label_index',
   indexStatus: 'brain.index_status',
   search: 'brain.search',
   textSearch: 'brain.text_search',
@@ -57,10 +60,13 @@ export const QUERY = {
   observeMention: 'brain.observe_mention',
   linkItemsRead: 'brain.link_items.read',
   linkItems: 'brain.link_items',
+  unlinkItems: 'brain.unlink_items',
   updateItemMetadata: 'brain.update_item_metadata',
   updateIndexStatus: 'brain.update_index_status',
   replaceFileContent: 'brain.replace_file_content',
   deleteFile: 'brain.delete_file',
+  deleteMeeting: 'brain.delete_meeting',
+  deleteItemByKey: 'brain.delete_item_by_key',
   neighborhood: 'brain.neighborhood',
   countNodes: 'brain.count_nodes',
 } as const
