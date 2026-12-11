@@ -12,19 +12,10 @@ export type ListWorkspaceAutomationsInput = {
   offset?: number
 }
 
-export type WorkspaceAutomationListRow = {
-  id: string
-  title: string
-  assigneeAgentId: string
-  assigneeAgentName: string
-  status: AutomationStatus
-  lastRunAt: Date | null
-}
-
 export async function listWorkspaceAutomations(
   db: AutomationsQueryDb,
   input: ListWorkspaceAutomationsInput,
-): Promise<WorkspaceAutomationListRow[]> {
+) {
   const conditions = [eq(schema.automation.workspaceId, input.workspaceId)]
   if (input.status) {
     conditions.push(eq(schema.automation.status, input.status))
@@ -51,3 +42,7 @@ export async function listWorkspaceAutomations(
     .limit(input.limit ?? 50)
     .offset(input.offset ?? 0)
 }
+
+export type WorkspaceAutomationListRow = Awaited<
+  ReturnType<typeof listWorkspaceAutomations>
+>[number]
