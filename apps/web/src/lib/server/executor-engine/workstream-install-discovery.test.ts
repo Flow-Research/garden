@@ -8,7 +8,7 @@ import { IntegrationsShDomainSurface } from './integrations-sh'
 import { makeExecutorPlugins } from './plugins'
 
 const resource = 'https://workstream.flowresearch.tech/mcp'
-const issuer = 'https://identity.flowresearch.tech/realms/flow'
+const issuer = 'https://identity.flowresearch.tech'
 const resourceMetadata =
   'https://workstream.flowresearch.tech/.well-known/oauth-protected-resource/mcp'
 const surface = IntegrationsShDomainSurface.make({

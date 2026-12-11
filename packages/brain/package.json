@@ -27,6 +27,7 @@
     "./services/raw-file-store": "./src/services/RawFileStore.ts",
     "./services/selection": "./src/services/selection.ts",
     "./services/freshness": "./src/services/freshness.ts",
+    "./services/person": "./src/services/person.ts",
     "./services/write-back": "./src/services/write-back.ts",
     "./services/page-index": "./src/services/PageIndex.ts",
     "./services/brain": "./src/services/Brain.ts",
