@@ -533,6 +533,20 @@
       "when": 1796825527644,
       "tag": "0075_projects",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796967234235,
+      "tag": "0076_brain_sync_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1796967238750,
+      "tag": "0077_brain_sync_triggers",
+      "breakpoints": true
     }
   ]
 }
