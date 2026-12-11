@@ -5,7 +5,7 @@ import { planGitHubAppInstall } from './install-service'
 
 const mocks = vi.hoisted(() => ({
   getConnectedGitHubInstallation: vi.fn(),
-  setGitHubInstallationStatusById: vi.fn(),
+  updateGithubInstallationStatus: vi.fn(),
   getGitHubAppInstallation: vi.fn(),
   recordConnectorCallbackEvent: vi.fn(),
   createGitHubSetupState: vi.fn(),
@@ -16,7 +16,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/server/queries/github', () => ({
   getConnectedGitHubInstallation: mocks.getConnectedGitHubInstallation,
-  setGitHubInstallationStatusById: mocks.setGitHubInstallationStatusById,
+}))
+
+vi.mock('@/lib/server/queries/connections', () => ({
+  updateGithubInstallationStatus: mocks.updateGithubInstallationStatus,
 }))
 
 vi.mock('@garden/connectors/github-app', () => ({
@@ -32,10 +35,6 @@ vi.mock('@/lib/server/github-app', () => ({
   buildGitHubAppInstallUrl: mocks.buildGitHubAppInstallUrl,
   resolveGitHubAppSlug: mocks.resolveGitHubAppSlug,
   normalizeGitHubAppEnv: mocks.normalizeGitHubAppEnv,
-}))
-
-vi.mock('@/lib/server/api-logging', () => ({
-  captureApiFailure: vi.fn(),
 }))
 
 const env = {
@@ -131,7 +130,7 @@ describe('planGitHubAppInstall', () => {
     expect(result.error._tag).toBe('GitHubInstallVerifyError')
     if (result.error._tag !== 'GitHubInstallVerifyError') return
     expect(result.error.status).toBe(502)
-    expect(mocks.setGitHubInstallationStatusById).not.toHaveBeenCalled()
+    expect(mocks.updateGithubInstallationStatus).not.toHaveBeenCalled()
   })
 
   it('marks the row degraded and redirects when GitHub returns 404', async () => {
@@ -142,7 +141,7 @@ describe('planGitHubAppInstall', () => {
     mocks.getGitHubAppInstallation.mockResolvedValue(
       Result.err({ status: 404, message: 'gone' }),
     )
-    mocks.setGitHubInstallationStatusById.mockResolvedValue(undefined)
+    mocks.updateGithubInstallationStatus.mockResolvedValue(undefined)
 
     const result = await planGitHubAppInstall({
       db: {} as never,
@@ -152,9 +151,9 @@ describe('planGitHubAppInstall', () => {
       flowId: null,
     })
 
-    expect(mocks.setGitHubInstallationStatusById).toHaveBeenCalledWith(
+    expect(mocks.updateGithubInstallationStatus).toHaveBeenCalledWith(
       {},
-      { installationRowId: 'row-1', status: 'degraded' },
+      { workspaceId: 'ws-1', status: 'degraded' },
     )
     expect(result.isOk()).toBe(true)
     if (!result.isOk()) return

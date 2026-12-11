@@ -13,6 +13,7 @@ import {
   workspacePermissions,
 } from '@/lib/server/workspace-permissions'
 import { appEnv } from '@/lib/server/env'
+import { captureApiFailure } from '@/lib/server/api-logging'
 import { connectorCallbackSearchParams } from '@/lib/server/connector-callback-events'
 import { planGitHubAppInstall } from '@/lib/server/github/install-service'
 
@@ -63,8 +64,19 @@ export const Route = createFileRoute('/api/github/install')({
           userId: session.user.id,
           workspaceId,
           flowId,
-          request,
         })
+
+        if (
+          result.isErr() &&
+          result.error._tag === 'GitHubInstallVerifyError'
+        ) {
+          await captureApiFailure({
+            request,
+            event: 'github.installation.verify_failed',
+            error: result.error.cause ?? result.error,
+            level: 'warn',
+          })
+        }
 
         return result.match({
           ok: (decision) => {

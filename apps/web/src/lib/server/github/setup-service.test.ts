@@ -7,7 +7,7 @@ import { finishGitHubSetupCallback } from './setup-service'
 
 const mocks = vi.hoisted(() => ({
   completeGitHubAppInstallation: vi.fn(),
-  setGitHubInstallationStatusByWorkspace: vi.fn(),
+  updateGithubInstallationStatus: vi.fn(),
   recordConnectorCallbackEvent: vi.fn(),
   syncCapabilities: vi.fn(),
   captureApiFailure: vi.fn(),
@@ -17,9 +17,8 @@ vi.mock('@/lib/server/github-app', () => ({
   completeGitHubAppInstallation: mocks.completeGitHubAppInstallation,
 }))
 
-vi.mock('@/lib/server/queries/github', () => ({
-  setGitHubInstallationStatusByWorkspace:
-    mocks.setGitHubInstallationStatusByWorkspace,
+vi.mock('@/lib/server/queries/connections', () => ({
+  updateGithubInstallationStatus: mocks.updateGithubInstallationStatus,
 }))
 
 vi.mock('@/lib/server/connector-callback-events', () => {
@@ -97,7 +96,7 @@ describe('finishGitHubSetupCallback', () => {
       message: 'GitHub connected.',
       accountLogin: 'acme',
     })
-    expect(mocks.setGitHubInstallationStatusByWorkspace).not.toHaveBeenCalled()
+    expect(mocks.updateGithubInstallationStatus).not.toHaveBeenCalled()
   })
 
   it('records a product error outcome when install fails', async () => {
@@ -139,13 +138,14 @@ describe('finishGitHubSetupCallback', () => {
         }),
       ),
     )
-    mocks.setGitHubInstallationStatusByWorkspace.mockResolvedValue(undefined)
+    mocks.updateGithubInstallationStatus.mockResolvedValue(undefined)
 
     const result = await finishGitHubSetupCallback({
       db: {} as never,
       env,
       userId: 'user-1',
       workspaceId: 'ws-1',
+      flowId: 'flow-1',
       installationId: '99',
     })
 
@@ -153,9 +153,16 @@ describe('finishGitHubSetupCallback', () => {
     if (!result.isOk()) return
     expect(result.value.outcome.status).toBe('degraded')
     expect(result.value.outcome.errorCode).toBe('tool_list_failed')
-    expect(mocks.setGitHubInstallationStatusByWorkspace).toHaveBeenCalledWith(
+    expect(mocks.updateGithubInstallationStatus).toHaveBeenCalledWith(
       {},
       { workspaceId: 'ws-1', status: 'degraded' },
+    )
+    expect(mocks.recordConnectorCallbackEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        flowId: 'flow-1',
+        status: 'degraded',
+        errorCode: 'tool_list_failed',
+      }),
     )
   })
 })

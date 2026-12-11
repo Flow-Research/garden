@@ -14,7 +14,7 @@ import {
   type ConnectorCallbackStatus,
 } from '@/lib/server/connector-callback-events'
 import { completeGitHubAppInstallation } from '@/lib/server/github-app'
-import { setGitHubInstallationStatusByWorkspace } from '@/lib/server/queries/github'
+import { updateGithubInstallationStatus } from '@/lib/server/queries/connections'
 
 type GitHubSetupEnv = Pick<
   AppEnv,
@@ -72,7 +72,7 @@ async function markGitHubInstallDegraded(args: {
 }) {
   return Result.tryPromise({
     try: async () => {
-      await setGitHubInstallationStatusByWorkspace(args.db, {
+      await updateGithubInstallationStatus(args.db, {
         workspaceId: args.workspaceId,
         status: 'degraded',
       })

@@ -9,6 +9,8 @@ export type ConnectedGitHubInstallation = {
 /**
  * Connected GitHub App installation for a workspace, if any. Used by the
  * install redirect to skip a fresh App install when one is already linked.
+ * Status writes go through `updateGithubInstallationStatus` in
+ * `queries/connections` so install, setup, and Connections share one update.
  */
 export async function getConnectedGitHubInstallation(
   db: Db,
@@ -29,29 +31,4 @@ export async function getConnectedGitHubInstallation(
     .limit(1)
 
   return installation ?? null
-}
-
-/** Marks one installation row degraded after GitHub returns 404 for it. */
-export async function setGitHubInstallationStatusById(
-  db: Db,
-  input: { installationRowId: string; status: string },
-) {
-  await db
-    .update(schema.githubAppInstallation)
-    .set({ status: input.status, updatedAt: new Date() })
-    .where(eq(schema.githubAppInstallation.id, input.installationRowId))
-}
-
-/**
- * Marks every installation row for a workspace with the given status. Used
- * when capability sync fails after a successful App callback.
- */
-export async function setGitHubInstallationStatusByWorkspace(
-  db: Db,
-  input: { workspaceId: string; status: string },
-) {
-  await db
-    .update(schema.githubAppInstallation)
-    .set({ status: input.status, updatedAt: new Date() })
-    .where(eq(schema.githubAppInstallation.workspaceId, input.workspaceId))
 }

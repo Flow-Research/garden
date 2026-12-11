@@ -6,17 +6,14 @@ import {
   recordConnectorCallbackEvent,
   type ConnectorCallbackDatabaseError,
 } from '@/lib/server/connector-callback-events'
-import { captureApiFailure } from '@/lib/server/api-logging'
 import {
   buildGitHubAppInstallUrl,
   createGitHubSetupState,
   normalizeGitHubAppEnv,
   resolveGitHubAppSlug,
 } from '@/lib/server/github-app'
-import {
-  getConnectedGitHubInstallation,
-  setGitHubInstallationStatusById,
-} from '@/lib/server/queries/github'
+import { updateGithubInstallationStatus } from '@/lib/server/queries/connections'
+import { getConnectedGitHubInstallation } from '@/lib/server/queries/github'
 
 export class GitHubInstallVerifyError extends TaggedError(
   'GitHubInstallVerifyError',
@@ -54,7 +51,6 @@ export async function planGitHubAppInstall(input: {
   userId: string
   workspaceId: string
   flowId: string | null
-  request?: Request
 }): Promise<ResultValue<GitHubInstallDecision, GitHubInstallError>> {
   const connected = await getConnectedGitHubInstallation(
     input.db,
@@ -84,12 +80,6 @@ export async function planGitHubAppInstall(input: {
   }
 
   if (connected && verified?.isErr() && verified.error.status !== 404) {
-    await captureApiFailure({
-      request: input.request,
-      event: 'github.installation.verify_failed',
-      error: verified.error,
-      level: 'warn',
-    })
     return Result.err(
       new GitHubInstallVerifyError({
         message: 'Unable to verify the GitHub installation. Try again.',
@@ -100,8 +90,8 @@ export async function planGitHubAppInstall(input: {
   }
 
   if (connected && verified?.isErr() && verified.error.status === 404) {
-    await setGitHubInstallationStatusById(input.db, {
-      installationRowId: connected.id,
+    await updateGithubInstallationStatus(input.db, {
+      workspaceId: input.workspaceId,
       status: 'degraded',
     })
   }
