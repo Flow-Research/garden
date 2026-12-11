@@ -1098,6 +1098,10 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
           cause: teamIds.error,
         }),
       )
+    // A membership change between this check and the Brain read can let that
+    // one read use these Teams. The record keeps these IDs, so the next check
+    // refuses and the run stops. Locking membership for every read is not
+    // worth that cost.
     const context = { ...authority.value.context, teamIds: teamIds.value }
     return (
       await ensureBrainRunHistory({
