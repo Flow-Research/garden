@@ -853,12 +853,13 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         write,
         save,
         document,
+        meeting,
         decline,
         read,
       } = await setup(testDb.db)
       await write(ada.id)
       await save()
-      let written = false
+      let failed = false
       const broken: BrainShape = {
         ...brain,
         addItem: (...args) =>
@@ -871,29 +872,31 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
                 modifiedTime: editedModifiedTime,
               }),
             )
-            const item = yield* brain.addItem(...args)
-            written = true
-            return item
+            failed = true
+            return yield* Effect.fail(
+              new HelixError({
+                message: 'Injected Meeting write failure',
+                status: 503,
+              }),
+            )
           }),
-        readMeetingNotesByCanonicalKey: (...args) =>
-          written
-            ? Effect.fail(
-                new HelixError({
-                  message: 'Injected notes read failure',
-                  status: 503,
-                }),
-              )
-            : brain.readMeetingNotesByCanonicalKey(...args),
       }
       await expect(
         write(ada.id, decline(ada.id), broken),
       ).rejects.toBeInstanceOf(HelixError)
-      expect(written).toBe(true)
+      expect(failed).toBe(true)
+      expect((await meeting())?.scope).toEqual(membersScope([ada.id, tunde.id]))
       const refreshed = await document()
       if (refreshed === null) throw new Error('Missing notes Document')
       expect(refreshed.body).toBe('Concurrent refresh')
       await expect(read(refreshed.id, tunde.id)).resolves.toBeNull()
       await expect(read(refreshed.id, ada.id)).resolves.not.toBeNull()
+      // The pending audience outlives the failed write.
+      await save({
+        text: 'Later refresh',
+        modifiedTime: '2026-12-03T15:00:00Z',
+      })
+      await expect(read(refreshed.id, tunde.id)).resolves.toBeNull()
 
       await write(ada.id, decline(ada.id))
       const [fence] = await db
@@ -964,10 +967,133 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
     })
 
-    it('restarts a notes save when its Meeting is deleted before linking', async () => {
-      const { brain, ada, write, save, meeting, noteLinks } = await setup(
-        testDb.db,
+    it('narrows a shared file before a retried attach publishes its Meeting', async () => {
+      const { brain, ada, tunde, third, event, write, save, document, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const original = await document()
+      if (original === null) throw new Error('Missing notes Document')
+      const second = event(tunde.id, {
+        iCalUID: randomUUID(),
+        organizer: { email: tunde.email, self: true },
+        attendees: [tunde, third].map(({ id, email }) => ({
+          email,
+          self: id === tunde.id,
+          responseStatus: 'accepted',
+        })),
+      })
+      // The attach commits its reservation and pending audience, then fails
+      // before it narrows notes.
+      const failing: BrainShape = {
+        ...brain,
+        readMeetingNotesByCanonicalKey: () =>
+          Effect.fail(
+            new HelixError({
+              message: 'Injected notes read failure',
+              status: 503,
+            }),
+          ),
+      }
+      await expect(write(tunde.id, second, failing)).rejects.toBeInstanceOf(
+        HelixError,
       )
+      await expect(read(original.id, ada.id)).resolves.not.toBeNull()
+
+      let readableAtPublish: unknown
+      const watching: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (args[0].type === 'meeting')
+              readableAtPublish = yield* Effect.promise(() =>
+                read(original.id, ada.id),
+              )
+            return yield* brain.addItem(...args)
+          }),
+      }
+      await write(tunde.id, second, watching)
+      expect(readableAtPublish).toBeNull()
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([tunde.id]),
+      })
+    })
+
+    it('keeps an in-flight pending audience when a guest saves the Meeting unchanged', async () => {
+      const context = await setup(testDb.db)
+      const {
+        db,
+        workspaceId,
+        brain,
+        key,
+        ada,
+        tunde,
+        third,
+        write,
+        save,
+        document,
+        read,
+      } = context
+      const invite =
+        (people: readonly { id: string; email: string }[]) =>
+        (userId: string) =>
+          context.event(userId, {
+            attendees: people.map(({ id, email }) => ({
+              email,
+              self: id === userId,
+              responseStatus: 'accepted',
+            })),
+          })
+      const everyone = invite([ada, tunde, third])
+      const kept = invite([ada, third])
+      await write(ada.id, everyone(ada.id))
+      await write(third.id, everyone(third.id))
+      await save()
+      const original = await document()
+      if (original === null) throw new Error('Missing notes Document')
+      const fence = async () => {
+        const [found] = await db
+          .select({ pending: calendarMeeting.pendingUserIds })
+          .from(calendarMeeting)
+          .where(
+            and(
+              eq(calendarMeeting.workspaceId, workspaceId),
+              eq(calendarMeeting.meetingKey, key),
+            ),
+          )
+        return found?.pending ?? null
+      }
+
+      let during: { pending: string[] | null; tunde: unknown } | undefined
+      const organizer: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (args[0].type === 'meeting' && during === undefined) {
+              // The guest's copy changed too; its save keeps the Meeting.
+              yield* Effect.promise(() => write(third.id, kept(third.id)))
+              during = yield* Effect.promise(async () => ({
+                pending: await fence(),
+                tunde: await read(original.id, tunde.id),
+              }))
+            }
+            return yield* brain.addItem(...args)
+          }),
+      }
+      await write(ada.id, kept(ada.id), organizer)
+
+      expect([...(during?.pending ?? [])].sort()).toEqual(
+        [ada.id, third.id].sort(),
+      )
+      expect(during?.tunde).toBeNull()
+      await expect(fence()).resolves.toBeNull()
+      await expect(read(original.id, tunde.id)).resolves.toBeNull()
+      await expect(read(original.id, third.id)).resolves.not.toBeNull()
+    })
+
+    it('restarts a notes save when its Meeting is deleted before linking', async () => {
+      const { brain, ada, write, save, meeting, document, noteLinks } =
+        await setup(testDb.db)
       await write(ada.id)
       let deleted = false
       const writer: BrainShape = {
@@ -987,9 +1113,10 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             return yield* brain.linkItems(...args)
           }),
       }
-      await expect(save({ writer })).resolves.toBeDefined()
+      await expect(save({ writer })).resolves.toEqual({ kind: 'skipped' })
       expect(deleted).toBe(true)
       await expect(meeting()).resolves.toBeNull()
+      await expect(document()).resolves.toBeNull()
       await expect(noteLinks()).resolves.toEqual([])
     })
 
@@ -1411,6 +1538,34 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(noteLinks()).resolves.toEqual([])
     })
 
+    it('retries placeholder cleanup when a restriction moved its revision', async () => {
+      const { brain, ada, write, save, document } = await setup(testDb.db)
+      await write(ada.id)
+      let moved = false
+      const writer: BrainShape = {
+        ...brain,
+        deleteMeetingNotes: (...args) =>
+          Effect.gen(function* () {
+            if (!moved) {
+              moved = true
+              // A restricting Meeting save rewrites the empty placeholder.
+              const placeholder = yield* Effect.promise(() => document())
+              if (placeholder === null) throw new Error('Missing placeholder')
+              yield* brain.addItem(
+                { ...placeholder, scope: membersScope([ada.id]) },
+                { ifRevision: placeholder.revision ?? '' },
+              )
+            }
+            return yield* brain.deleteMeetingNotes(...args)
+          }),
+      }
+      await expect(
+        save({ text: '\u0000'.repeat(3 * 1024 * 1024), writer }),
+      ).resolves.toEqual({ kind: 'oversized' })
+      expect(moved).toBe(true)
+      await expect(document()).resolves.toBeNull()
+    })
+
     it('keeps an unfilled placeholder private and unlinked through Meeting saves', async () => {
       const { brain, ada, tunde, write, save, document, noteLinks, read } =
         await setup(testDb.db)
@@ -1483,7 +1638,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
 
     it('holds no Postgres transaction open across notes reads, writes or links', async () => {
-      const { db, brain, ada, write, save } = await setup(testDb.db)
+      const { db, brain, ada, write, save, decline } = await setup(testDb.db)
       await write(ada.id)
       const calls = new Set<string>()
       const recorded = <A, E>(name: string, run: () => Effect.Effect<A, E>) =>
@@ -1502,12 +1657,22 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         ...brain,
         readMeetingNotesByCanonicalKey: (...args) =>
           recorded('read', () => brain.readMeetingNotesByCanonicalKey(...args)),
-        addItem: (...args) => recorded('write', () => brain.addItem(...args)),
+        // A Person write holds its advisory-lock transaction by design.
+        addItem: (...args) =>
+          args[0].type === 'person'
+            ? brain.addItem(...args)
+            : recorded('write', () => brain.addItem(...args)),
         linkItems: (...args) =>
           recorded('link', () => brain.linkItems(...args)),
       }
       await save({ writer })
       expect(calls).toEqual(new Set(['read', 'write', 'link']))
+
+      calls.clear()
+      // A narrowing Calendar write reconciles notes between its guarded
+      // transactions.
+      await write(ada.id, decline(ada.id), writer)
+      expect([...calls]).toEqual(expect.arrayContaining(['read', 'write']))
     })
   },
 )

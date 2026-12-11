@@ -482,9 +482,6 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       )
     const restricts =
       change.restricts ||
-      // A fence left by an abandoned save is replaced or cleared under the
-      // next version.
-      row.pendingUserIds !== null ||
       reservesNotes ||
       narrows ||
       retires ||
@@ -510,6 +507,13 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     // Meeting write lands: it removes members, or attaches a file that another
     // Meeting's audience already limits.
     let fenced = false
+    // A pending audience can belong to a save whose Meeting write is still in
+    // flight, so this save never widens it. Once this save's own Meeting write
+    // lands, that other write fails on its Brain revision and starts over, so
+    // the final guard may clear it.
+    const carried = row.pendingUserIds
+    const writes = Boolean(change.item) || deletes
+    const clears = writes && carried !== null
 
     if (change.item || deletes || restricts) {
       const guarded = yield* guardMeeting(store, key, version, async (tx) => {
@@ -542,9 +546,14 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
           const latest = await readCopies(tx)
           if (JSON.stringify(latest) !== JSON.stringify(copies))
             return 'conflict'
-          // A restricting save holds the next version, so it also replaces a
-          // fence that an earlier, abandoned attempt left behind.
-          await restrict(tx, fenced ? (nextAudience ?? []) : null)
+          await restrict(
+            tx,
+            fenced
+              ? (nextAudience ?? []).filter(
+                  (id) => carried === null || carried.includes(id),
+                )
+              : undefined,
+          )
         }
         // Reservations are visible before any Brain write can narrow shared
         // notes, and a detach commits before reconciliation widens them.
@@ -592,7 +601,8 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       if (restricts) version += 1
     }
 
-    if (fenced) yield* narrowMeetingNotes(store, key)
+    // A Meeting write publishes only after notes fit this or an earlier fence.
+    if (fenced || clears) yield* narrowMeetingNotes(store, key)
 
     let item = stored
     const ifRevision = stored === null ? null : (stored.revision ?? '')
@@ -637,11 +647,13 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       !reservesNotes &&
       !movesLead &&
       !retires &&
-      !fenced
+      !fenced &&
+      !clears
     )
       return processed
     const guarded = yield* guardMeeting(store, key, version, async (tx) => {
-      if (restricts) await restrict(tx, fenced ? null : undefined)
+      if (restricts || clears)
+        await restrict(tx, fenced || clears ? null : undefined)
       if (deletes) {
         await tx
           .update(calendarEventLink)
