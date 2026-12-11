@@ -1,6 +1,6 @@
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { Brain } from '@garden/brain/services/brain'
-import { getPooledDb } from '@garden/db/runtime'
+import { createRuntimeDbPool } from '@garden/db/runtime'
 import { Result, TaggedError } from 'better-result'
 import { Cause, Effect, Exit } from 'effect'
 import type { AppEnv } from '@/lib/server/env'
@@ -40,7 +40,7 @@ export async function runBrainSyncDrain(
   }
   // The pool lets writers run at once; each writer can hold two connections
   // (its own transaction and writeBrainPerson's).
-  const db = getPooledDb(env.HYPERDRIVE.connectionString)
+  const { db, close } = createRuntimeDbPool(env.HYPERDRIVE.connectionString)
   const exit = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const brain = yield* Brain
@@ -62,7 +62,7 @@ export async function runBrainSyncDrain(
       ),
     ),
   )
-  await db.$client.end()
+  await close()
   if (Exit.isSuccess(exit)) return Result.ok(exit.value)
   const error = describeBrainSyncError(Cause.squash(exit.cause))
   return Result.err(
