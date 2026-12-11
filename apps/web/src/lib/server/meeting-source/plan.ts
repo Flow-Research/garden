@@ -49,9 +49,10 @@ export type MeetingPlan =
 const googleDocMimeType = 'application/vnd.google-apps.document'
 
 // Matches a whole local-part run, with or without a domain, so a long token is
-// scanned once instead of once per suffix; runs without a domain are kept.
+// scanned once instead of once per suffix; runs without a domain are kept. A
+// domain is a host name or an IPv4 or IPv6 address literal (RFC 5321 4.1.3).
 const emailOrLocalRun =
-  /"[^"\r\n]+"@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)?/gu
+  /"[^"\r\n]+"@(?:\[(?:IPv6:)?[\dA-Fa-f.:]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(@(?:\[(?:IPv6:)?[\dA-Fa-f.:]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*))?/gu
 
 /** Removes invite email syntax without changing whitespace in notes. */
 export const removeEmails = (value: string) =>

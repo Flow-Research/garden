@@ -569,8 +569,18 @@ describe('removeEmails', () => {
     )
   })
 
+  it('removes addresses with IPv4 and IPv6 literal domains', () => {
+    expect(
+      removeEmails(
+        'Ada <ada@[192.0.2.1]>\n"Tunde Bello"@[IPv6:2001:db8::1] said hi\n',
+      ),
+    ).toBe('Ada <>\n said hi\n')
+  })
+
   it('keeps a long token without an address in linear time', () => {
     const token = 'a'.repeat(1_000_000)
     expect(removeEmails(`${token}\n${token}@`)).toBe(`${token}\n${token}@`)
+    const open = 'a@[a'.repeat(250_000)
+    expect(removeEmails(open)).toBe(open)
   })
 })
