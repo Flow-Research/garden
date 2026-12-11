@@ -92,8 +92,8 @@ describe('brain sync trigger migration', () => {
 
     const workspaceId = randomUUID()
     await testDb.pool.query(
-      'insert into organization (id, name, slug) values ($1, $2, $1)',
-      [workspaceId, 'Workspace'],
+      'insert into organization (id, name, slug) values ($1, $2, $3)',
+      [workspaceId, 'Workspace', workspaceId],
     )
     await testDb.pool.query(
       'insert into project (workspace_id, title) values ($1, $2)',

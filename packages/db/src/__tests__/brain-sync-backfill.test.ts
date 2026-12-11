@@ -39,7 +39,7 @@ describe('brain-sync-backfill script', () => {
         sql`insert into project (workspace_id, title) values (${id}, 'Q1')`,
       )
       await testDb.db.execute(
-        sql`insert into issue (workspace_id, number, title, created_by, team_id) values (${id}, ${index * 10 + 1}, 'With team', ${ownerId}, ${teamId}), (${id}, ${index * 10 + 2}, 'No team', ${ownerId}, null)`,
+        sql`insert into issue (id, workspace_id, number, title, created_by, team_id) values (${randomUUID()}, ${id}, ${index * 10 + 1}, 'With team', ${ownerId}, ${teamId}), (${randomUUID()}, ${id}, ${index * 10 + 2}, 'No team', ${ownerId}, null)`,
       )
     }
   })
