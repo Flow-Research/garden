@@ -94,6 +94,19 @@ const decideAnalysisWorkflow = Cloudflare.WorkflowResource(
   },
 )
 
+// Preview shares staging Postgres but has its own Executor credentials, so a
+// Calendar sync there would overwrite staging's connections and sync cursor.
+const calendarSyncEnabled = deployTarget.key !== 'preview'
+
+const calendarSyncWorkflow = Cloudflare.WorkflowResource(
+  deployTarget.calendarSyncWorkflowId,
+  {
+    workflowName: deployTarget.calendarSyncWorkflowName,
+    className: 'CalendarSyncWorkflow',
+    scriptName: deployTarget.workerName,
+  },
+)
+
 const githubRepoImportWorkflow = Cloudflare.WorkflowResource(
   deployTarget.githubRepoImportWorkflowId,
   {
@@ -111,6 +124,7 @@ const githubRepoImportWorkflow = Cloudflare.WorkflowResource(
  */
 const aiGateway = Cloudflare.AI.Gateway(`${deployTarget.workerId}-ai-gateway`, {
   id: deployTarget.aiGatewayId,
+  authentication: deployTarget.aiGatewayAuthentication,
   collectLogs: true,
 })
 
@@ -174,9 +188,10 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       persist: true,
     },
   },
-  // Must match `triggers.crons` in apps/web/wrangler.jsonc: the 12-hour
-  // issue-run reconciler and the daily model health check.
-  crons: ['0 */12 * * *', '0 8 * * *'],
+  // Keep the base list aligned with `triggers.crons` in apps/web/wrangler.jsonc.
+  crons: ['0 */12 * * *', '0 8 * * *', '0 * * * *'].filter(
+    (cron) => calendarSyncEnabled || cron !== '0 * * * *',
+  ),
   // Use the stable script name here. Passing the Worker declaration can
   // resolve to `undefined` while Alchemy plans another direct resource.
   tailConsumers: [deployTarget.tailWorkerName],
@@ -337,6 +352,21 @@ export default Alchemy.Stack(
         },
       ],
     })
+    if (calendarSyncEnabled) {
+      const deployedCalendarSyncWorkflow = yield* calendarSyncWorkflow.pipe(
+        Effect.provide(Cloudflare.Workflows.WorkflowProvider()),
+      )
+      yield* deployed.bind(deployTarget.calendarSyncWorkflowId, {
+        bindings: [
+          {
+            type: 'workflow',
+            name: 'CALENDAR_SYNC_WORKFLOW',
+            workflowName: deployedCalendarSyncWorkflow.workflowName,
+            className: 'CalendarSyncWorkflow',
+          },
+        ],
+      })
+    }
     const deployedGitHubRepoImportWorkflow =
       yield* githubRepoImportWorkflow.pipe(
         Effect.provide(Cloudflare.Workflows.WorkflowProvider()),

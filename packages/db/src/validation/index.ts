@@ -8,6 +8,7 @@ import {
   account,
   agent,
   agentProposalRequest,
+  calendarSyncState,
   chatThread,
   invitation,
   issue,
@@ -15,6 +16,7 @@ import {
   issueComment,
   member,
   organization,
+  project,
   skill,
   skillFile,
   user,
@@ -32,6 +34,8 @@ export {
   issuePriorityValues,
   issueStatusValues,
 } from '../schema/issue-values.js'
+
+export const projectInsertSchema = createInsertSchema(project)
 
 export const uuidSchema = z.string().uuid()
 export const jsonObjectSchema = z.record(z.string(), z.unknown())
@@ -385,3 +389,6 @@ export const accountUpdateSchema = createUpdateSchema(account, {
 })
 
 export * from './issue-runs.js'
+
+export const calendarSyncStateSelectSchema =
+  createSelectSchema(calendarSyncState)

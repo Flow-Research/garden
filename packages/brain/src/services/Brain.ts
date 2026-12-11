@@ -55,16 +55,17 @@ import {
   isCoreRelationshipTypePair,
 } from '../domain/relationships.ts'
 import {
-  BrainScope,
+  MAX_MEMBERS_SCOPE_USER_IDS,
   canViewScope,
   MembersScope,
   orgScope,
   teamScope,
   userScope,
+  type BrainScope,
   type ScopeViewer,
 } from '../domain/scope.ts'
-import { EmbedError, HelixError } from '../errors.ts'
-import type { ExtractError, WriteConflict } from '../errors.ts'
+import { EmbedError, HelixError, WriteConflict } from '../errors.ts'
+import type { ExtractError } from '../errors.ts'
 import {
   EDGES,
   LABELS,
@@ -85,10 +86,15 @@ import { RawFileStore } from './RawFileStore.ts'
 
 export type BrainShape = {
   readonly ensureIndexes: () => Effect.Effect<void, HelixError | WriteConflict>
-  /** Use return to look up a canonical duplicate without changing its stored metadata. */
+  /**
+   * Use return to look up a canonical duplicate without changing its stored metadata.
+   * With `ifRevision`, the write fails as a conflict unless the stored canonical
+   * item still has that revision, or is absent when `ifRevision` is null. It
+   * gives the item a new revision.
+   */
   readonly addItem: (
     input: NewBrainItem,
-    onExisting?: 'update' | 'return',
+    onExisting?: 'update' | 'return' | { readonly ifRevision: string | null },
   ) => Effect.Effect<BrainItem, HelixError | WriteConflict>
   readonly addText: (input: {
     tenantId: WorkspaceId
@@ -124,6 +130,24 @@ export type BrainShape = {
     tenantId: WorkspaceId,
   ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
   /**
+   * Removes a Meeting and its incident links within the specified workspace.
+   * Fails as a conflict when the stored Meeting no longer has that revision.
+   */
+  readonly deleteMeeting: (input: {
+    tenantId: WorkspaceId
+    itemId: ItemId
+    ifRevision: string
+  }) => Effect.Effect<void, HelixError | WriteConflict>
+  /**
+   * Deletes every Note in one workspace with this canonical value, together
+   * with its links. Database sync uses it when a source row is gone. Returns
+   * `deleted: 0` when nothing matches, so a retry is safe.
+   */
+  readonly deleteItemByKey: (input: {
+    tenantId: WorkspaceId
+    canonicalValue: string
+  }) => Effect.Effect<{ readonly deleted: number }, HelixError | WriteConflict>
+  /**
    * Updates agent-authored structure without changing source content. Static
    * ingestion previously had no way to replace the mechanical `file` kind and
    * extracted title summary; metadata-only updates now preserve embeddings,
@@ -142,10 +166,16 @@ export type BrainShape = {
     BrainItem,
     HelixError | WriteConflict | EmbedError | ExtractError
   >
+  /** Pass null only for trusted server reads that operate across item scopes. */
   readonly read: (
     id: ItemId,
     tenantId: WorkspaceId,
-    viewer?: ScopeViewer,
+    viewer?: ScopeViewer | null,
+  ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
+  /** Finds an existing Meeting by canonical key for trusted server reconciliation. */
+  readonly readMeetingByCanonicalKey: (
+    tenantId: WorkspaceId,
+    key: string,
   ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
   /**
    * Reads only a file storage node inside the specified workspace.
@@ -220,6 +250,7 @@ export type BrainShape = {
   /**
    * Reads a bounded neighborhood, optionally filtered to one edge and direction.
    * Filtered reads use one hop; unfiltered reads support one or two hops.
+   * Pass a null viewer only for trusted server reads across item scopes.
    */
   readonly neighborhood: (input: {
     tenantId: WorkspaceId
@@ -227,7 +258,7 @@ export type BrainShape = {
     depth?: number
     edge?: string
     direction?: 'incoming' | 'outgoing'
-    viewer?: ScopeViewer
+    viewer?: ScopeViewer | null
   }) => Effect.Effect<BrainNeighborhood, HelixError | WriteConflict>
   readonly readFile: (
     itemId: ItemId,
@@ -268,6 +299,7 @@ const ItemRow = Schema.Struct({
   scope_user_ids: Schema.optional(Schema.Unknown),
   occurred_at: Schema.optional(Schema.String),
   updated_at: Schema.optional(Schema.String),
+  revision: Schema.optional(Schema.String),
 })
 
 const EdgeRow = Schema.Struct({
@@ -460,6 +492,7 @@ const decodeRow = (row: Row): Effect.Effect<BrainItem, HelixError> =>
       scope,
       ...(occurredAt === undefined ? {} : { occurredAt }),
       ...(updatedAt === undefined ? {} : { updatedAt }),
+      revision: item.revision,
     }
   })
 
@@ -838,6 +871,24 @@ const retryWriteConflict = <A, E extends { readonly _tag: string }>(
     times: 3,
     while: (e): boolean => e._tag === 'WriteConflict',
   })
+
+const revisionConflict = () =>
+  new WriteConflict({ message: 'the stored item has another revision' })
+
+/**
+ * Deletes nodes, whether or not they are indexed. Helix v0.0.4 cannot drop a
+ * node that has the tenant property but no vector, so this removes the property
+ * first, along with the text that Helix indexes by tenant.
+ * https://github.com/HelixDB/helix-db/issues/1327
+ */
+const dropNodes = (
+  traversal: Traversal<'nodes', 'read' | 'write'>,
+): Traversal<'nodes', 'write'> =>
+  traversal
+    .removeProperty(PROPS.label)
+    .removeProperty(PROPS.body)
+    .removeProperty(PROPS.tenantId)
+    .drop()
 
 const setProperties = (
   traversal: Traversal<'nodes', 'read' | 'write'>,
@@ -1228,7 +1279,7 @@ export const makeBrain = Effect.gen(function* () {
     depth?: number
     edge?: string
     direction?: 'incoming' | 'outgoing'
-    viewer?: ScopeViewer
+    viewer?: ScopeViewer | null
   }) {
     const depth = input.depth ?? 1
     if (!Number.isInteger(depth) || depth < 1 || depth > 2) {
@@ -1250,7 +1301,8 @@ export const makeBrain = Effect.gen(function* () {
         }),
       )
     }
-    const viewer = input.viewer ?? noViewer
+    const canView = (item: BrainItem) =>
+      input.viewer === null || visibleTo(item, input.viewer ?? noViewer)
     const firstHop = g().n(NodeRef.var('root'))
     const hopTraversal =
       input.edge === undefined
@@ -1339,7 +1391,7 @@ export const makeBrain = Effect.gen(function* () {
       )
     }
     const rootItem = yield* decodeRow(rootRow)
-    if (!visibleTo(rootItem, viewer)) {
+    if (!canView(rootItem)) {
       return yield* Effect.fail(
         new HelixError({ message: `item not found: ${input.itemId}` }),
       )
@@ -1348,12 +1400,17 @@ export const makeBrain = Effect.gen(function* () {
       [rootRow, ...rows(result, 'hop_1_items'), ...rows(result, 'hop_2_items')],
       decodeRow,
     )
+    // A filtered attendee traversal needs a slot for the Meeting itself.
+    const maxItems =
+      input.edge === 'ATTENDED_BY' && input.direction === 'outgoing'
+        ? MAX_MEMBERS_SCOPE_USER_IDS + 1
+        : NEIGHBORHOOD_MAX_ITEMS
     const items = EffectArray.dedupeWith(
       decodedItems.filter(
-        (item) => item.tenantId === input.tenantId && visibleTo(item, viewer),
+        (item) => item.tenantId === input.tenantId && canView(item),
       ),
       (left, right) => left.id === right.id,
-    ).slice(0, NEIGHBORHOOD_MAX_ITEMS)
+    ).slice(0, maxItems)
     const decodedEdges = yield* Effect.forEach(
       [...rows(result, 'hop_1_edges'), ...rows(result, 'hop_2_edges')],
       rowToBrainEdge,
@@ -1561,11 +1618,12 @@ export const makeBrain = Effect.gen(function* () {
     const fileRequest = writeBatch()
       .varAs(
         'file',
-        g()
-          .n([nodeId(item.id)])
-          .where(Predicate.eq('$label', LABELS.File))
-          .where(Predicate.eq(PROPS.tenantId, tenantId))
-          .drop(),
+        dropNodes(
+          g()
+            .n([nodeId(item.id)])
+            .where(Predicate.eq('$label', LABELS.File))
+            .where(Predicate.eq(PROPS.tenantId, tenantId)),
+        ),
       )
       .returning(['file'])
       .toQueryRequest({ queryName: QUERY.deleteFile })
@@ -1573,6 +1631,65 @@ export const makeBrain = Effect.gen(function* () {
     yield* retryWriteConflict(helix.run(fileRequest, { awaitDurability: true }))
 
     return item
+  })
+
+  const deleteMeeting = Effect.fn('Brain.deleteMeeting')(function* (input: {
+    tenantId: WorkspaceId
+    itemId: ItemId
+    ifRevision: string
+  }) {
+    const request = writeBatch()
+      .varAs(
+        'meeting',
+        g()
+          .n([nodeId(input.itemId)])
+          .where(Predicate.eq('$label', LABELS.Note))
+          .where(Predicate.eq(PROPS.tenantId, input.tenantId))
+          .where(Predicate.eq(PROPS.type, 'meeting'))
+          .where(Predicate.eq(PROPS.revision, input.ifRevision)),
+      )
+      .varAsIf(
+        'dropped',
+        BatchCondition.varNotEmpty('meeting'),
+        dropNodes(g().n(NodeRef.var('meeting'))),
+      )
+      .returning(['meeting'])
+      .toQueryRequest({ queryName: QUERY.deleteMeeting })
+    const result = yield* retryWriteConflict(
+      helix.run(request, { awaitDurability: true }),
+    )
+    if (firstRow(result, 'meeting') === undefined) {
+      return yield* Effect.fail(revisionConflict())
+    }
+  })
+
+  const deleteItemByKey = Effect.fn('Brain.deleteItemByKey')(function* (input: {
+    tenantId: WorkspaceId
+    canonicalValue: string
+  }) {
+    const request = writeBatch()
+      .varAs(
+        'matches',
+        g()
+          .nWithLabelWhere(
+            LABELS.Note,
+            SourcePredicate.eq(SOURCE_KEY_PROP, input.canonicalValue),
+          )
+          .where(Predicate.eq(PROPS.tenantId, input.tenantId)),
+      )
+      .varAs('ids', g().n(NodeRef.var('matches')).valueMap(['$id']))
+      .varAsIf(
+        'dropped',
+        BatchCondition.varNotEmpty('matches'),
+        g().n(NodeRef.var('matches')).drop(),
+      )
+      .returning(['ids'])
+      .toQueryRequest({ queryName: QUERY.deleteItemByKey })
+    const result = yield* retryWriteConflict(
+      helix.run(request, { awaitDurability: true }),
+    )
+    const ids = result.ids
+    return { deleted: Array.isArray(ids) ? ids.length : 0 }
   })
 
   return Brain.of({
@@ -1715,10 +1832,24 @@ export const makeBrain = Effect.gen(function* () {
           catch: (cause) =>
             new HelixError({ message: 'invalid brain item', cause }),
         })
-        const props = propsOf(item)
         const storageLabel = storageLabelOf(item)
+        if (item.type === 'meeting' && storageLabel !== LABELS.Note) {
+          return yield* Effect.fail(
+            new HelixError({ message: 'Meeting items require Note storage' }),
+          )
+        }
+        const condition = typeof onExisting === 'object' ? onExisting : null
+        const props = propsOf(item)
+        if (condition !== null) props[PROPS.revision] = crypto.randomUUID()
         const sourceKey = item.canonical?.value
         if (sourceKey === undefined) {
+          if (condition !== null) {
+            return yield* Effect.fail(
+              new HelixError({
+                message: 'ifRevision requires a canonical key',
+              }),
+            )
+          }
           const request = writeBatch()
             .varAs('created', g().addN(storageLabel, props))
             .returning(['created'])
@@ -1743,21 +1874,26 @@ export const makeBrain = Effect.gen(function* () {
             ),
           )
         }
-        const batch = writeBatch()
-          .varAs(
-            'existing',
-            g()
-              .nWithLabelWhere(
-                storageLabel,
-                SourcePredicate.eq(SOURCE_KEY_PROP, sourceKey),
+        const stored = g()
+          .nWithLabelWhere(
+            storageLabel,
+            SourcePredicate.eq(SOURCE_KEY_PROP, sourceKey),
+          )
+          .where(Predicate.eq(PROPS.tenantId, item.tenantId))
+        const ifRevision = condition?.ifRevision ?? null
+        const batch =
+          ifRevision === null
+            ? writeBatch()
+                .varAs('existing', stored)
+                .varAsIf(
+                  'created',
+                  BatchCondition.varEmpty('existing'),
+                  g().addN(storageLabel, props),
+                )
+            : writeBatch().varAs(
+                'existing',
+                stored.where(Predicate.eq(PROPS.revision, ifRevision)),
               )
-              .where(Predicate.eq(PROPS.tenantId, item.tenantId)),
-          )
-          .varAsIf(
-            'created',
-            BatchCondition.varEmpty('existing'),
-            g().addN(storageLabel, props),
-          )
         const existingNode = g().n(NodeRef.var('existing'))
         const existingNodeWithFreshTaskFields =
           item.type === undefined
@@ -1796,7 +1932,11 @@ export const makeBrain = Effect.gen(function* () {
         const request = (
           onExisting === 'return'
             ? batch.returning(['created', 'existing'])
-            : updateBatch.returning(['created', 'updated'])
+            : condition === null
+              ? updateBatch.returning(['created', 'updated'])
+              : ifRevision === null
+                ? batch.returning(['created'])
+                : updateBatch.returning(['updated'])
         ).toQueryRequest({ queryName: QUERY.index })
         const result = yield* retryWriteConflict(
           helix.run(request, { awaitDurability: true }),
@@ -1809,7 +1949,9 @@ export const makeBrain = Effect.gen(function* () {
         const row = created ?? existing
         if (row === undefined) {
           return yield* Effect.fail(
-            new HelixError({ message: 'addItem returned no node' }),
+            condition === null
+              ? new HelixError({ message: 'addItem returned no node' })
+              : revisionConflict(),
           )
         }
         const itemId = yield* decodeItemId(row)
@@ -1817,7 +1959,11 @@ export const makeBrain = Effect.gen(function* () {
           Effect.flatMap((loaded) =>
             loaded === null
               ? Effect.fail(
-                  new HelixError({ message: 'item not found after addItem' }),
+                  condition === null
+                    ? new HelixError({
+                        message: 'item not found after addItem',
+                      })
+                    : revisionConflict(),
                 )
               : Effect.succeed(loaded),
           ),
@@ -1834,25 +1980,20 @@ export const makeBrain = Effect.gen(function* () {
       actor,
     }) =>
       Effect.gen(function* () {
-        const validatedScope =
-          scope === undefined
-            ? undefined
-            : yield* Schema.decodeUnknownEffect(BrainScope)(scope).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new HelixError({ message: 'invalid brain item', cause }),
-                ),
-              )
-        const item: NewBrainItem = {
+        const item = yield* Schema.decodeUnknownEffect(NewBrainItemForWrite)({
           tenantId,
           kind: kind ?? Kind.make(LABELS.Note),
           label,
           ...(summary === undefined ? {} : { summary }),
-          ...(validatedScope === undefined ? {} : { scope: validatedScope }),
+          ...(scope === undefined ? {} : { scope }),
           ...(canonical === undefined ? {} : { canonical }),
           body,
           origin: { actor, at: DateTime.makeUnsafe(new Date()) },
-        }
+        }).pipe(
+          Effect.mapError(
+            (cause) => new HelixError({ message: 'invalid brain item', cause }),
+          ),
+        )
         const vectors = yield* embedBatched(embeddings, [body])
         const vector = yield* embeddingAt(vectors, 0)
         const props = {
@@ -1908,6 +2049,8 @@ export const makeBrain = Effect.gen(function* () {
     updateIndexStatus,
     replaceFileContent,
     deleteFile,
+    deleteMeeting,
+    deleteItemByKey,
     index: (itemId, tenantId) =>
       Effect.gen(function* () {
         const item = yield* readItem(helix, itemId, tenantId).pipe(
@@ -2131,7 +2274,36 @@ export const makeBrain = Effect.gen(function* () {
         if (row === undefined) return null
         if (row.workspace_id !== tenantId) return null
         const item = yield* decodeRow(row)
-        return visibleTo(item, viewer ?? noViewer) ? item : null
+        return viewer === null || visibleTo(item, viewer ?? noViewer)
+          ? item
+          : null
+      }),
+    readMeetingByCanonicalKey: (tenantId, key) =>
+      Effect.gen(function* () {
+        const request = readBatch()
+          .varAs(
+            'meeting',
+            g()
+              .nWithLabelWhere(
+                LABELS.Note,
+                SourcePredicate.eq(SOURCE_KEY_PROP, key),
+              )
+              .where(Predicate.eq(PROPS.tenantId, tenantId))
+              .where(Predicate.eq(PROPS.type, 'meeting'))
+              .limit(1)
+              .valueMap(itemProps()),
+          )
+          .returning(['meeting'])
+          .toQueryRequest({ queryName: QUERY.read })
+        const result = yield* helix.run(request)
+        const row = firstRow(result, 'meeting')
+        if (row === undefined) return null
+        const item = yield* decodeRow(row)
+        return item.tenantId === tenantId &&
+          item.type === 'meeting' &&
+          item.canonical?.value === key
+          ? item
+          : null
       }),
     readFileItem: (id, tenantId, viewer) =>
       Effect.gen(function* () {
