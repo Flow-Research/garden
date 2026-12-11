@@ -11,9 +11,7 @@ export async function listAutomationRunsByAutomationId(
     offset?: number
   },
 ) {
-  const conditions = [
-    eq(schema.automationRun.automationId, input.automationId),
-  ]
+  const conditions = [eq(schema.automationRun.automationId, input.automationId)]
   if (input.source) {
     conditions.push(eq(schema.automationRun.source, input.source))
   }
@@ -39,8 +37,6 @@ export async function listDecideAnalysisRunIdsForAutomationRuns(
       automationRunId: schema.decideAnalysisRun.automationRunId,
     })
     .from(schema.decideAnalysisRun)
-    .where(
-      inArray(schema.decideAnalysisRun.automationRunId, automationRunIds),
-    )
+    .where(inArray(schema.decideAnalysisRun.automationRunId, automationRunIds))
     .orderBy(asc(schema.decideAnalysisRun.createdAt))
 }

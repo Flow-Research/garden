@@ -83,9 +83,7 @@ export async function updateAutomation(input: {
   automation: AutomationRecord
   actorId: string
   body: UpdateAutomationBody
-}): Promise<
-  ResultValue<ReturnType<typeof toAutomation>, AutomationApiError>
-> {
+}): Promise<ResultValue<ReturnType<typeof toAutomation>, AutomationApiError>> {
   const { body, automation } = input
   if (body.concurrency_policy === 'queue') {
     return Result.err(
@@ -175,9 +173,7 @@ export async function archiveAutomation(input: {
   db: Db
   env: AppEnv
   automation: AutomationRecord
-}): Promise<
-  ResultValue<ReturnType<typeof toAutomation>, AutomationApiError>
-> {
+}): Promise<ResultValue<ReturnType<typeof toAutomation>, AutomationApiError>> {
   const writeResult = await writeWithScheduleSync(
     input.db,
     async (tx) => await archiveAutomationById(tx, input.automation.id),

@@ -86,9 +86,7 @@ export const Route = createFileRoute('/api/automations')({
               automation_title: bodyResult.value.title,
               status: createResult.value.automation.status,
               has_trigger: !!createResult.value.trigger,
-              trigger_kind: createResult.value.trigger
-                ? 'schedule'
-                : null,
+              trigger_kind: createResult.value.trigger ? 'schedule' : null,
             },
           })
         }

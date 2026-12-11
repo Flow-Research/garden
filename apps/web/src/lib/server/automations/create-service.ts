@@ -113,8 +113,7 @@ export async function createAutomation(input: {
             templateSource: body.template_source ?? null,
             metadata: body.metadata ?? null,
           })
-          if (!triggerInput || !triggerId)
-            return [automationRow, null] as const
+          if (!triggerInput || !triggerId) return [automationRow, null] as const
 
           const triggerRow = await insertAutomationTrigger(tx, {
             id: triggerId,

@@ -23,8 +23,12 @@ import type {
 } from '@/lib/server/validation/automations'
 import type { AutomationRecord } from './load-service'
 
-export type CreateTriggerBody = z.infer<typeof createAutomationTriggerBodySchema>
-export type UpdateTriggerBody = z.infer<typeof updateAutomationTriggerBodySchema>
+export type CreateTriggerBody = z.infer<
+  typeof createAutomationTriggerBodySchema
+>
+export type UpdateTriggerBody = z.infer<
+  typeof updateAutomationTriggerBodySchema
+>
 
 /** Lists triggers for an automation. */
 export async function listAutomationTriggersForAutomation(
@@ -169,9 +173,7 @@ export async function updateAutomationTrigger(input: {
             env: input.env,
             automation: input.automation,
             trigger: updated,
-            nextRunAt: nextRunResult?.isOk()
-              ? nextRunResult.value
-              : undefined,
+            nextRunAt: nextRunResult?.isOk() ? nextRunResult.value : undefined,
           })
         : Result.ok(),
   )

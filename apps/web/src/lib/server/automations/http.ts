@@ -20,9 +20,7 @@ export function automationServiceResponse<T>(
       if (error.code === 'automation_not_found') return notFound(error.message)
       return automationErr(
         error,
-        error.code === 'db_error' || error.code === 'runtime_error'
-          ? 500
-          : 400,
+        error.code === 'db_error' || error.code === 'runtime_error' ? 500 : 400,
       )
     },
   })
