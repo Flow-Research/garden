@@ -47,8 +47,8 @@ type Reconcile = {
   narrowOnly?: boolean | undefined
 }
 
-/** Marks an unfilled placeholder so retries export despite a stale ledger time. */
-export const MEETING_NOTES_PLACEHOLDER_LABEL = 'Meeting notes'
+/** Labels a Document that no export has filled yet. */
+const MEETING_NOTES_PLACEHOLDER_LABEL = 'Meeting notes'
 
 const isPlaceholder = (document: BrainItem) =>
   document.label === MEETING_NOTES_PLACEHOLDER_LABEL && document.body === ''
@@ -462,26 +462,23 @@ export const saveMeetingNotes = Effect.fn('MeetingNotes.save')(function* (
   )
 })
 
-/** An oversized first export leaves no empty Document behind. */
-const discardPlaceholder = Effect.fn('MeetingNotes.discardPlaceholder')(
-  function* ({ brain, workspaceId }: Store, fileId: string) {
-    const document = yield* brain.readMeetingNotesByCanonicalKey(
-      workspaceId,
-      `gdrive:${fileId}`,
-    )
-    if (document === null || !isPlaceholder(document)) return
-    // A concurrent save that filled it wins.
-    yield* brain
-      .deleteMeetingNotes({
+/**
+ * An oversized first export leaves no empty Document behind. A concurrent save
+ * that fills it wins; a restriction only moves the placeholder to a new
+ * revision, so the delete retries from a fresh read.
+ */
+const discardPlaceholder = ({ brain, workspaceId }: Store, fileId: string) =>
+  retryNotesConflicts(
+    Effect.gen(function* () {
+      const document = yield* brain.readMeetingNotesByCanonicalKey(
+        workspaceId,
+        `gdrive:${fileId}`,
+      )
+      if (document === null || !isPlaceholder(document)) return
+      yield* brain.deleteMeetingNotes({
         tenantId: workspaceId,
         itemId: document.id,
         ifRevision: document.revision ?? '',
       })
-      .pipe(
-        Effect.catchIf(
-          (error) => error instanceof WriteConflict,
-          () => Effect.void,
-        ),
-      )
-  },
-)
+    }),
+  ).pipe(Effect.withSpan('MeetingNotes.discardPlaceholder'))
