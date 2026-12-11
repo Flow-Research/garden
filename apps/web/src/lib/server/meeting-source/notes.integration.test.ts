@@ -1072,6 +1072,51 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
     })
 
+    it('rejects a stale detach widening once a reattach has narrowed notes', async () => {
+      const { brain, ada, tunde, third, event, write, save, document, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const second = event(ada.id, {
+        iCalUID: randomUUID(),
+        attendees: [ada, third].map(({ id, email }) => ({
+          email,
+          self: id === ada.id,
+          responseStatus: 'accepted',
+        })),
+      })
+      await write(ada.id, second)
+      const seen: { write?: string; scope?: unknown; tundeReads?: boolean } = {}
+      const stale: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (seen.write !== undefined || args[0].type !== 'document')
+              return yield* brain.addItem(...args)
+            // The detach has read the ledger and is about to widen notes.
+            yield* Effect.promise(() => write(ada.id, second))
+            const result = yield* Effect.result(brain.addItem(...args))
+            seen.write =
+              result._tag === 'Success' ? 'saved' : result.failure._tag
+            const current = yield* Effect.promise(() => document())
+            seen.scope = current?.scope
+            seen.tundeReads =
+              current !== null &&
+              (yield* Effect.promise(() => read(current.id, tunde.id))) !== null
+            return yield* result._tag === 'Success'
+              ? Effect.succeed(result.success)
+              : Effect.fail(result.failure)
+          }),
+      }
+      // The detach save retries its own plan afterwards, which is newer.
+      await write(ada.id, { ...second, attachments: [] }, stale)
+      expect(seen).toEqual({
+        write: 'WriteConflict',
+        scope: membersScope([ada.id]),
+        tundeReads: false,
+      })
+    })
+
     it('accepts a reader in the source Meeting while keeping a shared file limited to the intersection', async () => {
       const { ada, tunde, third, event, write, save, document, read } =
         await setup(testDb.db)
