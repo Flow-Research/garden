@@ -196,6 +196,17 @@ export async function refreshChatThreadPromptConfig(input: {
   )
 }
 
+/** Checks whether the thread contains a persisted assistant reply to rate. */
+export function hasChatThreadAssistantReply(input: {
+  threadId: string
+  hostName: string
+  messageId: string
+}) {
+  return callChatThreadRuntime(input, (stub, threadId) =>
+    stub.hasThreadAssistantReply(threadId, input.messageId),
+  )
+}
+
 export async function debugChatThreadMeta(input: {
   threadId: string
   hostName: string

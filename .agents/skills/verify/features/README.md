@@ -8,6 +8,7 @@ file when a shipped user path needs repeatable proof.
 | --- | --- | --- |
 | [Authentication dependency security](./auth-security.md) | Password sessions, connector callbacks, owned unlink and server-function origin checks | Real local handler/database regressions; provider and retained-target proof pending |
 | [MVP beta path](./mvp.md) | Connect a tool, chat, create an issue, run an agent, approve an action, review output | Documented; driver pending |
+| [Chat response ratings](./chat-ratings.md) | Rate, switch, clear, and restore ratings after reload | Rating API checks and documented browser flow |
 | [Workspace memberships](./workspaces.md) | Create a workspace, accept an invitation, see both in the account menu without reload | Creation, router, and menu regression coverage |
 | [Workstream integration](./workstream.md) | Connect an invited personal account, refuse Workspace credentials, refresh, and isolate members | Focused registration/route coverage; live check pending |
 | [Decide integration](./decide.md) | Install Decide, diagnose the connection, and run a Decide-backed agent action | Documented; live environment check pending |

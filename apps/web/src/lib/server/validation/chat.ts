@@ -33,6 +33,13 @@ export const updateChatThreadBodySchema = z
     'No valid chat thread changes submitted',
   )
 
+export const chatMessageRatingBodySchema = z
+  .object({
+    messageId: z.string().min(1).max(256),
+    rating: z.enum(['up', 'down']).nullable(),
+  })
+  .strict()
+
 export const toolApprovalBodySchema = z
   .object({
     toolCallId: z.string().trim().min(1).optional(),

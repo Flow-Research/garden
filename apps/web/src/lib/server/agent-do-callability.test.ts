@@ -28,6 +28,7 @@ const threadMethods = [
   'debugThreadTools',
   'debugThreadPrompt',
   'runThreadFixtureTurn',
+  'hasThreadAssistantReply',
   'uploadThreadDocument',
   'readThreadDocumentBytes',
   'readThreadDocumentVersionBytes',

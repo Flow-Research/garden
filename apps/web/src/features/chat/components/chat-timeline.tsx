@@ -12,6 +12,15 @@
  */
 
 import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useAuthStore } from '@garden/app-state/auth'
+import { toast } from 'sonner'
+import {
+  listChatMessageRatings,
+  saveChatMessageRating,
+  type ChatMessageRating,
+  type ChatMessageRatingEntry,
+} from '@/lib/api/chat-threads'
 import { Check, Copy, RefreshCw, ThumbsDown, ThumbsUp, X } from 'lucide-react'
 import { Button } from '@garden/ui/components/ui/button'
 import { Spinner } from '@garden/ui/components/ui/spinner'
@@ -79,21 +88,24 @@ function MessageActionButton({
   label,
   onClick,
   pressed,
+  disabled,
 }: {
   children: ReactNode
   label: string
   onClick: () => void
   pressed?: boolean
+  disabled?: boolean
 }) {
   return (
     <button
       type="button"
       aria-label={label}
       aria-pressed={pressed}
+      disabled={disabled}
       onClick={onClick}
       title={label}
       className={cn(
-        'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded',
+        'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded disabled:cursor-default disabled:opacity-50',
         'text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
         pressed && 'text-foreground',
       )}
@@ -121,25 +133,24 @@ export function CopyButton({ text }: { text: string }) {
   )
 }
 
-/**
- * Thumbs up / down on an assistant reply.
- *
- * The design pairs a rating with the copy action in the footer. There is no
- * feedback endpoint or table behind it yet, so the choice is held in component
- * state: the control shows what the reader picked and lets them take it back,
- * and it deliberately claims nothing more than that. When a feedback mutation
- * lands, replace the `setRating` calls with it — the markup does not change.
- */
-function MessageFeedback() {
-  const [rating, setRating] = useState<'up' | 'down' | null>(null)
-  const toggle = (next: 'up' | 'down') =>
-    setRating((current) => (current === next ? null : next))
+function MessageFeedback({
+  rating,
+  disabled,
+  onRate,
+}: {
+  rating: ChatMessageRating | null
+  disabled: boolean
+  onRate: (rating: ChatMessageRating | null) => void
+}) {
+  const toggle = (next: ChatMessageRating) =>
+    onRate(rating === next ? null : next)
 
   return (
     <>
       <MessageActionButton
         label="Good response"
         onClick={() => toggle('up')}
+        disabled={disabled}
         pressed={rating === 'up'}
       >
         <ThumbsUp className="size-4" />
@@ -147,12 +158,77 @@ function MessageFeedback() {
       <MessageActionButton
         label="Bad response"
         onClick={() => toggle('down')}
+        disabled={disabled}
         pressed={rating === 'down'}
       >
         <ThumbsDown className="size-4" />
       </MessageActionButton>
     </>
   )
+}
+
+const chatRatingsKey = (sessionId: string, userId: string | undefined) =>
+  ['chat', 'reply-ratings', sessionId, userId] as const
+
+function useChatRatings(sessionId: string, enabled: boolean) {
+  const userId = useAuthStore((state) => state.user?.id)
+  const queryClient = useQueryClient()
+  const query = useQuery({
+    queryKey: chatRatingsKey(sessionId, userId),
+    queryFn: ({ signal }) => listChatMessageRatings(sessionId, signal),
+    enabled: enabled && Boolean(userId),
+  })
+  const mutation = useMutation({
+    mutationFn: (input: {
+      key: ReturnType<typeof chatRatingsKey>
+      messageId: string
+      rating: ChatMessageRating | null
+    }) => saveChatMessageRating(input.key[2], input.messageId, input.rating),
+    onMutate: ({ key }) =>
+      queryClient.cancelQueries({ queryKey: key, exact: true }),
+    onSuccess: ({ messageId, rating }, { key }) => {
+      queryClient.setQueryData<{ ratings: ChatMessageRatingEntry[] }>(
+        key,
+        (previous) => {
+          const ratings = (previous?.ratings ?? []).filter(
+            (entry) => entry.messageId !== messageId,
+          )
+          if (rating !== null) ratings.push({ messageId, rating })
+          return { ratings }
+        },
+      )
+    },
+    onError: () => toast.error('Could not save your response rating.'),
+  })
+  const pending =
+    mutation.isPending &&
+    mutation.variables?.key[2] === sessionId &&
+    mutation.variables.key[3] === userId
+      ? mutation.variables
+      : undefined
+  const ratings = useMemo(
+    () =>
+      new Map(
+        query.data?.ratings.map(({ messageId, rating }) => [messageId, rating]),
+      ),
+    [query.data],
+  )
+  const { mutate } = mutation
+  const rate = useCallback(
+    (messageId: string, rating: ChatMessageRating | null) => {
+      mutate({ key: chatRatingsKey(sessionId, userId), messageId, rating })
+    },
+    [mutate, sessionId, userId],
+  )
+
+  return {
+    ratings,
+    pending,
+    rate,
+    loading: !query.data && !query.isError,
+    failed: query.isError && !query.data,
+    retry: query.refetch,
+  }
 }
 
 export function ChatError({
@@ -238,6 +314,7 @@ export function ChatError({
 const ChatTimelineComponent = ({
   debugMode,
   sessionId,
+  canRateReplies,
   messages,
   error,
   status,
@@ -255,6 +332,7 @@ const ChatTimelineComponent = ({
 }: {
   debugMode: boolean
   sessionId: string
+  canRateReplies: boolean
   messages: ChatUiMessage[]
   error: Error | null
   status: RealtimeStatus
@@ -287,6 +365,10 @@ const ChatTimelineComponent = ({
   isRetrying?: boolean
   forcePendingActivity?: boolean
 }) => {
+  const { ratings, pending, rate, loading, failed, retry } = useChatRatings(
+    sessionId,
+    canRateReplies && messages.some((message) => message.role === 'assistant'),
+  )
   const normalizedStatus = normalizeStatus(status)
   const latestMessage = messages[messages.length - 1]
   const latestParts = latestMessage?.parts ?? []
@@ -407,22 +489,40 @@ const ChatTimelineComponent = ({
           {text ? (
             <MessageFooter>
               <CopyButton text={text} />
-              {item.message.role === 'assistant' ? <MessageFeedback /> : null}
+              {canRateReplies &&
+              item.message.role === 'assistant' &&
+              !isLatestStreaming ? (
+                <MessageFeedback
+                  rating={
+                    pending?.messageId === item.message.id
+                      ? pending.rating
+                      : (ratings.get(item.message.id) ?? null)
+                  }
+                  disabled={loading || failed || Boolean(pending)}
+                  onRate={(rating) => rate(item.message.id, rating)}
+                />
+              ) : null}
             </MessageFooter>
           ) : null}
         </Message>
       )
     },
     [
+      canRateReplies,
       debugMode,
+      failed,
       isRetrying,
       isStreaming,
       latestMessage?.id,
+      loading,
       normalizedStatus,
       onOpenCitation,
       onOpenDocument,
       onResolveToolApproval,
       onRetry,
+      pending,
+      rate,
+      ratings,
       resolvedApprovalIds,
       resolvedPermissionRequestIds,
       resolvingToolCallIds,
@@ -440,6 +540,11 @@ const ChatTimelineComponent = ({
       initialContainerPoolRatio={3}
       renderItem={renderTimelineRow}
     >
+      {canRateReplies && failed ? (
+        <Button variant="ghost" size="sm" onClick={() => void retry()}>
+          Reload response ratings
+        </Button>
+      ) : null}
       <ConversationScrollButton className="rounded-full text-xs" />
     </Conversation>
   )

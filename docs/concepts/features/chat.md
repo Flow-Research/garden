@@ -56,6 +56,13 @@ The chat timeline renders more than messages. Each of these has its own page:
 - Tool approvals render inline through `use-tool-approvals.ts`. See [permissions](./permissions.md).
 - Skills load on demand during a turn. See [skills](./skills.md).
 
+## Response ratings
+
+Select Good response or Bad response under an assistant reply to save your
+rating. You can switch ratings or select the same icon again to clear it.
+Ratings are private to the thread owner and are restored when you reopen the
+chat, including from another browser signed into the same account.
+
 ## The composer offers featured apps to connect
 
 A tray under the composer pill reads "Connect your apps" and shows the icons of featured catalog integrations that have no live connection yet. It is `composer-connect-apps.tsx`, passed to `Composer` through its `tray` slot. It reads the same cached queries as the Connections page, the featured catalog and the workspace connection snapshot, so it renders nothing until both are cached and disappears once every featured app is connected.

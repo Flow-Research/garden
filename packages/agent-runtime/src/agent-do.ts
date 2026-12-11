@@ -616,6 +616,16 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     return thread.debugPrompt()
   }
 
+  /** Confirms a persisted assistant reply belongs to the authorized chat. */
+  async hasThreadAssistantReply(threadId: string, messageId: string) {
+    await this.requireThreadAccess(threadId)
+    const thread = await this.subAgent(ChatSubAgent, threadId)
+    const messages = await thread.getMessages()
+    return messages.some(
+      (message) => message.id === messageId && message.role === 'assistant',
+    )
+  }
+
   async runThreadFixtureTurn(
     threadId: string,
     input: { clear?: boolean; message: string },
