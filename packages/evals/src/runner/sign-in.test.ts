@@ -26,6 +26,12 @@ it('sends only the eval session cookie when signing out', async () => {
       new Headers(options?.headers).get('cookie'),
       '__Secure-better-auth.session_token=synthetic',
     )
+    if (urls.length === 3) {
+      const status = new URL(String(url))
+      assert.equal(status.searchParams.get('disableCookieCache'), 'true')
+      assert.equal(status.searchParams.get('disableRefresh'), 'true')
+      return Response.json(null)
+    }
     return new Response(null, { status: 200 })
   }
   const baseUrl = 'http://localhost'
@@ -44,18 +50,38 @@ it('sends only the eval session cookie when signing out', async () => {
     fetch: fetcher,
   })
   assert.ok(logout.isOk())
-  assert.deepEqual(urls, ['/api/auth/sign-in/email', '/api/auth/sign-out'])
+  assert.deepEqual(urls, [
+    '/api/auth/sign-in/email',
+    '/api/auth/sign-out',
+    '/api/auth/get-session',
+  ])
 })
 
 it('refuses to send credentials outside the eval allowlist', async () => {
+  let transportCalls = 0
   const login = await signIn({
     baseUrl: 'https://invalid.example',
     email: 'eval@example.test',
     password: 'synthetic',
     deadlineMs: 1000,
     fetch: async () => {
-      assert.fail('authentication must not use a refused origin')
+      transportCalls += 1
+      return new Response(null, { status: 403 })
     },
   })
   assert.ok(login.isErr())
+  assert.equal(transportCalls, 0)
+})
+
+it('does not report success if the old session remains valid after HTTP 200', async () => {
+  const result = await signOut({
+    baseUrl: 'http://localhost',
+    cookie: 'better-auth.session_token=synthetic',
+    deadlineMs: 1000,
+    fetch: async (_url, options) =>
+      options?.method === 'POST'
+        ? Response.json({ success: true })
+        : Response.json({ session: {} }),
+  })
+  assert.ok(result.isErr())
 })

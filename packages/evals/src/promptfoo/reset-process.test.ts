@@ -54,3 +54,18 @@ it('reports unconfirmed cleanup if the group cannot be confirmed gone', async (t
   })
   assert.equal(result.kind, 'unconfirmed')
 })
+
+it('reports the reset producer’s classified mixed-case stage without forwarding other stderr', async () => {
+  const result = await runResetProcess({
+    cwd: process.cwd(),
+    args: [
+      '-e',
+      "console.error('unclassified output'); console.error('eval reset stopped (wipe R2): storage access denied.'); process.exitCode = 2",
+    ],
+    deadlineMs: 2000,
+  })
+  assert.deepEqual(result, {
+    kind: 'failed',
+    message: 'eval reset stopped (wipe R2): storage access denied.',
+  })
+})

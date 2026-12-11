@@ -65,20 +65,54 @@ export function signOut(input: {
       Result.err('Eval sign-out target or session was refused.'),
     )
   }
-  return Result.tryPromise({
-    try: () =>
-      (input.fetch ?? fetch)(new URL('/api/auth/sign-out', target.data), {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(input.deadlineMs),
-        headers: { cookie: input.cookie, origin: new URL(target.data).origin },
+  const transport = input.fetch ?? fetch
+  const signal = AbortSignal.timeout(input.deadlineMs)
+  const headers = { cookie: input.cookie, origin: new URL(target.data).origin }
+  return Result.gen(async function* () {
+    const response = yield* Result.await(
+      Result.tryPromise({
+        try: () =>
+          transport(new URL('/api/auth/sign-out', target.data), {
+            method: 'POST',
+            redirect: 'error',
+            signal,
+            headers,
+          }),
+        catch: () => 'Eval sign-out request failed or timed out.',
       }),
-    catch: () => 'Eval sign-out request failed or timed out.',
-  }).then((result) =>
-    result.andThen((response) =>
-      response.ok
-        ? Result.ok(undefined)
-        : Result.err('Eval sign-out returned HTTP ' + response.status + '.'),
-    ),
-  )
+    )
+    if (!response.ok)
+      return Result.err('Eval sign-out returned HTTP ' + response.status + '.')
+
+    // Check the original token against the server, bypassing Better Auth's
+    // cookie cache. A cleared browser cookie alone does not prove revocation.
+    const statusUrl = new URL('/api/auth/get-session', target.data)
+    statusUrl.searchParams.set('disableCookieCache', 'true')
+    statusUrl.searchParams.set('disableRefresh', 'true')
+    const session = yield* Result.await(
+      Result.tryPromise({
+        try: () =>
+          transport(statusUrl, {
+            method: 'GET',
+            redirect: 'error',
+            signal,
+            headers,
+          }),
+        catch: () => 'Could not confirm eval session revocation.',
+      }),
+    )
+    if (!session.ok)
+      return Result.err(
+        'Eval session confirmation returned HTTP ' + session.status + '.',
+      )
+    const payload = yield* Result.await(
+      Result.tryPromise({
+        try: () => session.json() as Promise<unknown>,
+        catch: () => 'Eval session confirmation was unreadable.',
+      }),
+    )
+    return payload === null
+      ? Result.ok(undefined)
+      : Result.err('Garden still recognizes the eval session after sign-out.')
+  })
 }

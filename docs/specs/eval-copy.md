@@ -283,7 +283,7 @@ Files: `packages/eval-fixtures/src/reset.ts`, `packages/eval-fixtures/src/reset-
 
 ### 5. Script sign-in (phase 1)
 
-The nightly launcher signs in once with the eval account through Garden's email and password endpoint before starting Promptfoo. It passes the session cookie in memory to the Promptfoo process and signs out with a separate deadline after that process exits, including a failed run. The cookie stays out of the test variables, logs and reports. The reset preserves the eval account and the runner checks each new workspace through the authenticated Garden API.
+The nightly launcher signs in once with the eval account through Garden's email and password endpoint before starting Promptfoo. It passes the session cookie in memory to the Promptfoo process and signs out with a separate deadline after that process exits, including a failed run. It confirms the original session no longer resolves using a server-side session read that bypasses the cookie cache. The cookie stays out of the test variables, logs and reports. The reset preserves the eval account and the runner checks each new workspace through the authenticated Garden API.
 
 ### 6. The GitHub Actions workflow (phase 1)
 
@@ -493,7 +493,7 @@ Proposed: write Brain nodes directly through `@garden/brain` with fixed content.
 To prevent that, the fixtures store the model name next to the vectors. A small script makes the vectors by calling Workers AI's REST API with that model, and Samuel or CI runs it only when fixture text changes. The seed script compares the stored model name with `WORKERS_AI_MODEL` from `Embeddings.ts`. It refuses to seed on a mismatch, and on any vector whose length is not `EMBEDDING_DIM`. A unit test covers both refusals.
 
 **6. Does eval send PostHog events? Decided: no.**
-The eval deployment omits PostHog configuration. Existing Google and Resend configuration stays as configured by the deployment owner.
+The eval deployment omits PostHog bindings and disables build-time PostHog configuration and sourcemap uploads. Existing Google and Resend configuration stays as configured by the deployment owner.
 
 **7. Do the Worker's cron jobs run on eval? Decided: keep them for now.**
 Samuel will review their cost on 14 December.

@@ -21,6 +21,7 @@ export const nightlyBudgetSchema = z
   })
   .refine(
     (v) =>
+      v.GARDEN_EVAL_DEADLINE_MS + STEP_MARGIN_MS <= 2_147_483_647 &&
       v.GARDEN_EVAL_POLL_INTERVAL_MS <=
         Math.min(10_000, v.GARDEN_EVAL_DEADLINE_MS) &&
       v.EVAL_RESET_DEADLINE_MS +

@@ -123,7 +123,7 @@ export function sendGardenChatTurn(
             message,
             invalidReason: 'garden_execution_failed',
             threadId: input.threadId,
-            cleanupUnconfirmed: requestSent && code !== 'chat_turn_failed',
+            cleanupUnconfirmed: requestSent,
           }),
         ),
       )

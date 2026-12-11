@@ -86,6 +86,7 @@ type GardenApiConfig = {
 }
 
 type JsonRequest<TSchema extends z.ZodType> = {
+  signal?: AbortSignal
   operation:
     | 'create_issue'
     | 'start_issue_run'
@@ -119,7 +120,7 @@ async function requestJson<TSchema extends z.ZodType>(
 ): Promise<Result<z.output<TSchema>, GardenEvalError>> {
   return Result.gen(async function* () {
     const remainingMs = input.deadlineAt - Date.now()
-    if (remainingMs <= 0) {
+    if (remainingMs <= 0 || input.signal?.aborted) {
       return Result.err(
         new GardenEvalError({
           stage: input.stage,
@@ -133,7 +134,12 @@ async function requestJson<TSchema extends z.ZodType>(
       )
     }
 
-    const signal = AbortSignal.timeout(remainingMs)
+    const timeout = AbortSignal.timeout(remainingMs)
+    const signal = input.signal
+      ? AbortSignal.any([input.signal, timeout])
+      : timeout
+    // Only errors after dispatch can leave a workflow whose start is uncertain.
+    const mayHaveStarted = input.operation === 'start_issue_run'
     const response = yield* Result.await(
       Result.tryPromise({
         try: () =>
@@ -156,6 +162,7 @@ async function requestJson<TSchema extends z.ZodType>(
             threadId: input.threadId,
             runId: input.runId,
             cause,
+            cleanupUnconfirmed: mayHaveStarted,
           }),
       }),
     )
@@ -170,6 +177,7 @@ async function requestJson<TSchema extends z.ZodType>(
           issueId: input.issueId,
           threadId: input.threadId,
           runId: input.runId,
+          cleanupUnconfirmed: mayHaveStarted && response.status >= 500,
         }),
       )
     }
@@ -187,6 +195,7 @@ async function requestJson<TSchema extends z.ZodType>(
             threadId: input.threadId,
             runId: input.runId,
             cause,
+            cleanupUnconfirmed: mayHaveStarted,
           }),
       }),
     )
@@ -201,6 +210,7 @@ async function requestJson<TSchema extends z.ZodType>(
           issueId: input.issueId,
           threadId: input.threadId,
           runId: input.runId,
+          cleanupUnconfirmed: mayHaveStarted,
         }),
       )
     }
@@ -351,6 +361,7 @@ export function createGardenApiClient(config: GardenApiConfig) {
       return requestJson(
         {
           operation: 'start_issue_run',
+          signal: config.signal,
           stage: 'garden_execution',
           invalidReason: 'garden_execution_failed',
           issueId: input.issueId,

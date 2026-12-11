@@ -107,7 +107,9 @@ export async function runResetProcess(input: {
     const message = stderr
       .split('\n')
       .find((line) =>
-        /^eval reset stopped \([a-z ]+\): [\w .,+-]{1,220}$/.test(line),
+        /^eval reset stopped \((?:target checks|trial arguments and credentials|read reset plan|lock and recheck target|wipe Postgres|wipe Helix|wipe R2|seed Postgres|close Postgres connection)\): [\w .,+-]{1,220}$/.test(
+          line,
+        ),
       )
     return {
       kind: 'failed' as const,

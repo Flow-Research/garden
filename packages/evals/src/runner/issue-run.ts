@@ -248,23 +248,7 @@ export async function runIssueRunTask(input: {
     }
 
     const start = yield* Result.await(
-      api.startIssueRun({ issueId: issue.id, deadlineAt }).then((result) =>
-        result.mapError(
-          (error) =>
-            new GardenEvalError({
-              stage: error.stage,
-              code: error.code,
-              message: error.message,
-              invalidReason: error.invalidReason,
-              issueId: issue.id,
-              cleanupUnconfirmed: [
-                'deadline_reached',
-                'network_error',
-                'invalid_response',
-              ].includes(error.code),
-            }),
-        ),
-      ),
+      api.startIssueRun({ issueId: issue.id, deadlineAt }),
     )
     if (start.kind !== 'started') {
       return Result.err(
@@ -294,21 +278,22 @@ export async function runIssueRunTask(input: {
         sessionCookie,
         fetch: fetchOverride?.bind(input.config),
       })
-      const cleanupDeadline = Date.now() + safeConfiguration.pollIntervalMs
-      const cancelled = await cleanupApi.cancelIssueRun({
+      const cleanupStarted = Date.now()
+      const cleanupBudget = safeConfiguration.pollIntervalMs
+      await cleanupApi.cancelIssueRun({
         issueId: issue.id,
-        deadlineAt: cleanupDeadline,
+        deadlineAt: cleanupStarted + Math.max(1, Math.floor(cleanupBudget / 2)),
       })
-      const terminal = cancelled.isOk()
-        ? await waitForIssueRun({
-            api: cleanupApi,
-            issueId: issue.id,
-            runId: start.runId,
-            workspaceId: safeConfiguration.workspaceId,
-            deadlineAt: cleanupDeadline,
-            pollIntervalMs: safeConfiguration.pollIntervalMs,
-          })
-        : cancelled
+      // The cancel endpoint only sees live runs. A concurrent completion can
+      // return 404, so confirm the known run's terminal state independently.
+      const terminal = await waitForIssueRun({
+        api: cleanupApi,
+        issueId: issue.id,
+        runId: start.runId,
+        workspaceId: safeConfiguration.workspaceId,
+        deadlineAt: cleanupStarted + cleanupBudget,
+        pollIntervalMs: Math.max(1, Math.floor(cleanupBudget / 4)),
+      })
       if (terminal.isErr()) {
         return Result.err(
           new GardenEvalError({
