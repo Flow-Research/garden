@@ -138,6 +138,10 @@ vi.mock('@garden/brain/services/web', async () => {
             mockBrainItems.set(item.id, updated)
             return Effect.succeed(updated)
           },
+          readMeetingByCanonicalKey: () =>
+            Effect.die('unused readMeetingByCanonicalKey'),
+          deleteMeeting: () => Effect.die('unused deleteMeeting'),
+          deleteItemByKey: () => Effect.die('unused deleteItemByKey'),
           deleteFile: (itemId, tenantId) => {
             const item = mockBrainItems.get(itemId)
             if (item === undefined || item.tenantId !== tenantId) {

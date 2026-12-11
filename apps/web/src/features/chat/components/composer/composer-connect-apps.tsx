@@ -156,7 +156,9 @@ export function ComposerConnectApps(): ReactElement | null {
         return
       }
       dispose()
-      if (event.data.ok === true) {
+      if (event.data.ok === true && typeof event.data.warning === 'string') {
+        toast.warning(event.data.warning)
+      } else if (event.data.ok === true) {
         toast.success(`${name} connected`)
       } else {
         toast.error(

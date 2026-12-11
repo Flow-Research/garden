@@ -1,5 +1,5 @@
 export interface DeploymentTarget {
-  readonly key: 'staging' | 'dev' | 'preview'
+  readonly key: 'staging' | 'dev' | 'preview' | 'eval'
   readonly branch: 'main' | 'dev' | null
   readonly stackName: string
   readonly stage: string
@@ -27,18 +27,37 @@ export interface DeploymentTarget {
   readonly decideAnalysisWorkflowName: string
   readonly githubRepoImportWorkflowId: string
   readonly githubRepoImportWorkflowName: string
+  readonly calendarSyncWorkflowId: string
+  readonly calendarSyncWorkflowName: string
   readonly sandboxId: string
   readonly sandboxName: string
   readonly aiGatewayId: string
+  readonly aiGatewayAuthentication: boolean
   readonly environment: 'production' | 'development'
   readonly bindConfiguredBetterAuthUrl: boolean
   readonly emptyBucketsOnDestroy: boolean
+  readonly helixUrlEnv?: string
+  readonly helixApiKeyEnv?: string
+  readonly helixHostSha256?: string
+  readonly neonEndpointId?: string
+  readonly neonHosts?: readonly string[]
+  readonly neonDatabaseName?: string
 }
 
 export const deploymentTargets: Readonly<
-  Record<'staging' | 'dev' | 'preview', DeploymentTarget>
+  Record<'staging' | 'dev' | 'preview' | 'eval', DeploymentTarget>
 >
 
 export function deploymentTargetFromEnv(value?: string): DeploymentTarget
 
 export function deploymentTargetFromBranch(branch?: string): DeploymentTarget
+
+export function helixUrlRefusal(
+  url: string,
+  expectedHostSha256: string | undefined,
+): string | null
+
+export function helixEnvForTarget(
+  target: DeploymentTarget,
+  env?: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv

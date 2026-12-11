@@ -3,7 +3,7 @@ title: Architecture diagrams show how Garden's parts connect
 description: Draw.io diagrams of Garden's components, runtime, runs, issues, automations, deployment, connector access, and host protocol, and how to edit them.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-06
 ---
 
 These diagrams show Garden's moving parts in one picture each. Each diagram lives in `docs/diagrams/` as a `.drawio.svg` file, so it renders on GitHub and here and still opens in draw.io. The date line on each diagram names the Garden commit it was last checked against.
@@ -94,13 +94,13 @@ This diagram answers when an agent tool call runs, asks a person, or is refused.
 
 ## Brain flow
 
-This diagram answers how knowledge enters the Brain, goes to review, and is read back by agents. It sits on [Brain](./brain.md).
+This diagram follows file uploads, calendar events and finished runs into the Brain and shows how agents read within their scope. See [Brain](./brain.md).
 
 ![Brain flow](../../diagrams/brain-flow.drawio.svg)
 
 ## Connector call path
 
-This diagram answers how an agent call reaches an outside service through Executor. It sits on [connectors](./connectors.md).
+This diagram shows how agent tools and Calendar sync reach outside services through Executor. See [Connectors](./connectors.md).
 
 ![Connector call path](../../diagrams/connectors.drawio.svg)
 
