@@ -1,18 +1,14 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
-import { requireReturnedRow, schema } from '@/lib/server/db'
-import { appEnv } from '@/lib/server/env'
+import { automationErr } from '@/lib/server/automations'
+import { automationServiceResponse } from '@/lib/server/automations/http'
+import { loadAutomation } from '@/lib/server/automations/load-service'
 import {
-  automationErr,
-  automationOk,
-  installScheduleTrigger,
-  listAutomationTriggers,
-  nextRunFromCron,
-  requireAutomation,
-  toAutomationTrigger,
-  writeWithScheduleSync,
-} from '@/lib/server/automations'
+  createAutomationTrigger,
+  listAutomationTriggersForAutomation,
+} from '@/lib/server/automations/trigger-service'
 import { notFound, requireWorkspaceAccess } from '@/lib/server/control-plane'
+import { appEnv } from '@/lib/server/env'
 import {
   requireWorkspaceMember,
   workspacePermissions,
@@ -22,40 +18,42 @@ import {
   parseJsonBody,
 } from '@/lib/server/validation/automations'
 
+/**
+ * `/api/automations/$id/triggers` list/create. Auth + Zod here; SQL and
+ * schedule install in automations services / queries.
+ */
 export const Route = createFileRoute('/api/automations/$id/triggers')({
   server: {
     handlers: {
-      GET: async ({ request, params }) => {
-        const automationResult = await requireAutomation(appEnv, params.id)
-        if (automationResult.isErr())
-          return automationErr(automationResult.error)
-        const automation = automationResult.value
-        if (!automation) return notFound('Automation not found')
+      GET: async ({ context, request, params }) => {
+        const appContext = requireAppRequestContext(context)
+        const db = await appContext.db()
+        const loaded = await loadAutomation(db, params.id)
+        if (loaded.isErr()) return automationServiceResponse(loaded)
+        if (!loaded.value) return notFound('Automation not found')
 
         const access = await requireWorkspaceAccess(
           request,
-          automation.workspaceId,
+          loaded.value.workspaceId,
         )
         if (access instanceof Response) return access
 
-        const triggersResult = await listAutomationTriggers({
-          env: appEnv,
-          automationId: automation.id,
-        })
-        if (triggersResult.isErr()) return automationErr(triggersResult.error)
-        return automationOk(triggersResult.value.map(toAutomationTrigger))
+        const result = await listAutomationTriggersForAutomation(
+          db,
+          loaded.value.id,
+        )
+        return automationServiceResponse(result)
       },
       POST: async ({ context, request, params }) => {
         const appContext = requireAppRequestContext(context)
-        const automationResult = await requireAutomation(appEnv, params.id)
-        if (automationResult.isErr())
-          return automationErr(automationResult.error)
-        const automation = automationResult.value
-        if (!automation) return notFound('Automation not found')
+        const db = await appContext.db()
+        const loaded = await loadAutomation(db, params.id)
+        if (loaded.isErr()) return automationServiceResponse(loaded)
+        if (!loaded.value) return notFound('Automation not found')
 
         const access = await requireWorkspaceMember(
           appContext,
-          automation.workspaceId,
+          loaded.value.workspaceId,
           workspacePermissions.automationManage,
         )
         if (access instanceof Response) return access
@@ -66,50 +64,14 @@ export const Route = createFileRoute('/api/automations/$id/triggers')({
           'Invalid automation trigger payload',
         )
         if (bodyResult.isErr()) return automationErr(bodyResult.error.message)
-        const body = bodyResult.value
-        const enabled = body.enabled ?? true
-        const nextRunResult =
-          automation.status === 'active' && enabled
-            ? nextRunFromCron({
-                cronExpression: body.cron_expression,
-                timezone: body.timezone,
-                from: new Date(),
-              })
-            : null
-        if (nextRunResult?.isErr()) return automationErr(nextRunResult.error)
 
-        const db = await appContext.db()
-        const writeResult = await writeWithScheduleSync(
+        const result = await createAutomationTrigger({
           db,
-          async (tx) =>
-            requireReturnedRow(
-              await tx
-                .insert(schema.automationTrigger)
-                .values({
-                  id: crypto.randomUUID(),
-                  automationId: automation.id,
-                  kind: 'schedule',
-                  enabled,
-                  label: body.label ?? null,
-                  cronExpression: body.cron_expression,
-                  timezone: body.timezone,
-                })
-                .returning(),
-              'automation trigger',
-            ),
-          async (trigger) =>
-            await installScheduleTrigger({
-              env: appEnv,
-              automation,
-              trigger,
-              nextRunAt: nextRunResult?.isOk()
-                ? nextRunResult.value
-                : undefined,
-            }),
-        )
-        if (writeResult.isErr()) return automationErr(writeResult.error)
-
-        return automationOk(toAutomationTrigger(writeResult.value), 201)
+          env: appEnv,
+          automation: loaded.value,
+          body: bodyResult.value,
+        })
+        return automationServiceResponse(result, 201)
       },
     },
   },
