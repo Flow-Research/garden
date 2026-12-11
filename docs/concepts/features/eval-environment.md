@@ -12,7 +12,7 @@ Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Fl
 
 Garden's evals give Garden real tasks through its public APIs and score the results. They run against `garden-eval`, a fourth deploy target with its own Worker, Cloudflare resources, Neon branch and Helix stack. A maintainer deploys the current `dev` commit to it from the **Evals** GitHub Actions workflow.
 
-This page covers the deploy target and its guards, which are built. The per-trial reset and the nightly eval run are specified in the spec and are not built yet.
+The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The nightly workflow will call this command before each trial.
 
 ## Why it works this way
 
@@ -30,11 +30,10 @@ In scope:
 - the `eval` entry in `deploy-targets.mjs` and `helixEnvForTarget`;
 - `pnpm deploy:eval` and its guards;
 - the **Evals** workflow, run by hand, with a health check;
-- the database checks in `packages/eval-fixtures`.
+- the database checks, Helix marker, and per-trial reset and minimal seed.
 
 Out of scope here, and specified in the spec:
 
-- the per-trial reset, the Helix wipe and the minimal seed;
 - the promptfoo `beforeEach` hook, sign-in and the nightly schedule;
 - the test company and Brain seeding (phase 2).
 
@@ -51,7 +50,12 @@ Out of scope here, and specified in the spec:
 - `packages/eval-fixtures/src/database-identity.ts`: `checkEvalDatabaseUrl`.
 - `packages/eval-fixtures/src/workspace-guard.ts`: `checkOnlyEvalWorkspaces`.
 - `packages/eval-fixtures/src/check-database.ts`: the command the deploy script starts.
+- `packages/eval-fixtures/src/reset-guards.ts`: verifies deployment and store identity before the reset can write.
 - `.github/workflows/evals.yml`: the workflow.
+
+## Reset a trial
+
+Run `pnpm eval:reset --dry-run --task <task-id> --repeat 1` to check the eval stores and count records without deleting them. The Helix stack must be marked first with `pnpm --filter @garden/eval-fixtures mark-helix`. The marker command accepts an empty eval graph, or the existing valid marker. Remove `--dry-run` to perform the reset with the same guards. The successful reset prints one JSON line with the workspace and agent IDs and reset timing.
 
 ## Data and permissions
 
@@ -61,9 +65,12 @@ The deploy reads the `organization` table of the eval database and then migrates
 
 - `pnpm verify:deploy-config` checks the target list, unique names, the eval branch, the eval scripts, the eval Helix pin, `helixEnvForTarget` refusals and the workflow's triggers.
 - `pnpm --filter @garden/eval-fixtures test` covers every database refusal and every Helix URL refusal, runs the workspace guard against a test Postgres, and runs `scripts/deploy-eval.mjs` to check it stops before `deploy:migrate`.
+- The same suite runs the Postgres wipe twice against a test Postgres, with rows in every table whose foreign key can block the organization delete, and checks the database catalog for any new such key. It also covers the paged R2 wipe and every reset refusal.
+- With `GARDEN_ITEST_HELIX=1` and an empty local Helix on port 6968, `src/helix-wipe.helix.test.ts` seeds real nodes and edges, then proves that a Helix without the marker is refused untouched, the marker reads back with both properties, `dropAllHelix` leaves no edge or data node and keeps the marker, and a wipe stopped after the edge drop finishes. CI runs it against its Helix service. It refuses a Helix that already holds data, so do not point it at the `pnpm offline:up` volume with dev data.
 - After the first deploy, `curl -fsS <eval URL>/api/health` returns 200.
 
 ## Gaps and follow-up
 
-- The reset, the nightly run and the eval step in the workflow are not built yet.
+- The nightly schedule, sign-in, and eval step are still follow-up work.
+- The reset's dry run and first real run on the eval stack are manual. The URL guards refuse every host except the pinned eval ones, so no test can run the whole `reset.ts` end to end.
 - The end-to-end path where a pinned-host URL reaches a database with a non-eval workspace runs only on the real eval branch. Tests cover the workspace guard against a test Postgres.

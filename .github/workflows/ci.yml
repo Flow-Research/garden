@@ -87,6 +87,13 @@ jobs:
       - name: Wait for Helix
         run: curl --silent --output /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://localhost:6968/
 
+      # Runs before the Brain suite: the eval wipe test refuses a Helix that
+      # already holds files, sections or notes.
+      - name: Test eval Helix wipe against Helix
+        env:
+          GARDEN_ITEST_HELIX: '1'
+        run: pnpm --filter @garden/eval-fixtures exec vitest run src/helix-wipe.helix.test.ts
+
       - name: Test Brain against Helix
         env:
           GARDEN_ITEST_HELIX: '1'
