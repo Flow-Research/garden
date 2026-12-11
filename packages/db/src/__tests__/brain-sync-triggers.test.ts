@@ -120,7 +120,7 @@ describe('brain sync triggers', () => {
 
     await testDb.db
       .update(user)
-      .set({ image: 'https://example.test/a.png' })
+      .set({ avatarUrl: 'https://example.test/a.png' })
       .where(eq(user.id, first.ownerId))
     expect(await notes()).toEqual([])
 
@@ -239,14 +239,16 @@ describe('brain sync triggers', () => {
     const { workspaceId, ownerId } = await seedWorkspace()
     const rolledBack = testDb.db.transaction(async (tx) => {
       await tx.insert(issue).values({
+        id: randomUUID(),
         workspaceId,
         number: 9_999,
         title: 'Never saved',
         createdBy: ownerId,
       })
+      expect(await tx.select().from(brainSyncOutbox)).toHaveLength(1)
       tx.rollback()
     })
-    await expect(rolledBack).rejects.toThrow()
+    await expect(rolledBack).rejects.toThrow('Rollback')
     expect(await notes()).toEqual([])
   })
 
@@ -367,13 +369,19 @@ describe('brain sync triggers', () => {
     const write = testDb.db.transaction(async (tx) => {
       await tx.execute(sql.raw(`set local role ${role}`))
       await tx.insert(issue).values({
+        id: randomUUID(),
         workspaceId,
         number: 8_888,
         title: 'Blocked by the outbox',
         createdBy: ownerId,
       })
     })
-    await expect(write).rejects.toThrow()
+    await expect(write).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        code: '42501',
+        message: 'permission denied for table brain_sync_outbox',
+      }),
+    })
     const saved = await testDb.db
       .select({ id: issue.id })
       .from(issue)
