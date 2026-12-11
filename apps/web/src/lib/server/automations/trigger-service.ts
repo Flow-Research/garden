@@ -22,6 +22,7 @@ import type {
   updateAutomationTriggerBodySchema,
 } from '@/lib/server/validation/automations'
 import type { AutomationRecord } from './load-service'
+import { automationDbError, mapAutomationWriteCause } from './write-error'
 
 export type CreateTriggerBody = z.infer<
   typeof createAutomationTriggerBodySchema
@@ -43,11 +44,7 @@ export async function listAutomationTriggersForAutomation(
       return rows.map(toAutomationTrigger)
     },
     catch: (cause) =>
-      new AutomationApiError({
-        code: 'db_error',
-        message: `list automation triggers failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-        cause,
-      }),
+      automationDbError(cause, 'Failed to list automation triggers'),
   })
 }
 
@@ -72,26 +69,32 @@ export async function createAutomationTrigger(input: {
       : null
   if (nextRunResult?.isErr()) return Result.err(nextRunResult.error)
 
-  const writeResult = await writeWithScheduleSync(
-    input.db,
-    async (tx) =>
-      await insertAutomationTrigger(tx, {
-        id: crypto.randomUUID(),
-        automationId: automation.id,
-        kind: 'schedule',
-        enabled,
-        label: body.label ?? null,
-        cronExpression: body.cron_expression,
-        timezone: body.timezone,
-      }),
-    async (trigger) =>
-      await installScheduleTrigger({
-        env: input.env,
-        automation,
-        trigger,
-        nextRunAt: nextRunResult?.isOk() ? nextRunResult.value : undefined,
-      }),
-  )
+  const writeAttempt = await Result.tryPromise({
+    try: () =>
+      writeWithScheduleSync(
+        input.db,
+        async (tx) =>
+          await insertAutomationTrigger(tx, {
+            id: crypto.randomUUID(),
+            automationId: automation.id,
+            kind: 'schedule',
+            enabled,
+            label: body.label ?? null,
+            cronExpression: body.cron_expression,
+            timezone: body.timezone,
+          }),
+        async (trigger) =>
+          await installScheduleTrigger({
+            env: input.env,
+            automation,
+            trigger,
+            nextRunAt: nextRunResult?.isOk() ? nextRunResult.value : undefined,
+          }),
+      ),
+    catch: (cause) => mapAutomationWriteCause(cause),
+  })
+  if (writeAttempt.isErr()) return Result.err(writeAttempt.error)
+  const writeResult = writeAttempt.value
   if (writeResult.isErr()) return Result.err(writeResult.error)
   return Result.ok(toAutomationTrigger(writeResult.value))
 }
@@ -106,10 +109,17 @@ export async function updateAutomationTrigger(input: {
 }): Promise<
   ResultValue<ReturnType<typeof toAutomationTrigger>, AutomationApiError>
 > {
-  const existing = await getAutomationTriggerById(input.db, {
-    triggerId: input.triggerId,
-    automationId: input.automation.id,
+  const existingResult = await Result.tryPromise({
+    try: async () =>
+      await getAutomationTriggerById(input.db, {
+        triggerId: input.triggerId,
+        automationId: input.automation.id,
+      }),
+    catch: (cause) =>
+      automationDbError(cause, 'Failed to load automation trigger'),
   })
+  if (existingResult.isErr()) return Result.err(existingResult.error)
+  const existing = existingResult.value
   if (!existing) {
     return Result.err(
       new AutomationApiError({
@@ -160,23 +170,31 @@ export async function updateAutomationTrigger(input: {
     values.label = body.label ?? null
   }
 
-  const writeResult = await writeWithScheduleSync(
-    input.db,
-    async (tx) =>
-      await updateAutomationTriggerById(tx, {
-        triggerId: existing.id,
-        values,
-      }),
-    async (updated) =>
-      updated
-        ? await installScheduleTrigger({
-            env: input.env,
-            automation: input.automation,
-            trigger: updated,
-            nextRunAt: nextRunResult?.isOk() ? nextRunResult.value : undefined,
-          })
-        : Result.ok(),
-  )
+  const writeAttempt = await Result.tryPromise({
+    try: () =>
+      writeWithScheduleSync(
+        input.db,
+        async (tx) =>
+          await updateAutomationTriggerById(tx, {
+            triggerId: existing.id,
+            values,
+          }),
+        async (updated) =>
+          updated
+            ? await installScheduleTrigger({
+                env: input.env,
+                automation: input.automation,
+                trigger: updated,
+                nextRunAt: nextRunResult?.isOk()
+                  ? nextRunResult.value
+                  : undefined,
+              })
+            : Result.ok(),
+      ),
+    catch: (cause) => mapAutomationWriteCause(cause),
+  })
+  if (writeAttempt.isErr()) return Result.err(writeAttempt.error)
+  const writeResult = writeAttempt.value
   if (writeResult.isErr()) return Result.err(writeResult.error)
   if (!writeResult.value) {
     return Result.err(
@@ -198,10 +216,17 @@ export async function deleteAutomationTrigger(input: {
 }): Promise<
   ResultValue<ReturnType<typeof toAutomationTrigger>, AutomationApiError>
 > {
-  const trigger = await deleteAutomationTriggerById(input.db, {
-    triggerId: input.triggerId,
-    automationId: input.automation.id,
+  const deleteResult = await Result.tryPromise({
+    try: async () =>
+      await deleteAutomationTriggerById(input.db, {
+        triggerId: input.triggerId,
+        automationId: input.automation.id,
+      }),
+    catch: (cause) =>
+      automationDbError(cause, 'Failed to delete automation trigger'),
   })
+  if (deleteResult.isErr()) return Result.err(deleteResult.error)
+  const trigger = deleteResult.value
   if (!trigger) {
     return Result.err(
       new AutomationApiError({

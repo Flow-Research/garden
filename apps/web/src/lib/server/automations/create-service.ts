@@ -17,7 +17,7 @@ import {
 } from '@/lib/server/queries/automations'
 import type { createAutomationBodySchema } from '@/lib/server/validation/automations'
 import { isWorkspaceProject } from '@/lib/server/workspace-refs'
-import { mapAutomationWriteCause } from './write-error'
+import { automationDbError, mapAutomationWriteCause } from './write-error'
 
 export type CreateAutomationBody = z.infer<typeof createAutomationBodySchema>
 
@@ -44,11 +44,17 @@ export async function createAutomation(input: {
     )
   }
 
-  const agent = await findActiveAgentInWorkspace(input.db, {
-    workspaceId: input.workspaceId,
-    agentId: body.assignee_agent_id,
+  const agentResult = await Result.tryPromise({
+    try: async () =>
+      await findActiveAgentInWorkspace(input.db, {
+        workspaceId: input.workspaceId,
+        agentId: body.assignee_agent_id,
+      }),
+    catch: (cause) =>
+      automationDbError(cause, 'Failed to load automation agent'),
   })
-  if (!agent) {
+  if (agentResult.isErr()) return Result.err(agentResult.error)
+  if (!agentResult.value) {
     return Result.err(
       new AutomationApiError({
         code: 'agent_not_found',
@@ -70,16 +76,23 @@ export async function createAutomation(input: {
       : null
   if (nextRunResult?.isErr()) return Result.err(nextRunResult.error)
 
-  if (
-    body.project_id &&
-    !(await isWorkspaceProject(input.db, input.workspaceId, body.project_id))
-  ) {
-    return Result.err(
-      new AutomationApiError({
-        code: 'invalid_config',
-        message: 'Project not found in this workspace',
-      }),
-    )
+  const projectId = body.project_id
+  if (projectId) {
+    const projectResult = await Result.tryPromise({
+      try: async () =>
+        await isWorkspaceProject(input.db, input.workspaceId, projectId),
+      catch: (cause) =>
+        automationDbError(cause, 'Failed to validate automation project'),
+    })
+    if (projectResult.isErr()) return Result.err(projectResult.error)
+    if (!projectResult.value) {
+      return Result.err(
+        new AutomationApiError({
+          code: 'invalid_config',
+          message: 'Project not found in this workspace',
+        }),
+      )
+    }
   }
 
   const automationId = crypto.randomUUID()

@@ -17,7 +17,7 @@ import {
 import type { updateAutomationBodySchema } from '@/lib/server/validation/automations'
 import { isWorkspaceProject } from '@/lib/server/workspace-refs'
 import type { AutomationRecord } from './load-service'
-import { mapAutomationWriteCause } from './write-error'
+import { automationDbError, mapAutomationWriteCause } from './write-error'
 
 export type UpdateAutomationBody = z.infer<typeof updateAutomationBodySchema>
 
@@ -94,12 +94,19 @@ export async function updateAutomation(input: {
     )
   }
 
-  if (body.assignee_agent_id) {
-    const agent = await findActiveAgentInWorkspace(input.db, {
-      workspaceId: automation.workspaceId,
-      agentId: body.assignee_agent_id,
+  const assigneeAgentId = body.assignee_agent_id
+  if (assigneeAgentId) {
+    const agentResult = await Result.tryPromise({
+      try: async () =>
+        await findActiveAgentInWorkspace(input.db, {
+          workspaceId: automation.workspaceId,
+          agentId: assigneeAgentId,
+        }),
+      catch: (cause) =>
+        automationDbError(cause, 'Failed to load automation agent'),
     })
-    if (!agent) {
+    if (agentResult.isErr()) return Result.err(agentResult.error)
+    if (!agentResult.value) {
       return Result.err(
         new AutomationApiError({
           code: 'agent_not_found',
@@ -119,20 +126,23 @@ export async function updateAutomation(input: {
     )
   }
 
-  if (
-    body.project_id &&
-    !(await isWorkspaceProject(
-      input.db,
-      automation.workspaceId,
-      body.project_id,
-    ))
-  ) {
-    return Result.err(
-      new AutomationApiError({
-        code: 'invalid_config',
-        message: 'Project not found in this workspace',
-      }),
-    )
+  const projectId = body.project_id
+  if (projectId) {
+    const projectResult = await Result.tryPromise({
+      try: async () =>
+        await isWorkspaceProject(input.db, automation.workspaceId, projectId),
+      catch: (cause) =>
+        automationDbError(cause, 'Failed to validate automation project'),
+    })
+    if (projectResult.isErr()) return Result.err(projectResult.error)
+    if (!projectResult.value) {
+      return Result.err(
+        new AutomationApiError({
+          code: 'invalid_config',
+          message: 'Project not found in this workspace',
+        }),
+      )
+    }
   }
 
   const writeAttempt = await Result.tryPromise({
@@ -174,14 +184,21 @@ export async function archiveAutomation(input: {
   env: AppEnv
   automation: AutomationRecord
 }): Promise<ResultValue<ReturnType<typeof toAutomation>, AutomationApiError>> {
-  const writeResult = await writeWithScheduleSync(
-    input.db,
-    async (tx) => await archiveAutomationById(tx, input.automation.id),
-    async (updated) =>
-      updated
-        ? await uninstallAutomationSchedules(input.env, input.automation.id)
-        : Result.ok(),
-  )
+  const writeAttempt = await Result.tryPromise({
+    try: () =>
+      writeWithScheduleSync(
+        input.db,
+        async (tx) => await archiveAutomationById(tx, input.automation.id),
+        async (updated) =>
+          updated
+            ? await uninstallAutomationSchedules(input.env, input.automation.id)
+            : Result.ok(),
+      ),
+    catch: (cause) => mapAutomationWriteCause(cause),
+  })
+  if (writeAttempt.isErr()) return Result.err(writeAttempt.error)
+
+  const writeResult = writeAttempt.value
   if (writeResult.isErr()) return Result.err(writeResult.error)
   if (!writeResult.value) {
     return Result.err(

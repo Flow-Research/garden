@@ -3,6 +3,7 @@ import { AutomationApiError } from '@/lib/server/automations'
 import type { Db } from '@/lib/server/db'
 import { schema } from '@/lib/server/db'
 import { getAutomationById } from '@/lib/server/queries/automations'
+import { automationDbError } from './write-error'
 
 export type AutomationRecord = typeof schema.automation.$inferSelect
 
@@ -16,11 +17,6 @@ export async function loadAutomation(
 ): Promise<ResultValue<AutomationRecord | null, AutomationApiError>> {
   return Result.tryPromise({
     try: async () => await getAutomationById(db, automationId),
-    catch: (cause) =>
-      new AutomationApiError({
-        code: 'db_error',
-        message: `load automation failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-        cause,
-      }),
+    catch: (cause) => automationDbError(cause, 'Failed to load automation'),
   })
 }

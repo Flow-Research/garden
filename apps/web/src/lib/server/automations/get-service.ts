@@ -12,6 +12,7 @@ import {
   listDecideAnalysisRunIdsForAutomationRuns,
 } from '@/lib/server/queries/automations'
 import type { AutomationRecord } from './load-service'
+import { automationDbError } from './write-error'
 
 export type AutomationDetail = {
   automation: ReturnType<typeof toAutomation>
@@ -51,10 +52,6 @@ export async function getAutomationDetail(
       }
     },
     catch: (cause) =>
-      new AutomationApiError({
-        code: 'db_error',
-        message: `load automation detail failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-        cause,
-      }),
+      automationDbError(cause, 'Failed to load automation detail'),
   })
 }

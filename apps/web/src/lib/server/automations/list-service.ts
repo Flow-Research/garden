@@ -8,6 +8,7 @@ import {
   listWorkspaceAutomations,
   type ListWorkspaceAutomationsInput,
 } from '@/lib/server/queries/automations'
+import { automationDbError } from './write-error'
 
 export type ListAutomationsResult = {
   automations: Array<ReturnType<typeof toAutomationListItem>>
@@ -25,11 +26,6 @@ export async function listAutomations(
         automations: rows.map(toAutomationListItem),
       }
     },
-    catch: (cause) =>
-      new AutomationApiError({
-        code: 'db_error',
-        message: `list automations failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-        cause,
-      }),
+    catch: (cause) => automationDbError(cause, 'Failed to list automations'),
   })
 }
