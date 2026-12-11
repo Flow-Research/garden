@@ -271,9 +271,9 @@ export async function authorizeBrainRunTool(
 }
 
 /**
- * Loads the run owner's current Teams for a Brain tool context. Kept out of
- * `loadBrainRunAuthority` so a failed Team lookup withholds only Brain
- * access, never run entry or cancellation. Org-audience runs read no Teams.
+ * Loads the run owner's current Teams for Brain reads and the history check.
+ * Kept out of `loadBrainRunAuthority` so a failed Team lookup never blocks
+ * cancellation. Org-audience runs read no Teams.
  */
 export async function loadBrainRunTeamIds(
   databaseUrl: string,
