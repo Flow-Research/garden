@@ -1,5 +1,6 @@
 import { Result } from 'better-result'
 import { z } from 'zod'
+import { isEvalWorkspaceSlug } from '../../../../deploy-targets.mjs'
 import { issueRunStatusSchema } from '../index.ts'
 import { GardenEvalError } from './errors.ts'
 
@@ -81,6 +82,7 @@ type GardenApiConfig = {
   baseUrl: string
   sessionCookie: string
   fetch?: typeof fetch
+  signal?: AbortSignal
 }
 
 type JsonRequest<TSchema extends z.ZodType> = {
@@ -214,7 +216,15 @@ async function requestJson<TSchema extends z.ZodType>(
  */
 export function createGardenApiClient(config: GardenApiConfig) {
   const baseUrl = new URL(config.baseUrl)
-  const fetcher = config.fetch ?? fetch
+  const transport = config.fetch ?? fetch
+  const fetcher: typeof fetch = (input, init) =>
+    transport(input, {
+      ...init,
+      signal:
+        config.signal && init?.signal
+          ? AbortSignal.any([config.signal, init.signal])
+          : (config.signal ?? init?.signal),
+    })
 
   return {
     /** Confirms the configured workspace and agent before a trial writes data. */
@@ -239,7 +249,7 @@ export function createGardenApiClient(config: GardenApiConfig) {
           ),
         )
         const workspace = workspaces.find((row) => row.id === input.workspaceId)
-        if (!workspace || !/^garden-eval(?:-|$)/i.test(workspace.slug)) {
+        if (!workspace || !isEvalWorkspaceSlug(workspace.slug)) {
           return Result.err(
             new GardenEvalError({
               stage: 'fixture_setup',

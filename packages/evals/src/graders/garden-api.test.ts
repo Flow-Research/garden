@@ -6,10 +6,10 @@ import { createGardenApiClient } from '../runner/garden-api.ts'
 const workspaceId = '00000000-0000-4000-8000-000000000001'
 const agentId = '00000000-0000-4000-8000-000000000002'
 
-it('limits authenticated eval targets to local or Garden dev origins', () => {
+it('limits authenticated eval targets to local or Garden eval origins', () => {
   for (const baseUrl of [
     'http://localhost:3000/',
-    'https://garden-dev.flow-research.workers.dev/',
+    'https://garden-eval.flow-research.workers.dev/',
   ]) {
     assert.equal(
       evalConfigurationSchema.safeParse({
@@ -23,9 +23,10 @@ it('limits authenticated eval targets to local or Garden dev origins', () => {
     )
   }
   for (const baseUrl of [
-    'https://garden-dev.flow-research.workers.dev.evil.test/',
-    'https://garden-dev.flow-research.workers.dev/path',
-    'http://garden-dev.flow-research.workers.dev/',
+    'https://garden-eval.flow-research.workers.dev.evil.test/',
+    'https://garden-eval.flow-research.workers.dev/path',
+    'https://garden-dev.flow-research.workers.dev/',
+    'http://garden-eval.flow-research.workers.dev/',
     'http://localhost.evil.test/',
   ]) {
     assert.equal(

@@ -26,6 +26,7 @@ import {
 export type IssueRunRunnerConfig = EvalConfiguration & {
   sessionCookie: string
   fetch?: typeof fetch
+  signal?: AbortSignal
 }
 
 /**
@@ -180,6 +181,7 @@ export async function runIssueRunTask(input: {
     const {
       sessionCookie,
       fetch: fetchOverride,
+      signal,
       ...publicConfig
     } = input.config
     const configuration = evalConfigurationSchema.safeParse(publicConfig)
@@ -204,6 +206,7 @@ export async function runIssueRunTask(input: {
       ...safeConfiguration,
       sessionCookie,
       fetch: fetchOverride?.bind(input.config),
+      signal,
     })
     yield* Result.await(
       api.verifyEvalTarget({
@@ -245,7 +248,23 @@ export async function runIssueRunTask(input: {
     }
 
     const start = yield* Result.await(
-      api.startIssueRun({ issueId: issue.id, deadlineAt }),
+      api.startIssueRun({ issueId: issue.id, deadlineAt }).then((result) =>
+        result.mapError(
+          (error) =>
+            new GardenEvalError({
+              stage: error.stage,
+              code: error.code,
+              message: error.message,
+              invalidReason: error.invalidReason,
+              issueId: issue.id,
+              cleanupUnconfirmed: [
+                'deadline_reached',
+                'network_error',
+                'invalid_response',
+              ].includes(error.code),
+            }),
+        ),
+      ),
     )
     if (start.kind !== 'started') {
       return Result.err(
@@ -255,6 +274,7 @@ export async function runIssueRunTask(input: {
           message: 'Garden did not start a new issue run for this trial.',
           invalidReason: 'garden_execution_failed',
           issueId: issue.id,
+          cleanupUnconfirmed: start.kind === 'resumed',
         }),
       )
     }
@@ -268,18 +288,36 @@ export async function runIssueRunTask(input: {
       pollIntervalMs: input.config.pollIntervalMs,
     })
     if (observedResult.isErr()) {
-      const cancelled = await api.cancelIssueRun({
-        issueId: issue.id,
-        deadlineAt: Date.now() + safeConfiguration.pollIntervalMs,
+      // Cleanup has its own short deadline even if the eval step has aborted.
+      const cleanupApi = createGardenApiClient({
+        ...safeConfiguration,
+        sessionCookie,
+        fetch: fetchOverride?.bind(input.config),
       })
-      if (cancelled.isErr()) {
+      const cleanupDeadline = Date.now() + safeConfiguration.pollIntervalMs
+      const cancelled = await cleanupApi.cancelIssueRun({
+        issueId: issue.id,
+        deadlineAt: cleanupDeadline,
+      })
+      const terminal = cancelled.isOk()
+        ? await waitForIssueRun({
+            api: cleanupApi,
+            issueId: issue.id,
+            runId: start.runId,
+            workspaceId: safeConfiguration.workspaceId,
+            deadlineAt: cleanupDeadline,
+            pollIntervalMs: safeConfiguration.pollIntervalMs,
+          })
+        : cancelled
+      if (terminal.isErr()) {
         return Result.err(
           new GardenEvalError({
             stage: observedResult.error.stage,
             code: observedResult.error.code,
             message:
               observedResult.error.message +
-              ' Garden did not confirm the issue cancellation request.',
+              ' Garden did not confirm the issue run had stopped.',
+            cleanupUnconfirmed: true,
             invalidReason: observedResult.error.invalidReason,
             issueId: issue.id,
             runId: start.runId,

@@ -32,6 +32,7 @@ type ChatSocketInput = {
   documentContext: string
   deadlineAt: number
   threadId: string
+  signal?: AbortSignal
 }
 
 /**
@@ -44,7 +45,7 @@ export function sendGardenChatTurn(
   input: ChatSocketInput,
 ): Promise<Result<{ text: string }, GardenEvalError>> {
   const remainingMs = input.deadlineAt - Date.now()
-  if (remainingMs <= 0) {
+  if (remainingMs <= 0 || input.signal?.aborted) {
     return Promise.resolve(
       Result.err(
         new GardenEvalError({
@@ -85,6 +86,7 @@ export function sendGardenChatTurn(
 
     const cleanup = () => {
       clearTimeout(timeout)
+      input.signal?.removeEventListener('abort', onAbort)
       client.removeEventListener('message', onMessage)
       client.removeEventListener('close', onClose)
       client.removeEventListener('error', onError)
@@ -121,6 +123,7 @@ export function sendGardenChatTurn(
             message,
             invalidReason: 'garden_execution_failed',
             threadId: input.threadId,
+            cleanupUnconfirmed: requestSent && code !== 'chat_turn_failed',
           }),
         ),
       )
@@ -213,6 +216,7 @@ export function sendGardenChatTurn(
     const onError = () =>
       fail('chat_socket_error', 'The Garden chat connection failed.')
 
+    const onAbort = () => fail('deadline_reached', 'The eval step was aborted.')
     const timeout = setTimeout(
       () =>
         fail(
@@ -221,6 +225,11 @@ export function sendGardenChatTurn(
         ),
       remainingMs,
     )
+    input.signal?.addEventListener('abort', onAbort, { once: true })
+    if (input.signal?.aborted) {
+      onAbort()
+      return
+    }
     client.addEventListener('message', onMessage)
     client.addEventListener('close', onClose)
     client.addEventListener('error', onError)

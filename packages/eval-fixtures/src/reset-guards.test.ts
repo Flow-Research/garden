@@ -112,6 +112,44 @@ describe('checkResetTarget', () => {
     },
   )
 
+  it('retries the Neon read twice before continuing to the Helix guard', async () => {
+    const readers = makeReaders()
+    const unavailable = Object.assign(new Error('hidden connection details'), {
+      code: 'ECONNRESET',
+    })
+    readers.checkWorkspaces
+      .mockRejectedValueOnce(
+        new Error('wrapped database error', { cause: unavailable }),
+      )
+      .mockRejectedValueOnce(unavailable)
+
+    expect((await checkResetTarget(env, readers)).isOk()).toBe(true)
+    expect(readers.checkWorkspaces).toHaveBeenCalledTimes(3)
+    expect(readers.readHelixMarkers).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { code: 'ETIMEDOUT', calls: 3, cause: 'connection timed out' },
+    { code: '28P01', calls: 1, cause: 'database authentication failed' },
+  ])(
+    'reports $cause without exposing the raw message',
+    async ({ code, calls, cause }) => {
+      const readers = makeReaders()
+      readers.checkWorkspaces.mockRejectedValue(
+        Object.assign(new Error('secret@example.test'), { code }),
+      )
+      const result = await checkResetTarget(env, readers)
+      expect(result).toMatchObject({
+        error: {
+          check: 'database_reachable',
+          message: 'Could not read the eval database: ' + cause + '.',
+        },
+      })
+      expect(readers.checkWorkspaces).toHaveBeenCalledTimes(calls)
+      expect(readers.readHelixMarkers).not.toHaveBeenCalled()
+    },
+  )
+
   it('refuses a database with non-eval workspaces before checking Helix', async () => {
     const readers = makeReaders()
     readers.checkWorkspaces.mockResolvedValue(
