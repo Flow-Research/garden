@@ -35,3 +35,6 @@ Garden's evals write real data through Garden's public APIs. Until now they coul
 - Moving the eval Helix to a new address changes its hash. Update `helixHostSha256` in the same PR, and deploys refuse until it changes.
 - Recreating the eval Neon branch changes its endpoint. The pin in `deploy-targets.mjs` must change in the same PR, and deploys refuse until it does.
 - `packages/eval-fixtures` depends on `tsx` directly, as the loader for the scripts the deploy and the reset start.
+
+- The reset holds a Postgres transaction lock across the wipe and seed. This prevents another reset from wiping the same stores concurrently and makes the Postgres wipe and seed atomic.
+- Helix and R2 writes commit independently. If one fails, Postgres rolls back and the command reports the failed stage. The next reset can repeat the wipe because the Helix marker survives and the R2 delete loop accepts empty buckets.
