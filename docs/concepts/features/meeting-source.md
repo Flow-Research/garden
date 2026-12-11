@@ -20,7 +20,7 @@ Garden uses `gcal:<iCalUID>` for a one-off event and `gcal:<iCalUID>:<originalSt
 
 ## Scope
 
-An event qualifies when its type is `default` or omitted, its syncing member has not declined, and the invite lists another person or includes Gemini notes. Garden skips events with no eligible member matched by email and reconciles any Meeting already imported for that event. An attachment counts as Gemini notes when it is a Google Doc whose title starts with `Notes by Gemini`. This signal lets solo events qualify when the organizer shared the meeting link by hand.
+An event qualifies when its type is `default` or omitted, its syncing member has not declined, and the invite lists another person or includes Gemini notes. Garden skips events with no eligible member matched by email and reconciles any Meeting already imported for that event. An attachment counts as Gemini notes when it is a Google Doc whose title ends with ` - Notes by Gemini`, the same rule the Drive reader applies before reading notes. This signal lets solo events qualify when the organizer shared the meeting link by hand.
 
 Only the organizer and attendees on the invite count. Garden excludes room resources. Events with more than 50 eligible workspace members are skipped. If the lead copy of an existing Meeting exceeds that limit, Garden removes the Meeting and its attendee links.
 

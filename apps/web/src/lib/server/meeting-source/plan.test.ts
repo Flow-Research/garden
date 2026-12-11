@@ -343,41 +343,43 @@ describe('planMeeting', () => {
     })
   })
 
-  it('requires the Gemini attachment prefix and Google Docs MIME type for a solo event', () => {
+  it('requires a Gemini notes title suffix and Google Docs MIME type for a solo event', () => {
     const event = { ...baseEvent, attendees: undefined }
-    expect(
+    const withAttachment = (title: string, mimeType = documentMimeType) =>
       planMeeting(
         {
           ...event,
-          attachments: [
-            { title: 'Agenda', mimeType: documentMimeType },
-            { title: 'Notes by Gemini', mimeType: 'text/plain' },
-          ],
+          attachments: [{ fileId: 'note-document', title, mimeType }],
         },
         ada.id,
         members,
-      ),
+      )
+
+    for (const title of [
+      'Weekly Garden Onboarding Session - 2026/12/07 10:58 WAT - Notes by Gemini',
+      'Product & Engineering Sync (Garden, Workstream, Research Platform) - 2026/12/03 17:00 WAT - Notes by Gemini',
+      'Meeting started 2026/07/12 17:38 WAT - Notes by Gemini',
+    ]) {
+      expect(withAttachment(title)).toMatchObject({
+        kind: 'meeting',
+        memberUserIds: [ada.id],
+        hasGeminiNotes: true,
+      })
+    }
+
+    for (const title of [
+      'Notes by Gemini - Planning',
+      'Project Notes by Gemini Archive',
+      'Agenda',
+    ]) {
+      expect(withAttachment(title)).toMatchObject({
+        kind: 'skip',
+        reason: 'solo_without_notes',
+      })
+    }
+    expect(
+      withAttachment('Planning - Notes by Gemini', 'text/plain'),
     ).toMatchObject({ kind: 'skip', reason: 'solo_without_notes' })
-    expect(
-      planMeeting(
-        {
-          ...event,
-          attachments: [
-            {
-              fileId: 'note-document',
-              title: 'Notes by Gemini: Roadmap',
-              mimeType: documentMimeType,
-            },
-          ],
-        },
-        ada.id,
-        members,
-      ),
-    ).toMatchObject({
-      kind: 'meeting',
-      memberUserIds: [ada.id],
-      hasGeminiNotes: true,
-    })
   })
 
   it('keeps an invite with external guests visible to the member only', () => {

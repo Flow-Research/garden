@@ -72,6 +72,9 @@ The Required column means the Worker fails to deploy or validate without the val
 | ----------------------------- | ------ | -------------------- | ------------------------------------------------------------------- | -------------------------------------------------------- |
 | `DATABASE_URL`                | Secret | Yes                  | Postgres connection string. Must start with `postgres://` or `postgresql://`. | `packages/db/src/client.ts`, `packages/env/src/index.ts` |
 | `DEV_DATABASE_URL`            | Build secret | Dev deploys only | Dev Neon branch connection string. `scripts/deploy-dev.mjs` copies it into `DATABASE_URL` for migrations, Hyperdrive, and the Worker secret. | `deploy-targets.mjs`, `scripts/deploy-dev.mjs` |
+| `EVAL_DATABASE_URL`           | Build secret | Eval deploys only | Eval Neon branch connection string. Must name a pinned eval host, the `garden-eval` database and `sslmode=require` or stronger. `scripts/deploy-eval.mjs` copies it into `DATABASE_URL` after the checks pass. | `deploy-targets.mjs`, `scripts/deploy-eval.mjs`, `packages/eval-fixtures/src/database-identity.ts` |
+| `EVAL_HELIX_URL`              | Build secret | Eval deploys only | The eval Helix gateway. Copied into `HELIX_URL`. Must be https on port 443, and its host must match `helixHostSha256`. | `deploy-targets.mjs` (`helixEnvForTarget`) |
+| `EVAL_HELIX_API_KEY`          | Build secret | Eval deploys only | The eval Helix gateway secret. Copied into `HELIX_API_KEY`. | `deploy-targets.mjs` (`helixEnvForTarget`) |
 | `BETTER_AUTH_SECRET`          | Secret | Yes                  | Better Auth signing secret.                                         | `apps/web/src/auth.ts`                                   |
 | `BETTER_AUTH_URL`             | Var    | Yes                  | Public origin. Alchemy sets it to the Worker URL.                   | `apps/web/src/auth.ts`                                   |
 | `ENVIRONMENT`                 | Var    | Yes                  | `development`, `test`, `staging`, or `production`.                  | `packages/env/src/index.ts`, `packages/agent-runtime/src/model.ts` |
@@ -99,7 +102,7 @@ The Required column means the Worker fails to deploy or validate without the val
 | `RESEND_API_KEY`              | Secret | Yes in deployed Workers | Sends email, such as issue-assignment mail.                     | `apps/web/src/lib/server/email/issue-assignment.ts`      |
 | `GARDEN_ALERT_EMAIL`          | Var    | No                   | Comma-separated team addresses for operational alerts, such as a failed [model health check](../concepts/features/model-health-check.md). Bound only when the deploy environment sets it. Without it, failures are only logged. | `apps/web/src/lib/server/model-health-check.ts` |
 | `EXA_API_KEY`                 | Secret | No                   | Web search for agent web tools. Without it, the tools report an unconfigured error. | `packages/agent-runtime/src/agent-tools/web.ts` |
-| `AI_GATEWAY_ID`               | Var    | Yes in deployed Workers | AI Gateway that routes Workers AI calls. Set from `aiGatewayId` in `deploy-targets.mjs`. | `packages/agent-runtime/src/run-sub-agent-base.ts` |
+| `AI_GATEWAY_ID`               | Var    | Yes in deployed Workers | AI Gateway that routes Workers AI calls. Set from `aiGatewayId` in `deploy-targets.mjs`. Eval uses an authenticated gateway; calls through the Worker AI binding are pre-authenticated. HTTP callers need a `cf-aig-authorization` token. | `packages/agent-runtime/src/run-sub-agent-base.ts` |
 | `SANDBOX_TRANSPORT`           | Var    | Yes                  | Sandbox transport. Default `rpc`.                                   | `apps/web/src/lib/server/env.ts`                         |
 | `SANDBOX_LOG_LEVEL`           | Var    | No                   | Sandbox log level. Default `warn`.                                  | `packages/observability/src/observability/logger.ts`     |
 | `GARDEN_LOG_LEVEL`            | Var    | No                   | Garden structured log level. Default `warn`.                        | `packages/observability/src/observability/logger.ts`     |
@@ -139,7 +142,7 @@ These variables are read by deploy tooling, not by the Worker at runtime.
 
 | Name                         | Purpose                                                                   | Read in                                         |
 | ---------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------- |
-| `GARDEN_DEPLOY_TARGET`       | Selects `staging`, `dev`, or `preview`.                                   | `deploy-targets.mjs` (`deploymentTargetFromEnv`) |
+| `GARDEN_DEPLOY_TARGET`       | Selects `staging`, `dev`, `preview`, or `eval`.                           | `deploy-targets.mjs` (`deploymentTargetFromEnv`) |
 | `WORKERS_CI_BRANCH`          | Branch name from Cloudflare Workers Builds.                               | `scripts/deploy-ci.mjs`, `deploy-targets.mjs`    |
 | `CLOUDFLARE_API_TOKEN`       | Cloudflare API token. `CF_API_TOKEN` is accepted as an alias.             | `alchemy.run.ts`                                |
 | `CLOUDFLARE_ACCOUNT_ID`      | Cloudflare account id. `CF_ACCOUNT_ID` is accepted as an alias.           | `alchemy.run.ts`                                |
@@ -149,6 +152,7 @@ These variables are read by deploy tooling, not by the Worker at runtime.
 | `POSTHOG_CLI_PROJECT_ID`     | PostHog project id for source-map upload.                                 | `apps/web/vite.config.ts`                       |
 | `POSTHOG_HOST`               | PostHog host for source-map upload.                                       | `apps/web/vite.config.ts`                       |
 | `POSTHOG_RELEASE_VERSION`    | Release version tag for uploaded source maps.                             | `apps/web/vite.config.ts`                       |
+| `GARDEN_EVAL_BASE_URL`       | GitHub `eval` environment variable: the `garden-eval` Worker URL the eval workflow's health check calls. Not a secret. | `.github/workflows/evals.yml` |
 
 ## Local `.env`
 
