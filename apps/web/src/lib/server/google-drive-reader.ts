@@ -30,6 +30,8 @@ const metadataSchema = z.object({
   owners: z.array(z.object({ emailAddress: z.string().optional() })).optional(),
 })
 
+const versionSchema = metadataSchema.pick({ id: true, modifiedTime: true })
+
 const exportedFileSchema = z.object({
   _tag: z.literal('ToolFile'),
   mimeType: z.string().regex(/^text\/plain(?:\s*;|$)/i),
@@ -226,7 +228,23 @@ const readConnection = Effect.fn('GoogleDrive.readConnection')(function* (
         message: 'Google Drive returned invalid plain text.',
       }),
   })
-  // Keep the pre-export version so a concurrent edit is visible on the next read.
+  // Drive exports the current revision, so text from an export that overlapped
+  // an edit has no known version. The caller retries the read.
+  const after = yield* callGoogleDriveReadTool(
+    executor,
+    tools,
+    connection,
+    metadataTool,
+    { fileId, fields: 'id,modifiedTime', supportsAllDrives: true },
+  )
+  if (after.kind === 'unavailable') return after
+  const version = versionSchema.safeParse(after.value)
+  if (!version.success || version.data.id !== fileId) {
+    return yield* unexpectedResponse()
+  }
+  if (version.data.modifiedTime !== modifiedTime) {
+    return yield* failed('Google Drive notes changed during export.')
+  }
   return { kind: 'notes', text, name, modifiedTime } as const
 })
 

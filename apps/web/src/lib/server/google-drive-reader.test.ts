@@ -136,9 +136,38 @@ describe('Google Drive notes reader', () => {
         fileId,
         mimeType: 'text/plain',
       })
-      expect(executor.execute).toHaveBeenCalledTimes(2)
+      expect(executor.execute).toHaveBeenNthCalledWith(3, getTool.address, {
+        fileId,
+        fields: 'id,modifiedTime',
+        supportsAllDrives: true,
+      })
+      expect(executor.execute).toHaveBeenCalledTimes(3)
     },
   )
+
+  it('fails for a retry when the file changes during export', async () => {
+    const executor = driveExecutor()
+    executor.execute.mockImplementation((address: ToolAddress) =>
+      address === exportTool.address
+        ? Effect.succeed(exported)
+        : Effect.succeed(
+            ToolResult.ok({
+              ...metadata,
+              modifiedTime:
+                executor.execute.mock.calls.length === 1
+                  ? modifiedTime
+                  : '2026-12-07T12:00:01Z',
+            }),
+          ),
+    )
+
+    await expect(
+      Effect.runPromise(
+        readGoogleDriveNotes(executor, { fileId, organizerEmail }),
+      ),
+    ).rejects.toThrow('Google Drive notes changed during export.')
+    expect(executor.execute).toHaveBeenCalledTimes(3)
+  })
 
   it('skips export when the modification time has not changed', async () => {
     const executor = driveExecutor()
@@ -184,7 +213,7 @@ describe('Google Drive notes reader', () => {
       name: metadata.name,
       modifiedTime,
     })
-    expect(executor.execute).toHaveBeenCalledTimes(2)
+    expect(executor.execute).toHaveBeenCalledTimes(3)
   })
 
   it.each([
