@@ -53,4 +53,20 @@ describe('getDocumentMetadata', () => {
     expect(result.error.status).toBe(404)
     expect(result.error.message).toBe('Not found')
   })
+
+  it('returns sanitized 503 when the metadata query throws', async () => {
+    const cause = new Error('db down')
+    mocks.getDocumentMetadataById.mockRejectedValue(cause)
+
+    const result = await getDocumentMetadata({} as never, 'doc-1')
+
+    expect(result.isErr()).toBe(true)
+    if (!result.isErr()) return
+    expect(result.error.status).toBe(503)
+    expect(result.error.message).toBe(
+      'The database is unavailable. Try again shortly.',
+    )
+    expect(result.error.message).not.toContain('db down')
+    expect(result.error.cause).toBe(cause)
+  })
 })

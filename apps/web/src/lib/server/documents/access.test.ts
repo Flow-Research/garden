@@ -7,8 +7,12 @@ const mocks = vi.hoisted(() => ({
   unauthorized: vi.fn(() => new Response('unauthorized', { status: 401 })),
   forbidden: vi.fn((message: string) => new Response(message, { status: 403 })),
   notFound: vi.fn((message: string) => new Response(message, { status: 404 })),
+  serviceUnavailable: vi.fn(
+    (message: string) => new Response(message, { status: 503 }),
+  ),
   getDocumentAccessRow: vi.fn(),
   isDocumentWorkspaceMember: vi.fn(),
+  loggerError: vi.fn(),
 }))
 
 vi.mock('@/lib/server/control-plane', () => ({
@@ -16,12 +20,17 @@ vi.mock('@/lib/server/control-plane', () => ({
   unauthorized: mocks.unauthorized,
   forbidden: mocks.forbidden,
   notFound: mocks.notFound,
-  json: (data: unknown, status = 200) => Response.json(data, { status }),
+  serviceUnavailable: mocks.serviceUnavailable,
 }))
 
 vi.mock('@/lib/server/queries/documents', () => ({
   getDocumentAccessRow: mocks.getDocumentAccessRow,
   isDocumentWorkspaceMember: mocks.isDocumentWorkspaceMember,
+}))
+
+vi.mock('@garden/observability/logger', () => ({
+  createGardenLogger: () => ({ error: mocks.loggerError }),
+  errorFields: (cause: unknown) => ({ cause }),
 }))
 
 const session = {
@@ -135,15 +144,36 @@ describe('getChatDocumentAccess', () => {
     })
   })
 
-  it('returns 500 when the access query throws', async () => {
+  it('returns generic 503 when the access query throws', async () => {
     mocks.requireSession.mockResolvedValue(session)
     mocks.getDocumentAccessRow.mockRejectedValue(new Error('db down'))
 
     const result = await getChatDocumentAccess(appContext(), 'doc-1')
 
     expect(result).toBeInstanceOf(Response)
-    if (!(result instanceof Response)) return
-    expect(result.status).toBe(500)
-    await expect(result.json()).resolves.toEqual({ error: 'db down' })
+    expect(mocks.serviceUnavailable).toHaveBeenCalledWith(
+      'The database is unavailable. Try again shortly.',
+    )
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      'document.access_lookup_failed',
+      expect.anything(),
+    )
+  })
+
+  it('returns generic 503 when the membership query throws', async () => {
+    mocks.requireSession.mockResolvedValue(session)
+    mocks.getDocumentAccessRow.mockResolvedValue(accessRow)
+    mocks.isDocumentWorkspaceMember.mockRejectedValue(new Error('db down'))
+
+    const result = await getChatDocumentAccess(appContext(), 'doc-1')
+
+    expect(result).toBeInstanceOf(Response)
+    expect(mocks.serviceUnavailable).toHaveBeenCalledWith(
+      'The database is unavailable. Try again shortly.',
+    )
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      'document.access_membership_failed',
+      expect.anything(),
+    )
   })
 })

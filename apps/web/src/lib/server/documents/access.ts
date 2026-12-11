@@ -1,10 +1,11 @@
 import { Result, TaggedError } from 'better-result'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import type { AppRequestContext } from '@/lib/server/context'
 import {
   forbidden,
-  json,
   notFound,
   requireSession,
+  serviceUnavailable,
   unauthorized,
 } from '@/lib/server/control-plane'
 import {
@@ -12,10 +13,15 @@ import {
   isDocumentWorkspaceMember,
 } from '@/lib/server/queries/documents'
 
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'document-access',
+})
+
 class DocumentAccessLookupError extends TaggedError(
   'DocumentAccessLookupError',
 )<{
-  message: string
+  cause?: unknown
 }>() {}
 
 /**
@@ -33,34 +39,44 @@ export async function getChatDocumentAccess(
   const db = await appContext.db()
   const rowResult = await Result.tryPromise({
     try: () => getDocumentAccessRow(db, documentId),
-    catch: (error) =>
-      new DocumentAccessLookupError({
-        message: error instanceof Error ? error.message : String(error),
-      }),
+    catch: (cause) => new DocumentAccessLookupError({ cause }),
   })
   if (rowResult.isErr()) {
-    return json({ error: rowResult.error.message }, 500)
+    logger.error('document.access_lookup_failed', errorFields(rowResult.error))
+    return serviceUnavailable('The database is unavailable. Try again shortly.')
   }
-  if (!rowResult.value) return notFound('Document not found')
+  const accessRow = rowResult.value
+  if (!accessRow) return notFound('Document not found')
 
-  const isMember = await isDocumentWorkspaceMember(db, {
-    workspaceId: rowResult.value.workspaceId,
-    userId: session.user.id,
+  const memberResult = await Result.tryPromise({
+    try: () =>
+      isDocumentWorkspaceMember(db, {
+        workspaceId: accessRow.workspaceId,
+        userId: session.user.id,
+      }),
+    catch: (cause) => new DocumentAccessLookupError({ cause }),
   })
-  if (!isMember && rowResult.value.ownerUserId !== session.user.id) {
+  if (memberResult.isErr()) {
+    logger.error(
+      'document.access_membership_failed',
+      errorFields(memberResult.error),
+    )
+    return serviceUnavailable('The database is unavailable. Try again shortly.')
+  }
+  if (!memberResult.value && accessRow.ownerUserId !== session.user.id) {
     return forbidden('Document access denied')
   }
 
-  if (!rowResult.value.threadId || !rowResult.value.hostName) {
+  if (!accessRow.threadId || !accessRow.hostName) {
     return notFound('Document agent workspace not found')
   }
 
   return {
     db,
     row: {
-      ...rowResult.value,
-      hostName: rowResult.value.hostName,
-      threadId: rowResult.value.threadId,
+      ...accessRow,
+      hostName: accessRow.hostName,
+      threadId: accessRow.threadId,
     },
     session,
   }

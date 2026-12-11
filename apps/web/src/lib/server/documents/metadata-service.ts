@@ -7,6 +7,7 @@ export class DocumentMetadataError extends TaggedError(
 )<{
   message: string
   status: number
+  cause?: unknown
 }>() {}
 
 export type DocumentMetadataDto = {
@@ -27,8 +28,17 @@ export async function getDocumentMetadata(
   db: Db,
   documentId: string,
 ): Promise<ResultValue<DocumentMetadataDto, DocumentMetadataError>> {
-  const row = await getDocumentMetadataById(db, documentId)
-  if (!row) {
+  const rowResult = await Result.tryPromise({
+    try: () => getDocumentMetadataById(db, documentId),
+    catch: (cause) =>
+      new DocumentMetadataError({
+        message: 'The database is unavailable. Try again shortly.',
+        status: 503,
+        cause,
+      }),
+  })
+  if (rowResult.isErr()) return Result.err(rowResult.error)
+  if (!rowResult.value) {
     return Result.err(
       new DocumentMetadataError({
         message: 'Not found',
@@ -37,6 +47,7 @@ export async function getDocumentMetadata(
     )
   }
 
+  const row = rowResult.value
   return Result.ok({
     id: row.id,
     filename: row.filename,

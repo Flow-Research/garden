@@ -1,6 +1,15 @@
 import { documentDownloadUrl } from '@garden/agent-runtime'
+import { Result, TaggedError, type Result as ResultValue } from 'better-result'
 import type { Db } from '@/lib/server/db'
 import { listThreadDocumentsWithVersions } from '@/lib/server/queries/documents'
+
+export class ThreadDocumentListError extends TaggedError(
+  'ThreadDocumentListError',
+)<{
+  message: string
+  status: number
+  cause?: unknown
+}>() {}
 
 export type ThreadDocumentAttachmentDto = {
   id: string
@@ -20,19 +29,31 @@ export type ThreadDocumentAttachmentDto = {
 export async function listThreadDocumentAttachments(
   db: Db,
   input: { threadId: string; workspaceId: string },
-): Promise<ThreadDocumentAttachmentDto[]> {
-  const rows = await listThreadDocumentsWithVersions(db, input)
-  return rows.map((row) => ({
-    id: row.id,
-    filename: row.filename,
-    file_type: row.fileType,
-    status: row.status,
-    size_bytes: row.sizeBytes,
-    page_count: row.pageCount,
-    structure_tree: row.structureTree,
-    version_id: row.versionId,
-    version_number: row.versionNumber,
-    download_url: documentDownloadUrl(row.id, row.filename),
-    updated_at: row.updatedAt?.toISOString() ?? null,
-  }))
+): Promise<
+  ResultValue<ThreadDocumentAttachmentDto[], ThreadDocumentListError>
+> {
+  return Result.tryPromise({
+    try: async () => {
+      const rows = await listThreadDocumentsWithVersions(db, input)
+      return rows.map((row) => ({
+        id: row.id,
+        filename: row.filename,
+        file_type: row.fileType,
+        status: row.status,
+        size_bytes: row.sizeBytes,
+        page_count: row.pageCount,
+        structure_tree: row.structureTree,
+        version_id: row.versionId,
+        version_number: row.versionNumber,
+        download_url: documentDownloadUrl(row.id, row.filename),
+        updated_at: row.updatedAt?.toISOString() ?? null,
+      }))
+    },
+    catch: (cause) =>
+      new ThreadDocumentListError({
+        message: 'The database is unavailable. Try again shortly.',
+        status: 503,
+        cause,
+      }),
+  })
 }

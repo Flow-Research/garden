@@ -36,12 +36,14 @@ describe('listThreadDocumentAttachments', () => {
       },
     ])
 
-    const attachments = await listThreadDocumentAttachments({} as never, {
+    const result = await listThreadDocumentAttachments({} as never, {
       threadId: 'thread-1',
       workspaceId: 'ws-1',
     })
 
-    expect(attachments).toEqual([
+    expect(result.isOk()).toBe(true)
+    if (!result.isOk()) return
+    expect(result.value).toEqual([
       {
         id: 'doc-1',
         filename: 'notes.pdf',
@@ -60,5 +62,24 @@ describe('listThreadDocumentAttachments', () => {
       {},
       { threadId: 'thread-1', workspaceId: 'ws-1' },
     )
+  })
+
+  it('returns sanitized 503 when the list query throws', async () => {
+    const cause = new Error('db down')
+    mocks.listThreadDocumentsWithVersions.mockRejectedValue(cause)
+
+    const result = await listThreadDocumentAttachments({} as never, {
+      threadId: 'thread-1',
+      workspaceId: 'ws-1',
+    })
+
+    expect(result.isErr()).toBe(true)
+    if (!result.isErr()) return
+    expect(result.error.status).toBe(503)
+    expect(result.error.message).toBe(
+      'The database is unavailable. Try again shortly.',
+    )
+    expect(result.error.message).not.toContain('db down')
+    expect(result.error.cause).toBe(cause)
   })
 })

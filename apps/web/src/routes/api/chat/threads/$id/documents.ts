@@ -26,14 +26,21 @@ export const Route = createFileRoute('/api/chat/threads/$id/documents')({
         const access = await getThreadAccess(appContext, routeParams.id)
         if (access instanceof Response) return access
 
-        const attachments = await listThreadDocumentAttachments(access.db, {
-          threadId: access.thread.id,
-          workspaceId: access.thread.workspaceId,
-        })
-
-        return Response.json({
-          ok: true,
-          attachments,
+        const attachmentsResult = await listThreadDocumentAttachments(
+          access.db,
+          {
+            threadId: access.thread.id,
+            workspaceId: access.thread.workspaceId,
+          },
+        )
+        return attachmentsResult.match({
+          ok: (attachments) =>
+            Response.json({
+              ok: true,
+              attachments,
+            }),
+          err: (error) =>
+            Response.json({ error: error.message }, { status: error.status }),
         })
       },
       POST: async ({ context, request, params }) => {
