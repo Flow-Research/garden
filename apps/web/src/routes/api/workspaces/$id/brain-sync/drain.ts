@@ -1,0 +1,40 @@
+import { createFileRoute } from '@tanstack/react-router'
+import { requireAppRequestContext } from '@/lib/server/context'
+import { forbidden, notFound } from '@/lib/server/control-plane'
+import { requireWorkspaceMember } from '@/lib/server/workspace-permissions'
+import { isWorkspaceManager } from '@/lib/server/team-access'
+import { runBrainSyncDrain } from '@/lib/server/brain-sync/run'
+
+/**
+ * Drains this workspace's Brain sync notes once. Exists only on the `eval`
+ * target, which has no drain cron: the eval runner calls it after loading
+ * its test company. Owners and admins only.
+ */
+export const Route = createFileRoute('/api/workspaces/$id/brain-sync/drain')({
+  server: {
+    handlers: {
+      POST: async ({ context, params }) => {
+        const appContext = requireAppRequestContext(context)
+        if (appContext.env.DEPLOY_TARGET !== 'eval') return notFound()
+
+        const access = await requireWorkspaceMember(appContext, params.id)
+        if (access instanceof Response) return access
+        if (!isWorkspaceManager(access.membership.role)) {
+          return forbidden('Only workspace owners and admins can drain')
+        }
+
+        const result = await runBrainSyncDrain(appContext.env, {
+          workspaceId: params.id,
+        })
+        return result.match({
+          ok: (summary) => Response.json(summary),
+          err: (error) =>
+            Response.json(
+              { error: error.message, code: error.code },
+              { status: 502 },
+            ),
+        })
+      },
+    },
+  },
+})
