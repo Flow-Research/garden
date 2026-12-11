@@ -672,11 +672,13 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             return yield* brain.addItem(...args)
           }),
       }
-      await save({ memberId: tunde.id, text: 'Fetched while invited', writer })
+      await expect(
+        save({ memberId: tunde.id, text: 'Fetched while invited', writer }),
+      ).resolves.toEqual({ kind: 'skipped' })
       expect(interleaved).toBe(true)
-      const placeholder = await document()
-      expect(placeholder?.body ?? '').toBe('')
-      expect(placeholder?.label ?? 'Meeting notes').toBe('Meeting notes')
+      // The placeholder was scoped to Tunde alone, so it must not outlive the
+      // save that can no longer fill it.
+      await expect(document()).resolves.toBeNull()
       await write(ada.id, decline(ada.id))
       await save({ text: 'Current audience only' })
       await expect(document()).resolves.toMatchObject({
@@ -759,6 +761,72 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(noteLinks(`gcal:${secondUid}`)).resolves.toEqual([
         shared?.id,
       ])
+    })
+
+    it('restarts a skipped save whose stale detach unlink landed after a reattach', async () => {
+      const {
+        brain,
+        db,
+        workspaceId,
+        ada,
+        tunde,
+        third,
+        key,
+        event,
+        write,
+        save,
+        document,
+        meeting,
+        noteLinks,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const secondUid = randomUUID()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: secondUid,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'accepted' }],
+        }),
+      )
+      await db
+        .update(meetingNotes)
+        .set({ detaching: true })
+        .where(
+          and(
+            eq(meetingNotes.workspaceId, workspaceId),
+            eq(meetingNotes.meetingKey, key),
+          ),
+        )
+      const detached = await meeting()
+      let reattached = false
+      const writer: BrainShape = {
+        ...brain,
+        unlinkItems: (...args) =>
+          Effect.gen(function* () {
+            if (!reattached && args[0].from === detached?.id) {
+              reattached = true
+              // The lead's next save attaches the file again and links it.
+              yield* Effect.promise(() => write(ada.id))
+              const links = yield* Effect.promise(() => noteLinks())
+              expect(links).toHaveLength(1)
+            }
+            return yield* brain.unlinkItems(...args)
+          }),
+      }
+      await expect(
+        save({
+          text: 'Saved after reattach',
+          modifiedTime: editedModifiedTime,
+          writer,
+        }),
+      ).resolves.toEqual({ kind: 'saved' })
+      expect(reattached).toBe(true)
+      const saved = await document()
+      expect(saved?.body).toBe('Saved after reattach')
+      await expect(noteLinks()).resolves.toEqual([saved?.id])
+      await expect(noteLinks(`gcal:${secondUid}`)).resolves.toEqual([saved?.id])
     })
 
     it('keeps the newer body and checkpoint when an older export saves late', async () => {

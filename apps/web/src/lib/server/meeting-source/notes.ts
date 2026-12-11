@@ -191,6 +191,15 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
           document.id,
         )
     }
+    // A reattach committed after the ledger read may have linked before this
+    // unlink landed. Restart from fresh reads so it is linked again, including
+    // when this attempt would end skipped.
+    if (
+      detached.length > 0 &&
+      JSON.stringify(yield* readLedger(db, workspaceId, fileId)) !==
+        JSON.stringify(ledger)
+    )
+      return yield* Effect.fail(conflict())
   }
   if (userIds.length === 0) {
     if (document !== null) {
@@ -231,8 +240,17 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       sourceIndex < 0 ||
       !membership ||
       !sourceAudience.includes(text.memberId)
-    )
+    ) {
+      // Only a save with text can share a placeholder, so one this reader's
+      // earlier attempt inserted would otherwise stay readable to them.
+      if (document !== null && isPlaceholder(document))
+        yield* brain.deleteMeetingNotes({
+          tenantId: workspaceId,
+          itemId: document.id,
+          ifRevision: document.revision ?? '',
+        })
       return { kind: 'skipped' } as const
+    }
   }
 
   if (document === null) {
