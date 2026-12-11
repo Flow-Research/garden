@@ -20,7 +20,7 @@
   "dependencies": {
     "agents": "catalog:",
     "better-result": "^2.9.2",
-    "ws": "8.21.0",
+    "ws": "8.23.0",
     "zod": "4.6.6"
   },
   "devDependencies": {
