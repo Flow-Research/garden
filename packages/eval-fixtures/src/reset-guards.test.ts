@@ -172,6 +172,10 @@ describe('checkResetTarget', () => {
       'database',
       'Could not read the eval database: database authentication failed.',
     ],
+    [
+      'database protocol',
+      'EVAL_DATABASE_URL must use postgres:// or postgresql://.',
+    ],
     ['Helix', 'Could not read the eval Helix marker: connection timed out.'],
     [
       'workspace',
@@ -219,7 +223,11 @@ describe('checkResetTarget', () => {
           }
         }
 
-        const result = await checkResetTarget(env, readers)
+        const guardEnv =
+          guard === 'database protocol'
+            ? { ...env, EVAL_DATABASE_URL: 'https://example.invalid' }
+            : env
+        const result = await checkResetTarget(guardEnv, readers)
         if (result.isOk()) throw new Error('expected a refusal')
 
         const line =

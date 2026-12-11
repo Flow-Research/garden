@@ -106,10 +106,13 @@ export async function runResetProcess(input: {
     // Only the reset's classified diagnostic is safe to surface to Promptfoo.
     const message = stderr
       .split('\n')
-      .find((line) =>
-        /^eval reset stopped \((?:target checks|trial arguments and credentials|read reset plan|lock and recheck target|wipe Postgres|wipe Helix|wipe R2|seed Postgres|close Postgres connection)\): [\w .,+:()-]{1,220}$/.test(
-          line,
-        ),
+      .find(
+        (line) =>
+          line ===
+            'eval reset stopped (target checks): EVAL_DATABASE_URL must use postgres:// or postgresql://.' ||
+          /^eval reset stopped \((?:target checks|trial arguments and credentials|read reset plan|lock and recheck target|wipe Postgres|wipe Helix|wipe R2|seed Postgres|close Postgres connection)\): [\w .,+:()-]{1,220}$/.test(
+            line,
+          ),
       )
     return {
       kind: 'failed' as const,

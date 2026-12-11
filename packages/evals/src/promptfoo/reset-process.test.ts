@@ -60,7 +60,7 @@ it('reports the reset producer’s classified mixed-case stage without forwardin
     cwd: process.cwd(),
     args: [
       '-e',
-      "console.error('unclassified output'); console.error('eval reset stopped (target checks): error at https://secret.example.test'); console.error('eval reset stopped (wipe R2): storage access denied.'); process.exitCode = 2",
+      "console.error('unclassified output'); console.error('eval reset stopped (target checks): error at postgresql://secret.example.test'); console.error('eval reset stopped (wipe R2): storage access denied.'); process.exitCode = 2",
     ],
     deadlineMs: 2000,
   })
