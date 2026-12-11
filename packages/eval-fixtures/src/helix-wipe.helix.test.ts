@@ -1,6 +1,13 @@
 import { CORE_RELATIONSHIP_NAMES } from '@garden/brain/domain/relationships'
 import { EDGES, LABELS, PROPS } from '@garden/brain/helix'
-import { Client, g, NodeRef, readBatch, writeBatch } from '@helix-db/helix-db'
+import {
+  Client,
+  g,
+  NodeRef,
+  type QueryRequest,
+  readBatch,
+  writeBatch,
+} from '@helix-db/helix-db'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   addHelixMarker,
@@ -22,10 +29,12 @@ const edgeLabels = [
 ]
 const empty = { [LABELS.Section]: 0, [LABELS.Note]: 0, [LABELS.File]: 0 }
 
-async function run(
-  request: ReturnType<ReturnType<typeof writeBatch>['toQueryRequest']>,
-) {
-  return client.requestBuilder().writerOnly().query(request).send()
+async function run(request: QueryRequest) {
+  return client
+    .requestBuilder<Record<string, unknown>>()
+    .writerOnly()
+    .query(request)
+    .send()
 }
 
 /** Writes nodes of every wiped label, joined by each edge family the wipe drops. */

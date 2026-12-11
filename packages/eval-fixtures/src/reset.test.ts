@@ -33,6 +33,10 @@ describe('reset entry point', () => {
     expect(result.stdout).toBe('')
     expect(result.stderr).toContain(reason)
     expect(result.stderr).not.toContain('secret-test-password')
+    // reset.ts statically imports @garden/db and, through helix-wipe.ts,
+    // @garden/brain. ESM resolves every static import before any code runs,
+    // so a guard refusal proves both loaded under this exact command.
+    expect(result.stderr).not.toContain('ERR_MODULE_NOT_FOUND')
   })
 })
 

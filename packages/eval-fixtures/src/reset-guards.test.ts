@@ -50,6 +50,56 @@ describe('checkResetTarget', () => {
       'database_host',
     ],
     [{ EVAL_HELIX_URL: 'https://other.example.test' }, 'helix_url'],
+    // Done-when check 14, through the reset's own guard.
+    [
+      {
+        EVAL_DATABASE_URL:
+          'postgresql://dev.example.test/garden?sslmode=require',
+      },
+      'database_host',
+    ],
+    [
+      {
+        EVAL_DATABASE_URL:
+          'postgresql://neon.example.test.evil.test/garden-eval?sslmode=require',
+      },
+      'database_host',
+    ],
+    [
+      {
+        EVAL_DATABASE_URL:
+          'postgresql://neon.example.test,other.example.test/garden-eval?sslmode=require',
+      },
+      'database_host',
+    ],
+    [
+      {
+        EVAL_DATABASE_URL: env.EVAL_DATABASE_URL.replace(
+          'garden-eval',
+          'neondb',
+        ),
+      },
+      'database_name',
+    ],
+    [
+      { EVAL_DATABASE_URL: 'postgresql://neon.example.test/garden-eval' },
+      'database_tls',
+    ],
+    [
+      { EVAL_DATABASE_URL: env.EVAL_DATABASE_URL.replace('require', 'prefer') },
+      'database_tls',
+    ],
+    ...(
+      ['host=evil.test', 'hostaddr=evil.test', 'options=-c%20x%3Dy'] as const
+    ).map(
+      (option) =>
+        [
+          { EVAL_DATABASE_URL: env.EVAL_DATABASE_URL + '&' + option },
+          'database_url_options',
+        ] as const,
+    ),
+    [{ PGHOST: 'other.example.test' }, 'pg_environment'],
+    [{ PGOPTIONS: '-c default_transaction_read_only=on' }, 'pg_environment'],
   ] as const)(
     'refuses configuration %j before contacting stores',
     async (patch, check) => {
