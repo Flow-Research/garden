@@ -161,6 +161,7 @@ describe('Meeting notes member selection', () => {
       first.get.address,
       second.get.address,
       second.export.address,
+      second.get.address,
     ])
   })
 
