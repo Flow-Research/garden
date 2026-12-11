@@ -64,13 +64,17 @@ There is no new user-facing type editor. Existing Brain notes and sections witho
 
 ## Where it lives
 
-The type lives in `packages/brain/src/domain/items.ts`. The relationship list lives beside it in `packages/brain/src/domain/relationships.ts`. `packages/brain/src/services/Brain.ts` reads and writes types and links. File parents get the Document type in `apps/web/src/lib/server/brain-file-ingestion.ts` and `packages/brain/src/services/PageIndex.ts`. The standalone backfill is `scripts/backfill-brain-document-type.mjs`.
+The type lives in `packages/brain/src/domain/items.ts`. The relationship list lives beside it in `packages/brain/src/domain/relationships.ts`. `packages/brain/src/services/Brain.ts` reads and writes types and links. File parents get the Document type in `apps/web/src/lib/server/brain-file-ingestion.ts` and `packages/brain/src/services/PageIndex.ts`. The standalone backfill is `scripts/backfill-brain-document-type.mjs`. Reserved Note key prefixes live in `packages/brain/src/domain/keys.ts`.
 
 ## Data and permissions
 
 Garden code validates types on write. It rejects task-only fields on items whose type is not `task`. Reads ignore unknown type values and malformed task fields. Agent tools, write-back approval, and `updateItemMetadata` do not accept or change the type field. Indexing writes extracted body, summary, index status, index error, embedding, and indexed state on the source file. It fills the summary from the extracted title only when the stored summary is absent at the indexing write. It preserves a summary changed while extraction or embedding runs. It leaves the source file's type, task fields, kind, label, scope, and origin to their write paths. Section items come from extracted chunks and inherit the source item's scope and origin. A file scope update changes all linked sections in the same write. Indexing checks the source scope when it saves and links sections. If the scope changed during extraction or embedding, the indexing write fails and can be retried with the current scope. The backfill selects every Brain node with the File storage label, whatever its `kind`, and changes only its `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
 
 Team-scoped items follow the Team issue rule in `packages/db/src/team-issue-visibility.ts`. `loadBrainViewerTeamIds` in `packages/db/src/brain-viewer.ts` gives workspace owners and admins every Team in the workspace, gives other members the Teams they belong to, and gives a user without a workspace `member` row no Teams. Chat runs, automation runs, and their write-back read the Brain with the run owner's Teams. This covers search, neighborhood reads, the visibility check before an agent links or annotates an item, per-turn Brain injection, and the write-back duplicate search. Issue runs read with the org audience, so they see no user or Team items. File reads (`brain_read_file` and Decide analysis) still pass no Teams, because no Team-scoped files exist.
+
+Garden's database sync owns four Note key prefixes: `user:`, `team:`, `task:` and `project:`. Each prefix belongs to one canonical type with the same name. Garden rejects a Note write that uses one of these prefixes with any other canonical type. The rule covers Notes only, because File and Section keys live under other storage labels.
+
+`deleteItemByKey` deletes every Note in one workspace whose canonical value matches. It removes each Note's incoming and outgoing links, returns how many it deleted, and returns 0 when nothing matches, so a retry is safe. It never touches Files, Sections, or another workspace. It relies on Helix v0.0.21, where a Note without a vector can be dropped while the Brain indexes exist.
 
 ## How to verify it
 
@@ -86,4 +90,4 @@ After the Garden-dev apply completes, set the production Helix values. Run the s
 ## Gaps and follow-up
 
 - Type-filtered search can use SDK 4.1.0 `textSearchWith`. It runs on Helix v0.0.21, locally and in the deployed Brain. Deployed Notes have no `type` yet, so filtering by type needs a backfill first. Track this as separate work.
-- Native thin-copy sync, Google Drive sync, and approved decision extraction remain separate work.
+- Native thin-copy sync is specified in #528. `deleteItemByKey` and the reserved prefixes are its first part. Google Drive sync and approved decision extraction remain separate work.
