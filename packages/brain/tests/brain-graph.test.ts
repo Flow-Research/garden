@@ -2429,15 +2429,48 @@ it.effect('rejects a reserved Note key with another canonical type', () =>
   }),
 )
 
-it.effect('allows a reserved Note key with its own canonical type', () =>
+it.effect('rejects a reserved key passed to addText', () =>
   Effect.gen(function* () {
     const calls: HelixCall[] = []
     const brain = yield* testBrain(() => ({}), calls)
 
     const error = yield* Effect.flip(
-      brain.addItem(syncedNote(tenantId, 'task', 'task', 'task:mine')),
+      brain.addText({
+        tenantId,
+        label: 'not mine',
+        body: 'not mine',
+        canonical: { type: 'gcal', value: 'task:x' },
+        actor: { _tag: 'Human', userId: 'sync-test' },
+      }),
     )
-    expect(error.message).toBe('addItem returned no node')
-    expect(calls.length).toBe(1)
+    expect(error).toMatchObject({
+      _tag: 'HelixError',
+      message: 'invalid brain item',
+    })
+    expect(String(error.cause)).toContain(
+      'canonical value prefix task: is reserved for canonical type task',
+    )
+    expect(calls).toEqual([])
   }),
+)
+
+it.live.skipIf(skipHelixIntegration)(
+  'writes a reserved Note key with its own canonical type',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-reserved-${crypto.randomUUID()}`)
+
+      const written = yield* brain.addItem(
+        syncedNote(tenantId, 'task', 'task', 'task:mine'),
+      )
+      const read = yield* brain.read(written.id, tenantId)
+      expect(read?.canonical).toEqual({ type: 'task', value: 'task:mine' })
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
 )

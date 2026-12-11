@@ -55,13 +55,13 @@ import {
   isCoreRelationshipTypePair,
 } from '../domain/relationships.ts'
 import {
-  BrainScope,
   MAX_MEMBERS_SCOPE_USER_IDS,
   canViewScope,
   MembersScope,
   orgScope,
   teamScope,
   userScope,
+  type BrainScope,
   type ScopeViewer,
 } from '../domain/scope.ts'
 import { EmbedError, HelixError, WriteConflict } from '../errors.ts'
@@ -1980,25 +1980,20 @@ export const makeBrain = Effect.gen(function* () {
       actor,
     }) =>
       Effect.gen(function* () {
-        const validatedScope =
-          scope === undefined
-            ? undefined
-            : yield* Schema.decodeUnknownEffect(BrainScope)(scope).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new HelixError({ message: 'invalid brain item', cause }),
-                ),
-              )
-        const item: NewBrainItem = {
+        const item = yield* Schema.decodeUnknownEffect(NewBrainItemForWrite)({
           tenantId,
           kind: kind ?? Kind.make(LABELS.Note),
           label,
           ...(summary === undefined ? {} : { summary }),
-          ...(validatedScope === undefined ? {} : { scope: validatedScope }),
+          ...(scope === undefined ? {} : { scope }),
           ...(canonical === undefined ? {} : { canonical }),
           body,
           origin: { actor, at: DateTime.makeUnsafe(new Date()) },
-        }
+        }).pipe(
+          Effect.mapError(
+            (cause) => new HelixError({ message: 'invalid brain item', cause }),
+          ),
+        )
         const vectors = yield* embedBatched(embeddings, [body])
         const vector = yield* embeddingAt(vectors, 0)
         const props = {
