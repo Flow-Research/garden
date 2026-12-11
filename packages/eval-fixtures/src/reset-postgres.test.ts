@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { schema } from '@garden/db'
 import { startTestDb } from '@garden/db/testing'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { expect, it } from 'vitest'
 import {
   countPostgres,
@@ -43,10 +43,27 @@ it('repeats the reset without changing counts, trial IDs or the eval account', a
         ownerUserId: user.id,
         createdBy: user.id,
       })
+      // project and team foreign keys on issue and automation are RESTRICT,
+      // so Postgres checks them mid-cascade; these rows prove the wipe order.
+      const projectId = randomUUID()
+      await tx.insert(schema.project).values({
+        id: projectId,
+        workspaceId: original.workspaceId,
+        title: 'Eval project',
+      })
+      await tx.insert(schema.automation).values({
+        id: randomUUID(),
+        workspaceId: original.workspaceId,
+        projectId,
+        title: 'Project eval automation',
+        assigneeAgentId: original.agentId,
+        createdBy: user.id,
+      })
       await tx.insert(schema.issue).values({
         id: issueId,
         workspaceId: original.workspaceId,
         teamId,
+        projectId,
         number: 1,
         title: 'Team-assigned eval issue',
         createdBy: user.id,
@@ -164,4 +181,50 @@ it('repeats the reset without changing counts, trial IDs or the eval account', a
       await db.$count(schema.account, eq(schema.account.id, account.id)),
     ).toBe(1)
   })().finally(cleanup)
+})
+
+/**
+ * Every foreign key that does not cascade and points into a table the
+ * organization delete reaches. wipePostgres must clear each one's rows first.
+ * A new entry here means a new table that can block the reset.
+ */
+const BLOCKING_FOREIGN_KEYS = [
+  'agent_proposal_request_agent_id_agent_id_fk',
+  'agent_proposal_request_pending_agent_id_agent_id_fk',
+  'automation_project_workspace_fk',
+  'brain_retrieval_workspace_id_organization_id_fk',
+  'brain_write_proposal_workspace_id_organization_id_fk',
+  'connection_grant_agent_id_agent_id_fk',
+  'document_version_document_id_document_id_fk',
+  'invocation_log_agent_id_agent_id_fk',
+  'issue_project_workspace_fk',
+  'issue_team_workspace_fk',
+  'permission_grant_agent_id_agent_id_fk',
+  'permission_request_agent_id_agent_id_fk',
+]
+
+it('knows every foreign key that can block the organization delete', async () => {
+  const { db, cleanup } = await startTestDb()
+  const result = await db
+    .execute<{ name: string }>(
+      sql`
+        with recursive reached(table_oid) as (
+          select 'public.organization'::regclass::oid
+          union
+          select c.conrelid from pg_constraint c
+          join reached r on c.confrelid = r.table_oid
+          where c.contype = 'f' and c.confdeltype = 'c'
+        )
+        select c.conname as name from pg_constraint c
+        where c.contype = 'f'
+          and c.confrelid in (select table_oid from reached)
+          and (
+            c.confdeltype = 'r'
+            or (c.confdeltype = 'a'
+              and c.conrelid not in (select table_oid from reached))
+          )
+        order by c.conname`,
+    )
+    .finally(cleanup)
+  expect(result.rows.map((row) => row.name)).toEqual(BLOCKING_FOREIGN_KEYS)
 })

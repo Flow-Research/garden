@@ -159,8 +159,13 @@ export async function wipePostgres(tx: ResetTransaction) {
     .delete(schema.permissionRequest)
     .where(dependencies.permissionRequests)
   await tx.delete(schema.invocationLog).where(dependencies.invocations)
-  // A team cannot be deleted while an issue still references it.
+  // issue and automation reference team and project with RESTRICT foreign
+  // keys, which Postgres checks mid-cascade. Deleting them first keeps the
+  // organization delete independent of cascade order.
   await tx.delete(schema.issue).where(inArray(schema.issue.workspaceId, ids))
+  await tx
+    .delete(schema.automation)
+    .where(inArray(schema.automation.workspaceId, ids))
   await tx.delete(schema.organization).where(evalSlug)
 }
 
