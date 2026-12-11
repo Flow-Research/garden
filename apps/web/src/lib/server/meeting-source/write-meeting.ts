@@ -685,7 +685,15 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
         )
       return 'saved'
     })
-    return guarded === 'superseded' ? superseded : processed
+    if (guarded === 'superseded') return superseded
+    // Notes above still read the pending audience this guard cleared. Members
+    // it held back regain access only from fresh reads, retried on their own
+    // so a conflict here does not repeat the restriction.
+    if (clears)
+      yield* retryConflicts(
+        reconcileMeetingNotes(store, key, { restricts: false }),
+      )
+    return processed
   })
   return yield* retryConflicts(attempt)
 })

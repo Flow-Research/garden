@@ -914,6 +914,59 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
     })
 
+    it('restores a kept member once a save after a failed restriction clears its pending audience', async () => {
+      const {
+        db,
+        workspaceId,
+        brain,
+        key,
+        ada,
+        tunde,
+        write,
+        save,
+        document,
+        decline,
+        read,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const broken: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          args[0].type === 'meeting'
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected Meeting write failure',
+                  status: 503,
+                }),
+              )
+            : brain.addItem(...args),
+      }
+      await expect(
+        write(ada.id, decline(ada.id), broken),
+      ).rejects.toBeInstanceOf(HelixError)
+      const original = await document()
+      if (original === null) throw new Error('Missing notes Document')
+      await expect(read(original.id, tunde.id)).resolves.toBeNull()
+
+      // The retry finds tunde still invited, so it keeps the Meeting's audience.
+      await write(ada.id)
+      const [fence] = await db
+        .select({ pending: calendarMeeting.pendingUserIds })
+        .from(calendarMeeting)
+        .where(
+          and(
+            eq(calendarMeeting.workspaceId, workspaceId),
+            eq(calendarMeeting.meetingKey, key),
+          ),
+        )
+      expect(fence?.pending).toBeNull()
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([ada.id, tunde.id]),
+      })
+      await expect(read(original.id, tunde.id)).resolves.not.toBeNull()
+    })
+
     it('narrows a shared file before a Meeting that attaches it publishes', async () => {
       const { brain, ada, tunde, third, event, write, save, document, read } =
         await setup(testDb.db)
