@@ -50,6 +50,8 @@ export const HISTORY_UNVERIFIED_MESSAGES = {
     'Retained Brain history has no verified provenance. A fresh context session with reviewed content is required.',
   grantUnavailable:
     'Retained history may contain Brain context whose grant is unavailable. A fresh context session with reviewed content is required.',
+  teamUnavailable:
+    'Retained history may contain Brain items from a team the owner has left. A fresh context session is required.',
 } as const
 
 const historyUnverifiedMessages: ReadonlySet<string> = new Set(
@@ -261,20 +263,25 @@ export async function authorizeBrainRunTool(
             }),
           ),
   )
-  return allowed.andThenAsync((context) =>
-    withViewerTeams(databaseUrl, context),
+  return allowed.andThenAsync(async (context) =>
+    (await loadBrainRunTeamIds(databaseUrl, context)).map(
+      (teamIds): BrainToolContext => ({ ...context, teamIds }),
+    ),
   )
 }
 
 /**
- * Adds the run owner's Teams to a Brain tool context. Kept out of
+ * Loads the run owner's current Teams for a Brain tool context. Kept out of
  * `loadBrainRunAuthority` so a failed Team lookup withholds only Brain
- * access, never run entry or cancellation. Org-audience runs need no Teams.
+ * access, never run entry or cancellation. Org-audience runs read no Teams.
  */
-async function withViewerTeams(databaseUrl: string, context: BrainToolContext) {
+export async function loadBrainRunTeamIds(
+  databaseUrl: string,
+  context: BrainToolContext,
+): Promise<ResultValue<readonly string[], BrainRunAuthorityError>> {
   const userId = context.userId
   if (context.readAudience === 'org' || userId === undefined) {
-    return Result.ok(context)
+    return Result.ok([])
   }
   const teamIds = await queryBrainAuthority(
     databaseUrl,
@@ -282,16 +289,14 @@ async function withViewerTeams(databaseUrl: string, context: BrainToolContext) {
     (db) =>
       loadBrainViewerTeamIds(db, { workspaceId: context.workspaceId, userId }),
   )
-  return teamIds
-    .tapError((error) => {
-      brainAuthorityLogger.error('brain_authority.viewer_teams_failed', {
-        workspaceId: context.workspaceId,
-        userId,
-        runId: context.runId,
-        errorMessage: error.message,
-      })
+  return teamIds.tapError((error) => {
+    brainAuthorityLogger.error('brain_authority.viewer_teams_failed', {
+      workspaceId: context.workspaceId,
+      userId,
+      runId: context.runId,
+      errorMessage: error.message,
     })
-    .map((ids): BrainToolContext => ({ ...context, teamIds: ids }))
+  })
 }
 
 const brainExposureTools = [
@@ -303,19 +308,32 @@ const brainExposureTools = [
   'brain_link',
 ] as const
 
+type BrainRunHistoryMarker = {
+  identity: string
+  tools: string[]
+  teamIds: string[]
+}
+
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string')
+
 /**
- * Records required grants before Brain information may enter durable history.
- * Each resumed submission revalidates every recorded grant; unknown old history
- * requires a restart because current grants cannot prove its audience. Brain-free history remains
- * usable without them. This never edits retained messages or uses hydration.
+ * Records required grants and the owner's Teams before Brain information may
+ * enter durable history. Each resumed submission revalidates every recorded
+ * grant and refuses history read with a Team the owner has since left; unknown
+ * old history requires a restart because current grants cannot prove its
+ * audience. Brain-free history remains usable without them. This never edits
+ * retained messages or uses hydration.
  */
 export async function ensureBrainRunHistory(input: {
   identity: string
   permissions: AgentPermissions
+  /** The owner's current Teams; recorded on exposure, checked on every call. */
+  teamIds: readonly string[]
   exposeTool?: string
   marker: unknown
   readDurableHistory: () => Promise<readonly unknown[]>
-  persist: (marker: { identity: string; tools: string[] }) => void
+  persist: (marker: BrainRunHistoryMarker) => void
 }) {
   const marker = input.marker
   const valid =
@@ -331,7 +349,9 @@ export async function ensureBrainRunHistory(input: {
         brainExposureTools.includes(
           tool as (typeof brainExposureTools)[number],
         ),
-    )
+    ) &&
+    'teamIds' in marker &&
+    isStringArray(marker.teamIds)
   if (marker !== undefined && !valid)
     return Result.err(
       new BrainRunAuthorityError({
@@ -340,8 +360,10 @@ export async function ensureBrainRunHistory(input: {
       }),
     )
   let tools: string[]
+  let teamIds: string[]
   if (valid) {
     tools = [...(marker.tools as string[])]
+    teamIds = [...(marker.teamIds as string[])]
   } else {
     const history = await Result.tryPromise({
       try: input.readDurableHistory,
@@ -360,7 +382,15 @@ export async function ensureBrainRunHistory(input: {
         }),
       )
     tools = []
+    teamIds = []
   }
+  if (teamIds.some((teamId) => !input.teamIds.includes(teamId)))
+    return Result.err(
+      new BrainRunAuthorityError({
+        code: 'history_unverified',
+        message: HISTORY_UNVERIFIED_MESSAGES.teamUnavailable,
+      }),
+    )
   if (tools.some((tool) => !isBrainRunToolAllowed(input.permissions, tool)))
     return Result.err(
       new BrainRunAuthorityError({
@@ -376,9 +406,10 @@ export async function ensureBrainRunHistory(input: {
         }),
       )
     tools = [...new Set([...tools, input.exposeTool])]
+    teamIds = [...input.teamIds]
   }
   return Result.try({
-    try: () => input.persist({ identity: input.identity, tools }),
+    try: () => input.persist({ identity: input.identity, tools, teamIds }),
     catch: (cause) =>
       new BrainRunAuthorityError({
         message: 'Cannot persist Brain access provenance.',
