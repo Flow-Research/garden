@@ -608,7 +608,7 @@ Considered, not chosen:
 Report the stage and a classified reason such as timeout, authentication failure or foreign-key rejection. Do not print raw error messages, addresses or credentials.
 
 **18. When to retry the Neon safety check. Decided: two retries for connection failures.**
-Only the read-only safety check retries transient connection failures. A safety refusal or authentication failure stops at once. Once deletion begins there is no Neon retry loop.
+Only the read-only Neon safety check retries transient connection failures. Each retry waits 500 ms, based on [Neon’s documented cold-start latency](https://neon.com/faster#cold-starts). A safety refusal or authentication failure stops at once. Once deletion begins there is no Neon retry loop.
 
 ## Handover to the evals team
 

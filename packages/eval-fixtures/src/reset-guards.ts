@@ -55,7 +55,7 @@ export function checkResetTarget(
         {
           retry: {
             times: 2,
-            delayMs: 0,
+            delayMs: 500,
             backoff: 'constant',
             shouldRetry: (error) => error.retryableConnection,
           },
