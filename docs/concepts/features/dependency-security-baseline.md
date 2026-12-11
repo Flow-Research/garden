@@ -1,14 +1,15 @@
 ---
-title: Authentication and server-function dependency security
+title: Dependency security baseline
 description: Patched dependency families, callback preservation, and required compatibility evidence.
 status: proposal
 owner: "@Umoren"
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-11
 ---
 
 ## Scope
 
-The security change updates TanStack Start and its declared Router family, Better Auth, Seroval, proxy-addr, and shell-quote.
+The security baseline covers authentication, server functions, document parsers, transports, build tools and eval tooling.
+It includes TanStack Start and its declared Router family, Better Auth, Seroval, proxy-addr, and shell-quote.
 The selected Start release declares the Router and server-core versions. These versions must remain coherent.
 An audit result does not establish application compatibility or deployment acceptance.
 
@@ -152,16 +153,30 @@ The remaining Dependabot alerts required versions outside their parents' declare
 | --- | --- | --- |
 | `@hono/node-server` | `2.1.11` | Alchemy's Prisma development server and the MCP SDK |
 | `katex` | `0.18.2` | Streamdown Math, Mermaid, rehype-katex and micromark-extension-math |
-| `protobufjs` | `7.6.5` | `onnx-proto` in `onnxruntime-web` |
+| `protobufjs` | `7.6.6` | `onnx-proto` in `onnxruntime-web` |
 | `uuid` | `11.1.1` | ExcelJS |
 
 The `@hono/node-server` override applies to every parent that declares major 1, so a later Prisma dev server release still installs `2.1.11`.
 
-The npm audit also flags `glob@7.2.3` in ExcelJS. Both archive utilities call `glob.sync` and now use `glob@14.0.7`. No package installs `minimatch@3` after this change, so the `brace-expansion` major 1 override is removed. The ExcelJS ZIP reader uses `unzipper@0.12.1`, which drops the separate path to glob through `fstream` and `rimraf`. Later unzipper releases import the AWS S3 client in their ZIP module, which the Worker build cannot resolve.
+The npm audit also flags `glob@7.2.3` in ExcelJS. Both archive utilities call `glob.sync` and now use `glob@14.0.7`. No package installs `minimatch@3` after this change, so the `brace-expansion` major 1 override is removed. The ExcelJS ZIP reader uses `unzipper@0.12.5`, which also drops the separate path to glob through `fstream` and `rimraf`. Its optional S3 adapter is unused by Garden. The Worker build and spreadsheet read/write checks must pass when updating this reader.
 
 The vendored `better-result` reference has its own Bun lockfile and test toolchain. It uses Vitest `4.1.12` and resolves the remaining Bun audit findings within their existing majors.
 
 Package audits cover the versions that pnpm and Bun install. The ONNX Runtime Web and ExcelJS upstream browser bundles contain their own Protobuf and UUID code. Updating the dependency graph leaves those embedded copies in the published bundles.
+
+### December 11 alert refresh
+
+Ten open Dependabot alerts affected six package families. The eval suite reintroduced vulnerable versions through Promptfoo `0.125.1` and its optional filesystem MCP server. Scoped overrides retain that Promptfoo release while selecting the already-tested `glob@14.0.7`, `minimatch@11.0.10` and `@hono/node-server@2.1.11`. The filesystem server receives the same glob and minimatch overrides, including when optional dependencies are installed later.
+
+The eval manifest now declares `ws@8.23.1`, matching the existing workspace override. Updating only the lockfile leaves Dependabot's manifest alert open.
+
+All parents declaring Protobuf major 7 now resolve `7.6.6`. The separate ONNX schema override also stays at `7.6.6`, because `onnx-proto` declares major 6. Reflected decoding refuses a nested field that crosses its message boundary, and recursive `Any.fromObject` conversion stops at the runtime recursion limit.
+
+ExcelJS uses `unzipper@0.12.5` for the sibling-prefix traversal fix. The [advisory](https://github.com/advisories/GHSA-2756-j7rr-9464) lists `0.12.4` as patched, but that published tarball still has the vulnerable string-prefix check. The `0.12.5` tarball contains the [upstream containment fix](https://github.com/ZJONSSON/node-unzipper/commit/dd164d828787396d3b657ec08291dac885c11c87). Both streaming and directory extraction are tested with raw ZIP entries that try to escape into a sibling directory, including backslash paths. Ordinary extraction and the ExcelJS streaming round trip must still work.
+
+The glob checks verify absolute ignores under a directory whose name contains braces and bound amplification in ignore patterns. Promptfoo's matcher also preserves literal names beginning with `!` or `#`, braces and escaped wildcard characters. The transport checks resolve Hono through Promptfoo and exercise request-path refusal and a failed asynchronous WebSocket upgrade.
+
+The published ONNX schema contains static generated decoders; the Protobuf runtime update does not regenerate them or rewrite the browser bundles mentioned above. Those decoders still lack nested-message boundary enforcement. Garden's local embedding path selects the fixed model identifier `Xenova/all-MiniLM-L6-v2`; callers supply text, not model bytes. Loading remote or cached model assets remains an upstream trust boundary. A clean package audit does not prove those embedded decoders have been repaired.
 
 ## Server functions
 
