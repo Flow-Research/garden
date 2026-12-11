@@ -18,7 +18,10 @@ import {
 } from '@garden/db/schema'
 import { and, eq, sql } from 'drizzle-orm'
 import { DateTime, Effect, Exit, Schema } from 'effect'
-import { BrainPersonDatabaseError, writeBrainPerson } from '../brain-person'
+import {
+  type BrainPersonDatabaseError,
+  writeBrainPerson,
+} from '../brain-person'
 import type { Db } from '../db'
 
 /** Reports a failure to lock, read, or commit a Brain sync transaction. */

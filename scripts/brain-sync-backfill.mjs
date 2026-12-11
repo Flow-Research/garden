@@ -27,7 +27,7 @@ const SOURCES = {
   project: 'select workspace_id, id as entity_id from public.project',
 }
 
-const scoped = (source, workspaceId) =>
+const scoped = (source) =>
   `select * from (${source}) s where $1::uuid is null or s.workspace_id = $1::uuid`
 
 /** Counts source rows and existing notes per workspace and kind. Writes nothing. */
