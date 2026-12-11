@@ -170,7 +170,7 @@ Ten open Dependabot alerts affected six package families. The eval suite reintro
 
 The eval manifest now declares `ws@8.23.1`, matching the existing workspace override. Updating only the lockfile leaves Dependabot's manifest alert open.
 
-All parents declaring Protobuf major 7 now resolve `7.6.6`. The separate ONNX schema override also stays at `7.6.6`, because `onnx-proto` declares major 6. Reflected decoding refuses a nested field that crosses its message boundary, and recursive `Any.fromObject` conversion stops at the runtime recursion limit.
+All parents declaring Protobuf major 7 now resolve `7.6.6`. The separate ONNX schema override also moves from `7.6.5` to `7.6.6`, because `onnx-proto` declares major 6. Reflected decoding refuses a nested field that crosses its message boundary, and recursive `Any.fromObject` conversion stops at the runtime recursion limit.
 
 ExcelJS uses `unzipper@0.12.5` for the sibling-prefix traversal fix. The [advisory](https://github.com/advisories/GHSA-2756-j7rr-9464) lists `0.12.4` as patched, but that published tarball still has the vulnerable string-prefix check. The `0.12.5` tarball contains the [upstream containment fix](https://github.com/ZJONSSON/node-unzipper/commit/dd164d828787396d3b657ec08291dac885c11c87). Both streaming and directory extraction are tested with raw ZIP entries that try to escape into a sibling directory, including backslash paths. Ordinary extraction and the ExcelJS streaming round trip must still work.
 
