@@ -199,14 +199,20 @@ describe('meeting notes Drive prompt', () => {
     )
   })
 
-  it('hides when the personal Drive integration notes read is connected', async () => {
-    renderPage([
-      integration('google_calendar'),
-      integration('google_drive', 'user', true),
-    ])
-    await screen.findByRole('heading', { name: 'Personal connections' })
-    expect(screen.queryByRole('button', { name: PROMPT })).toBeNull()
-  })
+  it.each([
+    { name: 'connected', health: undefined },
+    { name: 'degraded', health: { status: 'degraded', checkedAt: 0 } },
+  ])(
+    'hides when the personal Drive integration notes read is $name',
+    async ({ health }) => {
+      renderPage([
+        integration('google_calendar'),
+        integration('google_drive', 'user', true, undefined, health),
+      ])
+      await screen.findByRole('heading', { name: 'Personal connections' })
+      expect(screen.queryByRole('button', { name: PROMPT })).toBeNull()
+    },
+  )
 
   it('shows when only another Drive integration is connected', async () => {
     renderPage([

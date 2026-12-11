@@ -224,15 +224,14 @@ export function ConnectionsPage({
       ),
     [integrations],
   )
+  // Only an expired connection needs authorization. The manage drawer treats a
+  // degraded one as connected and offers its resync there.
   const hasPersonalConnection = (integration: ExecutorIntegrationItem) =>
-    integration.connections.some((connection) => {
-      const health = Option.getOrUndefined(connection.health)
-      return (
+    integration.connections.some(
+      (connection) =>
         connection.owner === 'user' &&
-        health?.status !== 'expired' &&
-        health?.status !== 'degraded'
-      )
-    })
+        Option.getOrUndefined(connection.health)?.status !== 'expired',
+    )
   // Meeting notes read Drive only through this integration's personal tools.
   const installedDrive = integrations.find(
     (integration) => integration.slug === 'google_drive',
