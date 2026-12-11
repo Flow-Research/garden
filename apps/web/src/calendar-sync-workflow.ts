@@ -88,6 +88,7 @@ const reconnectRequired = 'Google Calendar needs reconnecting.'
 const missingEventsPerStep = 50
 
 type NotesMember = { id: string; name: string; email: string }
+type NotesCursor = { meetingKey: string; fileId: string }
 
 const workspaceMembers = (db: Db, workspaceId: string) =>
   db
@@ -326,15 +327,15 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
    * sync window are refreshed.
    */
   private async syncNotes(owner: CalendarSyncParams, step: WorkflowStep) {
-    let after: { meetingKey: string; fileId: string } | null = null
+    let after: NotesCursor | null = null
     for (let page = 0; ; page += 1) {
-      const from = after
+      const from: NotesCursor | null = after
       const result = await Result.tryPromise(() =>
         step.do(`notes-page-${page}`, () =>
           withDb(
             this.env,
             owner,
-            async (db) => {
+            async (db): Promise<NotesCursor | null> => {
               const notes = schema.meetingNotes
               const rows = await db
                 .select()
