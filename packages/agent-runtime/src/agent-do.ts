@@ -173,19 +173,25 @@ import {
   makeBrainAuditRunnerLayer,
 } from './brain-audit-runner'
 import { BrainWriteBackSubAgent } from './brain-write-back-sub-agent'
-import type { BrainWriteBackRunInput } from './brain-write-back'
+import {
+  brainWriteBackSubmissionId,
+  type BrainWriteBackRunInput,
+} from './brain-write-back'
 import {
   BrainWriteBackRunner,
   makeBrainWriteBackRunnerLayer,
 } from './brain-write-back-runner'
 import {
   RunWorkflowCreateError,
+  type BrainWriteBackFinishResult,
+  type BrainWriteBackSubmitResult,
   type RunWorkflowBinding,
+  type RunWorkflowParams,
   type RunWorkflowTurnCompletion,
   type RunWorkflowTurnStartResult,
 } from './run-workflow'
 import { logAgentSocketError } from './websocket-errors'
-import { agentSandboxId } from './runtime-utils'
+import { agentSandboxId, isTerminalSubmissionStatus } from './runtime-utils'
 
 type AgentRuntimeEnv = Cloudflare.Env &
   AgentModelEnv & {
@@ -935,26 +941,6 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     )
   }
 
-  /**
-   * Claims one write-back attempt per run. Durable Object SQL keeps the claim,
-   * so a retried workflow completion cannot file the same run's knowledge twice.
-   */
-  private claimBrainWriteBackRun(runId: string): boolean {
-    this.ctx.storage.sql.exec(
-      `create table if not exists brain_write_back_runs (run_id text primary key, fired_at text not null)`,
-    )
-    const existing = this.ctx.storage.sql
-      .exec(`select run_id from brain_write_back_runs where run_id = ?`, runId)
-      .toArray()
-    if (existing.length > 0) return false
-    this.ctx.storage.sql.exec(
-      `insert into brain_write_back_runs (run_id, fired_at) values (?, ?)`,
-      runId,
-      new Date().toISOString(),
-    )
-    return true
-  }
-
   /** Re-reads provenance on the real origin facet before a separate memory turn. */
   async validateBrainWriteBackOrigin(
     input: Pick<
@@ -986,10 +972,8 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     if (validated.isErr()) throw validated.error
   }
 
-  async startBrainWriteBack(
-    input: Omit<BrainWriteBackRunInput, 'agentId'>,
-  ): Promise<{ ok: true; status: 'completed' }> {
-    const layer = makeBrainWriteBackRunnerLayer({
+  private brainWriteBackRunner() {
+    return makeBrainWriteBackRunnerLayer({
       authorize: (workspaceId) => this.requireWorkspaceAccess(workspaceId),
       resolveAgentId: () => this.resolveRuntimeAgentId(),
       acquire: (facetName) => this.subAgent(BrainWriteBackSubAgent, facetName),
@@ -1002,41 +986,155 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
           workspaceId,
         })
       },
-      onCleanupFailure: ({ agentId, runId, workspaceId, cause }) => {
+      onCleanupFailure: ({ runId, cause }) => {
         agentRuntimeLogger.warn('agent_do.brain_write_back.cleanup_failed', {
-          agentId,
           runId,
           message: messageFromUnknown(cause),
-          workspaceId,
         })
       },
     })
-    return Effect.runPromise(
-      Effect.flatMap(BrainWriteBackRunner, (runner) => runner.run(input)).pipe(
-        Effect.tap(({ agentId }) =>
-          Effect.sync(() => {
-            agentRuntimeLogger.info('agent_do.brain_write_back.completed', {
-              agentId,
-              runId: input.runId,
-              workspaceId: input.workspaceId,
-            })
-          }),
-        ),
-        Effect.tapError((failure) =>
-          Effect.sync(() => {
-            agentRuntimeLogger.error('agent_do.brain_write_back.failed', {
-              agentId: failure.agentId,
-              message: messageFromUnknown(failure.cause),
-              operation: failure.operation,
-              runId: input.runId,
-              workspaceId: input.workspaceId,
-            })
-          }),
-        ),
-        Effect.map(({ status }) => ({ ok: true as const, status })),
-        Effect.provide(layer),
-      ),
+  }
+
+  /**
+   * Starts one write-back turn for a run's knowledge. `startBrainWriteBack`
+   * is its own method so tests can hold the handoff between the origin
+   * summary and the write-back facet.
+   */
+  async startBrainWriteBack(
+    input: Omit<BrainWriteBackRunInput, 'agentId'>,
+  ): Promise<{ submissionId: string; status: string }> {
+    const { submissionId, status } = await Effect.runPromise(
+      Effect.flatMap(BrainWriteBackRunner, (runner) =>
+        runner.submit(input),
+      ).pipe(Effect.provide(this.brainWriteBackRunner())),
     )
+    return { submissionId, status }
+  }
+
+  /**
+   * Workflow-facing RPC that submits a finished run's Brain write-back. The
+   * summary is read from the issue facet of the context generation that
+   * finished the run, so a later reset cannot validate it against another
+   * context. A run already written back, even by an earlier instance of a
+   * restarted Workflow, is skipped.
+   */
+  async submitBrainWriteBack(input: {
+    params: RunWorkflowParams
+    originGeneration: number
+  }): Promise<BrainWriteBackSubmitResult> {
+    const { params } = input
+    await this.requireRunWorkflowAccess(params)
+    if (this.brainWrittenBack(params.runId))
+      return { kind: 'skipped', reason: 'already_written' }
+    const origin = await this.brainWriteBackOrigin(
+      params,
+      input.originGeneration,
+    )
+    const { source } = origin
+    const summary = source.summary.trim()
+    agentRuntimeLogger.info('agent_do.brain_write_back.check', {
+      runId: params.runId,
+      status: source.status,
+      summaryLength: summary.length,
+      hasWorkspace: source.workspaceId !== null,
+    })
+    if (source.workspaceId === null)
+      return { kind: 'skipped', reason: 'no_workspace' }
+    if (summary === '') return { kind: 'skipped', reason: 'empty_summary' }
+    if (!origin.statuses.has(source.status))
+      return { kind: 'skipped', reason: 'status' }
+    const submitted = await this.startBrainWriteBack({
+      runId: params.runId,
+      workspaceId: source.workspaceId,
+      runKind: params.kind,
+      originObjectId: origin.originObjectId,
+      originGeneration: input.originGeneration,
+      ownerUserId: source.ownerUserId,
+      summary: summary.slice(0, 8000),
+    })
+    return { kind: 'submitted', ...submitted }
+  }
+
+  /** Workflow-facing RPC: Think's status for a run's write-back turn. */
+  async readBrainWriteBackStatus(
+    params: RunWorkflowParams,
+  ): Promise<{ status: string | null }> {
+    await this.requireRunWorkflowAccess(params)
+    const facet = await this.subAgent(
+      BrainWriteBackSubAgent,
+      `${params.kind}:${params.runId}`,
+    )
+    return await facet.readWriteBackStatus(
+      brainWriteBackSubmissionId({ runKind: params.kind, runId: params.runId }),
+    )
+  }
+
+  /**
+   * Workflow-facing RPC that reads how a run's write-back turn ended,
+   * releases its facet, and records a completed write-back so the run is
+   * never written back again.
+   */
+  async finishBrainWriteBack(
+    params: RunWorkflowParams,
+  ): Promise<BrainWriteBackFinishResult> {
+    await this.requireRunWorkflowAccess(params)
+    const { status } = await Effect.runPromise(
+      Effect.flatMap(BrainWriteBackRunner, (runner) =>
+        runner.finish({ runKind: params.kind, runId: params.runId }),
+      ).pipe(Effect.provide(this.brainWriteBackRunner())),
+    )
+    if (status === 'completed') {
+      this.markBrainWrittenBack(params.runId)
+      agentRuntimeLogger.info('agent_do.brain_write_back.completed', {
+        runId: params.runId,
+      })
+      return { status: 'completed' }
+    }
+    agentRuntimeLogger.error('agent_do.brain_write_back.failed', {
+      runId: params.runId,
+      submissionStatus: status,
+    })
+    return {
+      status:
+        status !== null && isTerminalSubmissionStatus(status)
+          ? 'failed'
+          : 'unsettled',
+    }
+  }
+
+  /**
+   * Runs written back to the Brain. A row is written only after a write-back
+   * completes, so a failed one can run again, and it is what stops a restarted
+   * Workflow instance from filing the same run twice: Workflow's step cache
+   * does not survive a restart.
+   */
+  private brainWrittenBack(runId: string): boolean {
+    this.ensureBrainWrittenBackTable()
+    return (
+      this.ctx.storage.sql
+        .exec(`select run_id from brain_written_back_runs where run_id = ?`, runId)
+        .toArray().length > 0
+    )
+  }
+
+  private markBrainWrittenBack(runId: string) {
+    this.ensureBrainWrittenBackTable()
+    this.ctx.storage.sql.exec(
+      `insert or ignore into brain_written_back_runs (run_id, written_at) values (?, ?)`,
+      runId,
+      new Date().toISOString(),
+    )
+  }
+
+  private ensureBrainWrittenBackTable() {
+    this.ctx.storage.sql.exec(
+      `create table if not exists brain_written_back_runs (run_id text primary key, written_at text not null)`,
+    )
+  }
+
+  private async requireRunWorkflowAccess(params: RunWorkflowParams) {
+    if (params.kind === 'issue') await this.requireIssueAccess(params.issueId)
+    else await this.requireAutomationRunAccess(params.runId)
   }
 
   async cancelIssueRun(input: {
@@ -1151,81 +1249,45 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     runId: string
     issueId: string
     submissionId: string
-  }): Promise<{ status: string }> {
+  }): Promise<RunWorkflowTurnCompletion> {
     await this.requireIssueAccess(input.issueId)
     const issueAgent = await this.issueRunFacet(input.issueId)
     const result = await issueAgent.facet.completeWorkflowTurn({
       runId: input.runId,
       submissionId: input.submissionId,
     })
-    this.triggerBrainWriteBack({
-      runId: input.runId,
-      workspaceId: result.workspaceId,
-      ownerUserId: result.ownerUserId,
-      summary: result.summary,
-      status: result.status,
-      runKind: 'issue',
-      originObjectId: input.issueId,
-      originGeneration: issueAgent.generation,
-      statuses: ISSUE_WRITE_BACK_STATUSES,
-    })
-    return { status: result.status }
+    return ISSUE_WRITE_BACK_STATUSES.has(result.status)
+      ? {
+          ...result,
+          brainWriteBack: { originGeneration: issueAgent.generation },
+        }
+      : result
   }
 
-  /**
-   * Fires an issue/automation Brain write-back once per run without blocking the
-   * Workflow RPC response. Empty summaries and non-product statuses are skipped.
-   */
-  private triggerBrainWriteBack(input: {
-    runId: string
-    workspaceId: string | null
-    ownerUserId: string | null
-    summary: string
-    status: string
-    runKind: 'issue' | 'automation'
-    originObjectId: string
-    originGeneration: number
-    statuses: ReadonlySet<string>
-  }) {
-    const summary = input.summary.trim()
-    agentRuntimeLogger.info('agent_do.brain_write_back.trigger_check', {
-      runId: input.runId,
-      status: input.status,
-      summaryLength: summary.length,
-      hasWorkspace: input.workspaceId !== null,
-    })
-    if (
-      input.workspaceId === null ||
-      summary === '' ||
-      !input.statuses.has(input.status) ||
-      !this.claimBrainWriteBackRun(input.runId)
-    ) {
-      return
+  private async brainWriteBackOrigin(
+    input: RunWorkflowParams,
+    originGeneration: number,
+  ) {
+    if (input.kind === 'issue') {
+      const facet = await this.subAgent(
+        IssueRunSubAgent,
+        issueRunFacetName(input.issueId, originGeneration),
+      )
+      return {
+        source: await facet.readBrainWriteBackSource(input.runId),
+        originObjectId: input.issueId,
+        statuses: ISSUE_WRITE_BACK_STATUSES,
+      }
     }
-    const bounded = summary.slice(0, 8000)
-    this.ctx.waitUntil(
-      (async () => {
-        const fired = await Result.tryPromise({
-          try: () =>
-            this.startBrainWriteBack({
-              runId: input.runId,
-              workspaceId: input.workspaceId as string,
-              runKind: input.runKind,
-              originObjectId: input.originObjectId,
-              originGeneration: input.originGeneration,
-              ownerUserId: input.ownerUserId,
-              summary: bounded,
-            }),
-          catch: (cause) => messageFromUnknown(cause),
-        })
-        if (fired.isErr()) {
-          agentRuntimeLogger.warn('agent_do.brain_write_back.trigger_failed', {
-            runId: input.runId,
-            message: fired.error,
-          })
-        }
-      })(),
+    const automationAgent = await this.subAgent(
+      AutomationRunSubAgent,
+      input.runId,
     )
+    return {
+      source: await automationAgent.readBrainWriteBackSource(input.runId),
+      originObjectId: input.runId,
+      statuses: AUTOMATION_WRITE_BACK_STATUSES,
+    }
   }
 
   /**
@@ -1270,20 +1332,9 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
       input.runId,
     )
     const result = await automationAgent.completeWorkflowTurn(input)
-    this.triggerBrainWriteBack({
-      runId: input.runId,
-      workspaceId: result.workspaceId,
-      ownerUserId: result.ownerUserId,
-      summary: result.summary,
-      status: result.status,
-      runKind: 'automation',
-      originObjectId: input.runId,
-      originGeneration: 0,
-      statuses: AUTOMATION_WRITE_BACK_STATUSES,
-    })
-    return result.waitingOn === undefined
-      ? { status: result.status }
-      : { status: result.status, waitingOn: result.waitingOn }
+    return AUTOMATION_WRITE_BACK_STATUSES.has(result.status)
+      ? { ...result, brainWriteBack: { originGeneration: 0 } }
+      : result
   }
 
   /**

@@ -1,8 +1,14 @@
 import { Context, Effect, Layer, Schema } from 'effect'
-import type { BrainWriteBackRunInput } from './brain-write-back'
+import {
+  brainWriteBackSubmissionId,
+  type BrainWriteBackRunInput,
+} from './brain-write-back'
 
 type BrainWriteBackFacet = {
-  runWriteBack(input: BrainWriteBackRunInput): Promise<{ status: 'completed' }>
+  runWriteBack(
+    input: BrainWriteBackRunInput,
+  ): Promise<{ submissionId: string; status: string }>
+  readWriteBackStatus(submissionId: string): Promise<{ status: string | null }>
 }
 
 export class BrainWriteBackRunError extends Schema.TaggedError<BrainWriteBackRunError>()(
@@ -16,12 +22,19 @@ export class BrainWriteBackRunError extends Schema.TaggedError<BrainWriteBackRun
 ) {}
 
 export interface BrainWriteBackRunnerService {
-  readonly run: (
+  readonly submit: (
     input: Omit<BrainWriteBackRunInput, 'agentId'>,
   ) => Effect.Effect<
-    { readonly agentId: string; readonly status: 'completed' },
+    {
+      readonly agentId: string
+      readonly submissionId: string
+      readonly status: string
+    },
     BrainWriteBackRunError
   >
+  readonly finish: (
+    input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'>,
+  ) => Effect.Effect<{ readonly status: string | null }, BrainWriteBackRunError>
 }
 
 export class BrainWriteBackRunner extends Context.Service<
@@ -39,21 +52,19 @@ export type BrainWriteBackRunnerDependencies = {
     runId: string
     workspaceId: string
   }) => void
-  readonly onCleanupFailure: (input: {
-    agentId: string
-    runId: string
-    workspaceId: string
-    cause: unknown
-  }) => void
+  readonly onCleanupFailure: (input: { runId: string; cause: unknown }) => void
 }
 
-const facetNameOf = (input: Omit<BrainWriteBackRunInput, 'agentId'>): string =>
-  `${input.runKind}:${input.runId}`
+const facetNameOf = (
+  input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'>,
+): string => `${input.runKind}:${input.runId}`
 
 /**
- * Owns authorization, facet acquisition, one write-back turn, and guaranteed
- * facet reclamation. Mirrors BrainAuditRunner so run memory uses the same
- * one-shot facet contract as static ingestion.
+ * Owns authorization, the write-back facet, and its reclamation. `submit`
+ * starts one idempotent write-back turn and returns while it runs; `finish`
+ * reads how it ended and releases the facet. Splitting them lets RunWorkflow
+ * wait for the turn the way it waits for run turns, so a retried step
+ * reattaches to the same submission instead of starting a second pass.
  */
 export const makeBrainWriteBackRunnerLayer = (
   dependencies: BrainWriteBackRunnerDependencies,
@@ -74,7 +85,7 @@ export const makeBrainWriteBackRunnerLayer = (
         }),
     })
 
-  const run = Effect.fn('BrainWriteBackRunner.run')(function* (
+  const submit = Effect.fn('BrainWriteBackRunner.submit')(function* (
     input: Omit<BrainWriteBackRunInput, 'agentId'>,
   ) {
     yield* operation('authorize workspace access', () =>
@@ -83,7 +94,6 @@ export const makeBrainWriteBackRunnerLayer = (
     const agentId = yield* operation('resolve runtime agent', () =>
       dependencies.resolveAgentId(),
     )
-    const facetName = facetNameOf(input)
     yield* Effect.sync(() => {
       dependencies.onStarted({
         agentId,
@@ -93,26 +103,35 @@ export const makeBrainWriteBackRunnerLayer = (
     })
     const facet = yield* operation(
       'acquire write-back facet',
-      () => dependencies.acquire(facetName),
+      () => dependencies.acquire(facetNameOf(input)),
       agentId,
     )
-    const result = yield* operation(
-      'run write-back turn',
+    const submitted = yield* operation(
+      'submit write-back turn',
       () => facet.runWriteBack({ ...input, agentId }),
       agentId,
+    )
+    return { agentId, ...submitted }
+  })
+
+  const finish = Effect.fn('BrainWriteBackRunner.finish')(function* (
+    input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'>,
+  ) {
+    const facetName = facetNameOf(input)
+    const facet = yield* operation('acquire write-back facet', () =>
+      dependencies.acquire(facetName),
+    )
+    return yield* operation('read write-back status', () =>
+      facet.readWriteBackStatus(brainWriteBackSubmissionId(input)),
     ).pipe(
       Effect.ensuring(
-        operation(
-          'release write-back facet',
-          () => dependencies.release(facetName),
-          agentId,
+        operation('release write-back facet', () =>
+          dependencies.release(facetName),
         ).pipe(
           Effect.catch((failure) =>
             Effect.sync(() => {
               dependencies.onCleanupFailure({
-                agentId,
                 runId: input.runId,
-                workspaceId: input.workspaceId,
                 cause: failure.cause,
               })
             }),
@@ -120,8 +139,10 @@ export const makeBrainWriteBackRunnerLayer = (
         ),
       ),
     )
-    return { agentId, status: result.status }
   })
 
-  return Layer.succeed(BrainWriteBackRunner, BrainWriteBackRunner.of({ run }))
+  return Layer.succeed(
+    BrainWriteBackRunner,
+    BrainWriteBackRunner.of({ submit, finish }),
+  )
 }

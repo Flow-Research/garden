@@ -3,7 +3,7 @@ import {
   type AgentWorkflowEvent,
   type AgentWorkflowStep,
 } from 'agents/workflows'
-import { TaggedError } from 'better-result'
+import { Result, TaggedError } from 'better-result'
 import { disposeRpcResult } from '@garden/app-state/platform/rpc'
 import { createGardenLogger } from '@garden/observability/logger'
 import { runFailure, type PublicRunFailure } from '@garden/core/runs/failure'
@@ -97,6 +97,25 @@ export type RunWorkflowWait = {
 export type RunWorkflowTurnCompletion = {
   status: string
   waitingOn?: RunWorkflowWait
+  /**
+   * Set when the run ended with a status whose knowledge goes to the Brain.
+   * Carries the issue context generation that produced the summary; automation
+   * runs use 0.
+   */
+  brainWriteBack?: { originGeneration: number }
+}
+
+/** How submitting a run's Brain write-back went. */
+export type BrainWriteBackSubmitResult =
+  | {
+      kind: 'skipped'
+      reason: 'already_written' | 'no_workspace' | 'empty_summary' | 'status'
+    }
+  | { kind: 'submitted'; submissionId: string; status: string }
+
+/** How a run's Brain write-back turn ended; `unsettled` never settled. */
+export type BrainWriteBackFinishResult = {
+  status: 'completed' | 'failed' | 'unsettled'
 }
 
 export type RunWorkflowTurnCompleteEvent = {
@@ -212,6 +231,12 @@ export class RunWorkflow extends AgentWorkflow<
             ? { issueId: event.payload.issueId }
             : {}),
         })
+        if (result.brainWriteBack)
+          await this.writeBackBrain({
+            params: event.payload,
+            origin: result.brainWriteBack,
+            step,
+          })
         await step.reportComplete({ runId, status: result.status })
         return { runId, status: result.status }
       }
@@ -299,6 +324,86 @@ export class RunWorkflow extends AgentWorkflow<
   }
 
   /**
+   * Files a finished run's knowledge to the Brain before the Workflow reports
+   * the run complete, with the same submit-and-wait shape as a run turn. The
+   * submit step is idempotent by run, so a retry or an overlapping attempt
+   * reattaches to the write-back turn already running. The run's ledger row
+   * is already terminal, so a write-back that fails is logged and does not
+   * change the run's status.
+   */
+  private async writeBackBrain(input: {
+    params: RunWorkflowParams
+    origin: { originGeneration: number }
+    step: AgentWorkflowStep
+  }) {
+    const logFields = {
+      kind: input.params.kind,
+      runId: input.params.runId,
+      ...(input.params.kind === 'issue'
+        ? { issueId: input.params.issueId }
+        : {}),
+    }
+    const outcome = await Result.tryPromise(async () => {
+      const submitted = await input.step.do<BrainWriteBackSubmitResult>(
+        'brain-write-back-submit',
+        { retries: TURN_RETRIES },
+        async () =>
+          disposeRpcResult(
+            await this.agent.submitBrainWriteBack({
+              params: input.params,
+              originGeneration: input.origin.originGeneration,
+            }),
+          ),
+      )
+      if (submitted.kind === 'skipped') return submitted
+      if (!isTerminalSubmissionStatus(submitted.status))
+        await waitForTurnToSettle({
+          step: input.step,
+          name: 'brain-write-back',
+          eventType: getRunWorkflowTurnCompleteEventType(
+            submitted.submissionId,
+          ),
+          retries: TURN_RETRIES,
+          readStatus: async () =>
+            disposeRpcResult(
+              await this.agent.readBrainWriteBackStatus(input.params),
+            ),
+        })
+      return await input.step.do<BrainWriteBackFinishResult>(
+        'brain-write-back-finish',
+        { retries: TURN_RETRIES },
+        async () =>
+          disposeRpcResult(await this.agent.finishBrainWriteBack(input.params)),
+      )
+    })
+    outcome.match({
+      ok: (result) => {
+        if ('kind' in result) {
+          workflowLogger.info('run_workflow.brain_write_back_skipped', {
+            ...logFields,
+            reason: result.reason,
+          })
+          return
+        }
+        if (result.status === 'completed') {
+          workflowLogger.info('run_workflow.brain_write_back', logFields)
+          return
+        }
+        workflowLogger.error('run_workflow.brain_write_back_failed', {
+          ...logFields,
+          status: result.status,
+        })
+      },
+      err: (failure) => {
+        workflowLogger.error('run_workflow.brain_write_back_failed', {
+          ...logFields,
+          message: failure.message,
+        })
+      },
+    })
+  }
+
+  /**
    * Pauses an automation run while its Decide analysis works. Before, an
    * automation turn that called `decide_analyze` blocked on the MCP call
    * under the SDK's 60-second silence timeout. Now the turn ends as soon as
@@ -368,7 +473,7 @@ export class RunWorkflow extends AgentWorkflow<
     if (!isTerminalSubmissionStatus(input.started.submissionStatus)) {
       const outcome = await waitForTurnToSettle({
         step: input.step,
-        turn: input.turn,
+        name: `turn-${input.turn}`,
         eventType: getRunWorkflowTurnCompleteEventType(submissionId),
         retries: TURN_RETRIES,
         readStatus: async () =>
@@ -438,9 +543,15 @@ export class RunWorkflow extends AgentWorkflow<
                   submissionId: input.started.submissionId,
                 }),
               )
-        return completion.waitingOn === undefined
-          ? { status: completion.status }
-          : { status: completion.status, waitingOn: completion.waitingOn }
+        return {
+          status: completion.status,
+          ...(completion.waitingOn === undefined
+            ? {}
+            : { waitingOn: completion.waitingOn }),
+          ...(completion.brainWriteBack === undefined
+            ? {}
+            : { brainWriteBack: completion.brainWriteBack }),
+        }
       },
     )
   }

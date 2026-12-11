@@ -66,6 +66,16 @@ export function createBrainWriteBackMessage(
   ].join('\n')
 }
 
+/**
+ * Think submission id of a run's write-back turn. One id per run makes a
+ * repeated submit reattach to the turn already running.
+ */
+export function brainWriteBackSubmissionId(
+  input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'>,
+) {
+  return `brain-write-back:${input.runKind}:${input.runId}`
+}
+
 export function brainWriteBackToolContext(
   input: BrainWriteBackRunInput,
 ): BrainToolContext {

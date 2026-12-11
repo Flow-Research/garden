@@ -73,6 +73,20 @@ The C2 field mapping and open implementation choices are in [Brain item types](.
 
 Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) stores Meeting titles, times and attendee names as keyword-searchable metadata with an attendee-only scope. Agents read back what their workspace and scope allow.
 
+## When a run is written back
+
+A finished issue or automation run adds what it learned to the Brain before its `RunWorkflow` reports the run complete. Only a run whose last turn ends `succeeded` or `blocked` (issues) or `completed` (automations) is written back. That turn's completion carries the issue context generation that produced the run's summary.
+
+The write-back has the same submit-and-wait shape as a run turn:
+
+1. `brain-write-back-submit` calls `AgentDO.submitBrainWriteBack`. It skips a run already written back, then reads the run's status, workspace, owner and summary from the issue facet of that context generation, so a later context reset cannot move the check to another context. It skips runs with no workspace or an empty summary. Otherwise it submits one write-back turn to the run's write-back facet, with the submission id `brain-write-back:<kind>:<runId>`.
+2. The Workflow waits for the write-back facet's `onSubmissionStatus` event, bounded the way a run turn's wait is, reading Think's submission status after each timeout.
+3. `brain-write-back-finish` calls `AgentDO.finishBrainWriteBack`, which reads how the turn ended and deletes the facet. A completed write-back is recorded in the AgentDO table `brain_written_back_runs`.
+
+A run is written back at most once. A retried or overlapping submit reattaches to the same submission instead of starting a second model pass, and Think's submission recovery resumes a turn cut off by an eviction. The `brain_written_back_runs` row stops a restarted Workflow instance, whose step cache is gone, from writing the run back again. A summary read that fails on the database throws, so the submit step retries it. A refused Brain grant skips the run. A write-back turn that ends in error is not run again; it is logged as `run_workflow.brain_write_back_failed`, and the run keeps its status.
+
+The run's ledger row is final before this step starts. The facet writes `succeeded` or `completed` during the run's last turn, so the board shows a run as finished while its write-back may still be running. Read the Brain after the Workflow instance completes, not after the run row changes. [Known gaps](../../reference/known-gaps.md) tracks the visible half of this.
+
 ## Storage is local for now
 
 HelixDB stores data in the `helix-data` volume through `HELIX_DATA_DIR`. HelixDB can use S3-compatible storage such as R2 instead, but not both at once. Switching does not copy existing data. The [deploy Brain guide](../../guides/operate/deploy-brain.md) has the steps.
