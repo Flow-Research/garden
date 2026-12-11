@@ -50,7 +50,7 @@ Out of scope:
 
 Attached Gemini notes use Note storage, `canonical.type = gdrive` and `canonical.value = gdrive:<fileId>`. Their label is the Drive name and their body is the exported text, with emails removed and line breaks retained. The reading member is the Human origin actor. A Meeting links to these Documents through `linkItems` with `HAS_NOTES`.
 
-Their scope matches the Meeting, or the intersection when several Meetings use one file. New Documents start as empty, single-member placeholders before revision-guarded content saves. A narrow revision-guarded source delete matches only Note storage Documents with a `gdrive:` key and cannot delete uploaded Files.
+Their scope is limited to the Meeting audience, or to the intersection when several Meetings use one file. It can stay narrower, for example while a Meeting update is pending or when a wider audience would exceed the Helix request limit. See [saving and access](./meeting-notes.md#saving-and-access). New Documents start as empty, single-member placeholders before revision-guarded content saves. A narrow revision-guarded source delete matches only Note storage Documents with a `gdrive:` key and cannot delete uploaded Files.
 
 ## Core relationships
 
