@@ -65,9 +65,12 @@ The deploy reads the `organization` table of the eval database and then migrates
 
 - `pnpm verify:deploy-config` checks the target list, unique names, the eval branch, the eval scripts, the eval Helix pin, `helixEnvForTarget` refusals and the workflow's triggers.
 - `pnpm --filter @garden/eval-fixtures test` covers every database refusal and every Helix URL refusal, runs the workspace guard against a test Postgres, and runs `scripts/deploy-eval.mjs` to check it stops before `deploy:migrate`.
+- The same suite runs the Postgres wipe twice against a test Postgres, with rows in every table whose foreign key can block the organization delete, and checks the database catalog for any new such key. It also covers the paged R2 wipe and every reset refusal.
+- With `GARDEN_ITEST_HELIX=1` and an empty local Helix on port 6968, `src/helix-wipe.helix.test.ts` seeds real nodes and edges, then proves that a Helix without the marker is refused untouched, the marker reads back with both properties, `dropAllHelix` leaves no edge or data node and keeps the marker, and a wipe stopped after the edge drop finishes. CI runs it against its Helix service. It refuses a Helix that already holds data, so do not point it at the `pnpm offline:up` volume with dev data.
 - After the first deploy, `curl -fsS <eval URL>/api/health` returns 200.
 
 ## Gaps and follow-up
 
 - The nightly schedule, sign-in, and eval step are still follow-up work.
+- The reset's dry run and first real run on the eval stack are manual. The URL guards refuse every host except the pinned eval ones, so no test can run the whole `reset.ts` end to end.
 - The end-to-end path where a pinned-host URL reaches a database with a non-eval workspace runs only on the real eval branch. Tests cover the workspace guard against a test Postgres.
