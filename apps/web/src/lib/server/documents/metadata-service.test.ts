@@ -4,10 +4,16 @@ import { getDocumentMetadata } from './metadata-service'
 
 const mocks = vi.hoisted(() => ({
   getDocumentMetadataById: vi.fn(),
+  loggerError: vi.fn(),
 }))
 
 vi.mock('@/lib/server/queries/documents', () => ({
   getDocumentMetadataById: mocks.getDocumentMetadataById,
+}))
+
+vi.mock('@garden/observability/logger', () => ({
+  createGardenLogger: () => ({ error: mocks.loggerError }),
+  errorFields: (cause: unknown) => ({ cause }),
 }))
 
 describe('getDocumentMetadata', () => {
@@ -68,5 +74,9 @@ describe('getDocumentMetadata', () => {
     )
     expect(result.error.message).not.toContain('db down')
     expect(result.error.cause).toBe(cause)
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      'document.metadata_lookup_failed',
+      expect.anything(),
+    )
   })
 })

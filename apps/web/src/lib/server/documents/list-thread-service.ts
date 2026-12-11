@@ -1,7 +1,13 @@
 import { documentDownloadUrl } from '@garden/agent-runtime'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import type { Db } from '@/lib/server/db'
 import { listThreadDocumentsWithVersions } from '@/lib/server/queries/documents'
+
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'document-thread-list',
+})
 
 export class ThreadDocumentListError extends TaggedError(
   'ThreadDocumentListError',
@@ -49,11 +55,14 @@ export async function listThreadDocumentAttachments(
         updated_at: row.updatedAt?.toISOString() ?? null,
       }))
     },
-    catch: (cause) =>
-      new ThreadDocumentListError({
+    catch: (cause) => {
+      const error = new ThreadDocumentListError({
         message: 'The database is unavailable. Try again shortly.',
         status: 503,
         cause,
-      }),
+      })
+      logger.error('document.thread_list_failed', errorFields(error))
+      return error
+    },
   })
 }

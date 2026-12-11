@@ -4,6 +4,7 @@ import { listThreadDocumentAttachments } from './list-thread-service'
 
 const mocks = vi.hoisted(() => ({
   listThreadDocumentsWithVersions: vi.fn(),
+  loggerError: vi.fn(),
 }))
 
 vi.mock('@/lib/server/queries/documents', () => ({
@@ -13,6 +14,11 @@ vi.mock('@/lib/server/queries/documents', () => ({
 vi.mock('@garden/agent-runtime', () => ({
   documentDownloadUrl: (id: string, filename: string) =>
     `/api/documents/${id}/docx?filename=${encodeURIComponent(filename)}`,
+}))
+
+vi.mock('@garden/observability/logger', () => ({
+  createGardenLogger: () => ({ error: mocks.loggerError }),
+  errorFields: (cause: unknown) => ({ cause }),
 }))
 
 describe('listThreadDocumentAttachments', () => {
@@ -81,5 +87,9 @@ describe('listThreadDocumentAttachments', () => {
     )
     expect(result.error.message).not.toContain('db down')
     expect(result.error.cause).toBe(cause)
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      'document.thread_list_failed',
+      expect.anything(),
+    )
   })
 })
