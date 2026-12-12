@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
 import { CronExpressionParser } from 'cron-parser'
 import {
@@ -8,6 +8,13 @@ import {
 import { runFailureCauseSchema } from '@garden/core/runs/failure'
 import { getDb, requireReturnedRow, schema, type Db } from '@/lib/server/db'
 import type { AppEnv } from '@/lib/server/env'
+import {
+  findActiveAgentInWorkspace,
+  getAutomationById,
+  listAutomationRunsByAutomationId,
+  listAutomationTriggersByAutomationId,
+  listDecideAnalysisRunIdsForAutomationRuns,
+} from '@/lib/server/queries/automations'
 
 type AutomationRow = typeof schema.automation.$inferSelect
 type AutomationTriggerRow = typeof schema.automationTrigger.$inferSelect
@@ -273,14 +280,7 @@ export async function requireAutomation(
 ): Promise<ResultValue<AutomationRow | null, AutomationApiError>> {
   const db = await getDb(env)
   const result = await Result.tryPromise({
-    try: async () => {
-      const [row] = await db
-        .select()
-        .from(schema.automation)
-        .where(eq(schema.automation.id, automationId))
-        .limit(1)
-      return row ?? null
-    },
+    try: async () => await getAutomationById(db, automationId),
     catch: (cause) => dbError('load automation', cause),
   })
   if (result.isErr()) return Result.err(result.error)
@@ -294,20 +294,11 @@ export async function ensureAgentInWorkspace(args: {
 }): Promise<ResultValue<void, AutomationApiError>> {
   const db = await getDb(args.env)
   const result = await Result.tryPromise({
-    try: async () => {
-      const [agent] = await db
-        .select({ id: schema.agent.id })
-        .from(schema.agent)
-        .where(
-          and(
-            eq(schema.agent.id, args.agentId),
-            eq(schema.agent.workspaceId, args.workspaceId),
-            sql`${schema.agent.status} <> 'archived'`,
-          ),
-        )
-        .limit(1)
-      return agent ?? null
-    },
+    try: async () =>
+      await findActiveAgentInWorkspace(db, {
+        workspaceId: args.workspaceId,
+        agentId: args.agentId,
+      }),
     catch: (cause) => dbError('load automation agent', cause),
   })
   if (result.isErr()) return Result.err(result.error)
@@ -777,36 +768,21 @@ export async function listAutomationRuns(args: {
   >
 > {
   const db = await getDb(args.env)
-  const conditions = [eq(schema.automationRun.automationId, args.automationId)]
-  if (args.source) conditions.push(eq(schema.automationRun.source, args.source))
   const result = await Result.tryPromise({
     try: async () => {
-      const runs = await db
-        .select()
-        .from(schema.automationRun)
-        .where(and(...conditions))
-        .orderBy(desc(schema.automationRun.triggeredAt))
-        .limit(args.limit ?? 50)
-        .offset(args.offset ?? 0)
+      const runs = await listAutomationRunsByAutomationId(db, {
+        automationId: args.automationId,
+        source: args.source,
+        limit: args.limit,
+        offset: args.offset,
+      })
       // The run page shows a Decide card per analysis a run started, so the
       // listed runs carry their analysis IDs. One indexed lookup covers the
       // whole page of runs.
-      const analyses =
-        runs.length === 0
-          ? []
-          : await db
-              .select({
-                id: schema.decideAnalysisRun.id,
-                automationRunId: schema.decideAnalysisRun.automationRunId,
-              })
-              .from(schema.decideAnalysisRun)
-              .where(
-                inArray(
-                  schema.decideAnalysisRun.automationRunId,
-                  runs.map((run) => run.id),
-                ),
-              )
-              .orderBy(asc(schema.decideAnalysisRun.createdAt))
+      const analyses = await listDecideAnalysisRunIdsForAutomationRuns(
+        db,
+        runs.map((run) => run.id),
+      )
       return runs.map((run) => ({
         ...run,
         decideAnalysisRunIds: analyses
@@ -827,11 +803,7 @@ export async function listAutomationTriggers(args: {
   const db = await getDb(args.env)
   const result = await Result.tryPromise({
     try: async () =>
-      await db
-        .select()
-        .from(schema.automationTrigger)
-        .where(eq(schema.automationTrigger.automationId, args.automationId))
-        .orderBy(desc(schema.automationTrigger.createdAt)),
+      await listAutomationTriggersByAutomationId(db, args.automationId),
     catch: (cause) => dbError('list automation triggers', cause),
   })
   if (result.isErr()) return Result.err(result.error)
