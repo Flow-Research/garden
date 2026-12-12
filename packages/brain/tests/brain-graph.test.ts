@@ -1423,7 +1423,11 @@ it.effect.skipIf(skipHelixIntegration)(
           },
           { ifRevision },
         )
-      const stored = brain.readMeetingByCanonicalKey(tenantId, key)
+      const stored = brain.readNoteByCanonicalKey({
+        tenantId,
+        key,
+        type: 'meeting',
+      })
       const conflict = expect.objectContaining({ _tag: 'WriteConflict' })
       const race = (label: string, ifRevision: string | null) =>
         Effect.forEach(

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { brainSyncCrons, deploymentTargets } from '../../../deploy-targets.mjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppEnv } from '@/lib/server/env'
 import type * as IssueRunReconciler from '@/lib/server/issue-run-reconciler'
@@ -519,7 +520,7 @@ describe('scheduled', () => {
   })
 
   it('deploys exactly the crons that have jobs', () => {
-    const jobs = [
+    const sharedJobs = [
       ISSUE_RUN_RECONCILE_CRON,
       MODEL_HEALTH_CHECK_CRON,
       CALENDAR_SYNC_CRON,
@@ -537,7 +538,16 @@ describe('scheduled', () => {
         .map((match) => match[1])
         .sort()
 
-    expect(crons(wrangler, /"crons":\s*\[([^\]]*)\]/)).toEqual(jobs)
-    expect(crons(alchemy, /crons:\s*\[([^\]]*)\]/)).toEqual(jobs)
+    // Local development keeps the shared crons and never drains the Brain.
+    expect(crons(wrangler, /"crons":\s*\[([^\]]*)\]/)).toEqual(sharedJobs)
+    expect(crons(alchemy, /crons:\s*\[\s*\.\.\.\[([^\]]*)\]/)).toEqual(
+      sharedJobs,
+    )
+    expect(alchemy).toContain('deployTarget.brainSyncCron')
+    for (const target of Object.values(deploymentTargets)) {
+      if (target.brainSyncCron !== null) {
+        expect(brainSyncCrons).toContain(target.brainSyncCron)
+      }
+    }
   })
 })

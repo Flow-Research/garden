@@ -66,6 +66,8 @@ export type AppEnv = AgentModelEnv & {
   EXA_API_KEY?: string
   HELIX_URL?: string
   HELIX_API_KEY?: string
+  /** Deploy target key from deploy-targets.mjs; unset in local development. */
+  DEPLOY_TARGET?: 'staging' | 'dev' | 'preview' | 'eval'
 }
 
 // The custom Worker entry receives the authoritative Cloudflare bindings as the

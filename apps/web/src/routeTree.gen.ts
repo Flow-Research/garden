@@ -171,6 +171,7 @@ import { Route as ApiIssuesIdSourceBindingsBindingIdRouteImport } from './routes
 import { Route as ApiTeamsTeamIdMembersMembershipIdRouteImport } from './routes/api/teams/$teamId/members/$membershipId'
 import { Route as ApiTeamsTeamIdRepositoriesRepositoryIdRouteImport } from './routes/api/teams/$teamId/repositories/$repositoryId'
 import { Route as ApiTeamsTeamIdRepositoriesAvailableRouteImport } from './routes/api/teams/$teamId/repositories/available'
+import { Route as ApiWorkspacesIdBrainSyncDrainRouteImport } from './routes/api/workspaces/$id/brain-sync/drain'
 import { Route as ApiWorkspacesIdInvitationsInvitationIdRouteImport } from './routes/api/workspaces/$id/invitations/$invitationId'
 import { Route as ApiWorkspacesIdMembersMemberIdRouteImport } from './routes/api/workspaces/$id/members/$memberId'
 import { Route as AuthenticatedAppSettingsUserManagementTeamsIndexRouteImport } from './routes/_authenticated/_app/settings/user-management/teams/index'
@@ -1039,6 +1040,12 @@ const ApiTeamsTeamIdRepositoriesAvailableRoute =
     path: '/available',
     getParentRoute: () => ApiTeamsTeamIdRepositoriesRoute,
   } as any)
+const ApiWorkspacesIdBrainSyncDrainRoute =
+  ApiWorkspacesIdBrainSyncDrainRouteImport.update({
+    id: '/brain-sync/drain',
+    path: '/brain-sync/drain',
+    getParentRoute: () => ApiWorkspacesIdRoute,
+  } as any)
 const ApiWorkspacesIdInvitationsInvitationIdRoute =
   ApiWorkspacesIdInvitationsInvitationIdRouteImport.update({
     id: '/$invitationId',
@@ -1236,6 +1243,7 @@ export interface FileRoutesByFullPath {
   '/api/teams/$teamId/members/$membershipId': typeof ApiTeamsTeamIdMembersMembershipIdRoute
   '/api/teams/$teamId/repositories/$repositoryId': typeof ApiTeamsTeamIdRepositoriesRepositoryIdRouteWithChildren
   '/api/teams/$teamId/repositories/available': typeof ApiTeamsTeamIdRepositoriesAvailableRoute
+  '/api/workspaces/$id/brain-sync/drain': typeof ApiWorkspacesIdBrainSyncDrainRoute
   '/api/workspaces/$id/invitations/$invitationId': typeof ApiWorkspacesIdInvitationsInvitationIdRoute
   '/api/workspaces/$id/members/$memberId': typeof ApiWorkspacesIdMembersMemberIdRoute
   '/settings/user-management/': typeof AuthenticatedAppSettingsUserManagementIndexRoute
@@ -1398,6 +1406,7 @@ export interface FileRoutesByTo {
   '/api/teams/$teamId/members/$membershipId': typeof ApiTeamsTeamIdMembersMembershipIdRoute
   '/api/teams/$teamId/repositories/$repositoryId': typeof ApiTeamsTeamIdRepositoriesRepositoryIdRouteWithChildren
   '/api/teams/$teamId/repositories/available': typeof ApiTeamsTeamIdRepositoriesAvailableRoute
+  '/api/workspaces/$id/brain-sync/drain': typeof ApiWorkspacesIdBrainSyncDrainRoute
   '/api/workspaces/$id/invitations/$invitationId': typeof ApiWorkspacesIdInvitationsInvitationIdRoute
   '/api/workspaces/$id/members/$memberId': typeof ApiWorkspacesIdMembersMemberIdRoute
   '/settings/user-management': typeof AuthenticatedAppSettingsUserManagementIndexRoute
@@ -1569,6 +1578,7 @@ export interface FileRoutesById {
   '/api/teams/$teamId/members/$membershipId': typeof ApiTeamsTeamIdMembersMembershipIdRoute
   '/api/teams/$teamId/repositories/$repositoryId': typeof ApiTeamsTeamIdRepositoriesRepositoryIdRouteWithChildren
   '/api/teams/$teamId/repositories/available': typeof ApiTeamsTeamIdRepositoriesAvailableRoute
+  '/api/workspaces/$id/brain-sync/drain': typeof ApiWorkspacesIdBrainSyncDrainRoute
   '/api/workspaces/$id/invitations/$invitationId': typeof ApiWorkspacesIdInvitationsInvitationIdRoute
   '/api/workspaces/$id/members/$memberId': typeof ApiWorkspacesIdMembersMemberIdRoute
   '/_authenticated/_app/settings/user-management/': typeof AuthenticatedAppSettingsUserManagementIndexRoute
@@ -1739,6 +1749,7 @@ export interface FileRouteTypes {
     | '/api/teams/$teamId/members/$membershipId'
     | '/api/teams/$teamId/repositories/$repositoryId'
     | '/api/teams/$teamId/repositories/available'
+    | '/api/workspaces/$id/brain-sync/drain'
     | '/api/workspaces/$id/invitations/$invitationId'
     | '/api/workspaces/$id/members/$memberId'
     | '/settings/user-management/'
@@ -1901,6 +1912,7 @@ export interface FileRouteTypes {
     | '/api/teams/$teamId/members/$membershipId'
     | '/api/teams/$teamId/repositories/$repositoryId'
     | '/api/teams/$teamId/repositories/available'
+    | '/api/workspaces/$id/brain-sync/drain'
     | '/api/workspaces/$id/invitations/$invitationId'
     | '/api/workspaces/$id/members/$memberId'
     | '/settings/user-management'
@@ -2071,6 +2083,7 @@ export interface FileRouteTypes {
     | '/api/teams/$teamId/members/$membershipId'
     | '/api/teams/$teamId/repositories/$repositoryId'
     | '/api/teams/$teamId/repositories/available'
+    | '/api/workspaces/$id/brain-sync/drain'
     | '/api/workspaces/$id/invitations/$invitationId'
     | '/api/workspaces/$id/members/$memberId'
     | '/_authenticated/_app/settings/user-management/'
@@ -3280,6 +3293,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiTeamsTeamIdRepositoriesAvailableRouteImport
       parentRoute: typeof ApiTeamsTeamIdRepositoriesRoute
     }
+    '/api/workspaces/$id/brain-sync/drain': {
+      id: '/api/workspaces/$id/brain-sync/drain'
+      path: '/brain-sync/drain'
+      fullPath: '/api/workspaces/$id/brain-sync/drain'
+      preLoaderRoute: typeof ApiWorkspacesIdBrainSyncDrainRouteImport
+      parentRoute: typeof ApiWorkspacesIdRoute
+    }
     '/api/workspaces/$id/invitations/$invitationId': {
       id: '/api/workspaces/$id/invitations/$invitationId'
       path: '/$invitationId'
@@ -3825,12 +3845,14 @@ interface ApiWorkspacesIdRouteChildren {
   ApiWorkspacesIdInvitationsRoute: typeof ApiWorkspacesIdInvitationsRouteWithChildren
   ApiWorkspacesIdMembersRoute: typeof ApiWorkspacesIdMembersRouteWithChildren
   ApiWorkspacesIdTeamSettingsRoute: typeof ApiWorkspacesIdTeamSettingsRoute
+  ApiWorkspacesIdBrainSyncDrainRoute: typeof ApiWorkspacesIdBrainSyncDrainRoute
 }
 
 const ApiWorkspacesIdRouteChildren: ApiWorkspacesIdRouteChildren = {
   ApiWorkspacesIdInvitationsRoute: ApiWorkspacesIdInvitationsRouteWithChildren,
   ApiWorkspacesIdMembersRoute: ApiWorkspacesIdMembersRouteWithChildren,
   ApiWorkspacesIdTeamSettingsRoute: ApiWorkspacesIdTeamSettingsRoute,
+  ApiWorkspacesIdBrainSyncDrainRoute: ApiWorkspacesIdBrainSyncDrainRoute,
 }
 
 const ApiWorkspacesIdRouteWithChildren = ApiWorkspacesIdRoute._addFileChildren(

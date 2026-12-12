@@ -41,6 +41,7 @@ Read in this order, and stop when you have what you need:
 | Where does this behavior live? | [Architecture map](./reference/architecture-map.md) |
 | How does Garden read Gemini meeting notes? | [Google Drive meeting notes reader](./concepts/features/meeting-notes.md) |
 | How do runs, tools, and permissions work? | [Run engine](./concepts/architecture/run-engine.md), [Connectors](./concepts/architecture/connectors.md), [Agent runtime](./concepts/architecture/agent-runtime.md), [Permissions](./concepts/features/permissions.md) |
+| How do people, teams, tasks and projects get into the Brain? | [Brain sync](./concepts/features/brain-sync.md) |
 | How do calendar events get into the Brain? | [Google Calendar meeting source](./concepts/features/meeting-source.md) |
 | What must not be claimed yet? | [Known gaps](./reference/known-gaps.md) |
 | How do I prove the change? | [`.agents/skills/verify/SKILL.md`](../.agents/skills/verify/SKILL.md) |
