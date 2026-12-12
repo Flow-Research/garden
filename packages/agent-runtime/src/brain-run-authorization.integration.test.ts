@@ -13,6 +13,7 @@ import { startTestDb, type TestDb } from '@garden/db/testing'
 import * as schema from '@garden/db/schema'
 import { and, eq, sql } from 'drizzle-orm'
 import { Result } from 'better-result'
+import { HISTORY_UNVERIFIED_MESSAGES } from './brain-run-authority'
 
 const ownerId = crypto.randomUUID()
 const initiatorId = crypto.randomUUID()
@@ -29,6 +30,7 @@ const deniedMarkers = [
   'G06_FOREIGN_MARKER',
   'G06_TEAM_MARKER',
 ]
+const teamMarker = deniedMarkers[3]!
 let modelMode: 'issue' | 'chat' | 'pause' = 'issue'
 let grantScenario:
   | {
@@ -815,6 +817,10 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           [],
         'uses the real issue guard durable-history reader when hydration is empty or storage fails':
           [],
+        'keeps a left Team out of the next automation run': [
+          'AutomationRunSubAgent.executeWorkflowTurn',
+          'AutomationRunSubAgent.completeWorkflowTurn',
+        ],
       }
       for (const kind of ['issue', 'automation'])
         rolesByScenario[
@@ -938,6 +944,9 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               'revoked-before-exposure',
               'always-denied',
               'owner-changed',
+              'team-left',
+              'team-kept',
+              'team-joined',
             ]
           : ['revoked', 'always-denied'])
           rolesByScenario[
@@ -1129,6 +1138,53 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         .set({ activeRunId: nextRunId })
         .where(eq(schema.issue.id, nextIssueId))
       return { agentId, issueId: nextIssueId, runId: nextRunId }
+    }
+
+    /**
+     * Makes the owner a regular workspace member of a Team; owners and admins
+     * see every Team, so leaving one would change nothing for them.
+     */
+    async function joinOwnerToTeam(id: string = crypto.randomUUID()) {
+      await database!.db
+        .update(schema.member)
+        .set({ role: 'member' })
+        .where(eq(schema.member.userId, ownerId))
+      await database!.db
+        .insert(schema.team)
+        .values({
+          id,
+          workspaceId,
+          name: `G08 team ${id}`,
+          ownerUserId: ownerId,
+          createdBy: ownerId,
+        })
+        .onConflictDoNothing()
+      await database!.db.insert(schema.teamMember).values({
+        teamId: id,
+        workspaceId,
+        userId: ownerId,
+        createdBy: ownerId,
+      })
+    }
+
+    /** Reads an automation run's stored output, trace and error. */
+    async function automationRecord(id: string) {
+      const [row] = await database!.db
+        .select({
+          resultJson: schema.automationRun.resultJson,
+          error: schema.automationRun.error,
+        })
+        .from(schema.automationRun)
+        .where(eq(schema.automationRun.id, id))
+      const result = (row?.resultJson ?? null) as {
+        output?: unknown
+        observability?: { trace?: unknown[] }
+      } | null
+      return {
+        output: JSON.stringify(result?.output ?? null),
+        trace: result?.observability?.trace ?? [],
+        error: row?.error ?? null,
+      }
     }
 
     async function seedAutomation(
@@ -2133,6 +2189,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               provenance: {
                 identity: `${kind}:${workspaceId}:${agentId}:${ownerId}`,
                 tools: [],
+                teamIds: [],
               },
             })
           if (phase === 'tool') {
@@ -2445,10 +2502,19 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             'revoked-before-exposure',
             'always-denied',
             'owner-changed',
+            'team-left',
+            'team-kept',
+            'team-joined',
           ] as const)
         : (['revoked', 'always-denied'] as const)) {
         it(`protects ${state} retained ${kind} history on resume`, async () => {
           const read = state !== 'always-denied'
+          const teamState = state.startsWith('team-')
+          const resumes =
+            state === 'always-denied' ||
+            state === 'team-kept' ||
+            state === 'team-joined'
+          if (teamState) await joinOwnerToTeam(teamId)
           const nonBrainTools = [
             'create_work_product',
             'complete_automation',
@@ -2536,9 +2602,18 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             expect(JSON.stringify(modelRequests)).not.toContain(allowedMarker)
           if (state === 'owner-changed')
             expect(JSON.stringify(modelRequests)).toContain(deniedMarkers[0])
+          if (teamState)
+            expect(JSON.stringify(modelRequests)).toContain(teamMarker)
+          const beforeEffects = externalEffects.length
+          const beforeRecord = await automationRecord(input.runId)
           if (state === 'revoked-before-exposure')
             grantScenario.revokeBeforeExposure = true
-          else
+          else if (state === 'team-left')
+            await database!.db
+              .delete(schema.teamMember)
+              .where(eq(schema.teamMember.userId, ownerId))
+          else if (state === 'team-joined') await joinOwnerToTeam()
+          else if (state !== 'team-kept')
             await database!.db
               .update(schema.agent)
               .set(
@@ -2574,7 +2649,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           expect(response.status).toBe(200)
           if (state === 'revoked-before-exposure')
             expect(grantScenario.revokeBeforeExposure).toBe(false)
-          if (kind === 'automation' && state !== 'always-denied')
+          if (kind === 'automation' && !resumes)
             expect(await response.json()).toMatchObject({ ok: false })
           await expect
             .poll(
@@ -2588,21 +2663,78 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               { timeout: 60_000 },
             )
             .toBe(
-              state !== 'always-denied'
+              !resumes
                 ? 'failed'
                 : kind === 'issue'
                   ? 'succeeded'
                   : 'completed',
             )
-          if (state !== 'always-denied')
-            expect(modelRequests.length).toBe(beforeModel)
+          if (!resumes) expect(modelRequests.length).toBe(beforeModel)
           else expect(modelRequests.length).toBeGreaterThan(beforeModel)
-          expect(brainRequests.length).toBe(beforeBrain)
+          // A resume that keeps its read grant injects Brain context again.
+          if (!(teamState && resumes))
+            expect(brainRequests.length).toBe(beforeBrain)
+          if (state === 'team-left') {
+            // History refusals record cause `unknown` and log the fixed
+            // refusal message as the diagnostic.
+            expect(JSON.stringify(harness!.getLogs())).toContain(
+              HISTORY_UNVERIFIED_MESSAGES.teamUnavailable,
+            )
+            expect(externalEffects.length).toBe(beforeEffects)
+            // The first run's trace can hold the marker (#540). Nothing
+            // written after the refused resume may.
+            const afterRecord = await automationRecord(input.runId)
+            expect(
+              JSON.stringify(
+                afterRecord.trace.slice(beforeRecord.trace.length),
+              ),
+            ).not.toContain(teamMarker)
+            if (afterRecord.output !== beforeRecord.output)
+              expect(afterRecord.output).not.toContain(teamMarker)
+            expect(afterRecord.error ?? '').not.toContain(teamMarker)
+          }
           expect(
             await database!.db.select().from(schema.brainWriteProposal),
           ).toHaveLength(0)
         }, 90_000)
       }
+
+    it('keeps a left Team out of the next automation run', async () => {
+      await joinOwnerToTeam(teamId)
+      grantScenario = { kind: 'automation', read: true }
+      const runAutomation = async () => {
+        const input = await seedAutomation()
+        const start = modelRequests.length
+        expect(
+          (
+            await harness!.fetch('/automation-start', {
+              method: 'POST',
+              body: JSON.stringify(input),
+            })
+          ).status,
+        ).toBe(200)
+        await expect
+          .poll(
+            async () =>
+              (
+                await database!.db
+                  .select({ status: schema.automationRun.status })
+                  .from(schema.automationRun)
+                  .where(eq(schema.automationRun.id, input.runId))
+              )[0]?.status,
+            { timeout: 60_000 },
+          )
+          .toBe('completed')
+        return JSON.stringify(modelRequests.slice(start))
+      }
+      expect(await runAutomation()).toContain(teamMarker)
+      await database!.db
+        .delete(schema.teamMember)
+        .where(eq(schema.teamMember.userId, ownerId))
+      const next = await runAutomation()
+      expect(next).toContain(allowedMarker)
+      expect(next).not.toContain(teamMarker)
+    }, 90_000)
 
     for (const kind of ['issue', 'automation'] as const)
       for (const phase of ['before-proposal', 'during-dedupe'] as const)
@@ -3775,7 +3907,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             reads: 1,
           },
           {
-            marker: { identity: 'another principal', tools: [] },
+            marker: { identity: 'another principal', tools: [], teamIds: [] },
             message: 'Retained Brain provenance is invalid',
             reads: 0,
           },
@@ -3783,7 +3915,19 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             marker: {
               identity: `${kind}:${workspaceId}:${agentId}:${ownerId}`,
               tools: ['invented'],
+              teamIds: [],
             },
+            message: 'Retained Brain provenance is invalid',
+            reads: 0,
+          },
+          {
+            // A record saved before Teams were recorded cannot prove which
+            // Teams its history was read with.
+            marker: {
+              identity: `${kind}:${workspaceId}:${agentId}:${ownerId}`,
+              tools: ['brain_search'],
+            },
+            retained: true,
             message: 'Retained Brain provenance is invalid',
             reads: 0,
           },
@@ -3816,6 +3960,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               brainGrantHistory: {
                 identity: `${kind}:${workspaceId}:${agentId}:${ownerId}`,
                 tools: ['brain_search'],
+                teamIds: [],
               },
             },
           ],
