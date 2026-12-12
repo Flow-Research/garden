@@ -171,3 +171,32 @@ export function resolveToolApproval(args: {
     },
   )
 }
+
+export type ChatMessageRating = 'up' | 'down'
+export type ChatMessageRatingEntry = {
+  messageId: string
+  rating: ChatMessageRating
+}
+
+/** Loads the current user's saved reply ratings for a chat. */
+export function listChatMessageRatings(threadId: string, signal?: AbortSignal) {
+  return getApiTransport().request<{ ratings: ChatMessageRatingEntry[] }>(
+    `/api/chat/threads/${threadId}/ratings`,
+    { signal },
+  )
+}
+
+/** Sets or clears a single reply's rating. */
+export function saveChatMessageRating(
+  threadId: string,
+  messageId: string,
+  rating: ChatMessageRating | null,
+) {
+  return getApiTransport().request<{
+    messageId: string
+    rating: ChatMessageRating | null
+  }>(`/api/chat/threads/${threadId}/ratings`, {
+    method: 'PUT',
+    body: JSON.stringify({ messageId, rating }),
+  })
+}

@@ -3,6 +3,7 @@ import {
   check,
   index,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uuid,
@@ -71,6 +72,28 @@ export const chatThread = pgTable(
     check(
       'chat_thread_title_nonempty',
       sql`char_length(trim(${table.title})) > 0`,
+    ),
+  ],
+)
+
+/** A thread owner's rating of one assistant reply in the chat transcript. */
+export const chatMessageRating = pgTable(
+  'chat_message_rating',
+  {
+    threadId: uuid('thread_id')
+      .notNull()
+      .references(() => chatThread.id, { onDelete: 'cascade' }),
+    messageId: text('message_id').notNull(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    rating: text('rating', { enum: ['up', 'down'] }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.threadId, table.userId, table.messageId] }),
+    check(
+      'chat_message_rating_value_check',
+      sql`${table.rating} in ('up', 'down')`,
     ),
   ],
 )
