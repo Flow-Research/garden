@@ -205,6 +205,7 @@ describe('chat response rating controls', () => {
       ],
     })
     const [firstGood] = screen.getAllByRole('button', { name: 'Good response' })
+    if (!firstGood) throw new Error('Expected the first reply rating button')
     await waitFor(() => expect(refreshSignal).toBeDefined())
     fireEvent.click(firstGood)
     await waitFor(() => {
