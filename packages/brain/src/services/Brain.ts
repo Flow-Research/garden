@@ -64,7 +64,12 @@ import {
   type BrainScope,
   type ScopeViewer,
 } from '../domain/scope.ts'
-import { EmbedError, HelixError, WriteConflict } from '../errors.ts'
+import {
+  EmbedError,
+  HelixError,
+  MeetingNotesTooLarge,
+  WriteConflict,
+} from '../errors.ts'
 import type { ExtractError } from '../errors.ts'
 import {
   EDGES,
@@ -138,6 +143,12 @@ export type BrainShape = {
     itemId: ItemId
     ifRevision: string
   }) => Effect.Effect<void, HelixError | WriteConflict>
+  /** Deletes only a Drive notes Document at its last-read revision, including its links. */
+  readonly deleteMeetingNotes: (input: {
+    tenantId: WorkspaceId
+    itemId: ItemId
+    ifRevision: string
+  }) => Effect.Effect<void, HelixError | WriteConflict>
   /**
    * Deletes every Note in one workspace with this canonical value, together
    * with its links. Database sync uses it when a source row is gone. Returns
@@ -174,6 +185,11 @@ export type BrainShape = {
   ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
   /** Finds an existing Meeting by canonical key for trusted server reconciliation. */
   readonly readMeetingByCanonicalKey: (
+    tenantId: WorkspaceId,
+    key: string,
+  ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
+  /** Finds a Drive notes Document in Note storage for trusted server reconciliation. */
+  readonly readMeetingNotesByCanonicalKey: (
     tenantId: WorkspaceId,
     key: string,
   ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
@@ -768,6 +784,9 @@ const MAX_INDEX_SECTIONS = 1000
 const NEIGHBORHOOD_MAX_ITEMS = 50
 const NEIGHBORHOOD_MAX_EDGES = 100
 const MAX_FILE_LIST_LIMIT = 100
+// Helix limits the complete JSON request, including escaped text and query metadata.
+// https://github.com/HelixDB/helix-db/blob/v3.9.0/crates/server/src/lib.rs#L32
+const MAX_MEETING_NOTES_REQUEST_BYTES = 16 * 1024 * 1024
 
 const normalizeFileListLimit = (limit: number | undefined): number => {
   if (limit === undefined || !Number.isFinite(limit)) {
@@ -1692,6 +1711,40 @@ export const makeBrain = Effect.gen(function* () {
     return { deleted: Array.isArray(ids) ? ids.length : 0 }
   })
 
+  const deleteMeetingNotes = Effect.fn('Brain.deleteMeetingNotes')(
+    function* (input: {
+      tenantId: WorkspaceId
+      itemId: ItemId
+      ifRevision: string
+    }) {
+      const request = writeBatch()
+        .varAs(
+          'document',
+          g()
+            .n([nodeId(input.itemId)])
+            .where(Predicate.eq('$label', LABELS.Note))
+            .where(Predicate.eq(PROPS.tenantId, input.tenantId))
+            .where(Predicate.eq(PROPS.type, 'document'))
+            .where(Predicate.eq(PROPS.canonicalType, 'gdrive'))
+            .where(Predicate.startsWith(SOURCE_KEY_PROP, 'gdrive:'))
+            .where(Predicate.eq(PROPS.revision, input.ifRevision)),
+        )
+        .varAsIf(
+          'dropped',
+          BatchCondition.varNotEmpty('document'),
+          dropNodes(g().n(NodeRef.var('document'))),
+        )
+        .returning(['document'])
+        .toQueryRequest({ queryName: QUERY.deleteMeetingNotes })
+      const result = yield* retryWriteConflict(
+        helix.run(request, { awaitDurability: true }),
+      )
+      if (firstRow(result, 'document') === undefined) {
+        return yield* Effect.fail(revisionConflict())
+      }
+    },
+  )
+
   return Brain.of({
     ensureIndexes: () =>
       Effect.gen(function* () {
@@ -1938,6 +1991,22 @@ export const makeBrain = Effect.gen(function* () {
                 ? batch.returning(['created'])
                 : updateBatch.returning(['updated'])
         ).toQueryRequest({ queryName: QUERY.index })
+        if (
+          item.type === 'document' &&
+          storageLabel === LABELS.Note &&
+          item.canonical?.type === 'gdrive' &&
+          sourceKey.startsWith('gdrive:')
+        ) {
+          const requestBytes = request.toJsonBytes().byteLength
+          if (requestBytes > MAX_MEETING_NOTES_REQUEST_BYTES) {
+            return yield* Effect.fail(
+              new MeetingNotesTooLarge(
+                requestBytes,
+                MAX_MEETING_NOTES_REQUEST_BYTES,
+              ),
+            )
+          }
+        }
         const result = yield* retryWriteConflict(
           helix.run(request, { awaitDurability: true }),
         )
@@ -2051,6 +2120,7 @@ export const makeBrain = Effect.gen(function* () {
     deleteFile,
     deleteMeeting,
     deleteItemByKey,
+    deleteMeetingNotes,
     index: (itemId, tenantId) =>
       Effect.gen(function* () {
         const item = yield* readItem(helix, itemId, tenantId).pipe(
@@ -2302,6 +2372,36 @@ export const makeBrain = Effect.gen(function* () {
         return item.tenantId === tenantId &&
           item.type === 'meeting' &&
           item.canonical?.value === key
+          ? item
+          : null
+      }),
+    readMeetingNotesByCanonicalKey: (tenantId, key) =>
+      Effect.gen(function* () {
+        if (!key.startsWith('gdrive:')) return null
+        const request = readBatch()
+          .varAs(
+            'document',
+            g()
+              .nWithLabelWhere(
+                LABELS.Note,
+                SourcePredicate.eq(SOURCE_KEY_PROP, key),
+              )
+              .where(Predicate.eq(PROPS.tenantId, tenantId))
+              .where(Predicate.eq(PROPS.type, 'document'))
+              .where(Predicate.eq(PROPS.canonicalType, 'gdrive'))
+              .limit(1)
+              .valueMap(itemProps()),
+          )
+          .returning(['document'])
+          .toQueryRequest({ queryName: QUERY.read })
+        const result = yield* helix.run(request)
+        const row = firstRow(result, 'document')
+        if (row === undefined) return null
+        const item = yield* decodeRow(row)
+        return item.tenantId === tenantId &&
+          item.type === 'document' &&
+          item.canonical?.type === 'gdrive' &&
+          item.canonical.value === key
           ? item
           : null
       }),

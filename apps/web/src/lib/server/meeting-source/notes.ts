@@ -1,0 +1,508 @@
+import { Kind, type BrainItem, type WorkspaceId } from '@garden/brain/domain'
+import { membersScope, scopeKey } from '@garden/brain/domain/scope'
+import {
+  HelixError,
+  MeetingNotesTooLarge,
+  WriteConflict,
+} from '@garden/brain/errors'
+import type { BrainShape } from '@garden/brain/services/brain'
+import { calendarMeeting, meetingNotes, member } from '@garden/db/schema'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
+import { DateTime, Effect, Schedule, Schema } from 'effect'
+import type { Db } from '../db'
+import { removeEmails } from './plan'
+
+/** A persistence failure without provider content in its message. */
+export class MeetingNotesDatabaseError extends Schema.TaggedError<MeetingNotesDatabaseError>()(
+  'MeetingNotesDatabaseError',
+  { message: Schema.String, cause: Schema.Defect() },
+) {}
+
+/** Adapts notes ledger operations without holding transactions during external calls. */
+const notesQuery = <A>(run: () => PromiseLike<A>) =>
+  Effect.tryPromise({
+    try: async () => run(),
+    catch: (cause) =>
+      new MeetingNotesDatabaseError({
+        message: 'Meeting notes persistence failed.',
+        cause,
+      }),
+  })
+
+export type NotesRow = typeof meetingNotes.$inferSelect
+type Store = { db: Db; brain: BrainShape; workspaceId: WorkspaceId }
+type NotesText = {
+  row: NotesRow
+  memberId: string
+  name: string
+  text: string
+  modifiedTime: string
+}
+type Reconcile = {
+  restricts: boolean
+  /** A Meeting still linked to the Document after its row was deleted. */
+  unlinkedMeeting?: string | undefined
+  text?: NotesText | undefined
+  /** Keeps only members who can already read the Document. */
+  narrowOnly?: boolean | undefined
+}
+
+/** Labels a Document that no export has filled yet. */
+const MEETING_NOTES_PLACEHOLDER_LABEL = 'Meeting notes'
+
+const isPlaceholder = (document: BrainItem) =>
+  document.label === MEETING_NOTES_PLACEHOLDER_LABEL && document.body === ''
+
+/** Selects the persisted attachments of a Meeting, including deletion repair work. */
+export const notesMeetingFilter = (workspaceId: string, key: string) =>
+  and(
+    eq(meetingNotes.workspaceId, workspaceId),
+    eq(meetingNotes.meetingKey, key),
+  )
+
+const fileFilter = (workspaceId: string, fileId: string) =>
+  and(
+    eq(meetingNotes.workspaceId, workspaceId),
+    eq(meetingNotes.fileId, fileId),
+  )
+
+const audience = (item: BrainItem | null): readonly string[] =>
+  item?.scope?.kind === 'members' ? item.scope.userIds : []
+
+/**
+ * Reads a file's rows with each Meeting's pending audience in one snapshot. A
+ * narrowing save commits that audience before it touches Brain, so a
+ * reconciliation that reads it cannot restore a member being removed.
+ */
+const readLedger = (db: Db, workspaceId: string, fileId: string) =>
+  notesQuery(() =>
+    db
+      .select({ row: meetingNotes, pending: calendarMeeting.pendingUserIds })
+      .from(meetingNotes)
+      .leftJoin(
+        calendarMeeting,
+        and(
+          eq(calendarMeeting.workspaceId, meetingNotes.workspaceId),
+          eq(calendarMeeting.meetingKey, meetingNotes.meetingKey),
+        ),
+      )
+      .where(fileFilter(workspaceId, fileId))
+      .orderBy(meetingNotes.meetingKey),
+  )
+
+const conflict = () =>
+  new WriteConflict({ message: 'Meeting notes changed during reconciliation.' })
+
+/** Reuses the Meeting conflict policy for independently retried notes writes. */
+const retryNotesConflicts = <A, E extends { readonly _tag: string }>(
+  effect: Effect.Effect<A, E>,
+) =>
+  Effect.retry(effect, {
+    while: (error) => error._tag === 'WriteConflict',
+    times: 6,
+    schedule: Schedule.jittered(Schedule.exponential('100 millis')),
+  })
+
+/**
+ * Makes one file match every attached Meeting. Document revision is read
+ * before the ledger and Meetings so a concurrent restriction fences this save.
+ * A Meeting's pending audience limits it while a narrowing save is in flight,
+ * and stands in for a Meeting that save has not published yet. A detaching row no longer limits the audience or keeps its link. Only the
+ * Calendar writer that committed the detach deletes the row.
+ */
+const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
+  { db, brain, workspaceId }: Store,
+  fileId: string,
+  { restricts, unlinkedMeeting, text, narrowOnly = false }: Reconcile,
+) {
+  const key = `gdrive:${fileId}`
+  const document = yield* brain.readMeetingNotesByCanonicalKey(workspaceId, key)
+  const ledger = yield* readLedger(db, workspaceId, fileId)
+  const rows = ledger.map(({ row }) => row)
+  const attachedLedger = ledger.filter(({ row }) => !row.detaching)
+  const attached = attachedLedger.map(({ row }) => row)
+  const meetings = yield* Effect.forEach(attached, (row) =>
+    brain.readMeetingByCanonicalKey(workspaceId, row.meetingKey),
+  )
+  const audiences = meetings.map((item, index) => {
+    const pending = attachedLedger[index]?.pending ?? null
+    if (item === null) return pending ?? []
+    return pending === null
+      ? audience(item)
+      : audience(item).filter((id) => pending.includes(id))
+  })
+  const [first = [], ...rest] = audiences
+  // Until text fills it, a placeholder reveals that notes exist, so only its
+  // exporter's save may share it.
+  const sharing =
+    text !== undefined || document === null || !isPlaceholder(document)
+  // Brain reports an edge endpoint deleted since our reads as a plain
+  // HelixError; a concurrent delete is a conflict to retry from fresh reads.
+  const linking = <A, E>(
+    effect: Effect.Effect<A, E | HelixError>,
+    meeting: BrainItem,
+    documentId: BrainItem['id'],
+  ) =>
+    effect.pipe(
+      Effect.catchIf(
+        (error): error is HelixError => error instanceof HelixError,
+        (error) =>
+          Effect.gen(function* () {
+            const [current, notes] = yield* Effect.all([
+              brain.readMeetingByCanonicalKey(
+                workspaceId,
+                meeting.canonical?.value ?? '',
+              ),
+              brain.readMeetingNotesByCanonicalKey(workspaceId, key),
+            ])
+            return yield* Effect.fail(
+              current?.id === meeting.id && notes?.id === documentId
+                ? error
+                : conflict(),
+            )
+          }),
+      ),
+    )
+  const userIds = first.filter(
+    (id) =>
+      rest.every((ids) => ids.includes(id)) &&
+      ((!narrowOnly && sharing) || audience(document).includes(id)),
+  )
+
+  if (document !== null) {
+    const detached = rows
+      .filter((row) => row.detaching)
+      .map((row) => row.meetingKey)
+    if (unlinkedMeeting !== undefined) detached.push(unlinkedMeeting)
+    for (const meetingKey of detached) {
+      const meeting = yield* brain.readMeetingByCanonicalKey(
+        workspaceId,
+        meetingKey,
+      )
+      if (meeting !== null)
+        yield* linking(
+          brain.unlinkItems({
+            tenantId: workspaceId,
+            from: meeting.id,
+            to: document.id,
+            edge: 'HAS_NOTES',
+          }),
+          meeting,
+          document.id,
+        )
+    }
+    // A reattach committed after the ledger read may have linked before this
+    // unlink landed. Restart from fresh reads so it is linked again, including
+    // when this attempt would end skipped.
+    if (
+      detached.length > 0 &&
+      JSON.stringify(yield* readLedger(db, workspaceId, fileId)) !==
+        JSON.stringify(ledger)
+    )
+      return yield* Effect.fail(conflict())
+  }
+  if (userIds.length === 0) {
+    if (document !== null) {
+      yield* brain.deleteMeetingNotes({
+        tenantId: workspaceId,
+        itemId: document.id,
+        ifRevision: document.revision ?? '',
+      })
+    }
+    // Also repair a crash after deletion but before the ledger reset.
+    yield* notesQuery(() =>
+      db
+        .update(meetingNotes)
+        .set({ modifiedTime: null })
+        .where(fileFilter(workspaceId, fileId)),
+    )
+    return { kind: 'skipped' } as const
+  }
+
+  if (text !== undefined) {
+    const sourceIndex = attached.findIndex(
+      (row) => row.meetingKey === text.row.meetingKey,
+    )
+    const sourceAudience = audiences[sourceIndex] ?? []
+    const [membership] = yield* notesQuery(() =>
+      db
+        .select({ userId: member.userId })
+        .from(member)
+        .where(
+          and(
+            eq(member.organizationId, workspaceId),
+            eq(member.userId, text.memberId),
+          ),
+        )
+        .limit(1),
+    )
+    if (
+      sourceIndex < 0 ||
+      !membership ||
+      !sourceAudience.includes(text.memberId)
+    ) {
+      // Only a save with text can share a placeholder, so one this reader's
+      // earlier attempt inserted would otherwise stay readable to them. Another
+      // reader's placeholder is theirs to fill.
+      if (
+        document !== null &&
+        isPlaceholder(document) &&
+        document.origin.actor._tag === 'Human' &&
+        document.origin.actor.userId === text.memberId
+      )
+        yield* brain.deleteMeetingNotes({
+          tenantId: workspaceId,
+          itemId: document.id,
+          ifRevision: document.revision ?? '',
+        })
+      return { kind: 'skipped' } as const
+    }
+  }
+
+  if (document === null) {
+    if (text === undefined) return { kind: 'skipped' } as const
+    yield* brain.addItem(
+      {
+        tenantId: workspaceId,
+        kind: Kind.make('note'),
+        type: 'document',
+        label: MEETING_NOTES_PLACEHOLDER_LABEL,
+        body: '',
+        canonical: { type: 'gdrive', value: key },
+        scope: membersScope([text.memberId]),
+        origin: {
+          actor: { _tag: 'Human', userId: text.memberId },
+          at: yield* DateTime.now,
+        },
+      },
+      { ifRevision: null },
+    )
+    // Restart from the placeholder's revision and current audiences before filling it.
+    return yield* Effect.fail(conflict())
+  }
+
+  // Leads of different Meetings export the same file independently, so the
+  // Document keeps the Drive version of its body and refuses an older export.
+  const newer =
+    text !== undefined &&
+    (document.occurredAt === undefined ||
+      DateTime.isLessThan(
+        document.occurredAt,
+        DateTime.makeUnsafe(text.modifiedTime),
+      ))
+      ? text
+      : undefined
+  const scope = membersScope(userIds)
+  let saved = document
+  if (
+    newer !== undefined ||
+    restricts ||
+    document.scope === undefined ||
+    scopeKey(document.scope) !== scopeKey(scope)
+  ) {
+    saved = yield* brain.addItem(
+      {
+        ...document,
+        scope,
+        ...(newer === undefined
+          ? {}
+          : {
+              label: removeEmails(newer.name),
+              body: removeEmails(newer.text),
+              occurredAt: DateTime.makeUnsafe(newer.modifiedTime),
+              origin: {
+                actor: { _tag: 'Human' as const, userId: newer.memberId },
+                at: yield* DateTime.now,
+              },
+            }),
+      },
+      { ifRevision: document.revision ?? '' },
+    )
+  }
+  for (const meeting of sharing ? meetings : []) {
+    if (meeting !== null)
+      yield* linking(
+        brain.linkItems({
+          tenantId: workspaceId,
+          from: meeting.id,
+          to: saved.id,
+          edge: 'HAS_NOTES',
+          actor: saved.origin.actor,
+        }),
+        meeting,
+        saved.id,
+      )
+  }
+  const latestLedger = yield* readLedger(db, workspaceId, fileId)
+  const latestRows = latestLedger.map(({ row }) => row)
+  for (const meeting of meetings) {
+    if (
+      meeting !== null &&
+      !latestRows.some(
+        (row) => !row.detaching && row.meetingKey === meeting.canonical?.value,
+      )
+    ) {
+      yield* linking(
+        brain.unlinkItems({
+          tenantId: workspaceId,
+          from: meeting.id,
+          to: saved.id,
+          edge: 'HAS_NOTES',
+        }),
+        meeting,
+        saved.id,
+      )
+    }
+  }
+  const latestDocument = yield* brain.readMeetingNotesByCanonicalKey(
+    workspaceId,
+    key,
+  )
+  const latestMeetings = yield* Effect.forEach(attached, (row) =>
+    brain.readMeetingByCanonicalKey(workspaceId, row.meetingKey),
+  )
+  if (
+    JSON.stringify(latestLedger) !== JSON.stringify(ledger) ||
+    latestDocument?.revision !== saved.revision ||
+    latestMeetings.some(
+      (item, index) => item?.revision !== meetings[index]?.revision,
+    )
+  ) {
+    return yield* Effect.fail(conflict())
+  }
+  if (text !== undefined) {
+    yield* notesQuery(() =>
+      db
+        .update(meetingNotes)
+        .set({ modifiedTime: text.modifiedTime })
+        .where(
+          and(
+            notesMeetingFilter(workspaceId, text.row.meetingKey),
+            eq(meetingNotes.fileId, fileId),
+            eq(meetingNotes.leadUserId, text.row.leadUserId),
+            eq(meetingNotes.calendarKey, text.row.calendarKey),
+            eq(meetingNotes.googleEventId, text.row.googleEventId),
+            // The body never moves to an older version, so neither may a
+            // checkpoint written late by a slower save.
+            or(
+              isNull(meetingNotes.modifiedTime),
+              sql`${meetingNotes.modifiedTime}::timestamptz < ${text.modifiedTime}::timestamptz`,
+            ),
+          ),
+        ),
+    )
+  }
+  return { kind: 'saved' } as const
+})
+
+/** Repairs notes on every Meeting attempt, including unchanged and deleted Meetings. */
+export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
+  function* (
+    store: Store,
+    meetingKey: string,
+    {
+      restricts,
+      narrowOnly = false,
+    }: {
+      restricts: boolean
+      narrowOnly?: boolean
+    },
+  ) {
+    const rows = yield* notesQuery(() =>
+      store.db
+        .select()
+        .from(meetingNotes)
+        .where(notesMeetingFilter(store.workspaceId, meetingKey)),
+    )
+    const files = new Set(rows.map((row) => row.fileId))
+    const meeting = yield* store.brain.readMeetingByCanonicalKey(
+      store.workspaceId,
+      meetingKey,
+    )
+    if (meeting !== null) {
+      const linked = yield* store.brain.neighborhood({
+        tenantId: store.workspaceId,
+        itemId: meeting.id,
+        edge: 'HAS_NOTES',
+        direction: 'outgoing',
+        viewer: null,
+      })
+      for (const item of linked.items) {
+        if (
+          item.type === 'document' &&
+          item.canonical?.type === 'gdrive' &&
+          item.canonical.value.startsWith('gdrive:')
+        )
+          files.add(item.canonical.value.slice('gdrive:'.length))
+      }
+    }
+    for (const fileId of files) {
+      const reconcile = (narrow: boolean) =>
+        reconcileFile(store, fileId, {
+          restricts,
+          unlinkedMeeting: rows.some((row) => row.fileId === fileId)
+            ? undefined
+            : meetingKey,
+          narrowOnly: narrow,
+        })
+      // New members can push a saved body past Helix's request limit. Keep the
+      // saved version for members who already read it instead of failing sync.
+      yield* reconcile(narrowOnly).pipe(
+        Effect.catchIf(
+          (error) => error instanceof MeetingNotesTooLarge,
+          () => reconcile(true),
+        ),
+      )
+    }
+  },
+)
+
+/**
+ * Cuts every notes Document of a Meeting to the pending audience its save has
+ * committed. It runs before that save writes the Meeting, so a later failure
+ * cannot leave notes readable by members the Meeting is removing.
+ */
+export const narrowMeetingNotes = (store: Store, meetingKey: string) =>
+  reconcileMeetingNotes(store, meetingKey, {
+    restricts: true,
+    narrowOnly: true,
+  })
+
+/** Saves fetched text only through a fresh Document revision and current audience. */
+export const saveMeetingNotes = Effect.fn('MeetingNotes.save')(function* (
+  store: Store,
+  text: NotesText,
+) {
+  return yield* retryNotesConflicts(
+    reconcileFile(store, text.row.fileId, { restricts: false, text }),
+  ).pipe(
+    Effect.catchIf(
+      (error) => error instanceof MeetingNotesTooLarge,
+      () =>
+        discardPlaceholder(store, text.row.fileId).pipe(
+          Effect.as({ kind: 'oversized' } as const),
+        ),
+    ),
+  )
+})
+
+/**
+ * An oversized first export leaves no empty Document behind. A concurrent save
+ * that fills it wins; a restriction only moves the placeholder to a new
+ * revision, so the delete retries from a fresh read.
+ */
+const discardPlaceholder = ({ brain, workspaceId }: Store, fileId: string) =>
+  retryNotesConflicts(
+    Effect.gen(function* () {
+      const document = yield* brain.readMeetingNotesByCanonicalKey(
+        workspaceId,
+        `gdrive:${fileId}`,
+      )
+      if (document === null || !isPlaceholder(document)) return
+      yield* brain.deleteMeetingNotes({
+        tenantId: workspaceId,
+        itemId: document.id,
+        ifRevision: document.revision ?? '',
+      })
+    }),
+  ).pipe(Effect.withSpan('MeetingNotes.discardPlaceholder'))

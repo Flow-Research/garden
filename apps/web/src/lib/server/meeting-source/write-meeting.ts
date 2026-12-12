@@ -16,13 +16,19 @@ import {
   calendarEventLink,
   calendarMeeting,
   calendarSyncState,
+  meetingNotes,
   member,
 } from '@garden/db/schema'
-import { and, eq, getTableColumns, sql } from 'drizzle-orm'
+import { and, eq, getTableColumns, inArray, notInArray, sql } from 'drizzle-orm'
 import { DateTime, Effect, Schedule, Schema } from 'effect'
 import { writeBrainPerson } from '../brain-person'
 import type { Db } from '../db'
 import type { MeetingPlan } from './plan'
+import {
+  narrowMeetingNotes,
+  notesMeetingFilter,
+  reconcileMeetingNotes,
+} from './notes'
 import {
   calendarIsFresh,
   lockCalendarCursor,
@@ -89,6 +95,14 @@ type MeetingChange = {
   attendeesIncomplete?: boolean
   /** Makes the attendee links match the audience, using these People for new ones. */
   people?: ReadonlyMap<string, ItemId>
+  /** Only confirmMembers.details may supply this lead attachment set. */
+  notes?: {
+    fileIds: readonly string[]
+    leadUserId: string
+    calendarKey: string
+    googleEventId: string
+    occurredAt: Date
+  }
   /** Updates the Meeting's event links. */
   eventLinks?: (
     tx: MeetingTransaction,
@@ -401,16 +415,18 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
   let unconfirmed = false
   const attempt = Effect.gen(function* () {
     // Reading the version first makes any later restriction fail this save.
-    const [row = { version: 0, attendeesIncomplete: false }] =
-      yield* fromPromise(() =>
-        db
-          .select({
-            version: calendarMeeting.version,
-            attendeesIncomplete: calendarMeeting.attendeesIncomplete,
-          })
-          .from(calendarMeeting)
-          .where(meetingFilter(workspaceId, key)),
-      )
+    const [
+      row = { version: 0, attendeesIncomplete: false, pendingUserIds: null },
+    ] = yield* fromPromise(() =>
+      db
+        .select({
+          version: calendarMeeting.version,
+          attendeesIncomplete: calendarMeeting.attendeesIncomplete,
+          pendingUserIds: calendarMeeting.pendingUserIds,
+        })
+        .from(calendarMeeting)
+        .where(meetingFilter(workspaceId, key)),
+    )
     const stored = yield* brain.readMeetingByCanonicalKey(workspaceId, key)
     const copies = yield* fromPromise(() => readCopies(db))
     const change = yield* decide({ ...row, item: stored, unconfirmed }, copies)
@@ -418,31 +434,175 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     const deletes = change.item === null && stored !== null
     const { attendeesIncomplete = row.attendeesIncomplete } = change
     const nextAudience = change.item ? meetingAudience(change.item) : undefined
-    const restricts =
-      change.restricts ||
+    const narrows =
       deletes ||
-      attendeesIncomplete !== row.attendeesIncomplete ||
       (nextAudience !== undefined &&
         meetingAudience(stored).some((id) => !nextAudience.includes(id)))
+    // With no Meeting left, its attachments, including a reservation whose
+    // Meeting never published, must stop limiting shared notes.
+    const gone = change.item === null || (!change.item && stored === null)
+    const retires =
+      gone &&
+      !deletes &&
+      (yield* fromPromise(() =>
+        db
+          .select({ fileId: meetingNotes.fileId })
+          .from(meetingNotes)
+          .where(notesMeetingFilter(workspaceId, key))
+          .limit(1),
+      )).length > 0
+    // Read after the version, so a concurrent reservation fails the guard.
+    const notesRows =
+      change.notes === undefined
+        ? []
+        : yield* fromPromise(() =>
+            db
+              .select()
+              .from(meetingNotes)
+              .where(notesMeetingFilter(workspaceId, key)),
+          )
+    const reserved = new Set(
+      notesRows.filter((row) => !row.detaching).map((row) => row.fileId),
+    )
+    // Only a changed attachment set moves shared notes access.
+    const reservesNotes =
+      change.notes !== undefined &&
+      (notesRows.some((row) => row.detaching) ||
+        reserved.size !== new Set(change.notes.fileIds).size ||
+        change.notes.fileIds.some((fileId) => !reserved.has(fileId)))
+    const notesLead = change.notes
+    const movesLead =
+      notesLead !== undefined &&
+      notesRows.some(
+        (row) =>
+          row.leadUserId !== notesLead.leadUserId ||
+          row.calendarKey !== notesLead.calendarKey ||
+          row.googleEventId !== notesLead.googleEventId ||
+          row.occurredAt?.getTime() !== notesLead.occurredAt.getTime(),
+      )
+    const restricts =
+      change.restricts ||
+      reservesNotes ||
+      narrows ||
+      retires ||
+      attendeesIncomplete !== row.attendeesIncomplete
     let { version } = row
-    const restrict = async (tx: MeetingTransaction) => {
+    /** `pending` replaces the fenced audience; undefined leaves it alone. */
+    const restrict = async (
+      tx: MeetingTransaction,
+      pending?: readonly string[] | null,
+    ) => {
       await tx
         .update(calendarMeeting)
-        .set({ version: version + 1, attendeesIncomplete })
+        .set({
+          version: version + 1,
+          attendeesIncomplete,
+          ...(pending !== undefined && {
+            pendingUserIds: pending === null ? null : [...pending],
+          }),
+        })
         .where(meetingFilter(workspaceId, key))
     }
+    // Whether notes reconciliation must use this save's audience before its
+    // Meeting write lands: it removes members, or attaches a file that another
+    // Meeting's audience already limits.
+    let fenced = false
+    // A pending audience can belong to a save whose Meeting write is still in
+    // flight, so this save never widens it. Once this save's own Meeting write
+    // lands, that other write fails on its Brain revision and starts over, so
+    // the final guard may clear it.
+    const carried = row.pendingUserIds
+    const writes = Boolean(change.item) || deletes
+    const clears = writes && carried !== null
 
     if (change.item || deletes || restricts) {
       const guarded = yield* guardMeeting(store, key, version, async (tx) => {
-        if (!restricts) return 'saved'
-        const latest = await readCopies(tx)
-        if (JSON.stringify(latest) !== JSON.stringify(copies)) return 'conflict'
-        await restrict(tx)
+        fenced = narrows
+        const fileIds = reservesNotes ? (change.notes?.fileIds ?? []) : []
+        if (!fenced && fileIds.length > 0) {
+          const attached = await tx
+            .select({
+              meetingKey: meetingNotes.meetingKey,
+              fileId: meetingNotes.fileId,
+            })
+            .from(meetingNotes)
+            .where(
+              and(
+                eq(meetingNotes.workspaceId, workspaceId),
+                inArray(meetingNotes.fileId, [...fileIds]),
+                eq(meetingNotes.detaching, false),
+              ),
+            )
+          const own = new Set(
+            attached
+              .filter((row) => row.meetingKey === key)
+              .map((row) => row.fileId),
+          )
+          fenced = attached.some(
+            (row) => row.meetingKey !== key && !own.has(row.fileId),
+          )
+        }
+        if (restricts) {
+          const latest = await readCopies(tx)
+          if (JSON.stringify(latest) !== JSON.stringify(copies))
+            return 'conflict'
+          await restrict(
+            tx,
+            fenced
+              ? (nextAudience ?? []).filter(
+                  (id) => carried === null || carried.includes(id),
+                )
+              : undefined,
+          )
+        }
+        // Reservations are visible before any Brain write can narrow shared
+        // notes, and a detach commits before reconciliation widens them.
+        if (change.notes !== undefined && reservesNotes) {
+          const { fileIds, ...lead } = change.notes
+          if (fileIds.length > 0)
+            await tx
+              .insert(meetingNotes)
+              .values(
+                fileIds.map((fileId) => ({
+                  workspaceId,
+                  meetingKey: key,
+                  fileId,
+                  ...lead,
+                })),
+              )
+              .onConflictDoUpdate({
+                target: [
+                  meetingNotes.workspaceId,
+                  meetingNotes.meetingKey,
+                  meetingNotes.fileId,
+                ],
+                set: { detaching: false },
+              })
+          await tx
+            .update(meetingNotes)
+            .set({ detaching: true })
+            .where(
+              and(
+                notesMeetingFilter(workspaceId, key),
+                fileIds.length === 0
+                  ? undefined
+                  : notInArray(meetingNotes.fileId, [...fileIds]),
+              ),
+            )
+        }
+        if (gone)
+          await tx
+            .update(meetingNotes)
+            .set({ detaching: true })
+            .where(notesMeetingFilter(workspaceId, key))
         return 'saved'
       })
       if (guarded === 'superseded') return superseded
       if (restricts) version += 1
     }
+
+    // A Meeting write publishes only after notes fit this or an earlier fence.
+    if (fenced || clears) yield* narrowMeetingNotes(store, key)
 
     let item = stored
     const ifRevision = stored === null ? null : (stored.revision ?? '')
@@ -478,10 +638,22 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       }
     }
 
-    const { eventLinks } = change
-    if (eventLinks === undefined && !deletes) return processed
+    yield* reconcileMeetingNotes(store, key, { restricts: Boolean(restricts) })
+
+    const { eventLinks, notes } = change
+    if (
+      eventLinks === undefined &&
+      !deletes &&
+      !reservesNotes &&
+      !movesLead &&
+      !retires &&
+      !fenced &&
+      !clears
+    )
+      return processed
     const guarded = yield* guardMeeting(store, key, version, async (tx) => {
-      if (restricts) await restrict(tx)
+      if (restricts || clears)
+        await restrict(tx, fenced || clears ? null : undefined)
       if (deletes) {
         await tx
           .update(calendarEventLink)
@@ -489,9 +661,39 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
           .where(meetingLinksFilter(workspaceId, key))
       }
       await eventLinks?.(tx, item?.id ?? null)
+      if (notes !== undefined && notes.fileIds.length > 0) {
+        const { fileIds, ...lead } = notes
+        await tx
+          .update(meetingNotes)
+          .set(lead)
+          .where(
+            and(
+              notesMeetingFilter(workspaceId, key),
+              inArray(meetingNotes.fileId, [...fileIds]),
+            ),
+          )
+      }
+      // Reconciliation above has unlinked these files and dropped them from
+      // every shared audience. A newer lead's reattachment clears the flag.
+      await tx
+        .delete(meetingNotes)
+        .where(
+          and(
+            notesMeetingFilter(workspaceId, key),
+            eq(meetingNotes.detaching, true),
+          ),
+        )
       return 'saved'
     })
-    return guarded === 'superseded' ? superseded : processed
+    if (guarded === 'superseded') return superseded
+    // Notes above still read the pending audience this guard cleared. Members
+    // it held back regain access only from fresh reads, retried on their own
+    // so a conflict here does not repeat the restriction.
+    if (clears)
+      yield* retryConflicts(
+        reconcileMeetingNotes(store, key, { restricts: false }),
+      )
+    return processed
   })
   return yield* retryConflicts(attempt)
 })
@@ -797,6 +999,15 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       (declined(plan) && meetingAuthor(item) === userId)
     const change: MeetingChange = {
       restricts: declined(plan),
+      ...(details !== undefined && {
+        notes: {
+          fileIds: details.notesFileIds,
+          leadUserId: userId,
+          calendarKey: cursor.calendarKey,
+          googleEventId,
+          occurredAt: new Date(details.occurredAt),
+        },
+      }),
       ...(wholeAudience && {
         attendeesIncomplete:
           (details ?? candidate)?.attendeesIncomplete ?? false,

@@ -3,7 +3,7 @@ title: Brain item types
 description: How Brain uses semantic item types beside its storage labels.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-10
 ---
 
 ## What the feature does
@@ -41,10 +41,16 @@ Out of scope:
 - **Project:** Declare the type. Do not create a copy in C2.
 - **Task:** Use `issue.id` as the source id. Map `issue.title` to the searchable `label`, `issue.description` to searchable `body`, and `issue.status` to `taskStatus`. Map `issue.assignee_id` to `assigneeAgentId` only when `issue.assignee_type` is `agent`. Links connect the Task to its Team, parent Task, Project, and human assignee.
 - **Meeting:** Store Meetings under the Note storage label. Set `canonical.type` to `gcal` and use `gcal:<iCalUID>` for a single event or `gcal:<iCalUID>:<originalStartTime>` for one recurring occurrence. Set `members` scope to the eligible workspace members. Put the title in `label`, the event time in `occurredAt`, and the title, time, and attendee names in searchable `body`. Omit the names when the organizer hides the guest list. See [Google Calendar meeting source](./meeting-source.md).
-- **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as the searchable `label` and text as searchable `body`. Garden uploads use their existing canonical key as the source id and their existing Brain file route for the link. Do not add a URL field in C2. Drive sync will store the provider's own link. Uploads do not use the chat `document` table.
+- **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as the searchable `label` and text as searchable `body`. Garden uploads use their existing canonical key as the source id and their existing Brain file route for the link. Do not add a URL field in C2. See [Google Drive meeting notes](./meeting-notes.md) for the attached-notes Document mapping. Uploads do not use the chat `document` table.
 - **Decision:** Use the decision statement as the searchable title and supporting text as the searchable body. Create the item only after approval. Set `origin.actor` and `origin.at` to the approver and approval time.
 
 `AUTHORED_BY` links a Document to a person. `ABOUT` links a meeting or decision to a project. Do not link either edge to a section. `HAS_SECTION` links a Document parent to its sections. The C3 names `MEMBER_OF`, `ASSIGNED_TO`, `BELONGS_TO`, `SUBTASK_OF`, `PART_OF`, `FOLLOWS_FROM`, `MIRRORS`, `ATTENDED_BY`, `HAS_NOTES`, `AUTHORED_BY`, `ABOUT`, `DECIDED_IN`, and `DECIDED_BY` describe links, not item fields.
+
+### Drive notes Documents
+
+Attached Gemini notes use Note storage, `canonical.type = gdrive` and `canonical.value = gdrive:<fileId>`. Their label is the Drive name and their body is the exported text, with emails removed and line breaks retained. The reading member is the Human origin actor. A Meeting links to these Documents through `linkItems` with `HAS_NOTES`.
+
+Their scope is limited to the Meeting audience, or to the intersection when several Meetings use one file. It can stay narrower, for example while a Meeting update is pending or when a wider audience would exceed the Helix request limit. See [saving and access](./meeting-notes.md#saving-and-access). New Documents start as empty, single-member placeholders before revision-guarded content saves. A narrow revision-guarded source delete matches only Note storage Documents with a `gdrive:` key and cannot delete uploaded Files.
 
 ## Core relationships
 
@@ -90,4 +96,4 @@ After the Garden-dev apply completes, set the production Helix values. Run the s
 ## Gaps and follow-up
 
 - Type-filtered search can use SDK 4.1.0 `textSearchWith`. It runs on Helix v0.0.21, locally and in the deployed Brain. Deployed Notes have no `type` yet, so filtering by type needs a backfill first. Track this as separate work.
-- Native thin-copy sync is specified in #528. `deleteItemByKey` and the reserved prefixes are its first part. Google Drive sync and approved decision extraction remain separate work.
+- Native thin-copy sync is specified in #528. `deleteItemByKey` and the reserved prefixes are its first part. Full Google Drive sync and approved decision extraction remain separate work. Attached Gemini notes are the narrow Drive source described above.

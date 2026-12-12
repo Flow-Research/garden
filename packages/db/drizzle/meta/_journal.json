@@ -533,6 +533,27 @@
       "when": 1796825527644,
       "tag": "0075_projects",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796928858564,
+      "tag": "0076_meeting_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1796932431364,
+      "tag": "0077_meeting_pending_audience",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1796934560542,
+      "tag": "0078_meeting_notes_window",
+      "breakpoints": true
     }
   ]
 }

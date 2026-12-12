@@ -27,7 +27,10 @@ const metadataSchema = z.object({
   mimeType: z.string(),
   modifiedTime: z.iso.datetime({ offset: true }),
   trashed: z.boolean(),
+  owners: z.array(z.object({ emailAddress: z.string().optional() })).optional(),
 })
+
+const versionSchema = metadataSchema.pick({ id: true, modifiedTime: true })
 
 const exportedFileSchema = z.object({
   _tag: z.literal('ToolFile'),
@@ -66,6 +69,7 @@ type DriveExecutor = Pick<GardenExecutor, 'execute'> & {
 
 type DriveNotesInput = {
   readonly fileId: string
+  readonly organizerEmail: string
   readonly lastModifiedTime?: string | null
 }
 
@@ -165,7 +169,7 @@ const readConnection = Effect.fn('GoogleDrive.readConnection')(function* (
   executor: DriveExecutor,
   tools: readonly Tool[],
   connection: ConnectionName,
-  { fileId, lastModifiedTime }: DriveNotesInput,
+  { fileId, organizerEmail, lastModifiedTime }: DriveNotesInput,
 ) {
   const metadata = yield* callGoogleDriveReadTool(
     executor,
@@ -174,7 +178,7 @@ const readConnection = Effect.fn('GoogleDrive.readConnection')(function* (
     metadataTool,
     {
       fileId,
-      fields: 'id,name,mimeType,modifiedTime,trashed',
+      fields: 'id,name,mimeType,modifiedTime,trashed,owners(emailAddress)',
       supportsAllDrives: true,
     },
   )
@@ -184,11 +188,16 @@ const readConnection = Effect.fn('GoogleDrive.readConnection')(function* (
   if (!parsed.success || parsed.data.id !== fileId) {
     return yield* unexpectedResponse()
   }
-  const { name, mimeType, modifiedTime, trashed } = parsed.data
+  const { name, mimeType, modifiedTime, trashed, owners } = parsed.data
   if (
     trashed ||
     mimeType !== 'application/vnd.google-apps.document' ||
-    !isGeminiNotesTitle(name)
+    !isGeminiNotesTitle(name) ||
+    !owners?.some(
+      (owner) =>
+        owner.emailAddress &&
+        owner.emailAddress.toLowerCase() === organizerEmail.toLowerCase(),
+    )
   ) {
     return unavailable
   }
@@ -219,7 +228,23 @@ const readConnection = Effect.fn('GoogleDrive.readConnection')(function* (
         message: 'Google Drive returned invalid plain text.',
       }),
   })
-  // Keep the pre-export version so a concurrent edit is visible on the next read.
+  // Drive exports the current revision, so text from an export that overlapped
+  // an edit has no known version. The caller retries the read.
+  const after = yield* callGoogleDriveReadTool(
+    executor,
+    tools,
+    connection,
+    metadataTool,
+    { fileId, fields: 'id,modifiedTime', supportsAllDrives: true },
+  )
+  if (after.kind === 'unavailable') return after
+  const version = versionSchema.safeParse(after.value)
+  if (!version.success || version.data.id !== fileId) {
+    return yield* unexpectedResponse()
+  }
+  if (version.data.modifiedTime !== modifiedTime) {
+    return yield* failed('Google Drive notes changed during export.')
+  }
   return { kind: 'notes', text, name, modifiedTime } as const
 })
 

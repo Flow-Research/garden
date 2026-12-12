@@ -1,0 +1,1842 @@
+import { randomUUID } from 'node:crypto'
+import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
+import { membersScope } from '@garden/brain/domain/scope'
+import { HelixError, MeetingNotesTooLarge } from '@garden/brain/errors'
+import { LABELS, PROPS, SOURCE_KEY_PROP } from '@garden/brain/helix'
+import { Brain, type BrainShape } from '@garden/brain/services/brain'
+import { EMBEDDING_DIM } from '@garden/brain/services/embeddings'
+import { makeWorkerBrainLive } from '@garden/brain/services/worker'
+import {
+  calendarMeeting,
+  calendarSyncState,
+  meetingNotes,
+  member,
+  organization,
+  user,
+} from '@garden/db/schema'
+import { startTestDb, type TestDb } from '@garden/db/testing'
+import { and, eq, sql } from 'drizzle-orm'
+import { DateTime, Effect } from 'effect'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import type { Db } from '../db'
+import type { GoogleCalendarEvent } from '../google-calendar-reader'
+import { expireMeetingAccess } from './expire-access'
+import { saveMeetingNotes } from './notes'
+import { planMeeting } from './plan'
+import { writeMeeting } from './write-meeting'
+
+const helixUrl = 'http://localhost:6968'
+const firstModifiedTime = '2026-12-01T15:00:00Z'
+const editedModifiedTime = '2026-12-02T15:00:00Z'
+
+async function documentCount(workspaceId: WorkspaceId, fileId: string) {
+  const equals = (property: string, value: string) => ({
+    eq: { left: { property }, right: { constant: { string: value } } },
+  })
+  const response = await fetch(`${helixUrl}/v2/query`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      request_type: 'read',
+      query_name: 'brain.test_meeting_notes_count',
+      query: {
+        read: {
+          entries: [
+            {
+              query: {
+                name: 'notes',
+                root: {
+                  value_map: {
+                    input: {
+                      nodes_where: {
+                        predicate: {
+                          and: {
+                            predicates: [
+                              equals('$label', LABELS.Note),
+                              equals(PROPS.tenantId, workspaceId),
+                              equals(SOURCE_KEY_PROP, `gdrive:${fileId}`),
+                            ],
+                          },
+                        },
+                      },
+                    },
+                    properties: ['$id'],
+                  },
+                },
+              },
+            },
+          ],
+          returns: ['notes'],
+        },
+      },
+    }),
+  })
+  expect(response.ok).toBe(true)
+  return z
+    .object({ notes: z.array(z.record(z.string(), z.unknown())) })
+    .parse(await response.json()).notes.length
+}
+
+async function setup(db: Db) {
+  const workspaceId = WorkspaceId.make(randomUUID())
+  const ada = {
+    id: randomUUID(),
+    name: 'Ada',
+    email: `ada-${workspaceId}@example.test`,
+  }
+  const tunde = {
+    id: randomUUID(),
+    name: 'Tunde',
+    email: `tunde-${workspaceId}@example.test`,
+  }
+  const third = {
+    id: randomUUID(),
+    name: 'Third',
+    email: `third-${workspaceId}@example.test`,
+  }
+  const members = [ada, tunde, third]
+  const uid = randomUUID()
+  const fileId = randomUUID()
+  const key = `gcal:${uid}`
+  await db
+    .insert(organization)
+    .values({ id: workspaceId, name: 'Workspace', slug: workspaceId })
+  await db.insert(user).values(members)
+  await db
+    .insert(member)
+    .values(
+      members.map(({ id }) => ({ organizationId: workspaceId, userId: id })),
+    )
+  const cursor = (userId: string) => ({
+    runId: `notes-run-${userId}`,
+    calendarKey: userId,
+    syncToken: 'initial',
+    windowStart: new Date('2026-01-01'),
+  })
+  await db.insert(calendarSyncState).values(
+    members.map(({ id }) => ({
+      workspaceId,
+      userId: id,
+      ...cursor(id),
+      lastSyncedAt: new Date(),
+    })),
+  )
+  const brain = await Effect.runPromise(
+    Brain.pipe(
+      Effect.provide(
+        makeWorkerBrainLive({
+          baseUrl: helixUrl,
+          ai: {
+            run: async () => ({
+              data: [Array.from({ length: EMBEDDING_DIM }, () => 1)],
+            }),
+          },
+          files: { get: () => Promise.reject(new Error('unused files')) },
+        }),
+      ),
+    ),
+  )
+  await Effect.runPromise(brain.ensureIndexes())
+  const membersByEmail = new Map(
+    members.map(({ email, ...value }) => [email, value]),
+  )
+  const event = (
+    userId: string,
+    changes: Partial<GoogleCalendarEvent> = {},
+  ): GoogleCalendarEvent => ({
+    id: `${userId}-${changes.iCalUID ?? uid}`,
+    iCalUID: uid,
+    summary: 'Notes integration meeting',
+    status: 'confirmed',
+    start: { dateTime: '2026-12-01T14:00:00Z' },
+    organizer: { email: ada.email, self: userId === ada.id },
+    attendees: [ada, tunde].map(({ id, email }) => ({
+      email,
+      self: id === userId,
+      responseStatus: 'accepted',
+    })),
+    attachments: [
+      {
+        fileId,
+        title: 'Planning - Notes by Gemini',
+        mimeType: 'application/vnd.google-apps.document',
+      },
+    ],
+    ...changes,
+  })
+  const live = new Map<string, GoogleCalendarEvent>()
+  const readCopy = vi.fn<Parameters<typeof writeMeeting>[0]['readCopy']>(
+    async (userId, _calendarKey, googleEventId) => {
+      const copy = live.get(`${userId}:${googleEventId}`)
+      return copy === undefined
+        ? null
+        : planMeeting(copy, userId, membersByEmail)
+    },
+  )
+  const write = (userId: string, copy = event(userId), writer = brain) => {
+    live.set(`${userId}:${copy.id}`, copy)
+    return Effect.runPromise(
+      writeMeeting({
+        db,
+        brain: writer,
+        workspaceId,
+        userId,
+        googleEventId: copy.id,
+        cursor: cursor(userId),
+        plan: planMeeting(copy, userId, membersByEmail),
+        organizerUserId: membersByEmail.get(
+          copy.organizer?.email?.toLowerCase() ?? '',
+        )?.id,
+        readCopy,
+      }),
+    )
+  }
+  const rows = () =>
+    db
+      .select()
+      .from(meetingNotes)
+      .where(eq(meetingNotes.workspaceId, workspaceId))
+  const row = async (meetingKey = key) => {
+    const found = (await rows()).find(
+      (value) => value.meetingKey === meetingKey,
+    )
+    if (found === undefined) throw new Error('Missing notes row')
+    return found
+  }
+  const document = () =>
+    Effect.runPromise(
+      brain.readMeetingNotesByCanonicalKey(workspaceId, `gdrive:${fileId}`),
+    )
+  const meeting = (meetingKey = key) =>
+    Effect.runPromise(brain.readMeetingByCanonicalKey(workspaceId, meetingKey))
+  const save = async (
+    values: {
+      memberId?: string
+      name?: string
+      text?: string
+      modifiedTime?: string
+      writer?: BrainShape
+      meetingKey?: string
+    } = {},
+  ) =>
+    Effect.runPromise(
+      saveMeetingNotes(
+        { db, brain: values.writer ?? brain, workspaceId },
+        {
+          row: await row(values.meetingKey),
+          memberId: values.memberId ?? ada.id,
+          name: values.name ?? 'Planning - Notes by Gemini',
+          text: values.text ?? 'Decisions\nNext steps\n',
+          modifiedTime: values.modifiedTime ?? firstModifiedTime,
+        },
+      ),
+    )
+  const read = (itemId: string, userId: string) =>
+    Effect.runPromise(
+      brain.read(ItemId.make(itemId), workspaceId, {
+        userId,
+        teamIds: new Set(),
+      }),
+    )
+  const noteLinks = async (meetingKey = key) => {
+    const item = await meeting(meetingKey)
+    if (item === null) return []
+    const graph = await Effect.runPromise(
+      brain.neighborhood({
+        tenantId: workspaceId,
+        itemId: item.id,
+        viewer: null,
+        edge: 'HAS_NOTES',
+        direction: 'outgoing',
+      }),
+    )
+    return graph.edges.map((edge) => edge.to)
+  }
+  const decline = (userId: string) =>
+    event(userId, {
+      attendees: event(userId).attendees?.map((attendee) =>
+        attendee.email === tunde.email
+          ? { ...attendee, responseStatus: 'declined' }
+          : attendee,
+      ),
+    })
+  return {
+    db,
+    workspaceId,
+    brain,
+    ada,
+    tunde,
+    third,
+    uid,
+    key,
+    fileId,
+    event,
+    live,
+    readCopy,
+    write,
+    rows,
+    row,
+    document,
+    meeting,
+    save,
+    read,
+    noteLinks,
+    decline,
+  }
+}
+
+describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
+  'Meeting notes persistence',
+  () => {
+    let testDb: TestDb
+    beforeAll(async () => {
+      testDb = await startTestDb()
+    })
+    afterAll(async () => {
+      await testDb?.cleanup()
+    })
+
+    it('saves the canonical Document, exact audience and HAS_NOTES link; reruns and edits reuse it', async () => {
+      const context = await setup(testDb.db)
+      const {
+        ada,
+        tunde,
+        third,
+        workspaceId,
+        fileId,
+        write,
+        save,
+        document,
+        noteLinks,
+        read,
+        row,
+      } = context
+      await write(ada.id)
+      await expect(row()).resolves.toMatchObject({
+        leadUserId: ada.id,
+        calendarKey: ada.id,
+        googleEventId: context.event(ada.id).id,
+        modifiedTime: null,
+      })
+      await save({
+        name: 'Planning contact@example.test - Notes by Gemini',
+        text: 'Ask ada@example.test\n\nNext: tunde@example.test\nDone\n',
+      })
+      const saved = await document()
+      expect(saved).toMatchObject({
+        type: 'document',
+        kind: 'note',
+        canonical: { type: 'gdrive', value: `gdrive:${fileId}` },
+        label: 'Planning  - Notes by Gemini',
+        body: 'Ask \n\nNext: \nDone\n',
+        scope: membersScope([ada.id, tunde.id]),
+        origin: { actor: { _tag: 'Human', userId: ada.id } },
+      })
+      if (saved === null) throw new Error('Missing document')
+      await expect(read(saved.id, ada.id)).resolves.not.toBeNull()
+      await expect(read(saved.id, tunde.id)).resolves.not.toBeNull()
+      await expect(read(saved.id, third.id)).resolves.toBeNull()
+      await expect(noteLinks()).resolves.toEqual([saved.id])
+      await expect(row()).resolves.toMatchObject({
+        modifiedTime: firstModifiedTime,
+      })
+      await save()
+      await save({ text: 'Edited\nnotes', modifiedTime: editedModifiedTime })
+      await expect(document()).resolves.toMatchObject({
+        id: saved.id,
+        body: 'Edited\nnotes',
+      })
+      await expect(noteLinks()).resolves.toEqual([saved.id])
+      await expect(row()).resolves.toMatchObject({
+        modifiedTime: editedModifiedTime,
+      })
+      await expect(documentCount(workspaceId, fileId)).resolves.toBe(1)
+    })
+
+    it('does not import a non-lead guest’s private attachment', async () => {
+      const { ada, tunde, fileId, event, write, rows } = await setup(testDb.db)
+      await write(ada.id)
+      await write(
+        tunde.id,
+        event(tunde.id, {
+          attachments: [
+            {
+              fileId: 'private-guest-file',
+              title: 'Private - Notes by Gemini',
+              mimeType: 'application/vnd.google-apps.document',
+            },
+          ],
+        }),
+      )
+      expect((await rows()).map((value) => value.fileId)).toEqual([fileId])
+    })
+
+    it('updates the saved lead copy when the organizer takes over', async () => {
+      const { ada, tunde, event, write, row } = await setup(testDb.db)
+      await write(tunde.id)
+      await expect(row()).resolves.toMatchObject({
+        leadUserId: tunde.id,
+        calendarKey: tunde.id,
+        googleEventId: event(tunde.id).id,
+      })
+      await write(ada.id)
+      await expect(row()).resolves.toMatchObject({
+        leadUserId: ada.id,
+        calendarKey: ada.id,
+        googleEventId: event(ada.id).id,
+      })
+    })
+
+    it.each(['decline', 'removal', 'single-copy cancellation'] as const)(
+      'revokes notes on %s, then grants a confirmed join',
+      async (operation) => {
+        const { ada, tunde, event, write, save, document, decline } =
+          await setup(testDb.db)
+        await write(ada.id)
+        await write(tunde.id)
+        await save()
+        const original = await document()
+        if (operation === 'decline') await write(tunde.id, decline(tunde.id))
+        else if (operation === 'removal')
+          await write(
+            ada.id,
+            event(ada.id, {
+              attendees: [
+                { email: ada.email, self: true, responseStatus: 'accepted' },
+              ],
+            }),
+          )
+        else
+          await write(tunde.id, { id: event(tunde.id).id, status: 'cancelled' })
+        await expect(document()).resolves.toMatchObject({
+          id: original?.id,
+          scope: membersScope([ada.id]),
+        })
+        await write(ada.id)
+        await write(tunde.id)
+        await expect(document()).resolves.toMatchObject({
+          id: original?.id,
+          scope: membersScope([ada.id, tunde.id]),
+        })
+      },
+    )
+
+    it('keeps notes, row and link when the whole meeting is cancelled', async () => {
+      const { ada, event, write, save, document, rows, noteLinks } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const original = await document()
+      await write(ada.id, { id: event(ada.id).id, status: 'cancelled' })
+      await expect(document()).resolves.toMatchObject({
+        id: original?.id,
+        body: original?.body,
+        scope: original?.scope,
+      })
+      await expect(rows()).resolves.toHaveLength(1)
+      await expect(noteLinks()).resolves.toEqual([original?.id])
+    })
+
+    it('expires notes access when an incomplete guest list can no longer confirm a member', async () => {
+      const {
+        db,
+        workspaceId,
+        brain,
+        ada,
+        tunde,
+        event,
+        write,
+        save,
+        document,
+      } = await setup(testDb.db)
+      const hidden = (id: string) =>
+        event(id, {
+          organizer: { email: 'external@example.test' },
+          guestsCanSeeOtherGuests: false,
+        })
+      await write(ada.id, hidden(ada.id))
+      await write(tunde.id, hidden(tunde.id))
+      await save()
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([ada.id, tunde.id]),
+      })
+      await db
+        .update(calendarSyncState)
+        .set({ lastSyncedAt: new Date(Date.now() - 25 * 60 * 60 * 1000) })
+        .where(
+          and(
+            eq(calendarSyncState.workspaceId, workspaceId),
+            eq(calendarSyncState.userId, tunde.id),
+          ),
+        )
+      await Effect.runPromise(
+        expireMeetingAccess(db).pipe(Effect.provideService(Brain, brain)),
+      )
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([ada.id]),
+      })
+    })
+
+    it('deletes notes and their row with a Meeting', async () => {
+      const { ada, tunde, event, write, save, document, meeting, rows } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const declined = event(ada.id, {
+        attendees: [ada, tunde].map(({ email }) => ({
+          email,
+          self: email === ada.email,
+          responseStatus: 'declined',
+        })),
+      })
+      await write(ada.id, declined)
+      await expect(meeting()).resolves.toBeNull()
+      await expect(document()).resolves.toBeNull()
+      await expect(rows()).resolves.toEqual([])
+      await write(ada.id, declined)
+      await expect(document()).resolves.toBeNull()
+    })
+
+    it('keeps a shared file for the other Meeting when one Meeting is deleted', async () => {
+      const {
+        ada,
+        tunde,
+        third,
+        event,
+        write,
+        save,
+        document,
+        meeting,
+        rows,
+        noteLinks,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const secondUid = randomUUID()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: secondUid,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'accepted' }],
+        }),
+      )
+      const shared = await document()
+      expect(shared?.scope).toEqual(membersScope([tunde.id]))
+      await write(
+        ada.id,
+        event(ada.id, {
+          attendees: [ada, tunde].map(({ email }) => ({
+            email,
+            self: email === ada.email,
+            responseStatus: 'declined',
+          })),
+        }),
+      )
+      await expect(meeting()).resolves.toBeNull()
+      expect((await rows()).map((value) => value.meetingKey)).toEqual([
+        `gcal:${secondUid}`,
+      ])
+      await expect(document()).resolves.toMatchObject({
+        id: shared?.id,
+        body: shared?.body,
+        scope: membersScope([tunde.id, third.id]),
+      })
+      await expect(noteLinks(`gcal:${secondUid}`)).resolves.toEqual([
+        shared?.id,
+      ])
+    })
+
+    it('retires a reservation whose Meeting never published', async () => {
+      const { db, ada, tunde, key, event, write, save, document, row, rows } =
+        await setup(testDb.db)
+      await write(ada.id)
+      const abandonedUid = randomUUID()
+      const abandoned = event(ada.id, {
+        iCalUID: abandonedUid,
+        attendees: [ada, tunde].map(({ email }) => ({
+          email,
+          self: email === ada.email,
+          responseStatus: 'declined',
+        })),
+      })
+      // A Calendar writer reserved the file, then stopped before its Meeting.
+      await db.insert(meetingNotes).values({
+        ...(await row()),
+        meetingKey: `gcal:${abandonedUid}`,
+        googleEventId: abandoned.id,
+      })
+      await save()
+      await expect(document()).resolves.toBeNull()
+      await write(ada.id, abandoned)
+      expect((await rows()).map((value) => value.meetingKey)).toEqual([key])
+      await save()
+      await expect(document()).resolves.toMatchObject({
+        body: 'Decisions\nNext steps\n',
+        scope: membersScope([ada.id, tunde.id]),
+      })
+    })
+
+    it('skips fetched text when the reading member was removed before save', async () => {
+      const { ada, tunde, write, save, document, decline } = await setup(
+        testDb.db,
+      )
+      await write(ada.id)
+      await save()
+      await write(tunde.id, decline(tunde.id))
+      await expect(
+        save({
+          memberId: tunde.id,
+          text: 'Must never be saved',
+          modifiedTime: editedModifiedTime,
+        }),
+      ).resolves.toEqual({ kind: 'skipped' })
+      await expect(document()).resolves.toMatchObject({
+        body: 'Decisions\nNext steps\n',
+        scope: membersScope([ada.id]),
+      })
+    })
+
+    it.each(['placeholder creation', 'text save'] as const)(
+      'fences a removal during %s',
+      async (boundary) => {
+        const { brain, ada, tunde, write, save, document, decline, read } =
+          await setup(testDb.db)
+        await write(ada.id)
+        if (boundary === 'text save') await save()
+        let interleaved = false
+        const writer: BrainShape = {
+          ...brain,
+          addItem: (...args) =>
+            Effect.gen(function* () {
+              if (
+                !interleaved &&
+                args[0].type === 'document' &&
+                (boundary === 'placeholder creation'
+                  ? args[0].body === ''
+                  : args[0].body === 'Fetched private text')
+              ) {
+                interleaved = true
+                if (boundary === 'placeholder creation') {
+                  const placeholder = yield* brain.addItem(...args)
+                  yield* Effect.promise(() =>
+                    write(tunde.id, decline(tunde.id)),
+                  )
+                  return placeholder
+                }
+                yield* Effect.promise(() => write(tunde.id, decline(tunde.id)))
+              }
+              return yield* brain.addItem(...args)
+            }),
+        }
+        await save({
+          memberId: tunde.id,
+          text: 'Fetched private text',
+          modifiedTime: editedModifiedTime,
+          writer,
+        })
+        expect(interleaved).toBe(true)
+        const saved = await document()
+        // Narrowing the placeholder to readers it already had leaves nobody,
+        // so it is deleted before the Meeting removes Tunde.
+        if (boundary === 'placeholder creation') expect(saved).toBeNull()
+        else {
+          expect(saved?.body).toBe('Decisions\nNext steps\n')
+          expect(saved?.scope).toEqual(membersScope([ada.id]))
+          if (saved === null)
+            throw new Error('Missing document after restriction')
+          await expect(read(saved.id, tunde.id)).resolves.toBeNull()
+        }
+      },
+    )
+
+    it('cannot fill a placeholder when removal completed before its insert', async () => {
+      const { brain, ada, tunde, write, save, document, decline } = await setup(
+        testDb.db,
+      )
+      await write(ada.id)
+      let interleaved = false
+      const writer: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (
+              !interleaved &&
+              args[0].type === 'document' &&
+              args[0].body === ''
+            ) {
+              interleaved = true
+              yield* Effect.promise(() => write(tunde.id, decline(tunde.id)))
+            }
+            return yield* brain.addItem(...args)
+          }),
+      }
+      await expect(
+        save({ memberId: tunde.id, text: 'Fetched while invited', writer }),
+      ).resolves.toEqual({ kind: 'skipped' })
+      expect(interleaved).toBe(true)
+      // The placeholder was scoped to Tunde alone, so it must not outlive the
+      // save that can no longer fill it.
+      await expect(document()).resolves.toBeNull()
+      await write(ada.id, decline(ada.id))
+      await save({ text: 'Current audience only' })
+      await expect(document()).resolves.toMatchObject({
+        body: 'Current audience only',
+        scope: membersScope([ada.id]),
+      })
+    })
+
+    it('leaves another reader’s placeholder when a removed reader’s save is skipped', async () => {
+      const {
+        brain,
+        workspaceId,
+        fileId,
+        ada,
+        tunde,
+        write,
+        save,
+        document,
+        decline,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await write(tunde.id, decline(tunde.id))
+      // Ada's save has inserted its placeholder and is about to fill it.
+      await Effect.runPromise(
+        brain.addItem(
+          {
+            tenantId: workspaceId,
+            kind: Kind.make('note'),
+            type: 'document',
+            label: 'Meeting notes',
+            body: '',
+            canonical: { type: 'gdrive', value: `gdrive:${fileId}` },
+            scope: membersScope([ada.id]),
+            origin: {
+              actor: { _tag: 'Human', userId: ada.id },
+              at: DateTime.makeUnsafe(new Date()),
+            },
+          },
+          { ifRevision: null },
+        ),
+      )
+      const placeholder = await document()
+      await expect(
+        save({ memberId: tunde.id, text: 'Fetched while invited' }),
+      ).resolves.toEqual({ kind: 'skipped' })
+      await expect(document()).resolves.toMatchObject({
+        id: placeholder?.id,
+        revision: placeholder?.revision,
+      })
+    })
+
+    it('does not save a fetched document after its attachment row is removed', async () => {
+      const { db, brain, workspaceId, ada, event, write, save, document, row } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const fetchedRow = await row()
+      await write(ada.id, event(ada.id, { attachments: [] }))
+      await expect(
+        Effect.runPromise(
+          saveMeetingNotes(
+            { db, brain, workspaceId },
+            {
+              row: fetchedRow,
+              memberId: ada.id,
+              name: 'Planning - Notes by Gemini',
+              text: 'Detached private text',
+              modifiedTime: editedModifiedTime,
+            },
+          ),
+        ),
+      ).resolves.toEqual({ kind: 'skipped' })
+      await expect(document()).resolves.toBeNull()
+    })
+
+    it('skips and unlinks a save from an attachment being removed', async () => {
+      const {
+        db,
+        workspaceId,
+        ada,
+        tunde,
+        third,
+        key,
+        event,
+        write,
+        save,
+        document,
+        noteLinks,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const secondUid = randomUUID()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: secondUid,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'accepted' }],
+        }),
+      )
+      const shared = await document()
+      // A Calendar writer committed the detach, then stopped before reconciling.
+      await db
+        .update(meetingNotes)
+        .set({ detaching: true })
+        .where(
+          and(
+            eq(meetingNotes.workspaceId, workspaceId),
+            eq(meetingNotes.meetingKey, key),
+          ),
+        )
+      await expect(
+        save({
+          text: 'Detached private text',
+          modifiedTime: editedModifiedTime,
+        }),
+      ).resolves.toEqual({ kind: 'skipped' })
+      await expect(document()).resolves.toMatchObject({
+        id: shared?.id,
+        body: shared?.body,
+      })
+      await expect(noteLinks()).resolves.toEqual([])
+      await expect(noteLinks(`gcal:${secondUid}`)).resolves.toEqual([
+        shared?.id,
+      ])
+    })
+
+    it('restarts a skipped save whose stale detach unlink landed after a reattach', async () => {
+      const {
+        brain,
+        db,
+        workspaceId,
+        ada,
+        tunde,
+        third,
+        key,
+        event,
+        write,
+        save,
+        document,
+        meeting,
+        noteLinks,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const secondUid = randomUUID()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: secondUid,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'accepted' }],
+        }),
+      )
+      await db
+        .update(meetingNotes)
+        .set({ detaching: true })
+        .where(
+          and(
+            eq(meetingNotes.workspaceId, workspaceId),
+            eq(meetingNotes.meetingKey, key),
+          ),
+        )
+      const detached = await meeting()
+      let reattached = false
+      const writer: BrainShape = {
+        ...brain,
+        unlinkItems: (...args) =>
+          Effect.gen(function* () {
+            if (!reattached && args[0].from === detached?.id) {
+              reattached = true
+              // The lead's next save attaches the file again and links it.
+              yield* Effect.promise(() => write(ada.id))
+              const links = yield* Effect.promise(() => noteLinks())
+              expect(links).toHaveLength(1)
+            }
+            return yield* brain.unlinkItems(...args)
+          }),
+      }
+      await expect(
+        save({
+          text: 'Saved after reattach',
+          modifiedTime: editedModifiedTime,
+          writer,
+        }),
+      ).resolves.toEqual({ kind: 'saved' })
+      expect(reattached).toBe(true)
+      const saved = await document()
+      expect(saved?.body).toBe('Saved after reattach')
+      await expect(noteLinks()).resolves.toEqual([saved?.id])
+      await expect(noteLinks(`gcal:${secondUid}`)).resolves.toEqual([saved?.id])
+    })
+
+    it('keeps the newer body and checkpoint when an older export saves late', async () => {
+      const { ada, write, save, document, row } = await setup(testDb.db)
+      await write(ada.id)
+      await save({ text: 'Edited\nnotes', modifiedTime: editedModifiedTime })
+      await expect(save({ text: 'Older export' })).resolves.toEqual({
+        kind: 'saved',
+      })
+      await expect(document()).resolves.toMatchObject({ body: 'Edited\nnotes' })
+      await expect(row()).resolves.toMatchObject({
+        modifiedTime: editedModifiedTime,
+      })
+    })
+
+    it.each(['restriction', 'deletion'] as const)(
+      'revokes notes before a failure after the Meeting %s, then repairs on retry',
+      async (operation) => {
+        const {
+          brain,
+          ada,
+          tunde,
+          event,
+          write,
+          save,
+          document,
+          decline,
+          read,
+        } = await setup(testDb.db)
+        await write(ada.id)
+        await save()
+        const original = await document()
+        if (original === null) throw new Error('Missing notes Document')
+        let written = false
+        const wrote = Effect.sync(() => {
+          written = true
+        })
+        const broken: BrainShape = {
+          ...brain,
+          addItem: (...args) =>
+            brain
+              .addItem(...args)
+              .pipe(
+                Effect.tap(() =>
+                  args[0].type === 'meeting' ? wrote : Effect.void,
+                ),
+              ),
+          deleteMeeting: (...args) =>
+            brain.deleteMeeting(...args).pipe(Effect.tap(() => wrote)),
+          readMeetingNotesByCanonicalKey: (...args) =>
+            written
+              ? Effect.fail(
+                  new HelixError({
+                    message: 'Injected notes read failure',
+                    status: 503,
+                  }),
+                )
+              : brain.readMeetingNotesByCanonicalKey(...args),
+        }
+        const copy =
+          operation === 'restriction'
+            ? decline(ada.id)
+            : event(ada.id, {
+                attendees: [ada, tunde].map(({ email }) => ({
+                  email,
+                  self: email === ada.email,
+                  responseStatus: 'declined',
+                })),
+              })
+        await expect(write(ada.id, copy, broken)).rejects.toBeInstanceOf(
+          HelixError,
+        )
+        expect(written).toBe(true)
+        await expect(read(original.id, tunde.id)).resolves.toBeNull()
+        await write(ada.id, copy)
+        const repaired = await document()
+        expect(repaired === null).toBe(operation === 'deletion')
+        expect(repaired?.scope ?? null).toEqual(
+          operation === 'deletion' ? null : membersScope([ada.id]),
+        )
+      },
+    )
+
+    it('keeps a removed member out when a refresh saves between narrowing and a failed Meeting write', async () => {
+      const {
+        db,
+        workspaceId,
+        brain,
+        key,
+        ada,
+        tunde,
+        write,
+        save,
+        document,
+        meeting,
+        decline,
+        read,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      let failed = false
+      const broken: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (args[0].type !== 'meeting') return yield* brain.addItem(...args)
+            // The refresh reads the narrowed Document but the old Meeting.
+            yield* Effect.promise(() =>
+              save({
+                text: 'Concurrent refresh',
+                modifiedTime: editedModifiedTime,
+              }),
+            )
+            failed = true
+            return yield* Effect.fail(
+              new HelixError({
+                message: 'Injected Meeting write failure',
+                status: 503,
+              }),
+            )
+          }),
+      }
+      await expect(
+        write(ada.id, decline(ada.id), broken),
+      ).rejects.toBeInstanceOf(HelixError)
+      expect(failed).toBe(true)
+      expect((await meeting())?.scope).toEqual(membersScope([ada.id, tunde.id]))
+      const refreshed = await document()
+      if (refreshed === null) throw new Error('Missing notes Document')
+      expect(refreshed.body).toBe('Concurrent refresh')
+      await expect(read(refreshed.id, tunde.id)).resolves.toBeNull()
+      await expect(read(refreshed.id, ada.id)).resolves.not.toBeNull()
+      // The pending audience outlives the failed write.
+      await save({
+        text: 'Later refresh',
+        modifiedTime: '2026-12-03T15:00:00Z',
+      })
+      await expect(read(refreshed.id, tunde.id)).resolves.toBeNull()
+
+      await write(ada.id, decline(ada.id))
+      const [fence] = await db
+        .select({ pending: calendarMeeting.pendingUserIds })
+        .from(calendarMeeting)
+        .where(
+          and(
+            eq(calendarMeeting.workspaceId, workspaceId),
+            eq(calendarMeeting.meetingKey, key),
+          ),
+        )
+      expect(fence?.pending).toBeNull()
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([ada.id]),
+      })
+    })
+
+    it('restores a kept member once a save after a failed restriction clears its pending audience', async () => {
+      const {
+        db,
+        workspaceId,
+        brain,
+        key,
+        ada,
+        tunde,
+        write,
+        save,
+        document,
+        decline,
+        read,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const broken: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          args[0].type === 'meeting'
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected Meeting write failure',
+                  status: 503,
+                }),
+              )
+            : brain.addItem(...args),
+      }
+      await expect(
+        write(ada.id, decline(ada.id), broken),
+      ).rejects.toBeInstanceOf(HelixError)
+      const original = await document()
+      if (original === null) throw new Error('Missing notes Document')
+      await expect(read(original.id, tunde.id)).resolves.toBeNull()
+
+      // The retry finds tunde still invited, so it keeps the Meeting's audience.
+      await write(ada.id)
+      const [fence] = await db
+        .select({ pending: calendarMeeting.pendingUserIds })
+        .from(calendarMeeting)
+        .where(
+          and(
+            eq(calendarMeeting.workspaceId, workspaceId),
+            eq(calendarMeeting.meetingKey, key),
+          ),
+        )
+      expect(fence?.pending).toBeNull()
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([ada.id, tunde.id]),
+      })
+      await expect(read(original.id, tunde.id)).resolves.not.toBeNull()
+    })
+
+    it('narrows a shared file before a Meeting that attaches it publishes', async () => {
+      const { brain, ada, tunde, third, event, write, save, document, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const original = await document()
+      if (original === null) throw new Error('Missing notes Document')
+      const attendees = [tunde, third].map(({ id, email }) => ({
+        email,
+        self: id === tunde.id,
+        responseStatus: 'accepted',
+      }))
+      const second = event(tunde.id, {
+        iCalUID: randomUUID(),
+        organizer: { email: tunde.email, self: true },
+        attendees,
+      })
+      let written = false
+      const broken: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          brain.addItem(...args).pipe(
+            Effect.tap(() =>
+              args[0].type === 'meeting'
+                ? Effect.sync(() => {
+                    written = true
+                  })
+                : Effect.void,
+            ),
+          ),
+        readMeetingNotesByCanonicalKey: (...args) =>
+          written
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected notes read failure',
+                  status: 503,
+                }),
+              )
+            : brain.readMeetingNotesByCanonicalKey(...args),
+      }
+      await expect(write(tunde.id, second, broken)).rejects.toBeInstanceOf(
+        HelixError,
+      )
+      expect(written).toBe(true)
+      await expect(read(original.id, ada.id)).resolves.toBeNull()
+      await expect(read(original.id, tunde.id)).resolves.not.toBeNull()
+
+      await write(tunde.id, second)
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([tunde.id]),
+      })
+    })
+
+    it('narrows a shared file before a retried attach publishes its Meeting', async () => {
+      const { brain, ada, tunde, third, event, write, save, document, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const original = await document()
+      if (original === null) throw new Error('Missing notes Document')
+      const second = event(tunde.id, {
+        iCalUID: randomUUID(),
+        organizer: { email: tunde.email, self: true },
+        attendees: [tunde, third].map(({ id, email }) => ({
+          email,
+          self: id === tunde.id,
+          responseStatus: 'accepted',
+        })),
+      })
+      // The attach commits its reservation and pending audience, then fails
+      // before it narrows notes.
+      const failing: BrainShape = {
+        ...brain,
+        readMeetingNotesByCanonicalKey: () =>
+          Effect.fail(
+            new HelixError({
+              message: 'Injected notes read failure',
+              status: 503,
+            }),
+          ),
+      }
+      await expect(write(tunde.id, second, failing)).rejects.toBeInstanceOf(
+        HelixError,
+      )
+      await expect(read(original.id, ada.id)).resolves.not.toBeNull()
+
+      let readableAtPublish: unknown
+      const watching: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (args[0].type === 'meeting')
+              readableAtPublish = yield* Effect.promise(() =>
+                read(original.id, ada.id),
+              )
+            return yield* brain.addItem(...args)
+          }),
+      }
+      await write(tunde.id, second, watching)
+      expect(readableAtPublish).toBeNull()
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([tunde.id]),
+      })
+    })
+
+    it('keeps an in-flight pending audience when a guest saves the Meeting unchanged', async () => {
+      const context = await setup(testDb.db)
+      const {
+        db,
+        workspaceId,
+        brain,
+        key,
+        ada,
+        tunde,
+        third,
+        write,
+        save,
+        document,
+        read,
+      } = context
+      const invite =
+        (people: readonly { id: string; email: string }[]) =>
+        (userId: string) =>
+          context.event(userId, {
+            attendees: people.map(({ id, email }) => ({
+              email,
+              self: id === userId,
+              responseStatus: 'accepted',
+            })),
+          })
+      const everyone = invite([ada, tunde, third])
+      const kept = invite([ada, third])
+      await write(ada.id, everyone(ada.id))
+      await write(third.id, everyone(third.id))
+      await save()
+      const original = await document()
+      if (original === null) throw new Error('Missing notes Document')
+      const fence = async () => {
+        const [found] = await db
+          .select({ pending: calendarMeeting.pendingUserIds })
+          .from(calendarMeeting)
+          .where(
+            and(
+              eq(calendarMeeting.workspaceId, workspaceId),
+              eq(calendarMeeting.meetingKey, key),
+            ),
+          )
+        return found?.pending ?? null
+      }
+
+      let during: { pending: string[] | null; tunde: unknown } | undefined
+      const organizer: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (args[0].type === 'meeting' && during === undefined) {
+              // The guest's copy changed too; its save keeps the Meeting.
+              yield* Effect.promise(() => write(third.id, kept(third.id)))
+              during = yield* Effect.promise(async () => ({
+                pending: await fence(),
+                tunde: await read(original.id, tunde.id),
+              }))
+            }
+            return yield* brain.addItem(...args)
+          }),
+      }
+      await write(ada.id, kept(ada.id), organizer)
+
+      expect([...(during?.pending ?? [])].sort()).toEqual(
+        [ada.id, third.id].sort(),
+      )
+      expect(during?.tunde).toBeNull()
+      await expect(fence()).resolves.toBeNull()
+      await expect(read(original.id, tunde.id)).resolves.toBeNull()
+      await expect(read(original.id, third.id)).resolves.not.toBeNull()
+    })
+
+    it('restarts a notes save when its Meeting is deleted before linking', async () => {
+      const { brain, ada, write, save, meeting, document, noteLinks } =
+        await setup(testDb.db)
+      await write(ada.id)
+      let deleted = false
+      const writer: BrainShape = {
+        ...brain,
+        linkItems: (...args) =>
+          Effect.gen(function* () {
+            if (!deleted) {
+              deleted = true
+              const item = yield* Effect.promise(() => meeting())
+              if (item !== null)
+                yield* brain.deleteMeeting({
+                  tenantId: item.tenantId,
+                  itemId: item.id,
+                  ifRevision: item.revision ?? '',
+                })
+            }
+            return yield* brain.linkItems(...args)
+          }),
+      }
+      await expect(save({ writer })).resolves.toEqual({ kind: 'skipped' })
+      expect(deleted).toBe(true)
+      await expect(meeting()).resolves.toBeNull()
+      await expect(document()).resolves.toBeNull()
+      await expect(noteLinks()).resolves.toEqual([])
+    })
+
+    it('keeps the version and notes revision when the lead saves unchanged attachments', async () => {
+      const { db, workspaceId, key, ada, write, save, document, row } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const version = () =>
+        db
+          .select({ version: calendarMeeting.version })
+          .from(calendarMeeting)
+          .where(
+            and(
+              eq(calendarMeeting.workspaceId, workspaceId),
+              eq(calendarMeeting.meetingKey, key),
+            ),
+          )
+      const before = await version()
+      const saved = await document()
+      await write(ada.id)
+      await expect(version()).resolves.toEqual(before)
+      await expect(document()).resolves.toMatchObject({
+        revision: saved?.revision,
+      })
+      await expect(row()).resolves.toMatchObject({
+        occurredAt: new Date('2026-12-01T14:00:00Z'),
+      })
+    })
+
+    it('unlinks and deletes a detached document before removing its row', async () => {
+      const { ada, event, write, save, document, rows, noteLinks } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      await write(ada.id, event(ada.id, { attachments: [] }))
+      await expect(document()).resolves.toBeNull()
+      await expect(rows()).resolves.toEqual([])
+      await expect(noteLinks()).resolves.toEqual([])
+    })
+
+    it('uses the audience intersection for a file on two Meetings and widens after detach', async () => {
+      const {
+        ada,
+        tunde,
+        third,
+        event,
+        fileId,
+        write,
+        save,
+        document,
+        noteLinks,
+        rows,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const secondUid = randomUUID()
+      const second = event(ada.id, {
+        iCalUID: secondUid,
+        attendees: [ada, third].map(({ id, email }) => ({
+          email,
+          self: id === ada.id,
+          responseStatus: 'accepted',
+        })),
+      })
+      await write(ada.id, second)
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([ada.id]),
+      })
+      const saved = await document()
+      await expect(noteLinks(`gcal:${secondUid}`)).resolves.toEqual([saved?.id])
+      expect((await rows()).map((value) => value.fileId)).toEqual([
+        fileId,
+        fileId,
+      ])
+      await write(ada.id, { ...second, attachments: [] })
+      await expect(document()).resolves.toMatchObject({
+        id: saved?.id,
+        scope: membersScope([ada.id, tunde.id]),
+      })
+    })
+
+    it('rejects a stale detach widening once a reattach has narrowed notes', async () => {
+      const { brain, ada, tunde, third, event, write, save, document, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const second = event(ada.id, {
+        iCalUID: randomUUID(),
+        attendees: [ada, third].map(({ id, email }) => ({
+          email,
+          self: id === ada.id,
+          responseStatus: 'accepted',
+        })),
+      })
+      await write(ada.id, second)
+      const seen: { write?: string; scope?: unknown; tundeReads?: boolean } = {}
+      const stale: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (seen.write !== undefined || args[0].type !== 'document')
+              return yield* brain.addItem(...args)
+            // The detach has read the ledger and is about to widen notes.
+            yield* Effect.promise(() => write(ada.id, second))
+            const result = yield* Effect.result(brain.addItem(...args))
+            seen.write =
+              result._tag === 'Success' ? 'saved' : result.failure._tag
+            const current = yield* Effect.promise(() => document())
+            seen.scope = current?.scope
+            seen.tundeReads =
+              current !== null &&
+              (yield* Effect.promise(() => read(current.id, tunde.id))) !== null
+            return yield* result._tag === 'Success'
+              ? Effect.succeed(result.success)
+              : Effect.fail(result.failure)
+          }),
+      }
+      // The detach save retries its own plan afterwards, which is newer.
+      await write(ada.id, { ...second, attachments: [] }, stale)
+      expect(seen).toEqual({
+        write: 'WriteConflict',
+        scope: membersScope([ada.id]),
+        tundeReads: false,
+      })
+    })
+
+    it('accepts a reader in the source Meeting while keeping a shared file limited to the intersection', async () => {
+      const { ada, tunde, third, event, write, save, document, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const original = await document()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: randomUUID(),
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'accepted' }],
+        }),
+      )
+      await expect(
+        save({
+          memberId: ada.id,
+          text: 'Updated through source attendee',
+          modifiedTime: editedModifiedTime,
+        }),
+      ).resolves.toEqual({ kind: 'saved' })
+      const saved = await document()
+      expect(saved).toMatchObject({
+        id: original?.id,
+        body: 'Updated through source attendee',
+        scope: membersScope([tunde.id]),
+        origin: { actor: { _tag: 'Human', userId: ada.id } },
+      })
+      if (saved === null) throw new Error('Missing shared notes')
+      await expect(read(saved.id, ada.id)).resolves.toBeNull()
+      await expect(read(saved.id, third.id)).resolves.toBeNull()
+      await expect(read(saved.id, tunde.id)).resolves.not.toBeNull()
+    })
+
+    it('retires the ledger on retry after a crash immediately after Document deletion', async () => {
+      const { brain, ada, tunde, event, write, save, document, row, rows } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const broken: BrainShape = {
+        ...brain,
+        deleteMeetingNotes: (...args) =>
+          Effect.gen(function* () {
+            yield* brain.deleteMeetingNotes(...args)
+            return yield* Effect.fail(
+              new HelixError({ message: 'Injected crash after deletion' }),
+            )
+          }),
+      }
+      const declined = event(ada.id, {
+        attendees: [ada, tunde].map(({ email }) => ({
+          email,
+          self: email === ada.email,
+          responseStatus: 'declined',
+        })),
+      })
+      await expect(write(ada.id, declined, broken)).rejects.toBeInstanceOf(
+        HelixError,
+      )
+      await expect(document()).resolves.toBeNull()
+      await expect(row()).resolves.toMatchObject({
+        modifiedTime: firstModifiedTime,
+        detaching: true,
+      })
+      await write(ada.id, declined)
+      await expect(rows()).resolves.toEqual([])
+      await write(ada.id)
+      await expect(row()).resolves.toMatchObject({
+        modifiedTime: null,
+        detaching: false,
+      })
+      await save()
+      await expect(document()).resolves.toMatchObject({
+        body: 'Decisions\nNext steps\n',
+        scope: membersScope([ada.id, tunde.id]),
+      })
+    })
+
+    it('fills an unfinished placeholder after deletion left an older modification timestamp', async () => {
+      const { brain, workspaceId, ada, write, save, document, row } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const previous = await document()
+      if (previous?.revision === undefined)
+        throw new Error('Missing saved document revision')
+      await Effect.runPromise(
+        brain.deleteMeetingNotes({
+          tenantId: workspaceId,
+          itemId: previous.id,
+          ifRevision: previous.revision,
+        }),
+      )
+      const broken: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            const saved = yield* brain.addItem(...args)
+            if (args[0].type === 'document' && args[0].body === '')
+              return yield* Effect.fail(
+                new HelixError({
+                  message: 'Injected crash after placeholder insert',
+                }),
+              )
+            return saved
+          }),
+      }
+      await expect(save({ writer: broken })).rejects.toBeInstanceOf(HelixError)
+      await expect(row()).resolves.toMatchObject({
+        modifiedTime: firstModifiedTime,
+      })
+      const placeholder = await document()
+      expect(placeholder).toMatchObject({ label: 'Meeting notes', body: '' })
+      await save({ text: 'Restored by another export' })
+      await expect(document()).resolves.toMatchObject({
+        id: placeholder?.id,
+        body: 'Restored by another export',
+      })
+    })
+
+    it('repairs a stale HAS_NOTES link even after its attachment row was removed', async () => {
+      const {
+        brain,
+        workspaceId,
+        ada,
+        tunde,
+        third,
+        event,
+        write,
+        save,
+        document,
+        meeting,
+        noteLinks,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const secondUid = randomUUID()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: secondUid,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'accepted' }],
+        }),
+      )
+      const detached = event(ada.id, { attachments: [] })
+      await write(ada.id, detached)
+      const firstMeeting = await meeting()
+      const shared = await document()
+      if (firstMeeting === null || shared === null)
+        throw new Error('Missing link endpoints')
+      await Effect.runPromise(
+        brain.linkItems({
+          tenantId: workspaceId,
+          from: firstMeeting.id,
+          to: shared.id,
+          edge: 'HAS_NOTES',
+          actor: { _tag: 'Human', userId: ada.id },
+        }),
+      )
+      await expect(noteLinks()).resolves.toEqual([shared.id])
+      await write(ada.id, detached)
+      await expect(noteLinks()).resolves.toEqual([])
+      await expect(noteLinks(`gcal:${secondUid}`)).resolves.toEqual([shared.id])
+      await expect(document()).resolves.toMatchObject({
+        id: shared.id,
+        scope: membersScope([tunde.id, third.id]),
+      })
+    })
+
+    it('deletes a shared file when Meetings have no audience in common', async () => {
+      const { ada, tunde, third, event, write, save, document, rows } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: randomUUID(),
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'declined' }],
+        }),
+      )
+      await expect(document()).resolves.toBeNull()
+      expect((await rows()).map((value) => value.modifiedTime)).toEqual([
+        null,
+        null,
+      ])
+    })
+
+    it('a saved reservation narrows an in-flight save before the second Meeting is written', async () => {
+      const { brain, ada, third, event, write, save, document } = await setup(
+        testDb.db,
+      )
+      await write(ada.id)
+      await save()
+      let interleaved = false
+      const writer: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (args[0].type === 'meeting') {
+              interleaved = true
+              yield* Effect.promise(() => save({ text: 'Concurrent fetch' }))
+              expect(
+                yield* brain.readMeetingNotesByCanonicalKey(
+                  args[0].tenantId,
+                  `gdrive:${event(ada.id).attachments?.[0]?.fileId}`,
+                ),
+              ).toBeNull()
+            }
+            return yield* brain.addItem(...args)
+          }),
+      }
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: randomUUID(),
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: 'external@example.test' }],
+        }),
+        writer,
+      )
+      expect(interleaved).toBe(true)
+      await expect(document()).resolves.toBeNull()
+    })
+
+    it('fences a save read before another Meeting attaches the same file', async () => {
+      const { brain, ada, third, event, write, save, document } = await setup(
+        testDb.db,
+      )
+      await write(ada.id)
+      await save()
+      let interleaved = false
+      const writer: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (
+              !interleaved &&
+              args[0].type === 'document' &&
+              args[0].body === 'Outdated audience'
+            ) {
+              interleaved = true
+              yield* Effect.promise(() =>
+                write(
+                  third.id,
+                  event(third.id, {
+                    iCalUID: randomUUID(),
+                    organizer: { email: third.email, self: true },
+                    attendees: [{ email: 'external@example.test' }],
+                  }),
+                ),
+              )
+            }
+            return yield* brain.addItem(...args)
+          }),
+      }
+      await save({
+        text: 'Outdated audience',
+        modifiedTime: editedModifiedTime,
+        writer,
+      })
+      expect(interleaved).toBe(true)
+      await expect(document()).resolves.toBeNull()
+    })
+
+    it('retains the last complete version and timestamp when JSON-escaped notes exceed the Helix limit', async () => {
+      const { ada, write, save, document, row } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const original = await document()
+      await expect(
+        save({
+          text: '\u0000'.repeat(3 * 1024 * 1024),
+          modifiedTime: editedModifiedTime,
+        }),
+      ).resolves.toEqual({ kind: 'oversized' })
+      await expect(document()).resolves.toEqual(original)
+      await expect(row()).resolves.toMatchObject({
+        modifiedTime: firstModifiedTime,
+      })
+    })
+
+    it('deletes the placeholder when the first export exceeds the Helix limit', async () => {
+      const { ada, write, save, document, noteLinks } = await setup(testDb.db)
+      await write(ada.id)
+      await expect(
+        save({ text: '\u0000'.repeat(3 * 1024 * 1024) }),
+      ).resolves.toEqual({ kind: 'oversized' })
+      await expect(document()).resolves.toBeNull()
+      await expect(noteLinks()).resolves.toEqual([])
+    })
+
+    it('retries placeholder cleanup when a restriction moved its revision', async () => {
+      const { brain, ada, write, save, document } = await setup(testDb.db)
+      await write(ada.id)
+      let moved = false
+      const writer: BrainShape = {
+        ...brain,
+        deleteMeetingNotes: (...args) =>
+          Effect.gen(function* () {
+            if (!moved) {
+              moved = true
+              // A restricting Meeting save rewrites the empty placeholder.
+              const placeholder = yield* Effect.promise(() => document())
+              if (placeholder === null) throw new Error('Missing placeholder')
+              yield* brain.addItem(
+                { ...placeholder, scope: membersScope([ada.id]) },
+                { ifRevision: placeholder.revision ?? '' },
+              )
+            }
+            return yield* brain.deleteMeetingNotes(...args)
+          }),
+      }
+      await expect(
+        save({ text: '\u0000'.repeat(3 * 1024 * 1024), writer }),
+      ).resolves.toEqual({ kind: 'oversized' })
+      expect(moved).toBe(true)
+      await expect(document()).resolves.toBeNull()
+    })
+
+    it('keeps an unfilled placeholder private and unlinked through Meeting saves', async () => {
+      const { brain, ada, tunde, write, save, document, noteLinks, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      const broken: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          args[0].type === 'document' && args[0].body !== ''
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected fill failure',
+                  status: 503,
+                }),
+              )
+            : brain.addItem(...args),
+      }
+      await expect(save({ writer: broken })).rejects.toBeInstanceOf(HelixError)
+      await write(ada.id)
+      const placeholder = await document()
+      if (placeholder === null) throw new Error('Missing placeholder')
+      expect(placeholder.scope).toEqual(membersScope([ada.id]))
+      await expect(read(placeholder.id, tunde.id)).resolves.toBeNull()
+      await expect(noteLinks()).resolves.toEqual([])
+      await save()
+      await expect(document()).resolves.toMatchObject({
+        scope: membersScope([ada.id, tunde.id]),
+      })
+      await expect(noteLinks()).resolves.toHaveLength(1)
+    })
+
+    it('keeps saved notes for current readers when a wider audience exceeds the Helix limit', async () => {
+      const context = await setup(testDb.db)
+      const { ada, tunde, third, brain, write, save, document, meeting, read } =
+        context
+      await write(ada.id)
+      await save()
+      const original = await document()
+      if (original === null) throw new Error('Missing notes Document')
+      const writer: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          args[0].type === 'document' &&
+          args[0].scope?.kind === 'members' &&
+          args[0].scope.userIds.includes(third.id)
+            ? Effect.fail(
+                new MeetingNotesTooLarge(17 * 1024 * 1024, 16 * 1024 * 1024),
+              )
+            : brain.addItem(...args),
+      }
+      const invited = context.event(ada.id, {
+        attendees: [ada, tunde, third].map(({ id, email }) => ({
+          email,
+          self: id === ada.id,
+          responseStatus: 'accepted',
+        })),
+      })
+
+      await expect(write(ada.id, invited, writer)).resolves.toEqual({
+        kind: 'processed',
+      })
+      expect((await meeting())?.scope).toEqual(
+        membersScope([ada.id, tunde.id, third.id]),
+      )
+      await expect(document()).resolves.toMatchObject({
+        body: original.body,
+        scope: membersScope([ada.id, tunde.id]),
+      })
+      await expect(read(original.id, tunde.id)).resolves.not.toBeNull()
+      await expect(read(original.id, third.id)).resolves.toBeNull()
+    })
+
+    it('holds no Postgres transaction open across notes reads, writes or links', async () => {
+      const { db, brain, ada, write, save, decline } = await setup(testDb.db)
+      await write(ada.id)
+      const calls = new Set<string>()
+      const recorded = <A, E>(name: string, run: () => Effect.Effect<A, E>) =>
+        Effect.gen(function* () {
+          const result = yield* Effect.promise(() =>
+            db.execute<{ count: number }>(sql`
+          select count(*)::int as count from pg_stat_activity
+          where datname = current_database() and state like 'idle in transaction%'
+        `),
+          )
+          expect(result.rows[0]?.count).toBe(0)
+          calls.add(name)
+          return yield* run()
+        })
+      const writer: BrainShape = {
+        ...brain,
+        readMeetingNotesByCanonicalKey: (...args) =>
+          recorded('read', () => brain.readMeetingNotesByCanonicalKey(...args)),
+        // A Person write holds its advisory-lock transaction by design.
+        addItem: (...args) =>
+          args[0].type === 'person'
+            ? brain.addItem(...args)
+            : recorded('write', () => brain.addItem(...args)),
+        linkItems: (...args) =>
+          recorded('link', () => brain.linkItems(...args)),
+      }
+      await save({ writer })
+      expect(calls).toEqual(new Set(['read', 'write', 'link']))
+
+      calls.clear()
+      // A narrowing Calendar write reconciles notes between its guarded
+      // transactions.
+      await write(ada.id, decline(ada.id), writer)
+      expect([...calls]).toEqual(expect.arrayContaining(['read', 'write']))
+    })
+  },
+)

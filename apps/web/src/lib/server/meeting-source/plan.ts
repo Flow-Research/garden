@@ -13,6 +13,7 @@ type MeetingDetails = {
   readonly externalNames: readonly string[]
   readonly externalCount: number
   readonly hasGeminiNotes: boolean
+  readonly notesFileIds: readonly string[]
   readonly isOrganizer: boolean
   readonly guestsHidden: boolean
   readonly attendeesIncomplete: boolean
@@ -47,13 +48,21 @@ export type MeetingPlan =
 
 const googleDocMimeType = 'application/vnd.google-apps.document'
 
-// A body holds one line per field, so titles and names must not add lines.
+// Matches a whole local-part run, with or without a domain, so a long token is
+// scanned once instead of once per suffix; runs without a domain are kept. A
+// domain is a host name or an IPv4 or IPv6 address literal (RFC 5321 4.1.3).
+const emailOrLocalRun =
+  /"[^"\r\n]+"@(?:\[(?:IPv6:)?[\dA-Fa-f.:]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(@(?:\[(?:IPv6:)?[\dA-Fa-f.:]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*))?/gu
+
+/** Removes invite email syntax without changing whitespace in notes. */
+export const removeEmails = (value: string) =>
+  value.replace(emailOrLocalRun, (match, domain?: string) =>
+    match.startsWith('"') || domain !== undefined ? '' : match,
+  )
+
+// A Meeting body holds one line per field, so titles and names must not add lines.
 const cleanText = (value: string | undefined) =>
-  (value ?? '')
-    .replace(
-      /(?:"[^"\r\n]+"|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+)@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*/gu,
-      '',
-    )
+  removeEmails(value ?? '')
     .replace(/\s+/g, ' ')
     .trim()
 
@@ -172,12 +181,18 @@ export function planMeeting(
   ]
   const externalNames = externalGuests.filter(Boolean).sort()
   const externalCount = externalGuests.length - externalNames.length
-  const hasGeminiNotes =
-    event.attachments?.some(
+  const notesAttachments =
+    event.attachments?.filter(
       (attachment) =>
         attachment.mimeType === googleDocMimeType &&
         isGeminiNotesTitle(attachment.title ?? ''),
-    ) ?? false
+    ) ?? []
+  const hasGeminiNotes = notesAttachments.length > 0
+  const notesFileIds = [
+    ...new Set(
+      notesAttachments.flatMap(({ fileId }) => (fileId ? [fileId] : [])),
+    ),
+  ]
   const title = cleanText(event.summary)
   const attendees = [
     ...[...memberNames.values()].map(cleanText).filter(Boolean).sort(),
@@ -195,6 +210,7 @@ export function planMeeting(
     externalNames,
     externalCount,
     hasGeminiNotes,
+    notesFileIds,
     isOrganizer,
     guestsHidden,
     attendeesIncomplete,
