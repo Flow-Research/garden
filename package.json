@@ -135,14 +135,20 @@
       "cross-spawn@7": "7.1.2",
       "fast-xml-parser@5": "5.12.1",
       "@grpc/grpc-js@1": "1.14.7",
-      "onnx-proto@4.0.4>protobufjs": "7.6.5",
-      "exceljs@4.4.0>unzipper": "0.12.1",
+      "protobufjs@7": "7.6.6",
+      "onnx-proto@4.0.4>protobufjs": "7.6.6",
+      "exceljs@4.4.0>unzipper": "0.12.5",
       "exceljs@4.4.0>uuid": "11.1.1",
       "fflate@0.4": "0.4.9",
       "archiver-utils@2.1.0>glob": "14.0.7",
       "archiver-utils@3.0.4>glob": "14.0.7",
       "archiver-utils@5.0.2>glob": "14.0.7",
-      "typeorm@0.3.31>glob": "14.0.7"
+      "typeorm@0.3.31>glob": "14.0.7",
+      "promptfoo@0.125.1>@hono/node-server": "2.1.11",
+      "promptfoo@0.125.1>glob": "14.0.7",
+      "promptfoo@0.125.1>minimatch": "11.0.10",
+      "@modelcontextprotocol/server-filesystem@2026.8.31>glob": "14.0.7",
+      "@modelcontextprotocol/server-filesystem@2026.8.31>minimatch": "11.0.10"
     },
     "patchedDependencies": {
       "agents@0.34.0": "patches/agents@0.34.0.patch",
