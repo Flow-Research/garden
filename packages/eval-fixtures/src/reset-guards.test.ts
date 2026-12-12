@@ -1,8 +1,13 @@
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { schema } from '@garden/db'
 import { Result } from 'better-result'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { Pool } from 'pg'
 import { describe, expect, it, vi } from 'vitest'
 import { EvalTargetRefused } from './database-identity.ts'
 import { checkHelixMarker, checkResetTarget } from './reset-guards.ts'
+import { checkOnlyEvalWorkspaces } from './workspace-guard.ts'
 
 vi.mock(import('../../../deploy-targets.mjs'), async (importOriginal) => {
   const actual = await importOriginal()
@@ -109,6 +114,141 @@ describe('checkResetTarget', () => {
       expect(result).toMatchObject({ error: { check } })
       expect(readers.checkWorkspaces).not.toHaveBeenCalled()
       expect(readers.readHelixMarkers).not.toHaveBeenCalled()
+    },
+  )
+
+  it('retries the Neon read twice before continuing to the Helix guard', async () => {
+    const readers = makeReaders()
+    const unavailable = Object.assign(new Error('hidden connection details'), {
+      code: 'ECONNRESET',
+    })
+    readers.checkWorkspaces
+      .mockRejectedValueOnce(
+        new Error('wrapped database error', { cause: unavailable }),
+      )
+      .mockRejectedValueOnce(unavailable)
+
+    vi.useFakeTimers()
+    try {
+      const result = checkResetTarget(env, readers)
+      await vi.advanceTimersByTimeAsync(499)
+      expect(readers.checkWorkspaces).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(readers.checkWorkspaces).toHaveBeenCalledTimes(2)
+      expect(readers.readHelixMarkers).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect((await result).isOk()).toBe(true)
+      expect(readers.checkWorkspaces).toHaveBeenCalledTimes(3)
+      expect(readers.readHelixMarkers).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    { code: 'ETIMEDOUT', calls: 3, cause: 'connection timed out' },
+    { code: '28P01', calls: 1, cause: 'database authentication failed' },
+  ])(
+    'reports $cause without exposing the raw message',
+    async ({ code, calls, cause }) => {
+      const readers = makeReaders()
+      readers.checkWorkspaces.mockRejectedValue(
+        Object.assign(new Error('secret@example.test'), { code }),
+      )
+      const result = await checkResetTarget(env, readers)
+      expect(result).toMatchObject({
+        error: {
+          check: 'database_reachable',
+          message: 'Could not read the eval database: ' + cause + '.',
+        },
+      })
+      expect(readers.checkWorkspaces).toHaveBeenCalledTimes(calls)
+      expect(readers.readHelixMarkers).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    [
+      'database',
+      'Could not read the eval database: database authentication failed.',
+    ],
+    [
+      'database protocol',
+      'EVAL_DATABASE_URL must use postgres:// or postgresql://.',
+    ],
+    ['Helix', 'Could not read the eval Helix marker: connection timed out.'],
+    [
+      'workspace',
+      'The database holds 2 workspace(s) outside the reserved eval slug namespace.',
+    ],
+  ] as const)(
+    'forwards the %s refusal to the eval runner',
+    async (guard, message) => {
+      // Load the consumer only in the regression test, across package roots.
+      const runnerPath = fileURLToPath(
+        new URL('../../evals/src/promptfoo/reset-process.ts', import.meta.url),
+      )
+      const { runResetProcess } = await import(runnerPath)
+      const readers = makeReaders()
+      const pool = new Pool()
+      try {
+        switch (guard) {
+          case 'database':
+            readers.checkWorkspaces.mockRejectedValueOnce(
+              Object.assign(new Error('secret@example.test'), {
+                code: '28P01',
+              }),
+            )
+            break
+          case 'Helix':
+            readers.readHelixMarkers.mockRejectedValueOnce(
+              Object.assign(new Error('secret@example.test'), {
+                code: 'ETIMEDOUT',
+              }),
+            )
+            break
+          case 'workspace': {
+            vi.spyOn(pool, 'query')
+              .mockImplementationOnce(async () => ({
+                rows: [{ name: 'organization' }],
+              }))
+              .mockImplementationOnce(async () => ({
+                rows: [['garden-eval-valid'], ['acme'], ['other-workspace']],
+              }))
+            const db = drizzle(pool, { schema })
+            readers.checkWorkspaces.mockImplementationOnce(() =>
+              checkOnlyEvalWorkspaces(db),
+            )
+            break
+          }
+        }
+
+        const guardEnv =
+          guard === 'database protocol'
+            ? { ...env, EVAL_DATABASE_URL: 'https://example.invalid' }
+            : env
+        const result = await checkResetTarget(guardEnv, readers)
+        if (result.isOk()) throw new Error('expected a refusal')
+
+        const line =
+          'eval reset stopped (target checks): ' + result.error.message
+        expect(
+          await runResetProcess({
+            cwd: process.cwd(),
+            args: [
+              '-e',
+              'console.error(process.argv[1]); process.exitCode = 2',
+              line,
+            ],
+            deadlineMs: 2000,
+          }),
+        ).toEqual({
+          kind: 'failed',
+          message: 'eval reset stopped (target checks): ' + message,
+        })
+      } finally {
+        await pool.end()
+      }
     },
   )
 

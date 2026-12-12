@@ -293,3 +293,13 @@ export function helixEnvForTarget(target, env = process.env) {
   if (refusal) throw new Error(`${target.helixUrlEnv} ${refusal}`)
   return { ...env, HELIX_URL: url, HELIX_API_KEY: apiKey }
 }
+
+/** Workspace slugs reserved for isolated evaluation trials. */
+export const EVAL_WORKSPACE_SLUG = 'garden-eval'
+export const EVAL_WORKSPACE_SLUG_PREFIX = EVAL_WORKSPACE_SLUG + '-'
+
+export function isEvalWorkspaceSlug(slug) {
+  return (
+    slug === EVAL_WORKSPACE_SLUG || slug.startsWith(EVAL_WORKSPACE_SLUG_PREFIX)
+  )
+}

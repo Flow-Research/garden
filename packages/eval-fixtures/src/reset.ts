@@ -5,6 +5,7 @@ import { Client } from '@helix-db/helix-db'
 import { Result } from 'better-result'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
+import { describeResetError } from './reset-error.ts'
 import { EvalTargetRefused } from './database-identity.ts'
 import { countHelix, dropAllHelix, readHelixMarkers } from './helix-wipe.ts'
 import { checkHelixMarker, checkResetTarget } from './reset-guards.ts'
@@ -71,7 +72,7 @@ function stop(error: unknown, stage: string) {
   const reason =
     error instanceof EvalTargetRefused
       ? error.message
-      : 'Check the eval store and credentials for this step.'
+      : describeResetError(error).reason + '.'
   process.stderr.write('eval reset stopped (' + stage + '): ' + reason + '\n')
   process.exitCode = 2
 }
@@ -86,7 +87,7 @@ async function main() {
       const target = requireAccepted(
         await checkResetTarget(env, {
           checkWorkspaces: async (url) => {
-            pool = new Pool({ connectionString: url })
+            pool ??= new Pool({ connectionString: url })
             return checkOnlyEvalWorkspaces(drizzle(pool, { schema }))
           },
           readHelixMarkers: (url) =>

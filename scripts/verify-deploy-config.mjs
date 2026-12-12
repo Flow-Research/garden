@@ -546,6 +546,11 @@ const evalWorkflowSource = readFileSync(
 assert.doesNotMatch(evalWorkflowSource, /\bpull_request(_target)?\s*:/)
 assert.doesNotMatch(evalWorkflowSource, /^\s*-?\s*pull_request(_target)?\s*$/m)
 assert.match(evalWorkflowSource, /environment:\s*eval\b/)
+assert.match(evalWorkflowSource, /group:\s*eval\b/)
+assert.match(evalWorkflowSource, /cron:\s*'0 2 \* \* \*'/)
+assert.match(evalWorkflowSource, /run:\s*pnpm eval:nightly\b/)
+assert.match(evalWorkflowSource, /actions\/upload-artifact@/)
+assert.doesNotMatch(evalWorkflowSource, /VITE_PUBLIC_POSTHOG_/)
 assert.match(
   evalWorkflowSource,
   /github\.repository == 'Flow-Research\/garden'/,

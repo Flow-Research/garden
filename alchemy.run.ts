@@ -232,13 +232,15 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     SANDBOX_TRANSPORT: plainEnv('SANDBOX_TRANSPORT', 'rpc'),
     SANDBOX_LOG_LEVEL: plainEnv('SANDBOX_LOG_LEVEL', 'warn'),
     GARDEN_LOG_LEVEL: plainEnv('GARDEN_LOG_LEVEL', 'warn'),
-    // Public PostHog runtime config is still bound through Alchemy so the
-    // browser bundle and Worker-side event capture agree on the same project.
-    // The project token is not a secret, but it is required for this product.
-    VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: plainEnv(
-      'VITE_PUBLIC_POSTHOG_PROJECT_TOKEN',
-    ),
-    VITE_PUBLIC_POSTHOG_HOST: plainEnv('VITE_PUBLIC_POSTHOG_HOST'),
+    // The eval target does not emit product analytics.
+    ...(deployTarget.key === 'eval'
+      ? {}
+      : {
+          VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: plainEnv(
+            'VITE_PUBLIC_POSTHOG_PROJECT_TOKEN',
+          ),
+          VITE_PUBLIC_POSTHOG_HOST: plainEnv('VITE_PUBLIC_POSTHOG_HOST'),
+        }),
     // Alchemy resolves this self-reference before Vite builds: each remote
     // target receives its own workers.dev origin and local dev gets its URL.
     // https://alchemy.run/cloudflare/frontend/vite/#the-sites-own-url

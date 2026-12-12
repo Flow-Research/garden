@@ -808,78 +808,11 @@ boundaries. The types keep product failure separate from incomplete evidence.
 
 ### Phase 2: prove one vertical slice
 
-Implemented: the issue-run CLI creates a unique issue, starts the normal run,
-reads its terminal status, and writes a JSON and Markdown report. The task
-checks run status only. It does not grade tool routing or external side
-effects. The status grader accepts terminal statuses only. The runner rejects
-tasks that request connectors or extra permissions.
+The issue status task creates a unique issue, starts the normal run and grades its terminal status. The uploaded brief task starts a chat, uploads a synthetic document and grades the owner and launch date in the response.
 
-The CLI does not lock the eval agent. Run one command at a time for that agent.
+Run both cases with the dedicated **Evals** workflow. It signs in with the eval account, resets the eval stores before each trial, then uploads JSON and HTML reports that include the reset timing and verdict. A task with valid evidence that misses a criterion is a product failure. An incomplete setup or missing evidence is an invalid trial. Keep the two outcomes separate when interpreting Promptfoo's pass count.
 
-#### Run the first task
-
-Use a dedicated Garden workspace and agent. The CLI creates a normal Garden
-issue and run. It keeps the issue after the trial so you can inspect failures.
-Give the workspace a slug that starts with `garden-eval` and the agent a name
-that starts with `Garden Eval`. Confirm its connector grants before each run.
-The trial UUID appears in the issue title and description. The runner does not
-retry issue creation because Garden's issue API has no idempotency key. A
-network failure after issue creation may leave an issue without an issue or
-run ID in the report. Search the eval workspace by the trial UUID in the title.
-
-Set these environment variables before you run the CLI:
-
-| Variable                       | Value                                                                     |
-| ------------------------------ | ------------------------------------------------------------------------- |
-| `GARDEN_EVAL_BASE_URL`         | `https://garden-dev.flow-research.workers.dev`, or a localhost URL.       |
-| `GARDEN_EVAL_WORKSPACE_ID`     | The dedicated eval workspace UUID.                                        |
-| `GARDEN_EVAL_AGENT_ID`         | The dedicated eval agent UUID.                                            |
-| `GARDEN_EVAL_SESSION_COOKIE`   | The full Garden session cookie header. The CLI does not print or save it. |
-| `GARDEN_EVAL_DEADLINE_MS`      | The maximum time for issue creation, run start, and polling.              |
-| `GARDEN_EVAL_POLL_INTERVAL_MS` | The delay between run status requests.                                    |
-| `GARDEN_EVAL_OUTPUT_DIRECTORY` | Optional report directory. Defaults to `.artifacts/evals`.                |
-
-Run `pnpm --filter @garden/evals eval:issue-run`. The CLI writes one JSON
-report and one Markdown report under `.artifacts/evals/<evaluation-id>/`.
-It exits with code `0` for `passed`, `1` for `failed`, and `2` for `invalid`.
-
-#### Run the uploaded-brief chat task
-
-Promptfoo runs one chat case. It asks Garden to answer from a synthetic
-project brief, then checks the owner and launch date in the response.
-
-The uploaded-brief task is version 3. Its fact grader matches text values
-case-insensitively. Expected ISO calendar dates also accept equivalent English
-month-name dates, including `December 14, 2026`, `14 Dec 2026`, and ordinal
-days such as `December 14th, 2026`. Date matching uses UTC and whole tokens;
-wrong dates, missing owners, and unsupported numeric formats still fail.
-Version 1 required the literal ISO date even though the prompt did not ask
-for that format. Run grader regressions with `pnpm --filter @garden/evals test`.
-
-Use the dev deployment and a dedicated eval workspace and agent. Each Promptfoo
-run creates one thread and uploads one synthetic file.
-
-Set the same `GARDEN_EVAL_*` values above in the root `.env` file or export them
-in the shell. Keep `GARDEN_EVAL_SESSION_COOKIE` out of committed files and
-command history. Promptfoo reads the root `.env`, runs cases one at a time,
-disables result caching and latest-result storage, and writes
-`.artifacts/evals/<evaluation-id>/promptfoo.json` and `.artifacts/evals/<evaluation-id>/promptfoo.html`. Open
-the HTML file in a browser to review the cases and their results. The JSON
-file keeps the structured results for scripts and later analysis. Neither
-report is a Garden page. The script sets `PROMPTFOO_DISABLE_TELEMETRY=1`.
-Promptfoo's other local storage and network behavior has not been verified
-against the installed version, so use synthetic inputs only.
-
-```sh
-pnpm --filter @garden/evals eval:promptfoo
-```
-
-Promptfoo marks a case as passed only when Garden's report says `passed`. The
-JSON result includes Garden's criterion IDs and pass/fail values. A task that
-fails on Garden evidence is a product failure. Missing credentials cause a
-provider error before a Garden trial starts. API or evidence errors after trial
-setup produce an `invalid` Garden report. This starter suite is a development
-check. It is not a release gate or a broad measure of agent quality.
+See the [eval environment](../concepts/features/eval-environment.md) for the deployment and read-only reset preview.
 
 ### Phase 3: build the first task bank
 

@@ -19,6 +19,7 @@ import { createTrialIdentity } from './issue-run.ts'
 export type ChatTaskRunnerConfig = EvalConfiguration & {
   sessionCookie: string
   fetch?: typeof fetch
+  signal?: AbortSignal
 }
 
 export type ChatTaskRunResult = {
@@ -94,6 +95,7 @@ export async function runChatTask(input: {
     baseUrl: configuration.baseUrl,
     sessionCookie: input.config.sessionCookie,
     fetch: input.config.fetch,
+    signal: input.config.signal,
   })
 
   const result = await Result.gen(async function* () {
@@ -151,6 +153,7 @@ export async function runChatTask(input: {
         sessionCookie: input.config.sessionCookie,
         prompt: input.task.definition.prompt,
         documentContext,
+        signal: input.config.signal,
         deadlineAt,
         threadId: thread.id,
       }),
