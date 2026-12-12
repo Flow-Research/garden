@@ -3,7 +3,7 @@ title: Environment variables and Worker bindings
 description: Every binding and environment variable the Garden web Worker uses, with its type, purpose, and where the code reads it.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-03
+last_reviewed: 2026-12-06
 ---
 
 The Garden web Worker is declared twice. `apps/web/wrangler.jsonc` configures local development. `alchemy.run.ts` provisions the deployed Worker for each target in `deploy-targets.mjs`. The runtime type for both is `AppEnv` in `apps/web/src/lib/server/env.ts`. Node tooling validates a subset through `parseServerEnv` and `getServerEnv` in `packages/env/src/index.ts`.
@@ -30,14 +30,15 @@ Durable Object migrations run from tag `v1` to `v11` in `apps/web/wrangler.jsonc
 | `RUN_WORKFLOW`             | `RunWorkflow`            | `garden-run-workflow-local`              | Durable execution for issue and automation runs. | `packages/server/src/issues/run-service.ts`, `packages/server/src/automations/run-service.ts` |
 | `DECIDE_ANALYSIS_WORKFLOW` | `DecideAnalysisWorkflow` | `garden-decide-analysis-workflow-local`  | Durable Decide analysis runs.                   | `apps/web/src/lib/server/decide-analysis/service.ts`                             |
 | `GITHUB_REPO_IMPORT_WORKFLOW` | `GitHubRepoImportWorkflow` | `garden-github-repo-import-workflow-local` | Imports a linked repository's open GitHub issues onto a Team board. | `apps/web/src/lib/server/team-repositories.ts` |
+| `CALENDAR_SYNC_WORKFLOW` | `CalendarSyncWorkflow` | `garden-calendar-sync-workflow-local` | Reads a member's primary Google Calendar and writes Meetings to the Brain. | `apps/web/src/lib/server/meeting-source/schedule.ts` |
 
-Deployed Workflow names come from `workflowName`, `decideAnalysisWorkflowName`, and `githubRepoImportWorkflowName` in `deploy-targets.mjs`.
+Deployed Workflow names come from `workflowName`, `decideAnalysisWorkflowName`, `githubRepoImportWorkflowName`, and `calendarSyncWorkflowName` in `deploy-targets.mjs`.
 
 ## Storage
 
 | Binding          | Type       | Local resource                   | Purpose                                     | Read in                                                     |
 | ---------------- | ---------- | -------------------------------- | ------------------------------------------- | ----------------------------------------------------------- |
-| `HYPERDRIVE`     | Hyperdrive | placeholder id                   | Connection pool to the Postgres database.   | `packages/server/src/issues/run-service.ts`, `packages/server/src/automations/run-service.ts` |
+| `HYPERDRIVE`     | Hyperdrive | placeholder id                   | Connection pool to the Postgres database. Query caching is disabled in `alchemy.run.ts` so reads see the Worker's own writes. | `packages/server/src/issues/run-service.ts`, `packages/server/src/automations/run-service.ts` |
 | `EXECUTOR_DB`    | D1         | `garden-executor-local`          | Executor connector state.                   | `apps/web/src/lib/server/executor-runtime.ts`               |
 | `EXECUTOR_BLOBS` | R2         | `garden-executor-blobs-local`    | Executor blob storage.                      | `apps/web/src/lib/server/executor-runtime.ts`               |
 | `FILES`          | R2         | `garden-files-local`             | Uploads, attachments, and run files.        | `packages/agent-runtime/src/agent-tools/read-attachment.ts`  |
@@ -57,9 +58,11 @@ Deployed resource names come from `deploy-targets.mjs`. See [Deploy targets](./d
 
 | Schedule        | Handler                                    | Purpose                                                       |
 | --------------- | ------------------------------------------ | ------------------------------------------------------------- |
-| `0 */12 * * *`  | `scheduled` in `apps/web/src/server.ts`    | Calls `reconcile(env)` to repair stale issue-run ledger state. |
+| `0 */12 * * *`  | `scheduledJobs` in `apps/web/src/server.ts` | Calls `reconcile(env)` to repair stale issue-run ledger state. |
+| `0 8 * * *`     | `scheduledJobs` in `apps/web/src/server.ts` | Calls `runModelHealthCheck(env)`. See [Model health check](../concepts/features/model-health-check.md). |
+| `0 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Starts Calendar sync for members with a connected account, then expires Meeting access that Calendar no longer confirms. See [Google Calendar meeting source](../concepts/features/meeting-source.md). |
 
-The same schedule is set in `apps/web/wrangler.jsonc` and `alchemy.run.ts`.
+The base schedules in `apps/web/wrangler.jsonc` and `alchemy.run.ts` match `scheduledJobs`, as checked by `apps/web/src/server.test.ts`. Alchemy omits the Calendar schedule and `CALENDAR_SYNC_WORKFLOW` on preview because preview shares staging's Postgres but has its own Executor credentials. A Cron pattern with no job logs `scheduled.unknown_cron` and runs nothing.
 
 ## Runtime variables and secrets
 
@@ -68,6 +71,10 @@ The Required column means the Worker fails to deploy or validate without the val
 | Name                          | Kind   | Required             | Purpose                                                             | Read in                                                  |
 | ----------------------------- | ------ | -------------------- | ------------------------------------------------------------------- | -------------------------------------------------------- |
 | `DATABASE_URL`                | Secret | Yes                  | Postgres connection string. Must start with `postgres://` or `postgresql://`. | `packages/db/src/client.ts`, `packages/env/src/index.ts` |
+| `DEV_DATABASE_URL`            | Build secret | Dev deploys only | Dev Neon branch connection string. `scripts/deploy-dev.mjs` copies it into `DATABASE_URL` for migrations, Hyperdrive, and the Worker secret. | `deploy-targets.mjs`, `scripts/deploy-dev.mjs` |
+| `EVAL_DATABASE_URL`           | Build secret | Eval deploys only | Eval Neon branch connection string. Must name a pinned eval host, the `garden-eval` database and `sslmode=require` or stronger. `scripts/deploy-eval.mjs` copies it into `DATABASE_URL` after the checks pass. | `deploy-targets.mjs`, `scripts/deploy-eval.mjs`, `packages/eval-fixtures/src/database-identity.ts` |
+| `EVAL_HELIX_URL`              | Build secret | Eval deploys only | The eval Helix gateway. Copied into `HELIX_URL`. Must be https on port 443, and its host must match `helixHostSha256`. | `deploy-targets.mjs` (`helixEnvForTarget`) |
+| `EVAL_HELIX_API_KEY`          | Build secret | Eval deploys only | The eval Helix gateway secret. Copied into `HELIX_API_KEY`. | `deploy-targets.mjs` (`helixEnvForTarget`) |
 | `BETTER_AUTH_SECRET`          | Secret | Yes                  | Better Auth signing secret.                                         | `apps/web/src/auth.ts`                                   |
 | `BETTER_AUTH_URL`             | Var    | Yes                  | Public origin. Alchemy sets it to the Worker URL.                   | `apps/web/src/auth.ts`                                   |
 | `ENVIRONMENT`                 | Var    | Yes                  | `development`, `test`, `staging`, or `production`.                  | `packages/env/src/index.ts`, `packages/agent-runtime/src/model.ts` |
@@ -76,6 +83,7 @@ The Required column means the Worker fails to deploy or validate without the val
 | `HELIX_API_KEY`               | Secret | Yes in deployed Workers | Org Brain HelixDB key.                                           | `apps/web/src/routes/api/brain/`                         |
 | `GOOGLE_AUTH_CLIENT_ID`       | Var    | Pair, optional       | Google sign-in client id.                                           | `apps/web/src/lib/auth/instance.ts`                      |
 | `GOOGLE_AUTH_CLIENT_SECRET`   | Secret | Pair, optional       | Google sign-in client secret.                                       | `apps/web/src/lib/auth/instance.ts`                      |
+| `WORKSTREAM_MCP_CLIENT_ID`   | Var    | No                   | Public Flow Identity client registered for this target’s exact Garden callback; Workstream MCP only. | `apps/web/src/lib/server/executor-engine/auth-contract.ts` |
 | `GOOGLE_CLIENT_ID`            | Var    | Yes in deployed Workers | Gmail and Google Drive connector OAuth client id.                | `packages/connectors/src/oauth.ts`                       |
 | `GOOGLE_CLIENT_SECRET`        | Secret | Yes in deployed Workers | Gmail and Google Drive connector OAuth client secret.            | `packages/connectors/src/oauth.ts`                       |
 | `GITHUB_CLIENT_ID`            | Var    | No                   | GitHub OAuth client id.                                             | `packages/connectors/src/oauth.ts`                       |
@@ -92,8 +100,9 @@ The Required column means the Worker fails to deploy or validate without the val
 | `DISCORD_PUBLIC_KEY`          | Var    | No                   | Discord interaction signature key.                                  | `apps/web/src/lib/server/env.ts`                         |
 | `DISCORD_BOT_PERMISSIONS`     | Var    | No                   | Permission integer for the Discord install link.                    | `apps/web/src/lib/server/discord-install.ts`             |
 | `RESEND_API_KEY`              | Secret | Yes in deployed Workers | Sends email, such as issue-assignment mail.                     | `apps/web/src/lib/server/email/issue-assignment.ts`      |
+| `GARDEN_ALERT_EMAIL`          | Var    | No                   | Comma-separated team addresses for operational alerts, such as a failed [model health check](../concepts/features/model-health-check.md). Bound only when the deploy environment sets it. Without it, failures are only logged. | `apps/web/src/lib/server/model-health-check.ts` |
 | `EXA_API_KEY`                 | Secret | No                   | Web search for agent web tools. Without it, the tools report an unconfigured error. | `packages/agent-runtime/src/agent-tools/web.ts` |
-| `AI_GATEWAY_ID`               | Var    | Yes in deployed Workers | AI Gateway that routes Workers AI calls. Set from `aiGatewayId` in `deploy-targets.mjs`. | `packages/agent-runtime/src/run-sub-agent-base.ts` |
+| `AI_GATEWAY_ID`               | Var    | Yes in deployed Workers | AI Gateway that routes Workers AI calls. Set from `aiGatewayId` in `deploy-targets.mjs`. Eval uses an authenticated gateway; calls through the Worker AI binding are pre-authenticated. HTTP callers need a `cf-aig-authorization` token. | `packages/agent-runtime/src/run-sub-agent-base.ts` |
 | `SANDBOX_TRANSPORT`           | Var    | Yes                  | Sandbox transport. Default `rpc`.                                   | `apps/web/src/lib/server/env.ts`                         |
 | `SANDBOX_LOG_LEVEL`           | Var    | No                   | Sandbox log level. Default `warn`.                                  | `packages/observability/src/observability/logger.ts`     |
 | `GARDEN_LOG_LEVEL`            | Var    | No                   | Garden structured log level. Default `warn`.                        | `packages/observability/src/observability/logger.ts`     |
@@ -102,9 +111,21 @@ The Required column means the Worker fails to deploy or validate without the val
 
 "Pair, optional" means `optionalCredentialPairIsConfigured` in `deploy-env.mjs` requires both values or neither. "No" GitHub and Slack values are bound only when the deploy environment sets them. `alchemy.run.ts` does not bind the `DISCORD_*` values.
 
+## GitHub App URLs per environment
+
+Each deployed environment needs three URLs in the GitHub App settings (**Settings → Developer settings → GitHub Apps → the App → General**). Replace `<origin>` with the environment's web origin, for example `https://garden-dev.flow-research.workers.dev`.
+
+| App setting | Value | Used by |
+| --- | --- | --- |
+| Identifying and authorizing users → **Redirect URI** | `<origin>/api/github/callback` | Link with GitHub (`apps/web/src/routes/api/github/identity/`). Without it, GitHub rejects the sign-in with a `redirect_uri` error. |
+| Post installation → **Setup URL** | `<origin>/api/github/callback` | App installation from Connectors (`apps/web/src/routes/api/github/setup.ts`). |
+| Webhook → **Webhook URL** | `<origin>/api/github/webhook` | Issue and pull request sync (`apps/web/src/routes/api/github/webhook.ts`). |
+
+Leave **Request user authorization (OAuth) during installation** off. Linking a member's GitHub account is a separate step in Settings → Account.
+
 ## Offline model variables
 
-`apps/web/wrangler.jsonc` declares these as empty `vars` so that `pnpm dev:offline` can pass them through. Deployed Workers do not set them. `packages/agent-runtime/src/model.ts` reads them.
+`apps/web/wrangler.jsonc` declares these as empty `vars` so that `pnpm dev:offline` can pass them through. Deployed Workers do not set them. `packages/agent-runtime/src/model.ts` reads them, and the daily model health check probes whichever model they select.
 
 | Name                                 | Purpose                                                |
 | ------------------------------------ | ------------------------------------------------------ |
@@ -121,7 +142,7 @@ These variables are read by deploy tooling, not by the Worker at runtime.
 
 | Name                         | Purpose                                                                   | Read in                                         |
 | ---------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------- |
-| `GARDEN_DEPLOY_TARGET`       | Selects `staging`, `dev`, or `preview`.                                   | `deploy-targets.mjs` (`deploymentTargetFromEnv`) |
+| `GARDEN_DEPLOY_TARGET`       | Selects `staging`, `dev`, `preview`, or `eval`.                           | `deploy-targets.mjs` (`deploymentTargetFromEnv`) |
 | `WORKERS_CI_BRANCH`          | Branch name from Cloudflare Workers Builds.                               | `scripts/deploy-ci.mjs`, `deploy-targets.mjs`    |
 | `CLOUDFLARE_API_TOKEN`       | Cloudflare API token. `CF_API_TOKEN` is accepted as an alias.             | `alchemy.run.ts`                                |
 | `CLOUDFLARE_ACCOUNT_ID`      | Cloudflare account id. `CF_ACCOUNT_ID` is accepted as an alias.           | `alchemy.run.ts`                                |
@@ -131,6 +152,7 @@ These variables are read by deploy tooling, not by the Worker at runtime.
 | `POSTHOG_CLI_PROJECT_ID`     | PostHog project id for source-map upload.                                 | `apps/web/vite.config.ts`                       |
 | `POSTHOG_HOST`               | PostHog host for source-map upload.                                       | `apps/web/vite.config.ts`                       |
 | `POSTHOG_RELEASE_VERSION`    | Release version tag for uploaded source maps.                             | `apps/web/vite.config.ts`                       |
+| `GARDEN_EVAL_BASE_URL`       | GitHub `eval` environment variable: the `garden-eval` Worker URL the eval workflow's health check calls. Not a secret. | `.github/workflows/evals.yml` |
 
 ## Local `.env`
 
@@ -142,3 +164,7 @@ These variables are read by deploy tooling, not by the Worker at runtime.
 - `ENVIRONMENT=development`
 
 Generate `BETTER_AUTH_SECRET` and `EXECUTOR_SECRET_KEY` with `openssl rand -base64 32`.
+
+## Structured log correlation
+
+Structured logs preserve complete UUID values for run and workspace correlation. Secret field names remain redacted, including when their value is a UUID. Bearer credentials and token-shaped text remain redacted. A hexadecimal UUID segment that starts with `cf` does not make the complete UUID a Cloudflare token.

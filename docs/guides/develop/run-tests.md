@@ -2,8 +2,8 @@
 title: Run the tests
 description: Run all Garden tests, one package's tests, a single test file, or the Postgres integration tests.
 status: current
-owner: "@Umoren"
-last_reviewed: 2026-11-03
+owner: '@Umoren'
+last_reviewed: 2026-12-08
 ---
 
 Garden uses Vitest in every package. The root `pnpm test` script runs `turbo run test`, which runs `vitest run` in each package that has a `test` script.
@@ -16,7 +16,13 @@ From the repository root, run:
 pnpm test
 ```
 
-CI runs the same command in the `Verify` job of `.github/workflows/ci.yml`.
+CI splits this work across jobs in `.github/workflows/ci.yml`. The `Checks` job runs every package except `@garden/web` and `@garden/agent-sdk-call-budget`. The `Web tests (1/2)` and `Web tests (2/2)` jobs run `@garden/web` as two Vitest shards in parallel, and the `Agent SDK call budget` job runs that package alone. The required `Verify` check requires `Checks` to pass and both shards to report that their Vitest step passed. `Checks` and the web shards also start HelixDB, and CI sets `GARDEN_ITEST_HELIX=1` for the `@garden/brain` and `@garden/web` tests.
+
+To reproduce one web shard locally:
+
+```bash
+pnpm --filter @garden/web exec vitest run --shard=1/2
+```
 
 ## Run one package
 
@@ -48,9 +54,25 @@ To rerun on save, call Vitest in watch mode:
 pnpm --filter @garden/web exec vitest src/features/automations/queries.test.ts
 ```
 
+## Test environments in `@garden/web`
+
+`apps/web/vitest.config.ts` defines two Vitest projects. `.test.ts` files run in the `node` project, and `.test.tsx` files run in the `jsdom` project. A `.ts` test that needs browser globals such as `window` or `document` opts in with a first-line comment:
+
+```ts
+// @vitest-environment jsdom
+```
+
+The `jsdom` project also loads DOM matchers, browser polyfills, and skeleton fixtures from `vitest.setup.ts`. An environment comment gives a `.ts` test browser globals. If that test also needs the shared setup, import `vitest.setup.ts` in the test file.
+
+To run one project:
+
+```bash
+pnpm --filter @garden/web exec vitest run --project node
+```
+
 ## Run the Postgres integration tests
 
-Integration tests start a real Postgres container. They call `startTestDb` or `withTestDb` from `@garden/db/testing`, which lives in `packages/db/src/testing/container.ts`. Each call starts `postgres:16-alpine` through testcontainers and applies every migration in `packages/db/drizzle`.
+Integration tests start a real Postgres container. They call `startTestDb` or `withTestDb` from `@garden/db/testing`, which lives in `packages/db/src/testing/container.ts`. Each call starts `postgres:16-alpine` through testcontainers. It waits for the database-ready log messages and the internal and mapped host ports before it applies migrations from `packages/db/drizzle`. A log message alone does not prove that the host can connect.
 
 1. Start Docker. Testcontainers needs a running Docker daemon. If Docker listens on a non-default socket, set `DOCKER_HOST`. Turbo passes it through.
 2. Run the test file or the package:
@@ -61,6 +83,48 @@ Integration tests start a real Postgres container. They call `startTestDb` or `w
 
 There is no separate integration script. Integration test files end in `.integration.test.ts` by convention and run with `pnpm test` like any other test. Without Docker, those files fail.
 
+The agent-runtime approval, Executor, GitHub assignee, and skill assignment suites also use this helper. Database setup failures fail the suite. CI sets `GARDEN_SHARE_TEST_POSTGRES=1` so the agent-runtime Vitest project uses one disposable Postgres container. Each helper call creates, migrates, and drops its own database. Vitest stops the container after the project finishes. Use the same flag to use a shared container locally with the full agent-runtime test command.
+
+To run these four suites:
+
+```bash
+pnpm --filter @garden/agent-runtime test src/runtime-mcp-controller.approval.test.ts src/runtime-mcp-controller.executor.test.ts src/runtime-mcp-controller.github-assignees.test.ts src/skills-assignments.test.ts
+```
+
+## Run the Helix integration tests
+
+Some `@garden/brain` and `@garden/web` tests need HelixDB on port 6968. Vitest skips them unless `GARDEN_ITEST_HELIX=1`.
+
+1. Start Docker, then a disposable HelixDB. If `pnpm offline:up` is running, it already uses that port, so skip this step.
+
+   ```bash
+   docker run -d --rm --name garden-itest-helix -p 6968:8080 ghcr.io/helixdb/helixdb:v0.0.21
+   ```
+
+2. Run the tests:
+
+   ```bash
+   GARDEN_ITEST_HELIX=1 pnpm --filter @garden/brain test
+   ```
+
+   ```bash
+   GARDEN_ITEST_HELIX=1 pnpm --filter @garden/web test src/lib/server/meeting-source src/lib/server/brain-person.integration.test.ts
+   ```
+
+3. Stop the disposable HelixDB:
+
+   ```bash
+   docker stop garden-itest-helix
+   ```
+
+## Run native Brain authority tests
+
+CI skips these tests. They use disposable Postgres and Helix containers and a real Worker runtime. Model responses come from a controlled loopback server. No model-provider credentials are required. The fixture validates its test-only bindings before it uses a fault or synthetic endpoint.
+
+```bash
+GARDEN_ITEST_HELIX=1 pnpm --filter @garden/agent-runtime exec vitest run src/brain-run-authorization.integration.test.ts --maxWorkers=1
+```
+
 ## Run the other checks CI runs
 
 CI also runs these root scripts. Run them before you open a pull request:
@@ -68,6 +132,7 @@ CI also runs these root scripts. Run them before you open a pull request:
 ```bash
 pnpm format
 pnpm lint
+pnpm verify:code-policy
 pnpm typecheck
 pnpm verify:connectors
 pnpm verify:docs

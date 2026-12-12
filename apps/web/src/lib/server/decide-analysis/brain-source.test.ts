@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { Effect, Layer } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { Brain, type BrainShape } from '@garden/brain/services/brain'

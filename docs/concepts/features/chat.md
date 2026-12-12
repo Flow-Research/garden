@@ -3,7 +3,7 @@ title: Chat opens one live connection per visible thread
 description: How a chat thread maps to a Think facet, how the web app connects to it, and why only the visible thread and one prewarmed thread hold sockets.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-03
+last_reviewed: 2026-12-03
 ---
 
 A chat thread is a conversation between you and one agent. Its metadata lives in the Postgres `chat_thread` table. Its messages live in a Think facet, `ChatSubAgent`, under the agent's `AgentDO`. The facet is named by `chat_thread.runtime_key`. For a thread linked to an issue, `runtime_key` equals the issue ID.
@@ -22,6 +22,10 @@ Open chats appear as tabs above the content. `useSurfaceTabsStore` in `packages/
 - `useAgent` with `sub: [{ agent: 'ChatSubAgent', name: session.runtime_key }]`, passed to `useAgentChat`, reaches the thread's Think facet and its message stream.
 
 Hidden and unopened threads hold no socket. Think keeps their messages durable, and they reattach when you open them. This keeps idle socket, facet, and MCP load low.
+
+![One chat turn](../../diagrams/chat-turn.drawio.svg)
+
+One chat message goes from the chat screen through the Worker and AgentDO to the thread's ChatSubAgent facet, and the reply streams back on the same socket.
 
 ## Sends wait for the first history sync
 
@@ -51,3 +55,17 @@ The chat timeline renders more than messages. Each of these has its own page:
 - Decide analyses render as a status card. See [Decide](./decide.md).
 - Tool approvals render inline through `use-tool-approvals.ts`. See [permissions](./permissions.md).
 - Skills load on demand during a turn. See [skills](./skills.md).
+
+## The composer offers featured apps to connect
+
+A tray under the composer pill reads "Connect your apps" and shows the icons of featured catalog integrations that have no live connection yet. It is `composer-connect-apps.tsx`, passed to `Composer` through its `tray` slot. It reads the same cached queries as the Connections page, the featured catalog and the workspace connection snapshot, so it renders nothing until both are cached and disappears once every featured app is connected.
+
+The tray keeps the featured catalog's order and leaves out connected apps, so the four icons are the first four unconnected ones. The server's featured catalog (`getFeaturedExecutorCatalog`) leads with Gmail, Google Calendar, Slack, Google Drive, Discord, Figma, GitHub, and GitLab, in that order, then lists the other featured apps by name. The Connections page Featured grid reads the same list, so both show the same order.
+
+Clicking it opens a popover with one Connect button per app, or a bottom sheet on phones. Connect installs a Personal connection from the catalog's default source, the defaults the Connections page install drawer starts on. What happens next depends on the install response:
+
+- `connected`: done, with a toast.
+- `oauth_ready`: authorization opens in a popup, and chat stays in place. The popup's `executor-oauth` message refreshes the connection list.
+- `authorization_redirect`: GitHub and Discord install as apps on their own sites, so the page navigates away and their callbacks land on `/connectors`.
+- `credentials_required`, or an app whose setup was started and never finished: the popover sends you to `/connectors?connector_id=<slug>`, where the drawer collects the rest.
+

@@ -52,6 +52,7 @@ export function UserCard({
   onLogout,
   onSwitchWorkspace,
   onCreateWorkspace,
+  onRefreshWorkspaces,
 }: {
   user: { id: string; name: string; email: string; avatar?: string | null }
   role: MemberRole | null
@@ -59,10 +60,12 @@ export function UserCard({
   currentWorkspaceId?: string | null
   collapsed?: boolean
   onAccount: () => void
-  onInviteMembers: () => void
+  /** Omitted for roles that cannot invite, which hides the action. */
+  onInviteMembers?: () => void
   onLogout: () => void
   onSwitchWorkspace: (workspace: Workspace) => void
   onCreateWorkspace: () => void
+  onRefreshWorkspaces: () => void
 }) {
   const { theme, setTheme } = useTheme()
   const [flyoutOpen, setFlyoutOpen] = useState(false)
@@ -181,14 +184,16 @@ export function UserCard({
             <Settings className="size-4 text-icon-neutral-secondary" />
             Settings
           </button>
-          <button
-            type="button"
-            onClick={runAndClose(onInviteMembers)}
-            className="cursor-pointer flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border border-border-default bg-background-main-default text-sm whitespace-nowrap text-text-neutral-default shadow-1 transition-colors hover:bg-background-main-secondary"
-          >
-            <Send className="size-4 text-icon-neutral-secondary" />
-            Invite members
-          </button>
+          {onInviteMembers ? (
+            <button
+              type="button"
+              onClick={runAndClose(onInviteMembers)}
+              className="cursor-pointer flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border border-border-default bg-background-main-default text-sm whitespace-nowrap text-text-neutral-default shadow-1 transition-colors hover:bg-background-main-secondary"
+            >
+              <Send className="size-4 text-icon-neutral-secondary" />
+              Invite members
+            </button>
+          ) : null}
         </div>
 
         {/* Theme */}
@@ -226,7 +231,12 @@ export function UserCard({
         <div className="border-t border-border-default">
           <button
             type="button"
-            onClick={() => setWorkspacesOpen((value) => !value)}
+            onClick={() => {
+              // Keep the warm list visible while discovering memberships added
+              // in another tab. Opening previously never refreshed this cache.
+              if (!workspacesOpen) onRefreshWorkspaces()
+              setWorkspacesOpen((value) => !value)
+            }}
             aria-expanded={workspacesOpen}
             className="cursor-pointer flex h-10 w-full items-center gap-3 px-2 text-sm tracking-wider text-text-neutral-default transition-colors hover:bg-background-main-secondary [&_svg]:size-[18px]"
           >

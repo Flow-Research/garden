@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DateTime, Effect, Layer } from 'effect'
 import { ItemId, Kind } from '@garden/brain/domain'
@@ -39,7 +38,12 @@ vi.mock('@garden/brain/services/web', async () => {
           addItem: () => Effect.die('unused addItem'),
           addText: (input) => mockAddText(input),
           updateIndexStatus: () => Effect.die('unused updateIndexStatus'),
+          readMeetingByCanonicalKey: () =>
+            Effect.die('unused readMeetingByCanonicalKey'),
+          deleteMeeting: () => Effect.die('unused deleteMeeting'),
+          deleteItemByKey: () => Effect.die('unused deleteItemByKey'),
           deleteFile: () => Effect.die('unused deleteFile'),
+          replaceFileContent: () => Effect.die('unused replaceFileContent'),
           updateItemMetadata: () => Effect.die('unused updateItemMetadata'),
           index: () => Effect.die('unused index'),
           read: () => Effect.die('unused read'),
@@ -49,6 +53,7 @@ vi.mock('@garden/brain/services/web', async () => {
           linkSections: unused,
           sectionsOf: unused,
           observeMention: () => Effect.die('unused observeMention'),
+          unlinkItems: () => Effect.die('unused unlinkItems'),
           linkItems: () => Effect.die('unused linkItems'),
           neighborhood: () => Effect.die('unused neighborhood'),
           readFile: () => Effect.die('unused readFile'),

@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
@@ -97,6 +96,7 @@ describe('inbox recipient scoping (integration)', () => {
       body: 'Three rules for refund replies.',
     })
     await testDb.db.insert(schema.brainWriteProposal).values({
+      operationKey: crypto.randomUUID(),
       id: proposalId,
       workspaceId,
       runId: `brain-write-back:issue:${runId}`,
