@@ -139,6 +139,9 @@ describe('chat response rating controls', () => {
     fireEvent.click(bad())
     expect(saveChatMessageRating).toHaveBeenCalledTimes(2)
 
+    vi.mocked(listChatMessageRatings).mockResolvedValue({
+      ratings: [{ messageId: 'reply-a', rating: 'up' }],
+    })
     await act(async () => saveA.resolve({ messageId: 'reply-a', rating: 'up' }))
     await waitFor(() => expect(good()).toBeEnabled())
     expect(good()).toHaveAttribute('aria-pressed', 'true')
@@ -162,6 +165,56 @@ describe('chat response rating controls', () => {
     await waitFor(() => expect(good()).toBeEnabled())
     open('a')
     await waitFor(() => expect(bad()).toHaveAttribute('aria-pressed', 'true'))
+  })
+
+  it('recovers other replies’ ratings after cancelling a refresh during a save', async () => {
+    let refreshSignal: AbortSignal | undefined
+    vi.mocked(listChatMessageRatings)
+      .mockResolvedValueOnce({ ratings: [] })
+      .mockResolvedValueOnce({ ratings: [] })
+      .mockImplementationOnce((_thread, signal) => {
+        refreshSignal = signal
+        return new Promise(() => {})
+      })
+      .mockResolvedValueOnce({
+        ratings: [
+          { messageId: 'reply-a', rating: 'up' },
+          { messageId: 'other-reply', rating: 'down' },
+        ],
+      })
+    vi.mocked(saveChatMessageRating).mockResolvedValue({
+      messageId: 'reply-a',
+      rating: 'up',
+    })
+    const { open } = setup()
+    await waitFor(() => expect(good()).toBeEnabled())
+    open('b')
+    await waitFor(() => expect(good()).toBeEnabled())
+    open('a', {
+      messages: [
+        {
+          id: 'reply-a',
+          role: 'assistant',
+          parts: [{ type: 'text', text: 'First' }],
+        },
+        {
+          id: 'other-reply',
+          role: 'assistant',
+          parts: [{ type: 'text', text: 'Second' }],
+        },
+      ],
+    })
+    const [firstGood] = screen.getAllByRole('button', { name: 'Good response' })
+    await waitFor(() => expect(refreshSignal).toBeDefined())
+    fireEvent.click(firstGood)
+    await waitFor(() => {
+      const [, secondBad] = screen.getAllByRole('button', {
+        name: 'Bad response',
+      })
+      expect(secondBad).toHaveAttribute('aria-pressed', 'true')
+    })
+    expect(firstGood).toHaveAttribute('aria-pressed', 'true')
+    expect(refreshSignal?.aborted).toBe(true)
   })
 
   it('places the reload control outside the scroller and recovers from a failed load', async () => {

@@ -147,6 +147,35 @@ describe('parent thread methods are native RPC only', () => {
     expect(entered).toHaveBeenCalledOnce()
   })
 
+  it('looks up a rating target in the facet’s durable session and checks the role', async () => {
+    const agent = runtime(chatClass.prototype)
+    Object.defineProperty(agent, 'messages', { value: [] })
+    const getMessage = vi
+      .fn()
+      .mockResolvedValueOnce({ id: 'old-reply', role: 'assistant' })
+      .mockResolvedValueOnce({ id: 'user-message', role: 'user' })
+      .mockResolvedValueOnce(null)
+    Object.defineProperty(agent, 'sessions', {
+      value: { session: () => ({ getMessage }) },
+    })
+
+    const hasReply = chatClass.prototype.hasPersistedAssistantReply
+    if (typeof hasReply !== 'function') throw new Error('Missing reply lookup')
+    expect(await Reflect.apply(hasReply, agent, ['old-reply'])).toBe(true)
+    expect(await Reflect.apply(hasReply, agent, ['user-message'])).toBe(false)
+    expect(await Reflect.apply(hasReply, agent, ['missing'])).toBe(false)
+    expect(getMessage.mock.calls).toEqual([
+      ['old-reply'],
+      ['user-message'],
+      ['missing'],
+    ])
+    expect(await dispatch(agent, 'hasPersistedAssistantReply')).toContainEqual(
+      expect.objectContaining({
+        error: 'Method hasPersistedAssistantReply is not callable',
+      }),
+    )
+  })
+
   it('warms the chat facet through its existing callable method', async () => {
     const agent = runtime(chatClass.prototype)
     const ensureLoaded = vi.fn(async () => Result.ok(undefined))

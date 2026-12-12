@@ -88,6 +88,15 @@ describe('chat response rating API', () => {
     },
   )
 
+  it('rejects a NUL message ID before trying to clear its rating', async () => {
+    const response = await request('PUT', {
+      messageId: 'reply\u0000one',
+      rating: null,
+    })
+    expect(response.status).toBe(400)
+    expect(saveRating).not.toHaveBeenCalled()
+  })
+
   it('refuses a message outside the chat or a message from a non-assistant', async () => {
     hasReply.mockResolvedValue(false)
     const response = await request('PUT', {

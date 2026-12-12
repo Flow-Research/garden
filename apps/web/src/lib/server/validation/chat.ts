@@ -35,7 +35,11 @@ export const updateChatThreadBodySchema = z
 
 export const chatMessageRatingBodySchema = z
   .object({
-    messageId: z.string().min(1).max(256),
+    messageId: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((id) => !id.includes('\u0000'), 'Message ID cannot contain NUL'),
     rating: z.enum(['up', 'down']).nullable(),
   })
   .strict()

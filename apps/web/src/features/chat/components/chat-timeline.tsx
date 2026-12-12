@@ -208,6 +208,7 @@ function useChatRatings(sessionId: string, enabled: boolean) {
           return { ratings }
         },
       )
+      void queryClient.invalidateQueries({ queryKey, exact: true })
     },
     onError: () => toast.error('Could not save your response rating.'),
   })

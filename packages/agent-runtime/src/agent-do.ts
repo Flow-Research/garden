@@ -620,10 +620,7 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
   async hasThreadAssistantReply(threadId: string, messageId: string) {
     await this.requireThreadAccess(threadId)
     const thread = await this.subAgent(ChatSubAgent, threadId)
-    const messages = await thread.getMessages()
-    return messages.some(
-      (message) => message.id === messageId && message.role === 'assistant',
-    )
+    return thread.hasPersistedAssistantReply(messageId)
   }
 
   async runThreadFixtureTurn(
@@ -2670,6 +2667,12 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
         } satisfies UIMessage,
       ]
     })
+  }
+
+  /** Looks up a reply in durable history even if it is no longer hydrated. */
+  async hasPersistedAssistantReply(messageId: string): Promise<boolean> {
+    const message = await this.sessions.session().getMessage(messageId)
+    return message?.role === 'assistant'
   }
 
   async refreshPromptConfig() {
