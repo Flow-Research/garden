@@ -103,6 +103,20 @@ describe('chat response rating API', () => {
     expect(saveRating).not.toHaveBeenCalled()
   })
 
+  it('refuses ratings on a non-chat thread for both reads and writes', async () => {
+    getAccess.mockResolvedValue({
+      ...access,
+      thread: { ...access.thread, runtimeKind: 'issue_run' },
+    })
+    expect((await request('GET')).status).toBe(404)
+    expect(
+      (await request('PUT', { messageId: 'reply-one', rating: 'up' })).status,
+    ).toBe(404)
+    expect(listRatings).not.toHaveBeenCalled()
+    expect(hasReply).not.toHaveBeenCalled()
+    expect(saveRating).not.toHaveBeenCalled()
+  })
+
   it('checks thread access before either operation', async () => {
     getAccess.mockResolvedValue(new Response(null, { status: 404 }))
     expect((await request('GET')).status).toBe(404)

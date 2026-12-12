@@ -21,6 +21,9 @@ export const Route = createFileRoute('/api/chat/threads/$id/ratings')({
           params.id,
         )
         if (access instanceof Response) return access
+        if (access.thread.runtimeKind !== 'chat') {
+          return notFound('Chat thread not found')
+        }
 
         const ratings = await listChatMessageRatings(
           access.db,
