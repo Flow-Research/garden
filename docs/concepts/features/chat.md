@@ -2,8 +2,8 @@
 title: Chat opens one live connection per visible thread
 description: How a chat thread maps to a Think facet, how the web app connects to it, and why only the visible thread and one prewarmed thread hold sockets.
 status: current
-owner: "@Umoren"
-last_reviewed: 2026-12-03
+owner: '@Umoren'
+last_reviewed: 2026-12-04
 ---
 
 A chat thread is a conversation between you and one agent. Its metadata lives in the Postgres `chat_thread` table. Its messages live in a Think facet, `ChatSubAgent`, under the agent's `AgentDO`. The facet is named by `chat_thread.runtime_key`. For a thread linked to an issue, `runtime_key` equals the issue ID.
@@ -56,6 +56,12 @@ The chat timeline renders more than messages. Each of these has its own page:
 - Tool approvals render inline through `use-tool-approvals.ts`. See [permissions](./permissions.md).
 - Skills load on demand during a turn. See [skills](./skills.md).
 
+## Tool failures name the action, not the exception
+
+An expanded activity step shows a plain-language outcome, such as "Couldn't create calendar event." When the failure has a known recovery step, the copy names it: "You're out of credits to run this analysis. Add credits, then try again.", "Reconnect Google Calendar to continue." for an expired credential, "Garden doesn't have permission to do that in Google Calendar." for a missing scope, or "Google Calendar is rate-limiting requests. Try again in a minute." A 403 carries both meanings in Google's API, so the provider reason decides: wording about rate limits or quota names the limit, wording about scopes or permissions names the permission, and an unreadable reason stays neutral. The assistant receives that sentence plus a compact typed diagnostic (`kind`, `userAction`, and the provider message when the model can act on it: a rejected request, code that failed in the sandbox, a provider error with no status, a grant to explain, or a limit). Server errors that carry a status, parsing failures and transport noise stay in Debug mode and server logs. A failure the model cannot correct also ends tool use for the turn: a selected Decide call loses every tool for the next step, so the model writes the explanation instead of starting a second paid run, and another call on any other selected integration is answered with that same sentence, so the model does not retry or substitute a local analysis. A rejected or rate-limited call keeps its tools, because the model can correct it. A refusal Garden writes itself, such as a Team policy, an agent permission, or the turn's selected integration, appears in the timeline as that sentence; only raw exceptions stay hidden.
+
+`executorFailureUserMessage` in `packages/agent-runtime/src/executor-codemode.ts` is the one source of the plain copy, the permission copy, and the recovery step. `extractMcpFailure` in `apps/web/src/features/chat/components/chat-message-model.ts` reads the runtime-written `userMessage` for the timeline and uses the same copy helper when no envelope exists. Returned failures, including content-only envelopes, are normalized with the plain sentence while the raw message stays in `structuredContent.error.message`, and provider text a shorter error message would hide is kept in `structuredContent.originalText`. The full tool result keeps the raw exception, stage, status and MCP code for Debug mode and server logs. The model-facing result carries the plain sentence plus the typed diagnostic, and the reply must not repeat it. A completed Executor run whose return value happens to contain `ok: false` is ordinary model data, not a failure; only the Executor envelope's `isError` or `status: 'error'` marks a failed Executor call, while native tools keep their own `ok: false` signal. Think converts saved history before `beforeTurn`, so `redactSavedExecutorFailures` re-applies that same model-safe result on the next turn and in issue or automation runs. It caps the rewritten text at Think's own tool-output budget instead of matching a truncation marker, because Think can clip a value structurally or replace it wholesale, so history never grows past Think's bound, and it matches repeated tool-call ids in transcript order. A failure with no returned envelope still names the action derived from the tool call, without showing raw error text in normal mode. With Debug mode on, the expanded step shows the raw details; without it, normal mode never does.
+
 ## The composer offers featured apps to connect
 
 A tray under the composer pill reads "Connect your apps" and shows the icons of featured catalog integrations that have no live connection yet. It is `composer-connect-apps.tsx`, passed to `Composer` through its `tray` slot. It reads the same cached queries as the Connections page, the featured catalog and the workspace connection snapshot, so it renders nothing until both are cached and disappears once every featured app is connected.
@@ -68,4 +74,3 @@ Clicking it opens a popover with one Connect button per app, or a bottom sheet o
 - `oauth_ready`: authorization opens in a popup, and chat stays in place. The popup's `executor-oauth` message refreshes the connection list.
 - `authorization_redirect`: GitHub and Discord install as apps on their own sites, so the page navigates away and their callbacks land on `/connectors`.
 - `credentials_required`, or an app whose setup was started and never finished: the popover sends you to `/connectors?connector_id=<slug>`, where the drawer collects the rest.
-

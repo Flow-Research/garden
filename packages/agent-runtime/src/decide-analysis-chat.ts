@@ -1,4 +1,4 @@
-import { hasToolCall, type UIMessage } from 'ai'
+import { type StopCondition, type ToolSet, type UIMessage } from 'ai'
 import { z } from 'zod'
 import {
   decideGeneratedFiles,
@@ -11,15 +11,27 @@ export const DECIDE_ANALYZE_TOOL_KEY = `${EXECUTOR_TOOL_KEY_PREFIX}decide_analyz
 
 export const DECIDE_ANALYSIS_RESULT_KIND = 'decide_analysis_result'
 
+/** The result of a Decide call that accepted a run, not a refused one. */
+export const decideAnalysisStartedOutputSchema = z.object({
+  isError: z.literal(false).optional(),
+  structuredContent: z.object({ run_id: z.string().min(1) }),
+})
+
 /**
- * Ends the turn in the step that started a Decide run. Before, the turn kept
- * going after the start, so the model slept, started a second paid run, and
- * redid the analysis in the sandbox. The answer now arrives in a later
- * delivery turn.
+ * Ends the turn in the step where Decide accepted a run, because the answer
+ * arrives in a later delivery turn. A refused start does not count: no run is
+ * waiting, so the model keeps the turn to explain the refusal.
  */
-export const stopAfterDecideAnalysisStarts = hasToolCall(
-  DECIDE_ANALYZE_TOOL_KEY,
-)
+export const stopAfterDecideAnalysisStarts: StopCondition<ToolSet> = ({
+  steps,
+}) =>
+  steps.some((step) =>
+    step.toolResults.some(
+      (result) =>
+        result.toolName === DECIDE_ANALYZE_TOOL_KEY &&
+        decideAnalysisStartedOutputSchema.safeParse(result.output).success,
+    ),
+  )
 
 /**
  * The tools a chat turn may call. Before, a delivery turn only lost the

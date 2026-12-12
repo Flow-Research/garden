@@ -39,6 +39,7 @@ import {
   type EffectiveTeamAgentPolicy,
 } from '@garden/core/teams/agent-policy'
 import { loadTeamAgentPolicyForUser } from '@garden/core/teams/agent-policy-store'
+import { redactSavedExecutorFailures } from './executor-failure-history'
 import {
   type AgentModelEnv,
   createAgentModel,
@@ -632,6 +633,10 @@ export abstract class RunSubAgentBase<
       maxSteps: this.maxSteps,
       maxOutputTokens: resolveAgentModelProfile(this.env).maxOutputTokens,
       sendReasoning: true,
+      messages: redactSavedExecutorFailures({
+        modelMessages: ctx.messages,
+        uiMessages: this.messages,
+      }),
       stopWhen: this.turnStopWhen(priorUsage?.total_tokens ?? 0),
       system: `${ctx.system}\n\n${[loadedResult.value.contextBlock, brainContext].filter((part) => part.trim() !== '').join('\n\n')}`,
       tools: stableMcpTools,
