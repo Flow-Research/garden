@@ -222,7 +222,7 @@ describe('ComposerConnectApps', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Connect Linear' }))
     await waitFor(() =>
       expect(open).toHaveBeenCalledWith(
-        '/api/executor/oauth/start?integration=linear&owner=user',
+        '/api/executor/oauth/start?integration=linear&owner=user&workspace_id=ws-1',
         'executor-oauth',
         expect.any(String),
       ),
@@ -248,7 +248,7 @@ describe('ComposerConnectApps', () => {
     fireEvent.click(screen.getByRole('button', { name: `Connect ${name}` }))
     await waitFor(() =>
       expect(window.open).toHaveBeenLastCalledWith(
-        `/api/executor/oauth/start?integration=${slug}&owner=user`,
+        `/api/executor/oauth/start?integration=${slug}&owner=user&workspace_id=ws-1`,
         'executor-oauth',
         expect.any(String),
       ),

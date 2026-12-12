@@ -10,11 +10,9 @@ import { requireReturnedRow, schema } from '@/lib/server/db'
 import {
   badRequest,
   forbidden,
-  requireSession,
-  resolveWorkspaceId,
+  requireWorkspaceContext,
   getWorkspaceIssuePrefix,
   toChatThread,
-  unauthorized,
 } from '@/lib/server/control-plane'
 import { GARDEN_ANALYTICS_EVENTS } from '@garden/observability/analytics/events'
 import { capturePostHogEvent } from '@/lib/posthog-server'
@@ -26,14 +24,11 @@ export const Route = createFileRoute('/api/chat/threads')({
     handlers: {
       GET: async ({ context }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) return Response.json([])
+        const workspaceContext = await requireWorkspaceContext(appContext, {
+          missingWorkspaceResponse: () => Response.json([]),
+        })
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const db = await appContext.db()
         const rows = await db
@@ -93,19 +88,9 @@ export const Route = createFileRoute('/api/chat/threads')({
       },
       POST: async ({ context, request }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) {
-          return Response.json(
-            { error: 'Workspace not found' },
-            { status: 404 },
-          )
-        }
+        const workspaceContext = await requireWorkspaceContext(appContext)
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const bodyResult = await parseJsonBody(
           request,
