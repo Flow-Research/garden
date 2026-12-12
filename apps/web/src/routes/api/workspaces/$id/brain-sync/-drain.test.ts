@@ -7,6 +7,7 @@ import { Route } from './drain'
 
 const mocks = vi.hoisted(() => ({
   requireWorkspaceMember: vi.fn(),
+  logBrainSyncDrainFailure: vi.fn(),
   runBrainSyncDrain: vi.fn(),
 }))
 
@@ -16,6 +17,7 @@ vi.mock('@/lib/server/workspace-permissions', () => ({
 
 vi.mock('@/lib/server/brain-sync/run', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server/brain-sync/run')>()),
+  logBrainSyncDrainFailure: mocks.logBrainSyncDrainFailure,
   runBrainSyncDrain: mocks.runBrainSyncDrain,
 }))
 
@@ -97,16 +99,24 @@ describe('POST /api/workspaces/:id/brain-sync/drain', () => {
     mocks.runBrainSyncDrain.mockResolvedValueOnce(
       Result.err(
         new BrainSyncDrainError({
+          errorType: 'HelixError',
           code: '08006',
           message: 'connection failure',
+          status: 503,
         }),
       ),
     )
     const response = await drain('eval')
     expect(response.status).toBe(502)
     await expect(response.json()).resolves.toEqual({
-      error: 'connection failure',
-      code: '08006',
+      error: 'Brain sync drain failed',
     })
+    expect(mocks.logBrainSyncDrainFailure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        errorType: 'HelixError',
+        code: '08006',
+        status: 503,
+      }),
+    )
   })
 })

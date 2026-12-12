@@ -37,7 +37,10 @@ import {
   MODEL_HEALTH_CHECK_CRON,
   runModelHealthCheck,
 } from '@/lib/server/model-health-check'
-import { runBrainSyncDrain } from '@/lib/server/brain-sync/run'
+import {
+  logBrainSyncDrainFailure,
+  runBrainSyncDrain,
+} from '@/lib/server/brain-sync/run'
 import { brainSyncCrons } from '../../../deploy-targets.mjs'
 import {
   createGardenLogger,
@@ -389,11 +392,7 @@ const scheduledJobs: Record<
       async (env: ServerEnv) => {
         const result = await runBrainSyncDrain(env)
         if (result.isErr()) {
-          webLogger.error('brain_sync.drain_failed', {
-            error_type: result.error._tag,
-            code: result.error.code,
-            message: result.error.message,
-          })
+          logBrainSyncDrainFailure(result.error)
         }
       },
     ]),

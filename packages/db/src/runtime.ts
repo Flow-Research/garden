@@ -111,8 +111,11 @@ export { schema }
  * transactions in parallel, such as the Brain sync drain. The caller must
  * close it when the invocation's work is done.
  */
-export function createRuntimeDbPool(connectionString: string): RuntimeDbClient {
-  const pool = new Pool({ connectionString })
+export function createRuntimeDbPool(
+  connectionString: string,
+  maxConnections: number,
+): RuntimeDbClient {
+  const pool = new Pool({ connectionString, max: maxConnections })
   pool.on('error', () => {})
   return {
     db: drizzle(pool, { schema }),

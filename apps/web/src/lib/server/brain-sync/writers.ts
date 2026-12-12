@@ -105,25 +105,31 @@ const inLockedTransaction = <A>(
 ) =>
   Effect.gen(function* () {
     const startedAt = performance.now()
-    const exit = yield* Effect.tryPromise({
-      try: () =>
-        input.db.transaction<Exit.Exit<A, BrainSyncWriteError>>(async (tx) => {
-          const helixStartedAt = performance.now()
-          const result = await Effect.runPromiseExit(
-            lockCopy(tx, input.workspaceId, kind, input.entityId).pipe(
-              Effect.andThen(() => body(tx)),
-            ),
-          )
-          input.timings.helixMs += performance.now() - helixStartedAt
-          return result
-        }),
-      catch: (cause) =>
-        new BrainSyncDatabaseError({
-          message: 'Failed to complete the Brain sync transaction.',
-          cause,
-        }),
-    })
-    input.timings.pgHoldMs += performance.now() - startedAt
+    const exit = yield* Effect.ensuring(
+      Effect.tryPromise({
+        try: () =>
+          input.db.transaction<Exit.Exit<A, BrainSyncWriteError>>(
+            async (tx) => {
+              const helixStartedAt = performance.now()
+              const result = await Effect.runPromiseExit(
+                lockCopy(tx, input.workspaceId, kind, input.entityId).pipe(
+                  Effect.andThen(() => body(tx)),
+                ),
+              )
+              input.timings.helixMs += performance.now() - helixStartedAt
+              return result
+            },
+          ),
+        catch: (cause) =>
+          new BrainSyncDatabaseError({
+            message: 'Failed to complete the Brain sync transaction.',
+            cause,
+          }),
+      }),
+      Effect.sync(() => {
+        input.timings.pgHoldMs += performance.now() - startedAt
+      }),
+    )
     return yield* exit
   })
 
@@ -503,14 +509,19 @@ export const writeBrainSyncPerson = Effect.fn('BrainSync.writePerson')(
   function* (input: BrainSyncWriteInput) {
     const { db, brain, workspaceId, entityId } = input
     const personStartedAt = performance.now()
-    const outcome = yield* writeBrainPerson({
-      db,
-      brain,
-      workspaceId,
-      userId: entityId,
-    })
-    input.timings.pgHoldMs += performance.now() - personStartedAt
-    input.timings.helixMs += performance.now() - personStartedAt
+    const outcome = yield* Effect.ensuring(
+      writeBrainPerson({
+        db,
+        brain,
+        workspaceId,
+        userId: entityId,
+      }),
+      Effect.sync(() => {
+        const elapsed = performance.now() - personStartedAt
+        input.timings.pgHoldMs += elapsed
+        input.timings.helixMs += elapsed
+      }),
+    )
     const person =
       outcome.kind === 'written'
         ? outcome.person

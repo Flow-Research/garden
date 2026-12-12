@@ -3,7 +3,10 @@ import { requireAppRequestContext } from '@/lib/server/context'
 import { forbidden, notFound } from '@/lib/server/control-plane'
 import { requireWorkspaceMember } from '@/lib/server/workspace-permissions'
 import { isWorkspaceManager } from '@/lib/server/team-access'
-import { runBrainSyncDrain } from '@/lib/server/brain-sync/run'
+import {
+  logBrainSyncDrainFailure,
+  runBrainSyncDrain,
+} from '@/lib/server/brain-sync/run'
 
 /**
  * Drains this workspace's Brain sync notes once. Exists only on the `eval`
@@ -28,11 +31,13 @@ export const Route = createFileRoute('/api/workspaces/$id/brain-sync/drain')({
         })
         return result.match({
           ok: (summary) => Response.json(summary),
-          err: (error) =>
-            Response.json(
-              { error: error.message, code: error.code },
+          err: (error) => {
+            logBrainSyncDrainFailure(error)
+            return Response.json(
+              { error: 'Brain sync drain failed' },
               { status: 502 },
-            ),
+            )
+          },
         })
       },
     },

@@ -20,10 +20,10 @@ import {
 } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq, sql } from 'drizzle-orm'
-import { Effect } from 'effect'
+import { Effect, Exit } from 'effect'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { drainBrainSync } from './drain'
-import { brainSyncKey } from './writers'
+import { brainSyncKey, writeBrainSyncPerson, writeBrainTeam } from './writers'
 
 const helixUrl = 'http://localhost:6968'
 const EMBEDDING_DIM = 384
@@ -320,6 +320,22 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const { db } = testDb
       const taskKey = brainSyncKey.task(ids.task)
 
+      const nextProject = randomUUID()
+      await db.insert(project).values({
+        id: nextProject,
+        workspaceId: ids.workspaceId,
+        title: 'Q2',
+        description: 'Next quarter',
+      })
+      await db
+        .update(issue)
+        .set({ projectId: nextProject })
+        .where(eq(issue.id, ids.task))
+      await drainAll(ids.workspaceId)
+      const movedTask = await copy(ids.workspaceId, taskKey, 'task')
+      if (movedTask === null) throw new Error('missing task copy')
+      expect(await linkLabels(movedTask, 'PART_OF')).toEqual(['Q2'])
+
       await db
         .update(issue)
         .set({
@@ -370,6 +386,43 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await drainAll(ids.workspaceId)
       expect(await copy(ids.workspaceId, taskKey, 'task')).toBeNull()
       expect(await countNotes(ids.workspaceId, taskKey)).toBe(0)
+    })
+
+    it('records held time when a database transaction rejects', async () => {
+      const ids = await seed()
+      const failingDb = new Proxy(testDb.db, {
+        get(target, property, receiver) {
+          if (property === 'transaction') {
+            return () => Promise.reject(new Error('transaction failed'))
+          }
+          return Reflect.get(target, property, receiver)
+        },
+      })
+      const teamTimings = { pgHoldMs: 0, helixMs: 0 }
+      const teamExit = await Effect.runPromiseExit(
+        writeBrainTeam({
+          db: failingDb,
+          brain,
+          workspaceId: WorkspaceId.make(ids.workspaceId),
+          entityId: ids.payments,
+          timings: teamTimings,
+        }),
+      )
+      expect(Exit.isFailure(teamExit)).toBe(true)
+      expect(teamTimings.pgHoldMs).toBeGreaterThan(0)
+
+      const personTimings = { pgHoldMs: 0, helixMs: 0 }
+      const personExit = await Effect.runPromiseExit(
+        writeBrainSyncPerson({
+          db: failingDb,
+          brain,
+          workspaceId: WorkspaceId.make(ids.workspaceId),
+          entityId: ids.ada,
+          timings: personTimings,
+        }),
+      )
+      expect(Exit.isFailure(personExit)).toBe(true)
+      expect(personTimings.pgHoldMs).toBeGreaterThan(0)
     })
 
     it('renames a person, removes them from a team and from the workspace', async () => {
