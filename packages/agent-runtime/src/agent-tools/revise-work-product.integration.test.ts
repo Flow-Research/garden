@@ -160,7 +160,7 @@ describe('revise_work_product (integration)', () => {
   it('refuses to revise a work product while an apply holds the claim', async () => {
     await testDb.db
       .update(schema.issueWorkProduct)
-      .set({ status: 'applying' })
+      .set({ status: 'applying', body: 'Body v3' })
       .where(eq(schema.issueWorkProduct.id, workProductId))
 
     const result = await revise({ body: 'Body v4' })
