@@ -156,4 +156,22 @@ describe('revise_work_product (integration)', () => {
       change_summary: null,
     })
   })
+
+  it('refuses to revise a work product while an apply holds the claim', async () => {
+    await testDb.db
+      .update(schema.issueWorkProduct)
+      .set({ status: 'applying' })
+      .where(eq(schema.issueWorkProduct.id, workProductId))
+
+    const result = await revise({ body: 'Body v4' })
+
+    expect(result).toMatchObject({ ok: false, code: 'invalid_state' })
+    const [row] = await testDb.db
+      .select()
+      .from(schema.issueWorkProduct)
+      .where(eq(schema.issueWorkProduct.id, workProductId))
+    if (!row) throw new Error('work product row missing')
+    expect(row.status).toBe('applying')
+    expect(row.body).toBe('Body v3')
+  })
 })

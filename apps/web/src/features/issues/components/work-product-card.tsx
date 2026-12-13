@@ -130,7 +130,7 @@ const STATUS_BADGE_CLASS: Record<WorkProductStatus, string> = {
   draft: 'bg-muted text-muted-foreground',
   review: 'bg-warning/15 text-warning',
   approved: 'bg-info/15 text-info',
-  applying: 'bg-info/15 text-info animate-pulse',
+  applying: 'bg-info/15 text-info animate-pulse motion-reduce:animate-none',
   applied: 'bg-success/15 text-success',
   superseded: 'bg-muted/50 text-muted-foreground/70 line-through',
 }
@@ -364,7 +364,7 @@ export function WorkProductCard({
 
       {workProduct.status === 'applying' && (
         <div className="flex items-center gap-2 border-t border-info/15 px-4 py-2.5 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" />
+          <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
           Applying to the connector…
         </div>
       )}
