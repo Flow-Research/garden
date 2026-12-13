@@ -44,7 +44,10 @@ type InsertRow = {
   payload?: unknown
 }
 
-function makeDb(args: { issueUpdateReturns: Array<{ id: string }> }) {
+function makeDb(args: {
+  issueUpdateReturns: Array<{ id: string }>
+  workProduct?: Record<string, unknown>
+}) {
   const inserts: InsertRow[] = []
   const sets: Array<Record<string, unknown>> = []
   const tx = {
@@ -52,7 +55,12 @@ function makeDb(args: { issueUpdateReturns: Array<{ id: string }> }) {
       set: (values: Record<string, unknown>) => ({
         where: () => {
           sets.push(values)
-          return { returning: async () => args.issueUpdateReturns }
+          return {
+            returning: async () =>
+              values.status === 'approved'
+                ? [{ id: workProductId }]
+                : args.issueUpdateReturns,
+          }
         },
       }),
     }),
@@ -77,7 +85,10 @@ function makeDb(args: { issueUpdateReturns: Array<{ id: string }> }) {
             limit: async () => [
               {
                 // Not a document type, so approval does not save to Files.
-                workProduct: { ...workProductRow(), type: 'connector_reply' },
+                workProduct: args.workProduct ?? {
+                  ...workProductRow(),
+                  type: 'connector_reply',
+                },
                 issue: { id: issueId, status: 'in_review' },
               },
             ],
@@ -139,6 +150,31 @@ describe('reviewWorkProduct approve', () => {
     expect(sets.some((values) => values.status === 'done')).toBe(true)
   })
 
+  it('refuses to approve while an apply holds the claim', async () => {
+    const { db, inserts } = makeDb({
+      issueUpdateReturns: [{ id: issueId }],
+      workProduct: {
+        ...workProductRow(),
+        status: 'applying',
+        type: 'connector_reply',
+      },
+    })
+    state.db = db
+
+    const result = await reviewWorkProduct({
+      actorUserId: '00000000-0000-4000-8000-000000000005',
+      env: {} as never,
+      input: { action: 'approve', close_issue: true },
+      workProductId,
+      workspaceId,
+    })
+
+    expect(result.isErr() && String(result.error)).toContain(
+      'apply is already in progress',
+    )
+    expect(inserts).toEqual([])
+  })
+
   it('approve without close keeps the issue open by moving in_review to in_progress', async () => {
     const { db, inserts, sets } = makeDb({
       issueUpdateReturns: [{ id: issueId }],
@@ -177,6 +213,7 @@ const githubCalls = vi.hoisted(
 /** What already exists on GitHub, to replay an apply that failed midway. */
 const githubState = vi.hoisted(() => ({
   branchExists: false,
+  failTool: null as string | null,
   fileExists: false,
   openPrs: [] as unknown[],
 }))
@@ -206,6 +243,9 @@ vi.mock('@garden/connectors/github/tools', async () => {
       name,
       execute: (input: Record<string, unknown>) => {
         githubCalls.push({ name, input })
+        if (name === githubState.failTool) {
+          return Effect.fail({ kind: 'unknown', message: `${name} failed` })
+        }
         const notFound = Effect.fail({
           kind: 'not_found',
           message: 'Not Found',
@@ -257,6 +297,7 @@ function queryRows(rows: unknown[]) {
 
 /** Db stub for apply_pr: answers each table the apply path reads. */
 async function makeApplyDb(args: {
+  claimFails?: boolean
   linkedRepos: Array<{ fullName: string }>
   workProduct: Record<string, unknown>
   issueTeamId?: string | null
@@ -265,17 +306,25 @@ async function makeApplyDb(args: {
   const { schema } = await import('./db')
   const sets: Array<Record<string, unknown>> = []
   const inserts: InsertRow[] = []
-  const tx = {
-    update: () => ({
-      set: (values: Record<string, unknown>) => ({
-        where: () => {
-          sets.push(values)
-          return Object.assign(Promise.resolve(), {
-            returning: async () => [],
-          })
-        },
-      }),
+  const update = () => ({
+    set: (values: Record<string, unknown>) => ({
+      where: () => {
+        sets.push(values)
+        return Object.assign(Promise.resolve(), {
+          returning: async () => {
+            if (values.status === 'applying') {
+              return args.claimFails ? [] : [args.workProduct]
+            }
+            if (values.status === 'applied') return [{ id: workProductId }]
+            if (values.status === 'approved') return [{ id: workProductId }]
+            return []
+          },
+        })
+      },
     }),
+  })
+  const tx = {
+    update,
     execute: async () => undefined,
     select: () => queryRows([{ nextSeq: 1 }]),
     insert: () => ({
@@ -285,6 +334,7 @@ async function makeApplyDb(args: {
     }),
   }
   const db = {
+    update,
     select: () => ({
       from: (table: unknown) => {
         if (table === schema.issueWorkProduct) {
@@ -403,6 +453,7 @@ describe('reviewWorkProduct apply_pr', () => {
     vi.clearAllMocks()
     githubCalls.length = 0
     githubState.branchExists = false
+    githubState.failTool = null
     githubState.fileExists = false
     githubState.openPrs = []
   })
@@ -502,6 +553,37 @@ describe('reviewWorkProduct apply_pr', () => {
         appliedExternalUrl: 'https://github.com/Flow-Research/garden/pull/41',
       }),
     )
+  })
+
+  it('rejects an apply whose claim is already held', async () => {
+    const { db } = await makeApplyDb({
+      claimFails: true,
+      linkedRepos: [{ fullName: 'Flow-Research/garden' }],
+      workProduct: approvedWorkProduct({ pr_target: prTarget }),
+    })
+    state.db = db
+
+    const result = await applyPr()
+
+    expect(result.isErr() && String(result.error)).toContain(
+      'already applied or an apply is in progress',
+    )
+    expect(githubCalls).toEqual([])
+  })
+
+  it('releases the claim when the GitHub write fails', async () => {
+    githubState.failTool = 'create_or_update_file'
+    const { db, sets } = await makeApplyDb({
+      linkedRepos: [{ fullName: 'Flow-Research/garden' }],
+      workProduct: approvedWorkProduct({ pr_target: prTarget }),
+    })
+    state.db = db
+
+    const result = await applyPr()
+
+    expect(result.isErr()).toBe(true)
+    expect(sets).toContainEqual(expect.objectContaining({ status: 'applying' }))
+    expect(sets).toContainEqual(expect.objectContaining({ status: 'approved' }))
   })
 
   it('rejects a work product that is not approved', async () => {
