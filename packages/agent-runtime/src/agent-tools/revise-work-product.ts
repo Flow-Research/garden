@@ -188,7 +188,7 @@ export function createReviseWorkProductTool(context: IssueRunToolContext) {
 
       context.captureAnalytics(GARDEN_ANALYTICS_EVENTS.workProductSubmitted, {
         work_product_id: input.id,
-        title: input.title ?? writeResult.value.title,
+        title: input.title ?? revised.title,
         body: input.body,
         change_summary: input.change_summary,
         previous_versions_count: previousVersionsCount(revised.payload),
