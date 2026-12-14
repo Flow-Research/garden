@@ -1,5 +1,5 @@
 {
-  "id": "5250cb45-9dff-4e18-b846-a16da0e7c3d6",
+  "id": "3966e0bd-09bc-47ed-8c55-d0a05a4a82f1",
   "prevId": "d11c7243-e924-4224-a876-09a83215d9e8",
   "version": "7",
   "dialect": "postgresql",
@@ -1863,84 +1863,6 @@
         "agent_proposal_request_status_check": {
           "name": "agent_proposal_request_status_check",
           "value": "\"agent_proposal_request\".\"status\" in ('pending', 'approved', 'denied')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.chat_message_rating": {
-      "name": "chat_message_rating",
-      "schema": "",
-      "columns": {
-        "thread_id": {
-          "name": "thread_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "message_id": {
-          "name": "message_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "rating": {
-          "name": "rating",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "chat_message_rating_thread_id_chat_thread_id_fk": {
-          "name": "chat_message_rating_thread_id_chat_thread_id_fk",
-          "tableFrom": "chat_message_rating",
-          "tableTo": "chat_thread",
-          "columnsFrom": [
-            "thread_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "chat_message_rating_user_id_user_id_fk": {
-          "name": "chat_message_rating_user_id_user_id_fk",
-          "tableFrom": "chat_message_rating",
-          "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "chat_message_rating_thread_id_user_id_message_id_pk": {
-          "name": "chat_message_rating_thread_id_user_id_message_id_pk",
-          "columns": [
-            "thread_id",
-            "user_id",
-            "message_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "chat_message_rating_value_check": {
-          "name": "chat_message_rating_value_check",
-          "value": "\"chat_message_rating\".\"rating\" in ('up', 'down')"
         }
       },
       "isRLSEnabled": false
@@ -8940,6 +8862,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "pending_user_ids": {
+          "name": "pending_user_ids",
+          "type": "uuid[]",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},
@@ -9092,6 +9020,153 @@
           "value": "\"calendar_sync_state\".\"status\" in ('idle', 'syncing', 'failed', 'needs_reconnect')"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.meeting_notes": {
+      "name": "meeting_notes",
+      "schema": "",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "meeting_key": {
+          "name": "meeting_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "file_id": {
+          "name": "file_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "lead_user_id": {
+          "name": "lead_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "calendar_key": {
+          "name": "calendar_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "google_event_id": {
+          "name": "google_event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "modified_time": {
+          "name": "modified_time",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "detaching": {
+          "name": "detaching",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {
+        "meeting_notes_lead_idx": {
+          "name": "meeting_notes_lead_idx",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "lead_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "meeting_notes_file_idx": {
+          "name": "meeting_notes_file_idx",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "file_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "meeting_notes_workspace_id_organization_id_fk": {
+          "name": "meeting_notes_workspace_id_organization_id_fk",
+          "tableFrom": "meeting_notes",
+          "tableTo": "organization",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "meeting_notes_lead_user_id_user_id_fk": {
+          "name": "meeting_notes_lead_user_id_user_id_fk",
+          "tableFrom": "meeting_notes",
+          "tableTo": "user",
+          "columnsFrom": [
+            "lead_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "meeting_notes_workspace_id_meeting_key_file_id_pk": {
+          "name": "meeting_notes_workspace_id_meeting_key_file_id_pk",
+          "columns": [
+            "workspace_id",
+            "meeting_key",
+            "file_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.brain_sync_outbox": {

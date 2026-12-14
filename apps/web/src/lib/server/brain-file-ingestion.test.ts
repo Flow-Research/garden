@@ -80,6 +80,7 @@ const makeTestBrain = (overrides: Partial<BrainShape> = {}) =>
     readNoteByCanonicalKey: () => Effect.die('unused readNoteByCanonicalKey'),
     deleteMeeting: unused,
     deleteItemByKey: unused,
+    deleteMeetingNotes: unused,
     read: unused,
     search: unused,
     linkSections: unused,
