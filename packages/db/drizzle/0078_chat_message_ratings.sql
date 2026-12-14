@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 CREATE TABLE "chat_message_rating" (
 	"thread_id" uuid NOT NULL,
 	"message_id" text NOT NULL,
