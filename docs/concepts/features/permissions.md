@@ -2,7 +2,7 @@
 title: One permission story covers direct tools, codemode, and connectors
 description: How agent permissions, capability risk classes, and trust levels decide whether a tool call runs, asks for approval, or is blocked, and the rules that keep approvals out of codemode.
 status: current
-owner: '@Flow-Research/security'
+owner: "@Flow-Research/security"
 last_reviewed: 2026-12-14
 ---
 
