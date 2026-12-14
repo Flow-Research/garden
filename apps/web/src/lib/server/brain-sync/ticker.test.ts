@@ -19,8 +19,8 @@ const { ensureBrainSyncTicker, BRAIN_SYNC_TICKER_NAME } =
 
 const namespace = {} as never
 
-const armedEvents = (info: ReturnType<typeof vi.spyOn>) =>
-  info.mock.calls
+const armedEvents = (calls: readonly (readonly unknown[])[]) =>
+  calls
     .map(([record]) => record as Record<string, unknown>)
     .filter((record) => record.event === 'brain_sync.ticker_armed')
 
@@ -49,7 +49,7 @@ describe('ensureBrainSyncTicker', () => {
       BRAIN_SYNC_TICKER_NAME,
     )
     expect(mocks.ensureScheduled).toHaveBeenCalledWith(2)
-    expect(armedEvents(info)).toEqual([
+    expect(armedEvents(info.mock.calls)).toEqual([
       expect.objectContaining({ tick_seconds: 2 }),
     ])
   })
@@ -67,7 +67,7 @@ describe('ensureBrainSyncTicker', () => {
     })
 
     expect(result.isOk()).toBe(true)
-    expect(armedEvents(info)).toEqual([])
+    expect(armedEvents(info.mock.calls)).toEqual([])
   })
 
   it('leaves targets without a ticker alone', async () => {
