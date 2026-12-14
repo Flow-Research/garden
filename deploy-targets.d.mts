@@ -36,6 +36,8 @@ export interface DeploymentTarget {
   readonly environment: 'production' | 'development'
   readonly bindConfiguredBetterAuthUrl: boolean
   readonly emptyBucketsOnDestroy: boolean
+  /** Brain sync drain cron, or null for no drain cron on this target. */
+  readonly brainSyncCron: string | null
   readonly helixUrlEnv?: string
   readonly helixApiKeyEnv?: string
   readonly helixHostSha256?: string
@@ -47,6 +49,9 @@ export interface DeploymentTarget {
 export const deploymentTargets: Readonly<
   Record<'staging' | 'dev' | 'preview' | 'eval', DeploymentTarget>
 >
+
+/** Every distinct non-null `brainSyncCron`. */
+export const brainSyncCrons: readonly string[]
 
 export function deploymentTargetFromEnv(value?: string): DeploymentTarget
 

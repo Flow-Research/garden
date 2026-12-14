@@ -1,6 +1,6 @@
 {
-  "id": "0caea773-dc7c-49c2-b728-aa9c3ae2a80d",
-  "prevId": "4596c10e-688a-4bfb-9435-6ff10e9b948e",
+  "id": "3966e0bd-09bc-47ed-8c55-d0a05a4a82f1",
+  "prevId": "d11c7243-e924-4224-a876-09a83215d9e8",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -9167,6 +9167,113 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.brain_sync_outbox": {
+      "name": "brain_sync_outbox",
+      "schema": "",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "entity_id": {
+          "name": "entity_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "lease_until": {
+          "name": "lease_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_token": {
+          "name": "lease_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_error": {
+          "name": "last_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "enqueued_at": {
+          "name": "enqueued_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "brain_sync_outbox_due_idx": {
+          "name": "brain_sync_outbox_due_idx",
+          "columns": [
+            {
+              "expression": "next_attempt_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "brain_sync_outbox_workspace_id_kind_entity_id_pk": {
+          "name": "brain_sync_outbox_workspace_id_kind_entity_id_pk",
+          "columns": [
+            "workspace_id",
+            "kind",
+            "entity_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "brain_sync_outbox_kind_check": {
+          "name": "brain_sync_outbox_kind_check",
+          "value": "\"brain_sync_outbox\".\"kind\" in ('person', 'team', 'task', 'project')"
+        }
+      },
       "isRLSEnabled": false
     }
   },

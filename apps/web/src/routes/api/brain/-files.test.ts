@@ -138,8 +138,8 @@ vi.mock('@garden/brain/services/web', async () => {
             mockBrainItems.set(item.id, updated)
             return Effect.succeed(updated)
           },
-          readMeetingByCanonicalKey: () =>
-            Effect.die('unused readMeetingByCanonicalKey'),
+          readNoteByCanonicalKey: () =>
+            Effect.die('unused readNoteByCanonicalKey'),
           readMeetingNotesByCanonicalKey: () =>
             Effect.die('unused readMeetingNotesByCanonicalKey'),
           deleteMeeting: () => Effect.die('unused deleteMeeting'),

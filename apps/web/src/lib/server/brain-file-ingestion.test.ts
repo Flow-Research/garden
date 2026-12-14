@@ -77,8 +77,7 @@ const makeTestBrain = (overrides: Partial<BrainShape> = {}) =>
         return indexedItem
       }),
     deleteFile: unused,
-    readMeetingByCanonicalKey: () =>
-      Effect.die('unused readMeetingByCanonicalKey'),
+    readNoteByCanonicalKey: () => Effect.die('unused readNoteByCanonicalKey'),
     readMeetingNotesByCanonicalKey: unused,
     deleteMeeting: unused,
     deleteItemByKey: unused,

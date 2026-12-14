@@ -209,7 +209,13 @@ async function setup(db: Db) {
       brain.readMeetingNotesByCanonicalKey(workspaceId, `gdrive:${fileId}`),
     )
   const meeting = (meetingKey = key) =>
-    Effect.runPromise(brain.readMeetingByCanonicalKey(workspaceId, meetingKey))
+    Effect.runPromise(
+      brain.readNoteByCanonicalKey({
+        tenantId: workspaceId,
+        key: meetingKey,
+        type: 'meeting',
+      }),
+    )
   const save = async (
     values: {
       memberId?: string

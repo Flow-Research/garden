@@ -469,10 +469,11 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       Effect.gen(function* () {
         const brain = yield* Brain
         const workspaceId = WorkspaceId.make(owner.workspaceId)
-        const meeting = yield* brain.readMeetingByCanonicalKey(
-          workspaceId,
-          row.meetingKey,
-        )
+        const meeting = yield* brain.readNoteByCanonicalKey({
+          tenantId: workspaceId,
+          key: row.meetingKey,
+          type: 'meeting',
+        })
         if (meeting?.scope?.kind !== 'members') return
         const document = yield* brain.readMeetingNotesByCanonicalKey(
           workspaceId,

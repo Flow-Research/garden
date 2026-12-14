@@ -65,7 +65,7 @@ const expireMeetingAccess = vi.hoisted(() => vi.fn(() => Effect.void))
 const notesReader = vi.hoisted(() => vi.fn<typeof readMeetingNotesEffect>())
 const notesWriter = vi.hoisted(() => vi.fn<typeof saveMeetingNotesEffect>())
 const readMeeting = vi.hoisted(() =>
-  vi.fn<typeof Brain.Service.readMeetingByCanonicalKey>(),
+  vi.fn<typeof Brain.Service.readNoteByCanonicalKey>(),
 )
 const readDocument = vi.hoisted(() =>
   vi.fn<typeof Brain.Service.readMeetingNotesByCanonicalKey>(),
@@ -121,7 +121,7 @@ vi.mock(
 vi.mock('@garden/brain/services/web', () => ({
   makeWebBrainLive: () =>
     Layer.mock(Brain, {
-      readMeetingByCanonicalKey: readMeeting,
+      readNoteByCanonicalKey: readMeeting,
       readMeetingNotesByCanonicalKey: readDocument,
     }),
 }))
@@ -261,7 +261,7 @@ function mockNotesSources() {
       },
     }),
   )
-  readMeeting.mockImplementation((_workspace, key) =>
+  readMeeting.mockImplementation(({ key }) =>
     Effect.succeed(
       new BrainItem({
         id: ItemId.make(key),

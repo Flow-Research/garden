@@ -183,11 +183,15 @@ export type BrainShape = {
     tenantId: WorkspaceId,
     viewer?: ScopeViewer | null,
   ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
-  /** Finds an existing Meeting by canonical key for trusted server reconciliation. */
-  readonly readMeetingByCanonicalKey: (
-    tenantId: WorkspaceId,
-    key: string,
-  ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
+  /**
+   * Finds an existing Note of one type by canonical key, for trusted server
+   * reconciliation. Returns null when no Note of that type has the key.
+   */
+  readonly readNoteByCanonicalKey: (input: {
+    tenantId: WorkspaceId
+    key: string
+    type: BrainItemType
+  }) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
   /** Finds a Drive notes Document in Note storage for trusted server reconciliation. */
   readonly readMeetingNotesByCanonicalKey: (
     tenantId: WorkspaceId,
@@ -2348,29 +2352,29 @@ export const makeBrain = Effect.gen(function* () {
           ? item
           : null
       }),
-    readMeetingByCanonicalKey: (tenantId, key) =>
+    readNoteByCanonicalKey: ({ tenantId, key, type }) =>
       Effect.gen(function* () {
         const request = readBatch()
           .varAs(
-            'meeting',
+            'note',
             g()
               .nWithLabelWhere(
                 LABELS.Note,
                 SourcePredicate.eq(SOURCE_KEY_PROP, key),
               )
               .where(Predicate.eq(PROPS.tenantId, tenantId))
-              .where(Predicate.eq(PROPS.type, 'meeting'))
+              .where(Predicate.eq(PROPS.type, type))
               .limit(1)
               .valueMap(itemProps()),
           )
-          .returning(['meeting'])
+          .returning(['note'])
           .toQueryRequest({ queryName: QUERY.read })
         const result = yield* helix.run(request)
-        const row = firstRow(result, 'meeting')
+        const row = firstRow(result, 'note')
         if (row === undefined) return null
         const item = yield* decodeRow(row)
         return item.tenantId === tenantId &&
-          item.type === 'meeting' &&
+          item.type === type &&
           item.canonical?.value === key
           ? item
           : null

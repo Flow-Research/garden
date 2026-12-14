@@ -122,7 +122,11 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   const attachedLedger = ledger.filter(({ row }) => !row.detaching)
   const attached = attachedLedger.map(({ row }) => row)
   const meetings = yield* Effect.forEach(attached, (row) =>
-    brain.readMeetingByCanonicalKey(workspaceId, row.meetingKey),
+    brain.readNoteByCanonicalKey({
+      tenantId: workspaceId,
+      key: row.meetingKey,
+      type: 'meeting',
+    }),
   )
   const audiences = meetings.map((item, index) => {
     const pending = attachedLedger[index]?.pending ?? null
@@ -149,10 +153,11 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
         (error) =>
           Effect.gen(function* () {
             const [current, notes] = yield* Effect.all([
-              brain.readMeetingByCanonicalKey(
-                workspaceId,
-                meeting.canonical?.value ?? '',
-              ),
+              brain.readNoteByCanonicalKey({
+                tenantId: workspaceId,
+                key: meeting.canonical?.value ?? '',
+                type: 'meeting',
+              }),
               brain.readMeetingNotesByCanonicalKey(workspaceId, key),
             ])
             return yield* Effect.fail(
@@ -175,10 +180,11 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       .map((row) => row.meetingKey)
     if (unlinkedMeeting !== undefined) detached.push(unlinkedMeeting)
     for (const meetingKey of detached) {
-      const meeting = yield* brain.readMeetingByCanonicalKey(
-        workspaceId,
-        meetingKey,
-      )
+      const meeting = yield* brain.readNoteByCanonicalKey({
+        tenantId: workspaceId,
+        key: meetingKey,
+        type: 'meeting',
+      })
       if (meeting !== null)
         yield* linking(
           brain.unlinkItems({
@@ -359,7 +365,11 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     key,
   )
   const latestMeetings = yield* Effect.forEach(attached, (row) =>
-    brain.readMeetingByCanonicalKey(workspaceId, row.meetingKey),
+    brain.readNoteByCanonicalKey({
+      tenantId: workspaceId,
+      key: row.meetingKey,
+      type: 'meeting',
+    }),
   )
   if (
     JSON.stringify(latestLedger) !== JSON.stringify(ledger) ||
@@ -415,10 +425,11 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
         .where(notesMeetingFilter(store.workspaceId, meetingKey)),
     )
     const files = new Set(rows.map((row) => row.fileId))
-    const meeting = yield* store.brain.readMeetingByCanonicalKey(
-      store.workspaceId,
-      meetingKey,
-    )
+    const meeting = yield* store.brain.readNoteByCanonicalKey({
+      tenantId: store.workspaceId,
+      key: meetingKey,
+      type: 'meeting',
+    })
     if (meeting !== null) {
       const linked = yield* store.brain.neighborhood({
         tenantId: store.workspaceId,
