@@ -114,7 +114,7 @@ export type RunWorkflowTurnCompletion = {
 export type BrainWriteBackSubmitResult =
   | {
       kind: 'skipped'
-      reason: 'already_written' | 'no_workspace' | 'empty_summary' | 'status'
+      reason: 'no_workspace' | 'empty_summary' | 'status'
     }
   | { kind: 'submitted'; submissionId: string; status: string }
 

@@ -1021,8 +1021,6 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
   }): Promise<BrainWriteBackSubmitResult> {
     const { params } = input
     await this.requireRunWorkflowAccess(params)
-    if (this.brainWrittenBack(params.runId))
-      return { kind: 'skipped', reason: 'already_written' }
     const origin = await this.brainWriteBackOrigin(
       params,
       input.originGeneration,
@@ -1088,7 +1086,6 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
       ).pipe(Effect.provide(this.brainWriteBackRunner())),
     )
     if (status === 'completed') {
-      this.markBrainWrittenBack(params.runId)
       agentRuntimeLogger.info('agent_do.brain_write_back.completed', {
         runId: params.runId,
         submissionId: input.submissionId,
@@ -1106,39 +1103,6 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
           ? 'failed'
           : 'unsettled',
     }
-  }
-
-  /**
-   * Runs written back to the Brain. A row is written only after a write-back
-   * completes, so a failed one can run again, and it is what stops a restarted
-   * Workflow instance from filing the same run twice: Workflow's step cache
-   * does not survive a restart.
-   */
-  private brainWrittenBack(runId: string): boolean {
-    this.ensureBrainWrittenBackTable()
-    return (
-      this.ctx.storage.sql
-        .exec(
-          `select run_id from brain_written_back_runs where run_id = ?`,
-          runId,
-        )
-        .toArray().length > 0
-    )
-  }
-
-  private markBrainWrittenBack(runId: string) {
-    this.ensureBrainWrittenBackTable()
-    this.ctx.storage.sql.exec(
-      `insert or ignore into brain_written_back_runs (run_id, written_at) values (?, ?)`,
-      runId,
-      new Date().toISOString(),
-    )
-  }
-
-  private ensureBrainWrittenBackTable() {
-    this.ctx.storage.sql.exec(
-      `create table if not exists brain_written_back_runs (run_id text primary key, written_at text not null)`,
-    )
   }
 
   private async requireRunWorkflowAccess(params: RunWorkflowParams) {

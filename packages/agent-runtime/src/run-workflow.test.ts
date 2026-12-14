@@ -448,7 +448,7 @@ describe('RunWorkflow Brain write-back', () => {
     const { workflow, step } = finishedIssueRun({
       submit: vi.fn(async () => ({
         kind: 'skipped',
-        reason: 'already_written',
+        reason: 'no_workspace',
       })),
     })
 
