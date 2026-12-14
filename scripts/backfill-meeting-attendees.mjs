@@ -66,7 +66,7 @@ if (mode === '--apply') {
       !ids.length ||
       ids.length > 50 ||
       !ids.every((id) => typeof id === 'string' && id.length > 0) ||
-      typeof row.revision !== 'string'
+      (row.revision != null && typeof row.revision !== 'string')
     )
       throw new Error('Invalid Meeting audience or revision.')
     await request(
@@ -74,7 +74,12 @@ if (mode === '--apply') {
         .varAs(
           'updated',
           eligible(g().n([row.$id]))
-            .where(Predicate.eq('revision', row.revision))
+            .where(Predicate.isNull('attendee_user_ids'))
+            .where(
+              row.revision == null
+                ? Predicate.isNull('revision')
+                : Predicate.eq('revision', row.revision),
+            )
             .setProperty('attendee_user_ids', PropertyValue.stringArray(ids)),
         )
         .returning(['updated']),
