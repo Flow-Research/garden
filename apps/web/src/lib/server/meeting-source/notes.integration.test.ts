@@ -754,7 +754,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             },
           ),
         ),
-      ).resolves.toEqual({ kind: 'skipped', reason: 'reader_ineligible' })
+      ).resolves.toEqual({ kind: 'skipped', reason: 'audience_empty' })
       await expect(document()).resolves.toBeNull()
     })
 
