@@ -32,9 +32,9 @@ import {
   reconcileMeetingNotes,
 } from './notes'
 import {
-  attachedMeetingKeys,
+  detachedApprovalFiles,
   lockNotesFile,
-  notifyNotesChange,
+  notifyRemovedAttachment,
   publishedAttachment,
   reviewNewAttachment,
 } from './notes-change'
@@ -437,6 +437,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     const [
       row = {
         approved: false,
+        detachedFiles: [],
         version: 0,
         attendeesIncomplete: false,
         pendingUserIds: null,
@@ -445,6 +446,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       db
         .select({
           approved: publishedAttachment(db, workspaceId, key),
+          detachedFiles: detachedApprovalFiles(db, workspaceId, key),
           version: calendarMeeting.version,
           attendeesIncomplete: calendarMeeting.attendeesIncomplete,
           pendingUserIds: calendarMeeting.pendingUserIds,
@@ -461,13 +463,16 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     const change = yield* decide({ ...row, item: stored, unconfirmed }, copies)
 
     if (change.refreshVisibility) {
-      if (stored && meetingAudience(stored).length) {
-        yield* brain.addItem(meetingVisibility(stored, row.approved), {
-          ifRevision: stored.revision ?? '',
-        })
-      }
+      if (!stored || !meetingAudience(stored).length)
+        return yield* Effect.fail(meetingConflict())
+      yield* brain.addItem(meetingVisibility(stored, row.approved), {
+        ifRevision: stored.revision ?? '',
+      })
       return processed
     }
+
+    for (const fileId of row.detachedFiles)
+      yield* detachSnapshot(store, fileId, key)
 
     const deletes = change.item === null && stored !== null
     const { attendeesIncomplete = row.attendeesIncomplete } = change
@@ -631,7 +636,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
         }
         if (reservesNotes && approved) {
           const [current] = await tx
-            .select({ approved: publishedAttachment(db, workspaceId, key) })
+            .select({ approved: publishedAttachment(tx, workspaceId, key) })
             .from(calendarMeeting)
             .where(meetingFilter(workspaceId, key))
           approved = current?.approved ?? false
@@ -690,7 +695,9 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       }
     }
 
-    yield* reconcileMeetingNotes(store, key, { restricts: Boolean(restricts) })
+    const versions = yield* reconcileMeetingNotes(store, key, {
+      restricts: Boolean(restricts),
+    })
 
     const { eventLinks, notes } = change
     if (
@@ -715,7 +722,10 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       }
       await eventLinks?.(tx, item?.id ?? null)
       const removals = await tx
-        .select()
+        .select({
+          fileId: meetingNotes.fileId,
+          modifiedTime: meetingNotes.modifiedTime,
+        })
         .from(meetingNotes)
         .where(
           and(
@@ -731,8 +741,10 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
         ...removals.map((row) => row.fileId),
       ].sort())
         await lockNotesFile(tx, workspaceId, fileId)
-      for (const fileId of additions)
-        await reviewNewAttachment(tx, workspaceId, fileId, key)
+      for (const fileId of additions) {
+        const version = versions.get(fileId)
+        if (version) await reviewNewAttachment(tx, workspaceId, fileId, version)
+      }
       if (notes !== undefined && notes.fileIds.length > 0) {
         const { fileIds, ...lead } = notes
         await tx
@@ -758,14 +770,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       for (const row of removals) {
         const { fileId } = row
         detached.push(fileId)
-        const remaining = await attachedMeetingKeys(tx, workspaceId, fileId)
-        if (row.modifiedTime !== null || remaining.length > 0)
-          await notifyNotesChange(tx, {
-            workspaceId,
-            fileKey: `gdrive:${fileId}`,
-            meetingKeys: [key],
-            change: remaining.length ? 'detached' : 'deleted',
-          })
+        await notifyRemovedAttachment(tx, workspaceId, key, row)
       }
       return 'saved'
     })

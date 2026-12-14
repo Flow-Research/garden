@@ -15,6 +15,7 @@ import {
   hasPublishedParent,
   lockNotesFile,
   notifyNotesChange,
+  retireApprovalKey,
 } from './notes-change'
 import { removeEmails } from './plan'
 
@@ -24,7 +25,7 @@ export class MeetingNotesDatabaseError extends Schema.TaggedError<MeetingNotesDa
   { message: Schema.String, cause: Schema.Defect() },
 ) {}
 
-/** Adapts notes ledger operations without holding transactions during external calls. */
+/** Reports a ledger operation failure without exposing provider content. */
 export const notesQuery = <A>(run: () => PromiseLike<A>) =>
   Effect.tryPromise({
     try: async () => run(),
@@ -457,7 +458,13 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       }),
     )
   }
-  return { kind: 'saved' } as const
+  return {
+    kind: 'saved',
+    ...(text === undefined &&
+      saved.occurredAt && {
+        modifiedTime: DateTime.formatIso(saved.occurredAt),
+      }),
+  } as const
 })
 
 /** Repairs notes on every Meeting attempt, including unchanged and deleted Meetings. */
@@ -502,6 +509,7 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
           files.add(item.canonical.value.slice('gdrive:'.length))
       }
     }
+    const versions = new Map<string, string>()
     for (const fileId of files) {
       const reconcile = (narrow: boolean) =>
         reconcileFile(store, fileId, {
@@ -513,13 +521,16 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
         })
       // New members can push a saved body past Helix's request limit. Keep the
       // saved version for members who already read it instead of failing sync.
-      yield* reconcile(narrowOnly).pipe(
+      const result = yield* reconcile(narrowOnly).pipe(
         Effect.catchIf(
           (error) => error instanceof MeetingNotesTooLarge,
           () => reconcile(true),
         ),
       )
+      if (result.kind === 'saved' && result.modifiedTime)
+        versions.set(fileId, result.modifiedTime)
     }
+    return versions
   },
 )
 
@@ -581,6 +592,21 @@ export const detachSnapshot = Effect.fn('MeetingNotes.detachSnapshot')(
     yield* notesQuery(() =>
       db.transaction(async (tx) => {
         await lockNotesFile(tx, workspaceId, fileId)
+        if (
+          (await attachedMeetingKeys(tx, workspaceId, fileId)).includes(
+            meetingKey,
+          )
+        )
+          return
+        // Roll back the key removal if Helix fails, so the same Workflow step
+        // can still find the snapshot after the attachment row is gone.
+        await retireApprovalKey(tx, workspaceId, fileId, meetingKey)
+        if (!(await hasPublishedParent(tx, workspaceId, fileId))) {
+          await Effect.runPromise(
+            brain.deleteItemByKey({ tenantId: workspaceId, canonicalValue }),
+          )
+          return
+        }
         const snapshot = await Effect.runPromise(
           brain.readNoteByCanonicalKey({
             tenantId: workspaceId,
@@ -590,18 +616,6 @@ export const detachSnapshot = Effect.fn('MeetingNotes.detachSnapshot')(
           }),
         )
         if (!snapshot) return
-        if (!(await hasPublishedParent(tx, workspaceId, fileId))) {
-          await Effect.runPromise(
-            brain.deleteItemByKey({ tenantId: workspaceId, canonicalValue }),
-          )
-          return
-        }
-        if (
-          (await attachedMeetingKeys(tx, workspaceId, fileId)).includes(
-            meetingKey,
-          )
-        )
-          return
         const meeting = await Effect.runPromise(
           brain.readNoteByCanonicalKey({
             tenantId: workspaceId,

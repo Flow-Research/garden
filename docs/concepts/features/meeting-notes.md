@@ -102,6 +102,8 @@ A transaction-scoped lock on the workspace and file serializes publishers. Helix
 
 A decline removes the attendee link and live access. Whole-Meeting cancellation keeps both links and the snapshot. After a detach or deletion commits, Garden removes obsolete links and restores attendee-only visibility to any Meeting that has lost its last approved attachment. When no approved Meeting retains the file, `deleteItemByKey` removes the snapshot. See the [sharing decision](../../decisions/2026-12-meeting-approval.md).
 
+A detached Meeting key stays on its approved rows until cleanup succeeds. A Workflow retry can then find the snapshot even after the attachment row is gone. Cleanup removes that key so reattaching the file requires a fresh review.
+
 ## Connecting Drive
 
 In **Connections**, a member with a personal Calendar connection and no personal Drive connection sees **Connect Google Drive to bring in meeting notes** beside Calendar. Clicking installs Drive for the member, or opens an installed Drive so they can authorize or reconnect a personal connection. If the catalog failed to load, clicking retries it and reports a failure. Garden waits for connection data to load. Only a personal connection on the `google_drive` integration hides the prompt, because the notes reader uses only that integration’s tools.

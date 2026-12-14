@@ -405,7 +405,8 @@ describe('Calendar sync', () => {
 
     await expect(
       runWorkflow((name, result) => {
-        if (name.startsWith('notes-')) steps.set(name, result)
+        if (name.startsWith('notes-') || name === 'publish-meeting-approvals')
+          steps.set(name, result)
       }),
     ).resolves.toEqual({ status: 'idle' })
     expect(notesWriter).toHaveBeenCalledTimes(50)
@@ -419,6 +420,7 @@ describe('Calendar sync', () => {
       new Map([
         ['notes-page-0-end', { meetingKey: 'gcal:good-48', fileId: 'good-48' }],
         ['notes-page-1', null],
+        ['publish-meeting-approvals', undefined],
       ]),
     )
     expect(JSON.stringify([...steps])).not.toMatch(/Private|@example/)

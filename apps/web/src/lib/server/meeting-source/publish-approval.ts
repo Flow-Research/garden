@@ -2,7 +2,7 @@ import { Kind, type WorkspaceId } from '@garden/brain/domain'
 import { orgScope } from '@garden/brain/domain/scope'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { calendarMeeting, meetingApproval as approval } from '@garden/db/schema'
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
 import type { Db } from '../db'
 import { notesQuery, readNotesDocument } from './notes'
@@ -69,21 +69,35 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
         if (!keys.length) return 'stale' as const
 
         const actor = { _tag: 'Human' as const, userId: row.decidedBy }
-        const snapshot = await Effect.runPromise(
-          brain.addItem({
-            kind: Kind.make('note'),
-            type: 'document',
+        const canonical = {
+          type: 'gdrive_approved',
+          value: `gdrive:${fileId}#approved`,
+        }
+        // An unconditional upsert encodes the body twice and can exceed the
+        // Helix request limit even when the live revision fits.
+        const previous = await Effect.runPromise(
+          brain.readNoteByCanonicalKey({
             tenantId: workspaceId,
-            canonical: {
-              type: 'gdrive_approved',
-              value: `gdrive:${fileId}#approved`,
-            },
-            label: live.label,
-            body: live.body,
-            occurredAt: live.occurredAt,
-            scope: orgScope(),
-            origin: { actor, at: DateTime.makeUnsafe(row.decidedAt) },
+            key: canonical.value,
+            type: 'document',
+            canonicalType: canonical.type,
           }),
+        )
+        const snapshot = await Effect.runPromise(
+          brain.addItem(
+            {
+              kind: Kind.make('note'),
+              type: 'document',
+              tenantId: workspaceId,
+              canonical,
+              label: live.label,
+              body: live.body,
+              occurredAt: live.occurredAt,
+              scope: orgScope(),
+              origin: { actor, at: DateTime.makeUnsafe(row.decidedAt) },
+            },
+            { ifRevision: previous?.revision ?? null },
+          ),
         )
         for (const key of keys) {
           const meeting = await Effect.runPromise(
@@ -111,6 +125,19 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
           .update(approval)
           .set({ publishedAt: new Date() })
           .where(and(match, unpublished(workspaceId)))
+        // A later review can cover another attachment of this same version.
+        // An older retry must not replace the new approver and decision time.
+        await tx
+          .update(approval)
+          .set({ status: 'superseded' })
+          .where(
+            and(
+              unpublished(workspaceId),
+              eq(approval.fileId, fileId),
+              eq(approval.modifiedTime, row.modifiedTime),
+              lt(approval.createdAt, row.createdAt),
+            ),
+          )
         // A sync can read the old decision before publication but the new Helix
         // revision afterwards. Its first Calendar guard must reject that mix.
         await tx

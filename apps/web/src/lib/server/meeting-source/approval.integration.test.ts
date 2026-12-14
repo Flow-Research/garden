@@ -6,7 +6,8 @@ import { meetingApproval } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import * as changes from './notes-change'
 import { documentCount, editedModifiedTime, setup } from '@/test/meeting-notes'
 import {
   publishMeetingApproval,
@@ -58,6 +59,37 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
     afterAll(async () => {
       await database?.cleanup()
+    })
+
+    it('commits delivery with the checkpoint and retries without losing the reviewed version', async () => {
+      const f = await setup(database.db)
+      await f.write(f.ada.id)
+      const delivery = vi.spyOn(changes, 'notifyNotesChange')
+      delivery.mockImplementationOnce(async (tx, event) => {
+        await changes.meetingNotesChangeHandlers[0]?.(tx, event)
+        return Promise.reject(new Error('Injected consumer failure'))
+      })
+      await expect(f.save()).rejects.toThrow()
+      const rows = () =>
+        database.db
+          .select()
+          .from(meetingApproval)
+          .where(eq(meetingApproval.workspaceId, f.workspaceId))
+      expect((await f.row()).modifiedTime).toBeNull()
+      expect(await rows()).toEqual([])
+      await f.save()
+      await f.write(f.ada.id, f.decline(f.ada.id))
+      await f.save()
+      expect(delivery).toHaveBeenCalledTimes(2)
+      expect(delivery.mock.calls[1]?.[1]).toEqual({
+        workspaceId: f.workspaceId,
+        meetingKeys: [f.key],
+        fileKey: `gdrive:${f.fileId}`,
+        change: 'saved',
+        modifiedTime: '2026-12-01T15:00:00.000Z',
+      })
+      expect(await rows()).toHaveLength(1)
+      delivery.mockRestore()
     })
 
     it('preserves the last approved text and visibility across sync, edits, decline and cancellation', async () => {
@@ -259,6 +291,80 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await f.write(ada.id, f.event(ada.id, { iCalUID: uid, attachments: [] }))
       expect(await f.snapshot()).toBeNull()
       expect((await f.meeting(second))?.scope?.kind).toBe('members')
+    })
+
+    it('publishes and replaces a large escaped body on one canonical snapshot', async () => {
+      const f = await ready(database.db)
+      const text = '\u0000'.repeat(1536 * 1024)
+      await f.save({ text, modifiedTime: editedModifiedTime })
+      await f.publish((await f.claim()).id)
+      const first = await f.snapshot()
+      expect(first?.body === text).toBe(true)
+      await f.save({
+        text: text + 'edited',
+        modifiedTime: '2026-12-05T16:00:00Z',
+      })
+      await f.publish((await f.claim()).id)
+      const edited = await f.snapshot()
+      expect(edited?.id).toBe(first?.id)
+      expect(edited?.body === text + 'edited').toBe(true)
+      expect(await f.noteLinks()).toHaveLength(2)
+    })
+
+    it('retries snapshot cleanup after the attachment row has gone, then requires a fresh review', async () => {
+      const f = await ready(database.db)
+      await f.publish((await f.claim()).id)
+      const { ada, brain } = f
+      const detached = f.event(ada.id, { attachments: [] })
+      const failing: BrainShape = {
+        ...brain,
+        deleteItemByKey: () =>
+          Effect.fail(
+            new HelixError({
+              message: 'Injected cleanup failure',
+              status: 503,
+            }),
+          ),
+      }
+      await expect(f.write(ada.id, detached, failing)).rejects.toThrow()
+      expect(await f.rows()).toEqual([])
+      expect(await f.snapshot()).not.toBeNull()
+      await f.write(ada.id, detached)
+      expect(await f.snapshot()).toBeNull()
+      await f.write(ada.id)
+      await f.save()
+      expect((await f.meeting())?.scope?.kind).toBe('members')
+      expect((await f.requests()).map((row) => row.status)).toEqual([
+        'approved',
+        'pending',
+      ])
+    })
+
+    it('retires an unpublished decision after its last parent goes away', async () => {
+      const f = await ready(database.db)
+      await f.claim()
+      await f.write(f.ada.id, f.event(f.ada.id, { attachments: [] }))
+      expect(await f.requests()).toMatchObject([
+        { status: 'superseded', publishedAt: null },
+      ])
+      await Effect.runPromise(publishPendingMeetingApprovals(f))
+      expect(await f.snapshot()).toBeNull()
+    })
+
+    it('does not let an older retry overwrite the reviewer of a later attachment', async () => {
+      const f = await ready(database.db)
+      const original = await f.claim()
+      await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: randomUUID() }))
+      const latest = await f.claim()
+      await f.publish(latest.id)
+      expect(await f.publish(original.id)).toBe('stale')
+      expect((await f.snapshot())?.origin.at).toEqual(
+        DateTime.makeUnsafe(latest.decidedAt ?? 0),
+      )
+      expect((await f.requests()).map((row) => row.status)).toEqual([
+        'superseded',
+        'approved',
+      ])
     })
 
     it('removes the snapshot on Meeting deletion and retires the pending edit', async () => {

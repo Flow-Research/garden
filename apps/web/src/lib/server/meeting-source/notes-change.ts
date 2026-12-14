@@ -1,5 +1,15 @@
 import { meetingApproval as approval, meetingNotes } from '@garden/db/schema'
-import { and, eq, exists, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  isNotNull,
+  isNull,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm'
 import type { Db } from '../db'
 
 type Transaction = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -82,6 +92,66 @@ const publishedParents = (
 export const publishedAttachment = (db: Db, workspaceId: string, key: string) =>
   exists(publishedParents(db, workspaceId, key)).mapWith(Boolean)
 
+/** A committed detach keeps its approval keys until Helix cleanup succeeds. */
+export const detachedApprovalFiles = (
+  db: Db,
+  workspaceId: string,
+  key: string,
+) =>
+  sql<string[]>`array(${db
+    .selectDistinct({ fileId: approval.fileId })
+    .from(approval)
+    .where(
+      and(
+        eq(approval.workspaceId, workspaceId),
+        eq(approval.status, 'approved'),
+        sql`${key} = any(${approval.meetingKeys})`,
+        notExists(
+          db
+            .select({ key: meetingNotes.meetingKey })
+            .from(meetingNotes)
+            .where(
+              and(
+                eq(meetingNotes.workspaceId, workspaceId),
+                eq(meetingNotes.meetingKey, key),
+                eq(meetingNotes.fileId, approval.fileId),
+              ),
+            ),
+        ),
+      ),
+    )})`
+
+/** A later reattachment must not inherit an earlier decision. */
+export async function retireApprovalKey(
+  tx: Transaction,
+  workspaceId: string,
+  fileId: string,
+  key: string,
+) {
+  await tx
+    .update(approval)
+    .set({
+      meetingKeys: sql`array_remove(${approval.meetingKeys}, ${key})`,
+      status: sql`case when ${approval.publishedAt} is null and cardinality(${approval.meetingKeys})=1
+      then 'superseded' else ${approval.status} end`,
+    })
+    .where(
+      and(
+        approvalFile(workspaceId, fileId),
+        eq(approval.status, 'approved'),
+        sql`${key} = any(${approval.meetingKeys})`,
+      ),
+    )
+}
+
+const latestReview = (tx: Transaction, workspaceId: string, fileId: string) =>
+  tx
+    .select()
+    .from(approval)
+    .where(approvalFile(workspaceId, fileId))
+    .orderBy(desc(approval.modifiedTime), desc(approval.createdAt))
+    .limit(1)
+
 const reviewChange: Handler = async (tx, event) => {
   const { workspaceId, meetingKeys } = event
   const fileId = event.fileKey.slice('gdrive:'.length)
@@ -91,47 +161,34 @@ const reviewChange: Handler = async (tx, event) => {
       .update(approval)
       .set({ status: 'superseded' })
       .where(and(file, eq(approval.status, 'pending')))
-    // A later reattachment must not inherit a decision on a removed attachment.
-    if (
-      event.change === 'detached' ||
-      !(await attachedMeetingKeys(tx, workspaceId, fileId)).length
-    ) {
-      for (const key of meetingKeys)
-        await tx
-          .update(approval)
-          .set({
-            meetingKeys: sql`array_remove(${approval.meetingKeys}, ${key})`,
-          })
-          .where(
-            and(
-              file,
-              eq(approval.status, 'approved'),
-              sql`${key} = any(${approval.meetingKeys})`,
-            ),
-          )
-    }
     return
   }
-  const { modifiedTime } = event
-  if (meetingKeys.length === 0) return
-  const [latest] = await tx
-    .select()
-    .from(approval)
-    .where(file)
-    .orderBy(
-      sql`${approval.modifiedTime} desc`,
-      sql`${approval.createdAt} desc`,
+  await requestReview(tx, workspaceId, fileId, event.modifiedTime, meetingKeys)
+}
+
+async function requestReview(
+  tx: Transaction,
+  workspaceId: string,
+  fileId: string,
+  modifiedTime: string,
+  meetingKeys: readonly string[],
+  attachment = false,
+) {
+  if (!meetingKeys.length) return
+  const file = approvalFile(workspaceId, fileId)
+  const [latest] = await latestReview(tx, workspaceId, fileId)
+  // Only a committed checkpoint can introduce a Drive version. The Calendar
+  // writer can extend a review to a new parent without another text export.
+  if (attachment && latest?.modifiedTime !== modifiedTime) return
+  if (latest && latest.modifiedTime > modifiedTime) return
+  if (latest?.modifiedTime === modifiedTime) {
+    if (latest.status === 'rejected') return
+    if (
+      latest.status !== 'superseded' &&
+      meetingKeys.every((key) => latest.meetingKeys.includes(key))
     )
-    .limit(1)
-  if (
-    latest &&
-    (latest.modifiedTime > modifiedTime ||
-      (latest.modifiedTime === modifiedTime &&
-        (latest.status === 'rejected' ||
-          (latest.status !== 'superseded' &&
-            meetingKeys.every((key) => latest.meetingKeys.includes(key))))))
-  )
-    return
+      return
+  }
 
   await tx
     .update(approval)
@@ -168,48 +225,37 @@ export async function notifyNotesChange(
   for (const handler of meetingNotesChangeHandlers) await handler(tx, event)
 }
 
-/** New attachments of an existing file can require review without a Drive edit. */
+/** Omit placeholders, including those that never reached a Drive checkpoint. */
+export async function notifyRemovedAttachment(
+  tx: Transaction,
+  workspaceId: string,
+  key: string,
+  row: Pick<typeof meetingNotes.$inferSelect, 'modifiedTime' | 'fileId'>,
+) {
+  const { fileId } = row
+  if (
+    !row.modifiedTime &&
+    !(await latestReview(tx, workspaceId, fileId)).length
+  )
+    return
+  const remaining = await attachedMeetingKeys(tx, workspaceId, fileId)
+  await notifyNotesChange(tx, {
+    workspaceId,
+    fileKey: `gdrive:${fileId}`,
+    meetingKeys: [key],
+    change: remaining.length ? 'detached' : 'deleted',
+  })
+}
+
+/** An existing live version can acquire a new parent without another Drive edit. */
 export async function reviewNewAttachment(
   tx: Transaction,
   workspaceId: string,
   fileId: string,
-  key: string,
+  modifiedTime: string,
 ) {
-  const [current] = await tx
-    .select()
-    .from(approval)
-    .where(approvalFile(workspaceId, fileId))
-    .orderBy(
-      sql`${approval.modifiedTime} desc`,
-      sql`${approval.createdAt} desc`,
-    )
-    .limit(1)
-  if (
-    !current ||
-    current.status === 'rejected' ||
-    (current.meetingKeys.includes(key) && current.status !== 'superseded')
-  )
-    return
-  const [saved] = await tx
-    .select({ fileId: meetingNotes.fileId })
-    .from(meetingNotes)
-    .where(
-      and(
-        eq(meetingNotes.workspaceId, workspaceId),
-        eq(meetingNotes.fileId, fileId),
-        eq(meetingNotes.detaching, false),
-        sql`${meetingNotes.modifiedTime}::timestamptz = ${current.modifiedTime}::timestamptz`,
-      ),
-    )
-    .limit(1)
-  if (saved)
-    await reviewChange(tx, {
-      workspaceId,
-      fileKey: `gdrive:${fileId}`,
-      change: 'saved',
-      meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
-      modifiedTime: current.modifiedTime,
-    })
+  const keys = await attachedMeetingKeys(tx, workspaceId, fileId)
+  await requestReview(tx, workspaceId, fileId, modifiedTime, keys, true)
 }
 
 /** Restrict cleanup to snapshots that have lost every approved parent. */
