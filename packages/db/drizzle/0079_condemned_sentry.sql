@@ -1,3 +1,7 @@
+-- The foreign key below blocks writes to "organization". If it is busy, fail
+-- the deploy rather than queue every later write behind it.
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 CREATE TABLE "meeting_approval" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"workspace_id" uuid NOT NULL,
