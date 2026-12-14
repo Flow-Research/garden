@@ -2,6 +2,7 @@
   "title": "Features",
   "pages": [
     "issues",
+    "projects",
     "github-webhook-sync",
     "github-issue-sync",
     "chat",
@@ -11,9 +12,15 @@
     "skills",
     "teams",
     "settings",
+    "product-tour",
     "permissions",
+    "brain-item-types",
+    "brain-sync",
+    "meeting-source",
     "handbook",
+    "meeting-notes",
     "database-load-testing",
-    "model-health-check"
+    "model-health-check",
+    "eval-environment"
   ]
 }

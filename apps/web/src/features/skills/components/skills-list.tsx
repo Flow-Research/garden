@@ -99,6 +99,7 @@ export function SkillsList({
                 variant="ghost"
                 size="icon-lg"
                 aria-label="Add skill"
+                data-tour="skills-add"
                 className="size-11 shrink-0 rounded-lg text-muted-foreground md:size-8"
               >
                 <Plus className="size-4" />

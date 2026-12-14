@@ -3,7 +3,7 @@ title: Brain keeps HelixDB private behind a gateway and Garden's server
 description: How Garden's Brain reaches HelixDB through an authenticated Caddy gateway, and why workspace isolation lives in Garden's server code rather than the gateway.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-10
 ---
 
 Brain is Garden's graph and vector memory. It stores workspace knowledge in HelixDB. HelixDB accepts query payloads that the caller builds, so whoever can reach it can read or write any record. The whole design follows from that fact: HelixDB is never public, and only Garden's server builds queries.
@@ -46,7 +46,11 @@ The secret is server-only. It never reaches browsers, client bundles, logs, or A
 
 Because the gateway only checks the secret, Garden's server must enforce workspace isolation itself. The gateway deliberately does not parse or change queries.
 
-That job belongs to `packages/brain`. The `Brain` service in `packages/brain/src/services/Brain.ts` builds the queries and stamps each record with its `workspace_id`. `packages/brain/src/domain/scope.ts` adds a finer scope inside a workspace: `org`, `team`, or `user`. `canViewScope` decides whether a viewer may see a record.
+That job belongs to `packages/brain`. The `Brain` service in `packages/brain/src/services/Brain.ts` builds the queries and stamps each record with its `workspace_id`. `packages/brain/src/domain/scope.ts` defines four scopes inside a workspace (`org`, `team`, `user`, and `members`). `canViewScope` decides whether a viewer may see a record.
+
+Helix stores the `members` scope as `scope_kind = 'members'` with a `scope_user_ids` string array of 1–50 non-empty user IDs, generous for a meeting invite ([C7](https://github.com/Flow-Research/garden/issues/512)). The `membersScope` constructor deduplicates and sorts the IDs before write validation. Only viewers whose user ID appears in the array can see the item.
+
+Helix ranks search candidates before Garden checks visibility, so restricted items can occupy ranked result slots for viewers who cannot see them.
 
 The rules this layer follows:
 
@@ -55,9 +59,19 @@ The rules this layer follows:
 - One workspace cannot read or change another workspace's records.
 - Agents and automations use typed Brain operations, not raw queries.
 
+## Semantic item types
+
+Brain stores a semantic `type` beside the free-text `kind`. The core values are `person`, `team`, `project`, `task`, `meeting`, `document`, and `decision`. The `file`, `section`, and `note` labels still identify Helix storage classes. They are separate from both fields.
+
+Garden validates `type` when it writes an item. A missing or unknown value on a read becomes no type, so old or malformed values do not make item reads fail. Agent notes stay untyped. Agent tools, write-back approval, and metadata updates cannot set the field.
+
+Uploaded file parents carry `type=document`. Their section children stay untyped and remain attached with `HAS_SECTION`. The manual backfill changes only `type` for every item under the File storage label, whatever its `kind`. It has dry-run and apply modes. Run it on garden-dev before production.
+
+The C2 field mapping and open implementation choices are in [Brain item types](../features/brain-item-types.md). A type-filtered search is not enabled yet. Helix search must filter its candidate set before ranking text results.
+
 ![Brain flow](../../diagrams/brain-flow.drawio.svg)
 
-Files and finished runs add knowledge to the Brain, write-back rules send uncertain or personal claims to a member for review, and agents read back only what their workspace and scope allow.
+Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) stores Meeting titles, times and attendee names as keyword-searchable metadata with an attendee-only scope. [Attached Gemini notes](../features/meeting-notes.md) become Note storage Documents keyed `gdrive:<fileId>`, linked through `HAS_NOTES`. Revision-guarded writes and deletes keep notes within the Meeting audience, intersecting audiences for shared files. Agents read back what their workspace and scope allow.
 
 ## Storage is local for now
 

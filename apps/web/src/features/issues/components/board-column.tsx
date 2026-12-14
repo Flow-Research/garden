@@ -17,6 +17,7 @@ import type { ChildProgress } from './list-row'
 
 export function BoardColumn({
   status,
+  canHide,
   issueIds,
   issueMap,
   childProgressMap,
@@ -27,6 +28,8 @@ export function BoardColumn({
   teamChips,
 }: {
   status: IssueStatus
+  /** False for the last visible column, which must stay on the board. */
+  canHide: boolean
   issueIds: string[]
   issueMap: Map<string, Issue>
   childProgressMap?: Map<string, ChildProgress>
@@ -54,7 +57,9 @@ export function BoardColumn({
   )
 
   return (
-    <div className="flex w-[calc(100vw-2rem)] max-w-full shrink-0 flex-col rounded-lg border-[0.5px] border-border-default bg-background-main-secondary p-3 sm:w-95.25 sm:p-4">
+    // Below sm a column takes 85% of the board so the next one peeks in,
+    // showing that the board scrolls sideways.
+    <div className="flex w-[85%] shrink-0 flex-col rounded-lg border-[0.5px] border-border-default bg-background-main-secondary p-3 sm:w-95.25 sm:p-4">
       <div className="flex items-center justify-between">
         {/* Left: pastel status pill + plain count (design) */}
         <div className="flex items-center gap-2">
@@ -77,7 +82,9 @@ export function BoardColumn({
               render={
                 <Button
                   aria-label={`Hide ${cfg.label} column`}
-                  className="text-icon-secondary"
+                  className="text-icon-secondary aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                  disabled={!canHide}
+                  focusableWhenDisabled
                   onClick={() => viewStoreApi.getState().hideStatus(status)}
                   size="icon-sm"
                   variant="ghost"
@@ -86,7 +93,9 @@ export function BoardColumn({
             >
               <EyeOff className="size-4" />
             </TooltipTrigger>
-            <TooltipContent>Hide column</TooltipContent>
+            <TooltipContent>
+              {canHide ? 'Hide column' : 'At least one column stays visible'}
+            </TooltipContent>
           </Tooltip>
           {onCreateIssue ? (
             <Tooltip>

@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { DateTime, Effect, Layer } from 'effect'
 import { Brain } from '@garden/brain/services/brain'
 import { ItemId, Kind, WorkspaceId, type BrainItem } from '@garden/brain/domain'
@@ -342,11 +341,17 @@ describe('default agent recovery (Postgres and Better Auth)', () => {
         replaceFileContent: () => Effect.die('unused replaceFileContent'),
         updateItemMetadata: unused,
         deleteFile: unused,
+        readNoteByCanonicalKey: () =>
+          Effect.die('unused readNoteByCanonicalKey'),
+        deleteMeeting: unused,
+        deleteItemByKey: unused,
+        deleteMeetingNotes: unused,
         read: unused,
         search: unused,
         linkSections: unused,
         sectionsOf: unused,
         observeMention: unused,
+        unlinkItems: unused,
         linkItems: unused,
         neighborhood: unused,
         readFileItem: unused,

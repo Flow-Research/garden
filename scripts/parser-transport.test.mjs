@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { createServer as createSecureServer } from 'node:https'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -24,6 +24,7 @@ const openApiRequire = createRequire(
   import.meta.resolve('@executor-js/plugin-openapi/core'),
 )
 const wranglerRequire = createRequire(import.meta.resolve('wrangler'))
+const promptfooRequire = createRequire(import.meta.resolve('promptfoo'))
 const undiciOwners = [
   ['miniflare', createRequire(import.meta.resolve('miniflare'))],
   [
@@ -48,6 +49,88 @@ async function listen(context, handler, tlsOptions) {
   assert.ok(address && typeof address !== 'string')
   return `${tlsOptions ? 'https' : 'http'}://127.0.0.1:${address.port}`
 }
+
+test('the Promptfoo Hono adapter rejects raw path backslashes before routing', async (context) => {
+  const hono = promptfooRequire('@hono/node-server')
+  const received = []
+  const origin = await listen(
+    context,
+    hono.getRequestListener(
+      (incoming) => {
+        received.push(new URL(incoming.url).pathname)
+        return new Response('expected')
+      },
+      { overrideGlobalObjects: false },
+    ),
+  )
+  for (const [path, status] of [
+    ['/admin/secret', 200],
+    ['/admin\\secret', 400],
+    ['/public\\..\\admin/secret', 400],
+    ['/admin%5Csecret', 200],
+    ['/public?q=back\\slash', 200],
+  ]) {
+    // fetch normalizes backslashes before sending; preserve the raw target.
+    const actual = await new Promise((resolve, reject) => {
+      const outgoing = request(origin, { path, agent: false }, (response) => {
+        response.resume()
+        response.on('end', () => resolve(response.statusCode))
+        response.on('error', reject)
+      })
+      outgoing.on('error', reject)
+      outgoing.end()
+    })
+    assert.equal(actual, status, path)
+  }
+  assert.deepEqual(received, ['/admin/secret', '/admin%5Csecret', '/public'])
+})
+
+test(
+  'the Promptfoo Hono adapter survives a socket reset during an awaited WebSocket upgrade',
+  { timeout: fixtureTimeoutMs },
+  async (context) => {
+    const hono = promptfooRequire('@hono/node-server')
+    const { WebSocket, WebSocketServer } = promptfooRequire('ws')
+    const entered = Promise.withResolvers()
+    const proceed = Promise.withResolvers()
+    const server = hono.createAdaptorServer({
+      overrideGlobalObjects: false,
+      websocket: { server: new WebSocketServer({ noServer: true }) },
+      fetch: async (incoming, bindings) => {
+        if (incoming.headers.get('upgrade') !== 'websocket') {
+          return new Response('healthy')
+        }
+        entered.resolve(bindings.incoming.socket)
+        await proceed.promise
+        return new Response(null, { status: 403 })
+      },
+    })
+    context.after(() => {
+      proceed.resolve()
+      server.closeAllConnections()
+      server.close()
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    const client = new WebSocket(`ws://127.0.0.1:${address.port}/fixture`)
+    client.on('error', () => {})
+    context.after(() => client.terminate())
+    const socket = await entered.promise
+    context.after(() => socket.destroy())
+    const closed = new Promise((resolve) => socket.once('close', resolve))
+    socket.destroy(
+      Object.assign(new Error('fixture reset'), { code: 'ECONNRESET' }),
+    )
+    await closed
+    proceed.resolve()
+    const response = await fetch(`http://127.0.0.1:${address.port}/healthy`, {
+      signal: AbortSignal.timeout(fixtureTimeoutMs),
+    })
+    assert.equal(await response.text(), 'healthy')
+  },
+)
 
 test('AJV retains relative URI references through its installed URI parser', () => {
   const Ajv = codemodeRequire('ajv')

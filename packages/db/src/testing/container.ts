@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   cpSync,
   mkdtempSync,
@@ -11,17 +12,22 @@ import { fileURLToPath } from 'node:url'
 import { Pool } from 'pg'
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
-import {
-  GenericContainer,
-  Wait,
-  type StartedTestContainer,
-} from 'testcontainers'
+import { GenericContainer, Wait } from 'testcontainers'
+import { inject } from 'vitest'
 import * as schema from '../schema/index.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 export const MIGRATIONS_DIR = resolve(here, '../../drizzle')
 
 const POSTGRES_IMAGE = 'postgres:16-alpine'
+
+declare module 'vitest' {
+  interface ProvidedContext {
+    testPostgresUrl?: string
+  }
+}
+
+type TestDatabaseTarget = Pick<TestDb, 'databaseUrl' | 'cleanup'>
 
 export type StartTestDbOptions = {
   /**
@@ -39,22 +45,8 @@ export type TestDb = {
   cleanup: () => Promise<void>
 }
 
-/**
- * Spin up an isolated Postgres via testcontainers, apply all checked-in
- * migrations, and return a drizzle client pointed at it.
- *
- * Driver choice: node-postgres (not neon-serverless). Runtime uses
- * drizzle-orm/neon-serverless against Neon cloud; tests use node-postgres
- * against a local Postgres container. Both drivers speak the same Drizzle
- * schema + query API, so every schema/query under test exercises the same
- * surface — only the transport differs. This keeps tests offline, ~3s per
- * suite, and independent of any Neon-specific local proxy.
- *
- * Caller must invoke `cleanup()` (or use `withTestDb`) to tear down.
- */
-export async function startTestDb(
-  options: StartTestDbOptions = {},
-): Promise<TestDb> {
+/** Start a disposable Postgres server that a Vitest project can own. */
+export async function startTestPostgres(): Promise<TestDatabaseTarget> {
   const postgres = await new GenericContainer(POSTGRES_IMAGE)
     .withEnvironment({
       POSTGRES_USER: 'test',
@@ -70,11 +62,46 @@ export async function startTestDb(
       ]),
     )
     .start()
-
   const host = postgres.getHost()
   const port = postgres.getMappedPort(5432)
-  const databaseUrl = `postgres://test:test@${host}:${port}/test`
+  return {
+    databaseUrl: `postgres://test:test@${host}:${port}/test`,
+    cleanup: async () => {
+      await postgres.stop()
+    },
+  }
+}
 
+async function createTestDatabase(
+  adminUrl: string,
+): Promise<TestDatabaseTarget> {
+  const name = `test_${randomUUID().replaceAll('-', '')}`
+  const databaseUrl = new URL(adminUrl)
+  databaseUrl.pathname = `/${name}`
+
+  async function queryAdmin(sql: string) {
+    const admin = new Pool({ connectionString: adminUrl })
+    await admin.query(sql).finally(() => admin.end())
+  }
+
+  await queryAdmin(`CREATE DATABASE "${name}"`)
+  return {
+    databaseUrl: databaseUrl.href,
+    cleanup: () => queryAdmin(`DROP DATABASE "${name}" WITH (FORCE)`),
+  }
+}
+
+/** Open a fresh test database and migrate it. The caller owns `cleanup()`. */
+export async function startTestDb(
+  options: StartTestDbOptions = {},
+): Promise<TestDb> {
+  const adminUrl = inject('testPostgresUrl')
+  const target =
+    adminUrl === undefined
+      ? await startTestPostgres()
+      : await createTestDatabase(adminUrl)
+
+  const { databaseUrl } = target
   const pool = new Pool({ connectionString: databaseUrl })
   const shutdown = { started: false }
   pool.on('error', (error) => {
@@ -83,26 +110,29 @@ export async function startTestDb(
   })
   const db = drizzle(pool, { schema })
 
-  if (options.migrationsUpTo === undefined) {
-    await migrate(db, { migrationsFolder: MIGRATIONS_DIR })
-  } else {
-    const folder = migrationsFolderUpTo(options.migrationsUpTo)
-    try {
-      await migrate(db, { migrationsFolder: folder })
-    } finally {
-      rmSync(folder, { recursive: true, force: true })
-    }
+  async function cleanup() {
+    shutdown.started = true
+    await pool.end().finally(() => target.cleanup())
   }
 
-  return {
-    db,
-    pool,
-    databaseUrl,
-    cleanup: () => {
-      shutdown.started = true
-      return stopAll(pool, postgres)
-    },
+  await migrateTestDb(db, options).catch(async (error: unknown) => {
+    await cleanup()
+    throw error
+  })
+
+  return { db, pool, databaseUrl, cleanup }
+}
+
+async function migrateTestDb(db: TestDb['db'], options: StartTestDbOptions) {
+  if (options.migrationsUpTo === undefined) {
+    await migrate(db, { migrationsFolder: MIGRATIONS_DIR })
+    return
   }
+
+  const folder = migrationsFolderUpTo(options.migrationsUpTo)
+  await migrate(db, { migrationsFolder: folder }).finally(() => {
+    rmSync(folder, { recursive: true, force: true })
+  })
 }
 
 /**
@@ -143,12 +173,4 @@ export async function withTestDb<T>(
   } finally {
     await testDb.cleanup()
   }
-}
-
-async function stopAll(
-  pool: Pool,
-  postgres: StartedTestContainer,
-): Promise<void> {
-  await pool.end()
-  await postgres.stop()
 }

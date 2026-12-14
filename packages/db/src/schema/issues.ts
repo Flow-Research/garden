@@ -18,6 +18,7 @@ import {
 import { user } from './users.js'
 import { organization } from './workspaces.js'
 import { team } from './teams.js'
+import { project } from './projects.js'
 import { agent } from './agents.js'
 import {
   activeIssueRunStatusValues,
@@ -102,6 +103,11 @@ export const issue = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [
+    foreignKey({
+      name: 'issue_project_workspace_fk',
+      columns: [table.projectId, table.workspaceId],
+      foreignColumns: [project.id, project.workspaceId],
+    }).onDelete('restrict'),
     index('issue_parent_id_idx').on(table.parentId),
     index('issue_workspace_team_status_idx').on(
       table.workspaceId,
@@ -123,6 +129,7 @@ export const issue = pgTable(
       table.workspaceId,
       table.activeRunId,
     ),
+    index('issue_workspace_project_idx').on(table.workspaceId, table.projectId),
     index('issue_workspace_position_idx').on(
       table.workspaceId,
       table.status,

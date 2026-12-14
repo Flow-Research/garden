@@ -78,3 +78,12 @@ It checks that Miniflare and `@xenova/transformers` load the same Sharp, and rea
 It checks a normal branch switch and the refusal to write below a directory symlink that leaves the working tree.
 The production build and the Vitest suites are the Vite evidence. The Vite advisory applies to Windows and has no local exploit test.
 These cases do not establish a deployed Worker result or an image result on Linux.
+
+## December advisory fixes
+
+`scripts/dependency-security.test.mjs` sends a query with `@include(if: $flag)` and `@skip(if: $flag)` through the GraphQL Yoga that the Executor GraphQL plugin installs.
+That query fails when GraphQL Tools utils `12` runs with executor `1.x`.
+The same file encodes and decodes an ONNX model through `onnx-proto` and its Protobuf runtime.
+The model has int64 fields above 32 bits, which the check reads with the `long` release of ONNX Runtime Web.
+`scripts/build-tooling-dependencies.test.mjs` writes an ExcelJS workbook as a stream and reads its row back through the installed `unzipper`.
+The upstream browser bundles of ONNX Runtime Web and ExcelJS carry their own Protobuf and UUID code. These cases do not exercise those bundles.

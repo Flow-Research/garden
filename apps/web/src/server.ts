@@ -12,6 +12,11 @@ import {
   RunWorkflow,
   WorkspaceRealtimeDO,
 } from '@garden/agent-runtime'
+import { CalendarSyncWorkflow } from './calendar-sync-workflow'
+import {
+  CALENDAR_SYNC_CRON,
+  scheduleCalendarSyncs,
+} from '@/lib/server/meeting-source/schedule'
 import { DecideAnalysisWorkflow } from './decide-analysis-workflow'
 import { GitHubRepoImportWorkflow } from './github-repo-import-workflow'
 import { proxyToSandbox, Sandbox } from '@cloudflare/sandbox'
@@ -32,6 +37,11 @@ import {
   MODEL_HEALTH_CHECK_CRON,
   runModelHealthCheck,
 } from '@/lib/server/model-health-check'
+import {
+  logBrainSyncDrainFailure,
+  runBrainSyncDrain,
+} from '@/lib/server/brain-sync/run'
+import { brainSyncCrons } from '../../../deploy-targets.mjs'
 import {
   createGardenLogger,
   errorFields,
@@ -66,6 +76,7 @@ export { IssueRunSubAgent }
 export { RunWorkflow }
 export { Sandbox }
 export { WorkspaceRealtimeDO }
+export { CalendarSyncWorkflow }
 export { DecideAnalysisWorkflow }
 export { GitHubRepoImportWorkflow }
 export { ExecutorMcpExecutionOwnerDirectory, ExecutorMcpSession }
@@ -355,10 +366,14 @@ async function logReturnedErrorResponse(input: {
 /**
  * One job per Cron Trigger pattern. Cloudflare dispatches a separate
  * `scheduled` event for each pattern in `triggers.crons`, so jobs fail
- * independently. Keep these keys equal to the crons in `wrangler.jsonc` and
- * `alchemy.run.ts`; `server.test.ts` checks both.
+ * independently. The shared keys equal the crons in `wrangler.jsonc` and
+ * `alchemy.run.ts`; the Brain sync drain runs under every target's
+ * `brainSyncCron`. `server.test.ts` checks both.
  */
-const scheduledJobs: Record<string, (env: ServerEnv) => Promise<void>> = {
+const scheduledJobs: Record<
+  string,
+  (env: ServerEnv, scheduledTime: number) => Promise<void>
+> = {
   [ISSUE_RUN_RECONCILE_CRON]: async (env) => {
     const result = await reconcile(env)
     if (result.isErr()) {
@@ -367,9 +382,21 @@ const scheduledJobs: Record<string, (env: ServerEnv) => Promise<void>> = {
       })
     }
   },
+  [CALENDAR_SYNC_CRON]: scheduleCalendarSyncs,
   [MODEL_HEALTH_CHECK_CRON]: async (env) => {
     await runModelHealthCheck(env)
   },
+  ...Object.fromEntries(
+    brainSyncCrons.map((cron) => [
+      cron,
+      async (env: ServerEnv) => {
+        const result = await runBrainSyncDrain(env)
+        if (result.isErr()) {
+          logBrainSyncDrainFailure(result.error)
+        }
+      },
+    ]),
+  ),
 }
 
 export default {
@@ -387,7 +414,7 @@ export default {
     }
     ctx.waitUntil(
       Result.tryPromise({
-        try: async () => await job(env),
+        try: async () => await job(env, controller.scheduledTime),
         catch: (cause) => cause,
       }).then((result) => {
         if (result.isErr()) {

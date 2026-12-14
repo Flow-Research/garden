@@ -154,8 +154,7 @@ const workstreamClient: OAuthClientSummary = {
   clientId: 'garden-staging',
   authorizationUrl:
     'https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/auth',
-  tokenUrl:
-    'https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/token',
+  tokenUrl: 'https://identity.flowresearch.tech/v1/tokens/exchange',
   resource: 'https://workstream.flowresearch.tech/mcp',
   origin: { kind: 'manual', integration: workstreamIntegration.slug },
 }

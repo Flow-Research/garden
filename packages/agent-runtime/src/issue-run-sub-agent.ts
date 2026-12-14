@@ -340,6 +340,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
     return {
       workspaceId: loaded.runState.workspaceId,
       userId: undefined,
+      teamIds: [],
     }
   }
 
@@ -1120,6 +1121,8 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       await ensureBrainRunHistory({
         identity: `${origin.runKind}:${origin.workspaceId}:${origin.agentId}:${origin.ownerUserId}`,
         permissions: authority.value.permissions,
+        // Issue runs read with the org audience, so their history has no Teams.
+        teamIds: [],
         exposeTool,
         marker: this.getConfig<{ brainGrantHistory?: unknown }>()
           ?.brainGrantHistory,
