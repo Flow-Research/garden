@@ -7,9 +7,15 @@ import {
 } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { calendarMeeting, meetingNotes, member } from '@garden/db/schema'
-import { and, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { DateTime, Effect, Schedule, Schema } from 'effect'
 import type { Db } from '../db'
+import {
+  attachedMeetingKeys,
+  hasPublishedParent,
+  lockNotesFile,
+  notifyNotesChange,
+} from './notes-change'
 import { removeEmails } from './plan'
 
 /** A persistence failure without provider content in its message. */
@@ -19,7 +25,7 @@ export class MeetingNotesDatabaseError extends Schema.TaggedError<MeetingNotesDa
 ) {}
 
 /** Adapts notes ledger operations without holding transactions during external calls. */
-const notesQuery = <A>(run: () => PromiseLike<A>) =>
+export const notesQuery = <A>(run: () => PromiseLike<A>) =>
   Effect.tryPromise({
     try: async () => run(),
     catch: (cause) =>
@@ -128,7 +134,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   fileId: string,
   { restricts, unlinkedMeeting, text, narrowOnly = false }: Reconcile,
 ) {
-  const key = `gdrive:${fileId}`
+  const key = `gdrive:${fileId}` as const
   const document = yield* readNotesDocument(brain, workspaceId, fileId)
   const ledger = yield* readLedger(db, workspaceId, fileId)
   const rows = ledger.map(({ row }) => row)
@@ -230,12 +236,31 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       })
     }
     // Also repair a crash after deletion but before the ledger reset.
-    yield* notesQuery(() =>
-      db
-        .update(meetingNotes)
-        .set({ modifiedTime: null })
-        .where(fileFilter(workspaceId, fileId)),
-    )
+    if (attached.length > 0) {
+      yield* notesQuery(() =>
+        db.transaction(async (tx) => {
+          await lockNotesFile(tx, workspaceId, fileId)
+          const cleared = await tx
+            .update(meetingNotes)
+            .set({ modifiedTime: null })
+            .where(
+              and(
+                fileFilter(workspaceId, fileId),
+                eq(meetingNotes.detaching, false),
+                isNotNull(meetingNotes.modifiedTime),
+              ),
+            )
+            .returning({ meetingKey: meetingNotes.meetingKey })
+          if (cleared.length)
+            await notifyNotesChange(tx, {
+              workspaceId,
+              fileKey: key,
+              change: 'deleted',
+              meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
+            })
+        }),
+      )
+    }
     return { kind: 'skipped', reason: 'audience_empty' } as const
   }
 
@@ -393,25 +418,43 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     return yield* Effect.fail(conflict())
   }
   if (text !== undefined) {
+    const occurredAt = saved.occurredAt
     yield* notesQuery(() =>
-      db
-        .update(meetingNotes)
-        .set({ modifiedTime: text.modifiedTime })
-        .where(
-          and(
-            notesMeetingFilter(workspaceId, text.row.meetingKey),
-            eq(meetingNotes.fileId, fileId),
-            eq(meetingNotes.leadUserId, text.row.leadUserId),
-            eq(meetingNotes.calendarKey, text.row.calendarKey),
-            eq(meetingNotes.googleEventId, text.row.googleEventId),
-            // The body never moves to an older version, so neither may a
-            // checkpoint written late by a slower save.
-            or(
-              isNull(meetingNotes.modifiedTime),
-              sql`${meetingNotes.modifiedTime}::timestamptz < ${text.modifiedTime}::timestamptz`,
+      db.transaction(async (tx) => {
+        await lockNotesFile(tx, workspaceId, fileId)
+        const [checkpoint] = await tx
+          .update(meetingNotes)
+          .set({ modifiedTime: text.modifiedTime })
+          .where(
+            and(
+              notesMeetingFilter(workspaceId, text.row.meetingKey),
+              eq(meetingNotes.fileId, fileId),
+              eq(meetingNotes.detaching, false),
+              eq(meetingNotes.leadUserId, text.row.leadUserId),
+              eq(meetingNotes.calendarKey, text.row.calendarKey),
+              eq(meetingNotes.googleEventId, text.row.googleEventId),
+              // The body never moves to an older version, so neither may a
+              // checkpoint written late by a slower save.
+              or(
+                isNull(meetingNotes.modifiedTime),
+                sql`${meetingNotes.modifiedTime}::timestamptz < ${text.modifiedTime}::timestamptz`,
+              ),
             ),
-          ),
-        ),
+          )
+          .returning({ key: meetingNotes.meetingKey })
+        if (
+          checkpoint &&
+          occurredAt &&
+          DateTime.toEpochMillis(occurredAt) === Date.parse(text.modifiedTime)
+        )
+          await notifyNotesChange(tx, {
+            workspaceId,
+            fileKey: key,
+            change: 'saved',
+            modifiedTime: DateTime.formatIso(occurredAt),
+            meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
+          })
+      }),
     )
   }
   return { kind: 'saved' } as const
@@ -526,3 +569,56 @@ const discardPlaceholder = ({ brain, workspaceId }: Store, fileId: string) =>
       })
     }),
   ).pipe(Effect.withSpan('MeetingNotes.discardPlaceholder'))
+
+/** Removes only the shared copy or the detached parent's link, after ledger commit. */
+export const detachSnapshot = Effect.fn('MeetingNotes.detachSnapshot')(
+  function* (
+    { db, brain, workspaceId }: Store,
+    fileId: string,
+    meetingKey: string,
+  ) {
+    const canonicalValue = `gdrive:${fileId}#approved`
+    yield* notesQuery(() =>
+      db.transaction(async (tx) => {
+        await lockNotesFile(tx, workspaceId, fileId)
+        const snapshot = await Effect.runPromise(
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: canonicalValue,
+            type: 'document',
+            canonicalType: 'gdrive_approved',
+          }),
+        )
+        if (!snapshot) return
+        if (!(await hasPublishedParent(tx, workspaceId, fileId))) {
+          await Effect.runPromise(
+            brain.deleteItemByKey({ tenantId: workspaceId, canonicalValue }),
+          )
+          return
+        }
+        if (
+          (await attachedMeetingKeys(tx, workspaceId, fileId)).includes(
+            meetingKey,
+          )
+        )
+          return
+        const meeting = await Effect.runPromise(
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: meetingKey,
+            type: 'meeting',
+          }),
+        )
+        if (meeting)
+          await Effect.runPromise(
+            brain.unlinkItems({
+              tenantId: workspaceId,
+              from: meeting.id,
+              to: snapshot.id,
+              edge: 'HAS_NOTES',
+            }),
+          )
+      }),
+    )
+  },
+)

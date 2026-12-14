@@ -26,10 +26,18 @@ import { writeBrainPerson } from '../brain-person'
 import type { Db } from '../db'
 import type { MeetingPlan } from './plan'
 import {
+  detachSnapshot,
   narrowMeetingNotes,
   notesMeetingFilter,
   reconcileMeetingNotes,
 } from './notes'
+import {
+  attachedMeetingKeys,
+  lockNotesFile,
+  notifyNotesChange,
+  publishedAttachment,
+  reviewNewAttachment,
+} from './notes-change'
 import {
   calendarIsFresh,
   lockCalendarCursor,
@@ -89,6 +97,8 @@ type StoredMeeting = {
 
 /** What a save does to a Meeting. It leaves out whatever stays the same. */
 type MeetingChange = {
+  /** Refresh visibility without modifying attendance, attachment reservations or pending fences. */
+  refreshVisibility?: true
   /** Whether a member lost their invite, even if they had no access to lose. */
   restricts?: boolean
   /** The new content, or null to delete the Meeting. */
@@ -425,10 +435,16 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
   const attempt = Effect.gen(function* () {
     // Reading the version first makes any later restriction fail this save.
     const [
-      row = { version: 0, attendeesIncomplete: false, pendingUserIds: null },
+      row = {
+        approved: false,
+        version: 0,
+        attendeesIncomplete: false,
+        pendingUserIds: null,
+      },
     ] = yield* fromPromise(() =>
       db
         .select({
+          approved: publishedAttachment(db, workspaceId, key),
           version: calendarMeeting.version,
           attendeesIncomplete: calendarMeeting.attendeesIncomplete,
           pendingUserIds: calendarMeeting.pendingUserIds,
@@ -443,6 +459,15 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     })
     const copies = yield* fromPromise(() => readCopies(db))
     const change = yield* decide({ ...row, item: stored, unconfirmed }, copies)
+
+    if (change.refreshVisibility) {
+      if (stored && meetingAudience(stored).length) {
+        yield* brain.addItem(meetingVisibility(stored, row.approved), {
+          ifRevision: stored.revision ?? '',
+        })
+      }
+      return processed
+    }
 
     const deletes = change.item === null && stored !== null
     const { attendeesIncomplete = row.attendeesIncomplete } = change
@@ -528,6 +553,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     const writes = Boolean(change.item) || deletes
     const clears = writes && carried !== null
 
+    let approved = row.approved
     if (change.item || deletes || restricts) {
       const guarded = yield* guardMeeting(store, key, version, async (tx) => {
         fenced = narrows
@@ -603,6 +629,13 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
               ),
             )
         }
+        if (reservesNotes && approved) {
+          const [current] = await tx
+            .select({ approved: publishedAttachment(db, workspaceId, key) })
+            .from(calendarMeeting)
+            .where(meetingFilter(workspaceId, key))
+          approved = current?.approved ?? false
+        }
         if (gone)
           await tx
             .update(meetingNotes)
@@ -620,7 +653,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     let item = stored
     const ifRevision = stored === null ? null : (stored.revision ?? '')
     if (change.item) {
-      item = yield* brain.addItem(meetingVisibility(change.item, false), {
+      item = yield* brain.addItem(meetingVisibility(change.item, approved), {
         ifRevision,
       })
       unconfirmed ||= stored === null
@@ -670,6 +703,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       !clears
     )
       return processed
+    const detached: string[] = []
     const guarded = yield* guardMeeting(store, key, version, async (tx) => {
       if (restricts || clears)
         await restrict(tx, fenced || clears ? null : undefined)
@@ -680,6 +714,25 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
           .where(meetingLinksFilter(workspaceId, key))
       }
       await eventLinks?.(tx, item?.id ?? null)
+      const removals = await tx
+        .select()
+        .from(meetingNotes)
+        .where(
+          and(
+            notesMeetingFilter(workspaceId, key),
+            eq(meetingNotes.detaching, true),
+          ),
+        )
+      const additions = reservesNotes
+        ? (notes?.fileIds ?? []).filter((id) => !reserved.has(id))
+        : []
+      for (const fileId of [
+        ...additions,
+        ...removals.map((row) => row.fileId),
+      ].sort())
+        await lockNotesFile(tx, workspaceId, fileId)
+      for (const fileId of additions)
+        await reviewNewAttachment(tx, workspaceId, fileId, key)
       if (notes !== undefined && notes.fileIds.length > 0) {
         const { fileIds, ...lead } = notes
         await tx
@@ -702,9 +755,22 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
             eq(meetingNotes.detaching, true),
           ),
         )
+      for (const row of removals) {
+        const { fileId } = row
+        detached.push(fileId)
+        const remaining = await attachedMeetingKeys(tx, workspaceId, fileId)
+        if (row.modifiedTime !== null || remaining.length > 0)
+          await notifyNotesChange(tx, {
+            workspaceId,
+            fileKey: `gdrive:${fileId}`,
+            meetingKeys: [key],
+            change: remaining.length ? 'detached' : 'deleted',
+          })
+      }
       return 'saved'
     })
     if (guarded === 'superseded') return superseded
+    for (const fileId of detached) yield* detachSnapshot(store, fileId, key)
     // Notes above still read the pending audience this guard cleared. Members
     // it held back regain access only from fresh reads, retried on their own
     // so a conflict here does not repeat the restriction.

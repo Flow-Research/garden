@@ -13,7 +13,7 @@ import {
 } from '@garden/db/schema'
 import { eq } from 'drizzle-orm'
 import { Effect } from 'effect'
-import { vi } from 'vitest'
+import { expect, vi } from 'vitest'
 import { z } from 'zod'
 import type { Db } from '@/lib/server/db'
 import type { GoogleCalendarEvent } from '@/lib/server/google-calendar-reader'

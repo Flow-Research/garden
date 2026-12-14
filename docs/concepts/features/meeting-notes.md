@@ -69,7 +69,7 @@ A change to the ledger must keep these invariants:
 
 ## Transactional notes changes
 
-The notes writer calls each registered `MeetingNotesChange` handler inside the same Postgres transaction as the final ledger change. If a handler fails, the ledger change rolls back with it. Handlers write their own Postgres rows. Consumers that need content read the Brain using the canonical keys.
+`apps/web/src/lib/server/meeting-source/notes-change.ts` exports `MeetingNotesChange` and the `meetingNotesChangeHandlers` list. The notes writer calls each handler inside the same Postgres transaction as the final ledger change. If a handler fails, the ledger change rolls back with it. Handlers write their own Postgres rows. Consumers that need content read the Brain using the canonical keys.
 
 Each change carries `workspaceId`, the live `fileKey` (`gdrive:<fileId>`), `meetingKeys` and a `change` value. Only `saved` carries `modifiedTime`.
 
@@ -90,13 +90,15 @@ Each request records a workspace, a file, a Drive `modified_time` and the Meetin
 - The first reviewer to claim a pending request with the matching version sets `approved` or `rejected`, `decided_by` and `decided_at`. Garden archives the cards for all recipients.
 - A Meeting is shared while an `approved` row with `published_at` set includes its key and the file is still attached. A newer pending or rejected request leaves that approval in effect.
 
-The computed Inbox key is `meeting_approval:<id>`. The only field in `details` is `approval_id`. Postgres stores neither Meeting titles nor notes text. The review endpoint (`GET /api/meetings/approvals/$id`) checks the workspace and the current owner or admin role before reading the Brain. It returns content only for a pending request whose version matches the live Document. A stale review gets HTTP 409. The resolve endpoint (`POST /api/meetings/approvals/$id/resolve`) checks the role and workspace again and requires the reviewed `modifiedTime`.
+The computed Inbox key is `meeting_approval:<id>`. The only field in `details` is `approval_id`. Postgres stores neither Meeting titles nor notes text.
+
+The review endpoint (`GET /api/meetings/approvals/$id`) checks the workspace and the current owner or admin role before reading the Brain. It returns content only for a pending request whose version matches the live Document. A stale review gets HTTP 409. The resolve endpoint (`POST /api/meetings/approvals/$id/resolve`) checks the role and workspace again and requires the reviewed `modifiedTime`.
 
 ### Publishing and removing a snapshot
 
 Publishing rereads the matching live version, copies its label, body and `occurredAt` into `gdrive:<fileId>#approved`, and records the reviewer and approval time as its Human origin. This `gdrive_approved` Document has `org` scope. Each approved Meeting still attached to the file gets a second `HAS_NOTES` link through `linkItems`. The live Document keeps its own `members` scope and link.
 
-Garden records publication in `published_at` and uses the regular Meeting writer to apply `org` scope. The hourly Calendar Workflow retries approved rows with a null `published_at` after refreshing notes. Repeated publication uses the same snapshot key.
+A transaction-scoped lock on the workspace and file serializes publishers. Helix can otherwise create two items for the same key. Garden sets `published_at` and uses the regular Meeting writer to apply `org` scope. The transaction commits only after the scope writes succeed. A failed write leaves the decision approved with a null `published_at`. After refreshing notes, the hourly Calendar Workflow retries those decisions using the same snapshot key.
 
 A decline removes the attendee link and live access. Whole-Meeting cancellation keeps both links and the snapshot. After a detach or deletion commits, Garden removes obsolete links and restores attendee-only visibility to any Meeting that has lost its last approved attachment. When no approved Meeting retains the file, `deleteItemByKey` removes the snapshot. See the [sharing decision](../../decisions/2026-12-meeting-approval.md).
 

@@ -1,0 +1,155 @@
+import { Kind, type WorkspaceId } from '@garden/brain/domain'
+import { orgScope } from '@garden/brain/domain/scope'
+import type { BrainShape } from '@garden/brain/services/brain'
+import { calendarMeeting, meetingApproval as approval } from '@garden/db/schema'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { DateTime, Effect } from 'effect'
+import type { Db } from '../db'
+import { notesQuery, readNotesDocument } from './notes'
+import { attachedMeetingKeys, lockNotesFile } from './notes-change'
+import { updateMeeting } from './write-meeting'
+
+type Store = { db: Db; brain: BrainShape; workspaceId: WorkspaceId }
+const unpublished = (workspaceId: string) =>
+  and(
+    eq(approval.workspaceId, workspaceId),
+    eq(approval.status, 'approved'),
+    isNull(approval.publishedAt),
+  )
+
+/**
+ * Hold the file lock across the canonical upsert: Helix has no unique source key.
+ * The decision is already durable. Commit the publication marker only after every
+ * scoped write succeeds, so an interrupted publish remains eligible for retry.
+ */
+export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
+  function* ({ db, brain, workspaceId }: Store, id: string) {
+    return yield* notesQuery(() =>
+      db.transaction(async (tx) => {
+        const match = and(
+          eq(approval.workspaceId, workspaceId),
+          eq(approval.id, id),
+        )
+        const [request] = await tx.select().from(approval).where(match)
+        if (request?.status !== 'approved') return 'stale' as const
+        if (request.publishedAt) return 'published' as const
+        const { fileId } = request
+        // Match the Calendar guard's lock order before taking the file lock.
+        await tx
+          .select({ key: calendarMeeting.meetingKey })
+          .from(calendarMeeting)
+          .where(
+            and(
+              eq(calendarMeeting.workspaceId, workspaceId),
+              inArray(calendarMeeting.meetingKey, request.meetingKeys),
+            ),
+          )
+          .orderBy(calendarMeeting.meetingKey)
+          .for('update')
+        await lockNotesFile(tx, workspaceId, fileId)
+        const [row] = await tx
+          .select()
+          .from(approval)
+          .where(match)
+          .for('update')
+        if (row?.status !== 'approved' || !row.decidedBy || !row.decidedAt)
+          return 'stale' as const
+        if (row.publishedAt) return 'published' as const
+        const live = await Effect.runPromise(
+          readNotesDocument(brain, workspaceId, fileId),
+        )
+        if (
+          !live?.occurredAt ||
+          DateTime.formatIso(live.occurredAt) !== row.modifiedTime
+        )
+          return 'stale' as const
+        const keys = (
+          await attachedMeetingKeys(tx, workspaceId, fileId)
+        ).filter((key) => row.meetingKeys.includes(key))
+        if (!keys.length) return 'stale' as const
+
+        const actor = { _tag: 'Human' as const, userId: row.decidedBy }
+        const snapshot = await Effect.runPromise(
+          brain.addItem({
+            kind: Kind.make('note'),
+            type: 'document',
+            tenantId: workspaceId,
+            canonical: {
+              type: 'gdrive_approved',
+              value: `gdrive:${fileId}#approved`,
+            },
+            label: live.label,
+            body: live.body,
+            occurredAt: live.occurredAt,
+            scope: orgScope(),
+            origin: { actor, at: DateTime.makeUnsafe(row.decidedAt) },
+          }),
+        )
+        for (const key of keys) {
+          const meeting = await Effect.runPromise(
+            brain.readNoteByCanonicalKey({
+              tenantId: workspaceId,
+              key,
+              type: 'meeting',
+            }),
+          )
+          if (!meeting)
+            throw new Error(
+              'Attached Meeting missing during notes publication.',
+            )
+          await Effect.runPromise(
+            brain.linkItems({
+              tenantId: workspaceId,
+              from: meeting.id,
+              to: snapshot.id,
+              edge: 'HAS_NOTES',
+              actor,
+            }),
+          )
+        }
+        await tx
+          .update(approval)
+          .set({ publishedAt: new Date() })
+          .where(and(match, unpublished(workspaceId)))
+        // A sync can read the old decision before publication but the new Helix
+        // revision afterwards. Its first Calendar guard must reject that mix.
+        await tx
+          .update(calendarMeeting)
+          .set({ version: sql`${calendarMeeting.version} + 1` })
+          .where(
+            and(
+              eq(calendarMeeting.workspaceId, workspaceId),
+              inArray(calendarMeeting.meetingKey, keys),
+            ),
+          )
+        for (const key of keys) {
+          await Effect.runPromise(
+            updateMeeting(
+              { db: tx, brain, workspaceId },
+              key,
+              async () => [],
+              () => Effect.succeed({ refreshVisibility: true }),
+            ),
+          )
+        }
+        return 'published' as const
+      }),
+    )
+  },
+)
+
+/** Retry durable decisions from any connected member's hourly calendar sync. */
+export const publishPendingMeetingApprovals = Effect.fn(
+  'MeetingApproval.retry',
+)(function* (store: Store) {
+  const rows = yield* notesQuery(() =>
+    store.db
+      .select({ id: approval.id })
+      .from(approval)
+      .where(unpublished(store.workspaceId)),
+  )
+  const results = yield* Effect.forEach(rows, (row) =>
+    Effect.exit(publishMeetingApproval(store, row.id)),
+  )
+  for (const result of results) yield* result
+})

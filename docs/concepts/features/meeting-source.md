@@ -84,10 +84,12 @@ Once the Meeting is cancelled, later cancellations keep its audience, links, and
 
 ### How overlapping saves work
 
-Every member's sync starts on the hour, so several can save the same Meeting at once. The Calendar writer reads the published approval state with `calendar_meeting.version`. Publishing uses the same `updateMeeting` writer, so an overlapping Calendar save cannot undo sharing with an old revision. It reads the Meeting, decides what to change, and starts over from fresh reads if another save got in the way. Two checks detect that:
+Several members can sync the same Meeting on the hour. Each save reads the published approval state and `calendar_meeting.version` together, then reads the Meeting from the Brain. Two checks tell `updateMeeting` when to restart from fresh reads.
 
 - Every save gives the Meeting a new `revision` in the Brain. Helix refuses to update or delete a Meeting whose revision has changed, and refuses to create one that already exists.
 - `calendar_meeting.version` grows when a save takes access away, as a decline, cancellation, or deletion does. The version outlives the Meeting, so a save decided before a deletion cannot restore old access. A save that takes access away also checks that no linked copy changed while it was deciding.
+
+Publishing an approval increments the same version and writes the Meeting through `updateMeeting`. The version check catches a sync that saw the old approval state but read the new Brain revision. The revision check catches one that read the old Meeting before publication.
 
 Joining leaves the version alone, so guests who join together do not cancel each other out. While the version stays the same, a save that starts over reuses what it read from Google. After six retries it fails, and the Workflow retries the page.
 

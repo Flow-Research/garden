@@ -484,7 +484,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         await expect(links()).resolves.toHaveLength(1)
         for (const member of audience) {
           await expect(read(meetingId, member.id)).resolves.toMatchObject({
-            attendeeUserIds: [...audience.map(({ id }) => id)].sort(),
+            attendeeUserIds: audience.map(({ id }) => id).sort(),
             scope: membersScope(audience.map(({ id }) => id)),
             origin: { actor: { _tag: 'Human', userId: ada.id } },
           })
@@ -2384,7 +2384,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               for (const invitee of audience) {
                 await expect(read(itemId, invitee.id)).resolves.toMatchObject({
                   id: itemId,
-                  attendeeUserIds: [...audience.map(({ id }) => id)].sort(),
+                  attendeeUserIds: audience.map(({ id }) => id).sort(),
                   scope: membersScope(audience.map(({ id }) => id)),
                   summary: 'Cancelled',
                   body: `Status: cancelled\n${original?.body}`,
