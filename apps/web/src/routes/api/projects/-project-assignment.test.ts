@@ -18,6 +18,8 @@ const m = vi.hoisted(() => ({
   member: vi.fn(),
   requireAutomation: vi.fn(),
   ensureAgent: vi.fn(),
+  findAgent: vi.fn(),
+  getAutomation: vi.fn(),
   createIssue: vi.fn(),
   updateIssue: vi.fn(),
   writeSchedule: vi.fn(),
@@ -52,14 +54,24 @@ vi.mock('@/lib/server/queries/issues', async (original) => ({
   ...(await original<typeof IssueQueries>()),
   updateIssueRow: m.updateIssue,
 }))
-vi.mock('@/lib/server/automations', () => ({
-  automationErr: (message: string) =>
-    Response.json({ error: message }, { status: 400 }),
-  automationOk: (value: unknown) => Response.json(value),
-  ensureAgentInWorkspace: m.ensureAgent,
-  requireAutomation: m.requireAutomation,
-  writeWithScheduleSync: m.writeSchedule,
-}))
+vi.mock('@/lib/server/queries/automations', async (original) => {
+  const actual =
+    await original<typeof import('@/lib/server/queries/automations')>()
+  return {
+    ...actual,
+    findActiveAgentInWorkspace: m.findAgent,
+    getAutomationById: m.getAutomation,
+  }
+})
+vi.mock('@/lib/server/automations', async (original) => {
+  const actual = await original<typeof import('@/lib/server/automations')>()
+  return {
+    ...actual,
+    ensureAgentInWorkspace: m.ensureAgent,
+    requireAutomation: m.requireAutomation,
+    writeWithScheduleSync: m.writeSchedule,
+  }
+})
 
 describe('project assignment validation', () => {
   const projectId = 'af5c8cce-9240-4abf-8b57-3fc4a79807e0'
@@ -76,6 +88,15 @@ describe('project assignment validation', () => {
     m.member.mockResolvedValue({ session: { user: { id: 'viewer' } } })
     m.isProject.mockResolvedValue(false)
     m.ensureAgent.mockResolvedValue(Result.ok())
+    m.findAgent.mockResolvedValue({
+      id: 'a4384181-619d-4f55-a978-d474e64d4db6',
+    })
+    m.getAutomation.mockResolvedValue({
+      id: 'automation',
+      workspaceId: 'workspace',
+      status: 'active',
+      concurrencyPolicy: 'skip',
+    })
     m.requireAutomation.mockResolvedValue(
       Result.ok({ id: 'automation', workspaceId: 'workspace' }),
     )
