@@ -803,6 +803,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             'IssueRunSubAgent.completeWorkflowTurn',
             'BrainWriteBackSubAgent.runWriteBack',
           ],
+        'retries a failed write-back turn on a fresh submission and files the claim once':
+          [
+            'IssueRunSubAgent.completeWorkflowTurn',
+            'BrainWriteBackSubAgent.runWriteBack',
+          ],
         'retains owner-private retrieval in a real private chat': [
           'ChatSubAgent.onChatResponse',
           'BrainWriteBackSubAgent.runWriteBack',
