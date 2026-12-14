@@ -4,12 +4,14 @@ import {
   count,
   desc,
   eq,
+  exists,
   inArray,
   like,
   ne,
   notInArray,
   or,
   sql,
+  type SQL,
 } from 'drizzle-orm'
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
@@ -419,6 +421,57 @@ function rowToInboxItem(row: InboxItemRow): InboxItem {
   }
 }
 
+function pendingMeetingApprovals(
+  db: Db,
+  { workspaceId, userId }: { workspaceId: string; userId: string },
+  filter?: SQL,
+) {
+  return db
+    .select({
+      id: schema.meetingApproval.id,
+      createdAt: schema.meetingApproval.createdAt,
+    })
+    .from(schema.meetingApproval)
+    .innerJoin(
+      schema.member,
+      and(
+        eq(schema.member.organizationId, schema.meetingApproval.workspaceId),
+        eq(schema.member.userId, userId),
+        inArray(schema.member.role, ['owner', 'admin']),
+      ),
+    )
+    .where(
+      and(
+        eq(schema.meetingApproval.workspaceId, workspaceId),
+        eq(schema.meetingApproval.status, 'pending'),
+        filter,
+      ),
+    )
+}
+
+// Dashboard and unread counts read stored cards between Inbox reconciliations.
+function visibleInboxItems(
+  db: Db,
+  args: { workspaceId: string; userId: string },
+) {
+  return and(
+    eq(schema.inboxItem.workspaceId, args.workspaceId),
+    eq(schema.inboxItem.recipientType, 'member'),
+    eq(schema.inboxItem.recipientId, args.userId),
+    eq(schema.inboxItem.archived, false),
+    or(
+      ne(schema.inboxItem.type, 'meeting_approval'),
+      exists(
+        pendingMeetingApprovals(
+          db,
+          args,
+          sql`${schema.inboxItem.itemKey} = 'meeting_approval:' || ${schema.meetingApproval.id}`,
+        ),
+      ),
+    ),
+  )
+}
+
 async function computeInboxSourceItems(args: {
   workspaceId: string
   userId: string
@@ -436,6 +489,7 @@ async function computeInboxSourceItems(args: {
     agentProposalRows,
     pendingWorkProducts,
     pendingBrainProposals,
+    meetingApprovals,
     pausedRuns,
     failedRuns,
     succeededRuns,
@@ -546,6 +600,7 @@ async function computeInboxSourceItems(args: {
       )
       .orderBy(desc(schema.brainWriteProposal.createdAt))
       .limit(100),
+    pendingMeetingApprovals(db, args),
     db
       .select()
       .from(schema.issueRun)
@@ -835,6 +890,22 @@ async function computeInboxSourceItems(args: {
     })
   }
 
+  for (const approval of meetingApprovals) {
+    sources.push({
+      key: `meeting_approval:${approval.id}`,
+      type: 'meeting_approval',
+      severity: 'action_required',
+      issueId: null,
+      title: 'Meeting notes ready to share',
+      body: null,
+      issueStatus: null,
+      actorType: null,
+      actorId: null,
+      activityAt: approval.createdAt,
+      details: { approval_id: approval.id },
+    })
+  }
+
   for (const run of pausedRuns) {
     if (!run.issueId) continue
     const issue = issuesById.get(run.issueId)
@@ -986,6 +1057,7 @@ async function persistInboxSourceItems(args: {
     'wp_review:',
     'failed_run:',
     'brain_proposal:',
+    'meeting_approval:',
   ]
   const staleFilter = and(
     visibleFilter,
@@ -1004,21 +1076,12 @@ async function persistInboxSourceItems(args: {
     .set({ archived: true, read: true, updatedAt: now })
     .where(staleFilter)
 
-  const rows = await db
-    .select()
-    .from(schema.inboxItem)
-    .where(
-      and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
-      ),
-    )
-    .orderBy(desc(schema.inboxItem.activityAt))
-    .limit(args.limit ?? 100)
-
-  return rows.map(rowToInboxItem)
+  return computeInboxItems({
+    db,
+    workspaceId: args.workspaceId,
+    userId: args.userId,
+    limit: args.limit,
+  })
 }
 
 export async function computeInboxItems(args: {
@@ -1031,14 +1094,7 @@ export async function computeInboxItems(args: {
   const rows = await db
     .select()
     .from(schema.inboxItem)
-    .where(
-      and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
-      ),
-    )
+    .where(visibleInboxItems(db, args))
     .orderBy(desc(schema.inboxItem.activityAt))
     .limit(args.limit ?? 100)
 
@@ -1083,14 +1139,6 @@ export async function computeInboxUnreadCount(args: {
   const [row] = await db
     .select({ count: count() })
     .from(schema.inboxItem)
-    .where(
-      and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
-        eq(schema.inboxItem.read, false),
-      ),
-    )
+    .where(and(visibleInboxItems(db, args), eq(schema.inboxItem.read, false)))
   return row?.count ?? 0
 }

@@ -3,7 +3,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
-import { reconcileInboxItems } from './inbox-compute'
+import {
+  computeInboxItems,
+  computeInboxUnreadCount,
+  reconcileInboxItems,
+} from './inbox-compute'
 
 const mockGetDb = vi.hoisted(() => vi.fn())
 
@@ -112,6 +116,81 @@ describe('inbox recipient scoping (integration)', () => {
   afterAll(async () => {
     await testDb?.cleanup()
   }, TEST_DB_HOOK_TIMEOUT_MS)
+
+  it('shows only a generic pending meeting card to current owners and admins', async () => {
+    const adminId = randomUUID()
+    const approvalId = randomUUID()
+    const key = `meeting_approval:${approvalId}`
+    await testDb.db.insert(schema.user).values({
+      id: adminId,
+      email: `${adminId}@example.com`,
+      name: 'Admin',
+    })
+    await testDb.db.insert(schema.member).values({
+      id: randomUUID(),
+      organizationId: workspaceId,
+      userId: adminId,
+      role: 'admin',
+    })
+    await testDb.db.insert(schema.meetingApproval).values({
+      id: approvalId,
+      workspaceId,
+      fileId: 'file-id',
+      meetingKeys: ['gcal:meeting-id'],
+      modifiedTime: '2026-12-14T09:00:00.000Z',
+    })
+
+    const owner = { workspaceId, userId: ownerUserId }
+    const admin = { workspaceId, userId: adminId }
+    const member = { workspaceId, userId: otherUserId }
+    for (const reviewer of [owner, admin]) {
+      const items = await reconcileInboxItems(reviewer)
+      expect(items.find((item) => item.id === key)).toMatchObject({
+        type: 'meeting_approval',
+        severity: 'action_required',
+        title: 'Meeting notes ready to share',
+        body: null,
+        details: { approval_id: approvalId },
+      })
+    }
+    expect(
+      (await reconcileInboxItems(member)).some((item) => item.id === key),
+    ).toBe(false)
+
+    const storedCards = () =>
+      testDb.db
+        .select()
+        .from(schema.inboxItem)
+        .where(eq(schema.inboxItem.itemKey, key))
+    const cards = await storedCards()
+    expect(cards).toHaveLength(2)
+    for (const card of cards) {
+      expect(card.details).toEqual({ approval_id: approvalId })
+      expect(card.body).toBeNull()
+      expect(card.title).toBe('Meeting notes ready to share')
+    }
+
+    expect(await computeInboxUnreadCount(admin)).toBe(1)
+    await testDb.db
+      .update(schema.member)
+      .set({ role: 'member' })
+      .where(eq(schema.member.userId, adminId))
+    expect(await computeInboxItems(admin)).toEqual([])
+    expect(await computeInboxUnreadCount(admin)).toBe(0)
+    await testDb.db
+      .update(schema.meetingApproval)
+      .set({ status: 'superseded' })
+      .where(eq(schema.meetingApproval.id, approvalId))
+    expect(
+      (await computeInboxItems(owner)).some((item) => item.id === key),
+    ).toBe(false)
+    await reconcileInboxItems(owner)
+    await reconcileInboxItems(admin)
+    expect((await storedCards()).map((card) => card.archived)).toEqual([
+      true,
+      true,
+    ])
+  })
 
   it('shows the proposal to the run owner', async () => {
     const items = await reconcileInboxItems({

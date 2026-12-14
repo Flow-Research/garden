@@ -19,6 +19,7 @@ const typeLabels: Record<InboxItemType, string> = {
   mentioned: 'Mentioned',
   review_requested: 'Approval needed',
   brain_proposal: 'Knowledge to review',
+  meeting_approval: 'Meeting notes to review',
   waiting_for_input: 'Question waiting',
   wp_review: 'Ready for review',
   task_completed: 'Task completed',
