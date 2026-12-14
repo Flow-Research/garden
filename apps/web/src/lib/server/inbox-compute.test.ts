@@ -192,6 +192,30 @@ describe('inbox recipient scoping (integration)', () => {
     ])
   })
 
+  it('retains every pending card when a Calendar backfill exceeds one Postgres insert', async () => {
+    const workspaceId = randomUUID()
+    await testDb.db
+      .insert(schema.organization)
+      .values({ id: workspaceId, name: 'Backfill', slug: workspaceId })
+    await testDb.db
+      .insert(schema.member)
+      .values({
+        organizationId: workspaceId,
+        userId: ownerUserId,
+        role: 'owner',
+      })
+    const requests = Array.from({ length: 4400 }, (_, index) => ({
+      workspaceId,
+      fileId: `file-${index}`,
+      meetingKeys: [`gcal:${index}`],
+      modifiedTime: '2026-12-14T09:00:00.000Z',
+    }))
+    await testDb.db.insert(schema.meetingApproval).values(requests)
+    const reviewer = { workspaceId, userId: ownerUserId }
+    await reconcileInboxItems(reviewer)
+    expect(await computeInboxUnreadCount(reviewer)).toBe(requests.length)
+  })
+
   it('shows the proposal to the run owner', async () => {
     const items = await reconcileInboxItems({
       workspaceId,

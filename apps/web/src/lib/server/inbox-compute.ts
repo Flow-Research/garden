@@ -1,16 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import {
-  and,
-  count,
-  desc,
-  eq,
-  inArray,
-  like,
-  ne,
-  notInArray,
-  or,
-  sql,
-} from 'drizzle-orm'
+import { and, count, desc, eq, inArray, like, ne, or, sql } from 'drizzle-orm'
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
 import { appEnv } from '@/lib/server/env'
@@ -953,11 +942,15 @@ async function persistInboxSourceItems(args: {
   const now = new Date()
   const sourceKeys = args.sources.map((source) => source.key)
 
-  if (args.sources.length > 0) {
+  // A Calendar backfill can exceed Postgres's 65,535 bind parameters in one
+  // INSERT. Keep the full set of source keys for the archive pass.
+  const batchSize = 1000
+  for (let start = 0; start < args.sources.length; start += batchSize) {
+    const batch = args.sources.slice(start, start + batchSize)
     await db
       .insert(schema.inboxItem)
       .values(
-        args.sources.map((source) => ({
+        batch.map((source) => ({
           id: randomUUID(),
           workspaceId: args.workspaceId,
           recipientType: 'member',
@@ -1055,9 +1048,7 @@ async function persistInboxSourceItems(args: {
         like(schema.inboxItem.itemKey, `${prefix}%`),
       ),
     ),
-    keepKeys.length > 0
-      ? notInArray(schema.inboxItem.itemKey, keepKeys)
-      : undefined,
+    sql`${schema.inboxItem.itemKey} <> all(${sql.param(keepKeys)}::text[])`,
   )
 
   await db
