@@ -24,26 +24,38 @@ export async function saveChatMessageRating(
     messageId: string
     rating: 'up' | 'down' | null
   },
-) {
+): Promise<'saved' | 'thread_not_found'> {
   const { threadId, userId, messageId, rating } = input
-  if (rating === null) {
-    await db
-      .delete(ratings)
-      .where(
-        and(
-          eq(ratings.threadId, threadId),
-          eq(ratings.userId, userId),
-          eq(ratings.messageId, messageId),
-        ),
-      )
-    return
-  }
+  const threads = schema.chatThread
+  return db.transaction(async (tx) => {
+    // Hold the parent row through the write so a concurrent delete either
+    // wins here or waits and cascades the saved rating afterward.
+    const [thread] = await tx
+      .select({ id: threads.id })
+      .from(threads)
+      .where(and(eq(threads.id, threadId), eq(threads.ownerUserId, userId)))
+      .for('key share')
+    if (!thread) return 'thread_not_found'
 
-  await db
-    .insert(ratings)
-    .values({ threadId, userId, messageId, rating })
-    .onConflictDoUpdate({
-      target: [ratings.threadId, ratings.userId, ratings.messageId],
-      set: { rating },
-    })
+    if (rating === null) {
+      await tx
+        .delete(ratings)
+        .where(
+          and(
+            eq(ratings.threadId, threadId),
+            eq(ratings.userId, userId),
+            eq(ratings.messageId, messageId),
+          ),
+        )
+    } else {
+      await tx
+        .insert(ratings)
+        .values({ threadId, userId, messageId, rating })
+        .onConflictDoUpdate({
+          target: [ratings.threadId, ratings.userId, ratings.messageId],
+          set: { rating },
+        })
+    }
+    return 'saved'
+  })
 }

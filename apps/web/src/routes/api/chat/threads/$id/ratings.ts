@@ -61,12 +61,15 @@ export const Route = createFileRoute('/api/chat/threads/$id/ratings')({
           return notFound('Assistant reply not found')
         }
 
-        await saveChatMessageRating(access.db, {
+        const outcome = await saveChatMessageRating(access.db, {
           threadId: access.thread.id,
           userId: access.session.user.id,
           messageId,
           rating,
         })
+        if (outcome === 'thread_not_found') {
+          return notFound('Chat thread not found')
+        }
         return Response.json({ messageId, rating })
       },
     },

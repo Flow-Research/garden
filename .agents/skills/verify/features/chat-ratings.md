@@ -1,5 +1,11 @@
 # Chat response ratings
 
+Use a local or approved dev environment with migration
+`0079_chat_message_ratings` applied. For local verification, run
+`pnpm --filter @garden/db db:migrate` against your local database. Preview
+shares the staging database and does not run migrations. Only use preview
+after the normal staging deploy has applied this migration.
+
 1. Sign in and open a private chat with an assistant reply.
 2. Select **Good response** and reload. Good response is still selected.
 3. Select **Bad response** and reopen the chat. Only Bad response is selected.

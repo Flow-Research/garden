@@ -59,6 +59,7 @@ describe('chat response rating API', () => {
     vi.resetAllMocks()
     getAccess.mockResolvedValue(access)
     hasReply.mockResolvedValue(true)
+    saveRating.mockResolvedValue('saved')
   })
 
   it('loads the current thread owner’s saved ratings', async () => {
@@ -87,6 +88,24 @@ describe('chat response rating API', () => {
       })
     },
   )
+
+  it('returns 404 when the chat is deleted after the reply lookup', async () => {
+    saveRating.mockResolvedValue('thread_not_found')
+    const response = await request('PUT', {
+      messageId: 'reply-one',
+      rating: 'up',
+    })
+    expect(hasReply).toHaveBeenCalledOnce()
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Chat thread not found' })
+  })
+
+  it('leaves unrelated database failures on the server error path', async () => {
+    saveRating.mockRejectedValue(new Error('Database unavailable'))
+    await expect(
+      request('PUT', { messageId: 'reply-one', rating: 'up' }),
+    ).rejects.toThrow('Database unavailable')
+  })
 
   it('rejects a NUL message ID before trying to clear its rating', async () => {
     const response = await request('PUT', {
