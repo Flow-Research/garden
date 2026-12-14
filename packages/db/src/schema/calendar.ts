@@ -105,6 +105,44 @@ export const calendarMeeting = pgTable(
     attendeesIncomplete: boolean('attendees_incomplete')
       .notNull()
       .default(false),
+    /**
+     * The audience a narrowing save is about to write. Brain has no
+     * transaction across items, so notes reconciliation intersects with this
+     * until that save finishes, and cannot restore a member it is removing.
+     */
+    pendingUserIds: uuid('pending_user_ids').array(),
   },
   (table) => [primaryKey({ columns: [table.workspaceId, table.meetingKey] })],
+)
+
+/** Tracks confirmed lead attachments so notes edits can sync without event edits. */
+export const meetingNotes = pgTable(
+  'meeting_notes',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    meetingKey: text('meeting_key').notNull(),
+    fileId: text('file_id').notNull(),
+    leadUserId: uuid('lead_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    calendarKey: text('calendar_key').notNull(),
+    googleEventId: text('google_event_id').notNull(),
+    /**
+     * The Meeting start from the lead copy. Notes refresh covers only the
+     * Calendar sync window; null until the lead next saves the Meeting.
+     */
+    occurredAt: timestamp('occurred_at', { withTimezone: true }),
+    modifiedTime: text('modified_time'),
+    /** Removed from the Meeting; reconciliation excludes it until the writer deletes it. */
+    detaching: boolean('detaching').notNull().default(false),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.workspaceId, table.meetingKey, table.fileId],
+    }),
+    index('meeting_notes_lead_idx').on(table.workspaceId, table.leadUserId),
+    index('meeting_notes_file_idx').on(table.workspaceId, table.fileId),
+  ],
 )
