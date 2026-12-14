@@ -33,11 +33,23 @@ export async function getChatDocumentAccess(
           workspaceId: schema.document.workspaceId,
         })
         .from(schema.document)
+        // Match the workspace on every join, as the live document API does, so
+        // a document recorded under another workspace never passes the
+        // membership check below.
         .innerJoin(
           schema.chatThread,
-          eq(schema.document.threadId, schema.chatThread.id),
+          and(
+            eq(schema.document.threadId, schema.chatThread.id),
+            eq(schema.document.workspaceId, schema.chatThread.workspaceId),
+          ),
         )
-        .innerJoin(schema.agent, eq(schema.chatThread.agentId, schema.agent.id))
+        .innerJoin(
+          schema.agent,
+          and(
+            eq(schema.chatThread.agentId, schema.agent.id),
+            eq(schema.chatThread.workspaceId, schema.agent.workspaceId),
+          ),
+        )
         .where(eq(schema.document.id, documentId))
         .limit(1)
       return row ?? null

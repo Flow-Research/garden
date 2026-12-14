@@ -25,8 +25,18 @@ vi.mock('./chat-agents', () => ({
   subscribeChatThreadDocumentArtifact: vi.fn(),
 }))
 
-/** One private chat owned by `chatOwnerId`, holding one document. */
-async function seedChatDocument(testDb: TestDb) {
+/**
+ * One private chat owned by `chatOwnerId`, holding one document. By default the
+ * document row names the chat owner and the chat's workspace; `document`
+ * overrides let a test seed rows where those disagree.
+ */
+async function seedChatDocument(
+  testDb: TestDb,
+  document: {
+    ownerUserId?: (ids: { chatOwnerId: string; coworkerId: string }) => string
+    workspaceId?: string
+  } = {},
+) {
   const fixture = await seedWorkspace(testDb)
   const chatOwnerId = fixture.memberId
   const coworkerId = fixture.otherId
@@ -47,8 +57,9 @@ async function seedChatDocument(testDb: TestDb) {
   })
   await testDb.db.insert(schema.document).values({
     id: documentId,
-    workspaceId: fixture.workspaceId,
-    ownerUserId: chatOwnerId,
+    workspaceId: document.workspaceId ?? fixture.workspaceId,
+    ownerUserId:
+      document.ownerUserId?.({ chatOwnerId, coworkerId }) ?? chatOwnerId,
     threadId,
     filename: 'plan.docx',
     fileType: 'docx',
@@ -152,6 +163,68 @@ describe('chat document access (integration)', () => {
         fileRoutes: 403,
         liveDocument: 'DocumentArtifactForbiddenError',
       },
+    })
+  })
+
+  it('decides by the chat owner, not by the owner recorded on the document', async () => {
+    const fixture = await seedChatDocument(testDb, {
+      ownerUserId: ({ coworkerId }) => coworkerId,
+    })
+    const { chatOwnerId, coworkerId, documentId } = fixture
+
+    const recordedOwner = {
+      fileRoutes: await fileRouteStatus(testDb, coworkerId, documentId),
+      liveDocument: await liveDocumentOutcome(testDb, coworkerId, documentId),
+    }
+    const chatOwner = {
+      fileRoutes: await fileRouteStatus(testDb, chatOwnerId, documentId),
+      liveDocument: await liveDocumentOutcome(testDb, chatOwnerId, documentId),
+    }
+
+    expect({ recordedOwner, chatOwner }).toEqual({
+      recordedOwner: {
+        fileRoutes: 404,
+        liveDocument: 'DocumentArtifactNotFoundError',
+      },
+      chatOwner: { fileRoutes: 200, liveDocument: 'ok' },
+    })
+  })
+
+  it('refuses a document recorded under a workspace other than its chat', async () => {
+    const otherWorkspace = await seedWorkspace(testDb)
+    const fixture = await seedChatDocument(testDb, {
+      workspaceId: otherWorkspace.workspaceId,
+    })
+    // The chat owner belongs to the document's workspace but has left the
+    // chat's workspace, so only the document's workspace_id would let them in.
+    await testDb.db.insert(schema.member).values({
+      organizationId: otherWorkspace.workspaceId,
+      userId: fixture.chatOwnerId,
+      role: 'member',
+    })
+    await testDb.db
+      .delete(schema.member)
+      .where(
+        and(
+          eq(schema.member.organizationId, fixture.workspaceId),
+          eq(schema.member.userId, fixture.chatOwnerId),
+        ),
+      )
+
+    expect({
+      fileRoutes: await fileRouteStatus(
+        testDb,
+        fixture.chatOwnerId,
+        fixture.documentId,
+      ),
+      liveDocument: await liveDocumentOutcome(
+        testDb,
+        fixture.chatOwnerId,
+        fixture.documentId,
+      ),
+    }).toEqual({
+      fileRoutes: 404,
+      liveDocument: 'DocumentArtifactNotFoundError',
     })
   })
 })

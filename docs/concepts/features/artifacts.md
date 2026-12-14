@@ -3,7 +3,7 @@ title: Garden has three kinds of artifact and no unified model yet
 description: How document artifacts, issue work products, and sandbox previews differ, how live document editing reaches parity with Cloudflare Workspace Docs, and where each kind stops.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-11-16
+last_reviewed: 2026-12-14
 ---
 
 Agents produce three kinds of output that people review: document artifacts, issue work products, and sandbox files with previews. Each has its own storage and its own limits. They are not one artifact system.
