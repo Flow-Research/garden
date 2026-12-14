@@ -1,8 +1,8 @@
 import {
   verifyBrainRunBinding,
-  authorizeBrainRunTool,
   ensureBrainRunHistory,
   loadBrainRunAuthority,
+  loadBrainRunTeamIds,
   type BrainRunOrigin,
 } from './brain-run-authority'
 import type {
@@ -16,8 +16,6 @@ import { createExecuteTool } from '@cloudflare/think/tools/execute'
 import { createBrowserTools } from 'agents/browser/ai'
 import { hasToolCall, tool, type ToolSet } from 'ai'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
-import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
-import { getPooledDb } from '@garden/db/runtime'
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
@@ -220,7 +218,8 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
   private currentLogContext: GardenLogFields | null = null
   private currentTrace: AutomationTraceEvent[] = []
 
-  private brainInjectionAllowed = false
+  /** Teams recorded with the injection exposure; null withholds injection. */
+  private brainInjectionTeamIds: readonly string[] | null = null
   private currentBrainOrigin: BrainRunOrigin | null = null
 
   protected override async verifyRunEntry(runId: string) {
@@ -379,7 +378,7 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     loaded: LoadedAutomationRunContext,
     _initializeEmpty: boolean,
   ): Promise<ResultValue<void, RunSubAgentError>> {
-    this.brainInjectionAllowed = false
+    this.brainInjectionTeamIds = null
     const origin: BrainRunOrigin = {
       runKind: 'automation',
       runId: loaded.run.id,
@@ -390,51 +389,29 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       ownerUserId: loaded.agent.ownerUserId,
     }
     const history = await this.ensureBrainGrantHistory(origin)
-    if (history.isErr()) return history
-    const read = await authorizeBrainRunTool(
-      this.env.HYPERDRIVE.connectionString,
-      origin,
-      'brain_search',
-    )
-    if (read.isErr()) return Result.ok(undefined)
+    if (history.isErr()) return Result.err(history.error)
     const exposed = await this.ensureBrainGrantHistory(origin, 'brain_search')
-    // A grant revoked after the check above only withholds injection; the
-    // retained history stays verified and the run keeps its context.
+    // A missing read grant only withholds injection. History read with a Team
+    // the owner has left fails as `history_unverified`, so the run stops.
     if (exposed.isErr())
       return exposed.error.code === 'history_unverified'
-        ? exposed
+        ? Result.err(exposed.error)
         : Result.ok(undefined)
-    this.brainInjectionAllowed = true
+    this.brainInjectionTeamIds = exposed.value.teamIds ?? []
     return Result.ok(undefined)
   }
 
   protected async brainInjectionIdentity(loaded: LoadedAutomationRunContext) {
-    if (!this.brainInjectionAllowed) return null
-    // MCP preparation can overlap revocation; injection requires fresh authority.
+    const teamIds = this.brainInjectionTeamIds
+    if (teamIds === null) return null
+    // MCP preparation can overlap revocation; injection requires fresh
+    // authority, which also refuses if the owner left a recorded Team.
     const authority = await this.ensureBrainOutputAuthority(loaded.run.id)
     if (authority.isErr()) return null
-    const teamIds = await Result.tryPromise(() =>
-      loadBrainViewerTeamIds(
-        getPooledDb(this.env.HYPERDRIVE.connectionString),
-        {
-          workspaceId: loaded.run.workspaceId,
-          userId: loaded.agent.ownerUserId,
-        },
-      ),
-    )
-    if (teamIds.isErr()) {
-      automationRunLogger.error('automation_run.brain_viewer_teams_failed', {
-        runId: loaded.run.id,
-        workspaceId: loaded.run.workspaceId,
-        userId: loaded.agent.ownerUserId,
-        errorMessage: String(teamIds.error),
-      })
-      return null
-    }
     return {
       workspaceId: loaded.run.workspaceId,
       userId: loaded.agent.ownerUserId,
-      teamIds: teamIds.value,
+      teamIds,
     }
   }
 
@@ -710,14 +687,8 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         getContext: async (toolName) => {
           const origin = this.currentBrainOrigin
           if (origin === null) return null
-          const allowed = await authorizeBrainRunTool(
-            this.env.HYPERDRIVE.connectionString,
-            origin,
-            toolName,
-          )
-          if (allowed.isErr()) return null
           const history = await this.ensureBrainGrantHistory(origin, toolName)
-          return history.isOk() ? allowed.value : null
+          return history.isOk() ? history.value : null
         },
       }),
       ...createBrowserTools({
@@ -1095,7 +1066,10 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     })
   }
 
-  /** Rejects revoked retained context before submission and before model use. */
+  /**
+   * Rejects revoked retained context before submission and before model use.
+   * Returns the tool context with the owner's current Teams, loaded once here.
+   */
   private async ensureBrainGrantHistory(
     origin: BrainRunOrigin,
     exposeTool?: string,
@@ -1112,10 +1086,28 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
           cause: authority.error,
         }),
       )
+    const teamIds = await loadBrainRunTeamIds(
+      this.env.HYPERDRIVE.connectionString,
+      authority.value.context,
+    )
+    if (teamIds.isErr())
+      return Result.err(
+        new AutomationRunSubAgentError({
+          code: 'runtime_failed',
+          message: teamIds.error.message,
+          cause: teamIds.error,
+        }),
+      )
+    // A membership change between this check and the Brain read can let that
+    // one read use these Teams. The record keeps these IDs, so the next check
+    // refuses and the run stops. Locking membership for every read is not
+    // worth that cost.
+    const context = { ...authority.value.context, teamIds: teamIds.value }
     return (
       await ensureBrainRunHistory({
         identity: `${origin.runKind}:${origin.workspaceId}:${origin.agentId}:${origin.ownerUserId}`,
         permissions: authority.value.permissions,
+        teamIds: teamIds.value,
         exposeTool,
         marker: this.getConfig<{ brainGrantHistory?: unknown }>()
           ?.brainGrantHistory,
@@ -1126,14 +1118,16 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
             brainGrantHistory,
           }),
       })
-    ).mapError(
-      (error) =>
-        new AutomationRunSubAgentError({
-          code: error.code ?? 'runtime_failed',
-          message: error.message,
-          cause: error,
-        }),
     )
+      .map(() => context)
+      .mapError(
+        (error) =>
+          new AutomationRunSubAgentError({
+            code: error.code ?? 'runtime_failed',
+            message: error.message,
+            cause: error,
+          }),
+      )
   }
 
   private renderContextBlock(input: {
@@ -1678,7 +1672,7 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     this.currentBrowserAllowed = false
     this.currentLogContext = null
     this.currentBrainOrigin = null
-    this.brainInjectionAllowed = false
+    this.brainInjectionTeamIds = null
     this.currentTrace = []
   }
 

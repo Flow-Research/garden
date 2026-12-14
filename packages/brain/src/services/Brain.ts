@@ -64,7 +64,12 @@ import {
   type BrainScope,
   type ScopeViewer,
 } from '../domain/scope.ts'
-import { EmbedError, HelixError, WriteConflict } from '../errors.ts'
+import {
+  EmbedError,
+  HelixError,
+  MeetingNotesTooLarge,
+  WriteConflict,
+} from '../errors.ts'
 import type { ExtractError } from '../errors.ts'
 import {
   EDGES,
@@ -138,6 +143,12 @@ export type BrainShape = {
     itemId: ItemId
     ifRevision: string
   }) => Effect.Effect<void, HelixError | WriteConflict>
+  /** Deletes only a Drive notes Document at its last-read revision, including its links. */
+  readonly deleteMeetingNotes: (input: {
+    tenantId: WorkspaceId
+    itemId: ItemId
+    ifRevision: string
+  }) => Effect.Effect<void, HelixError | WriteConflict>
   /**
    * Deletes every Note in one workspace with this canonical value, together
    * with its links. Database sync uses it when a source row is gone. Returns
@@ -172,11 +183,17 @@ export type BrainShape = {
     tenantId: WorkspaceId,
     viewer?: ScopeViewer | null,
   ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
-  /** Finds an existing Meeting by canonical key for trusted server reconciliation. */
-  readonly readMeetingByCanonicalKey: (
-    tenantId: WorkspaceId,
-    key: string,
-  ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
+  /**
+   * Finds an existing Note of one type by canonical key, for trusted server
+   * reconciliation. Returns null when no Note of that type has the key, or,
+   * with `canonicalType`, when its canonical source is another type.
+   */
+  readonly readNoteByCanonicalKey: (input: {
+    tenantId: WorkspaceId
+    key: string
+    type: BrainItemType
+    canonicalType?: string
+  }) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
   /**
    * Reads only a file storage node inside the specified workspace.
    */
@@ -768,6 +785,9 @@ const MAX_INDEX_SECTIONS = 1000
 const NEIGHBORHOOD_MAX_ITEMS = 50
 const NEIGHBORHOOD_MAX_EDGES = 100
 const MAX_FILE_LIST_LIMIT = 100
+// Helix limits the complete JSON request, including escaped text and query metadata.
+// https://github.com/HelixDB/helix-db/blob/v3.9.0/crates/server/src/lib.rs#L32
+const MAX_MEETING_NOTES_REQUEST_BYTES = 16 * 1024 * 1024
 
 const normalizeFileListLimit = (limit: number | undefined): number => {
   if (limit === undefined || !Number.isFinite(limit)) {
@@ -1692,6 +1712,40 @@ export const makeBrain = Effect.gen(function* () {
     return { deleted: Array.isArray(ids) ? ids.length : 0 }
   })
 
+  const deleteMeetingNotes = Effect.fn('Brain.deleteMeetingNotes')(
+    function* (input: {
+      tenantId: WorkspaceId
+      itemId: ItemId
+      ifRevision: string
+    }) {
+      const request = writeBatch()
+        .varAs(
+          'document',
+          g()
+            .n([nodeId(input.itemId)])
+            .where(Predicate.eq('$label', LABELS.Note))
+            .where(Predicate.eq(PROPS.tenantId, input.tenantId))
+            .where(Predicate.eq(PROPS.type, 'document'))
+            .where(Predicate.eq(PROPS.canonicalType, 'gdrive'))
+            .where(Predicate.startsWith(SOURCE_KEY_PROP, 'gdrive:'))
+            .where(Predicate.eq(PROPS.revision, input.ifRevision)),
+        )
+        .varAsIf(
+          'dropped',
+          BatchCondition.varNotEmpty('document'),
+          dropNodes(g().n(NodeRef.var('document'))),
+        )
+        .returning(['document'])
+        .toQueryRequest({ queryName: QUERY.deleteMeetingNotes })
+      const result = yield* retryWriteConflict(
+        helix.run(request, { awaitDurability: true }),
+      )
+      if (firstRow(result, 'document') === undefined) {
+        return yield* Effect.fail(revisionConflict())
+      }
+    },
+  )
+
   return Brain.of({
     ensureIndexes: () =>
       Effect.gen(function* () {
@@ -1938,6 +1992,22 @@ export const makeBrain = Effect.gen(function* () {
                 ? batch.returning(['created'])
                 : updateBatch.returning(['updated'])
         ).toQueryRequest({ queryName: QUERY.index })
+        if (
+          item.type === 'document' &&
+          storageLabel === LABELS.Note &&
+          item.canonical?.type === 'gdrive' &&
+          sourceKey.startsWith('gdrive:')
+        ) {
+          const requestBytes = request.toJsonBytes().byteLength
+          if (requestBytes > MAX_MEETING_NOTES_REQUEST_BYTES) {
+            return yield* Effect.fail(
+              new MeetingNotesTooLarge(
+                requestBytes,
+                MAX_MEETING_NOTES_REQUEST_BYTES,
+              ),
+            )
+          }
+        }
         const result = yield* retryWriteConflict(
           helix.run(request, { awaitDurability: true }),
         )
@@ -2051,6 +2121,7 @@ export const makeBrain = Effect.gen(function* () {
     deleteFile,
     deleteMeeting,
     deleteItemByKey,
+    deleteMeetingNotes,
     index: (itemId, tenantId) =>
       Effect.gen(function* () {
         const item = yield* readItem(helix, itemId, tenantId).pipe(
@@ -2278,30 +2349,35 @@ export const makeBrain = Effect.gen(function* () {
           ? item
           : null
       }),
-    readMeetingByCanonicalKey: (tenantId, key) =>
+    readNoteByCanonicalKey: ({ tenantId, key, type, canonicalType }) =>
       Effect.gen(function* () {
+        const notes = g()
+          .nWithLabelWhere(
+            LABELS.Note,
+            SourcePredicate.eq(SOURCE_KEY_PROP, key),
+          )
+          .where(Predicate.eq(PROPS.tenantId, tenantId))
+          .where(Predicate.eq(PROPS.type, type))
         const request = readBatch()
           .varAs(
-            'meeting',
-            g()
-              .nWithLabelWhere(
-                LABELS.Note,
-                SourcePredicate.eq(SOURCE_KEY_PROP, key),
-              )
-              .where(Predicate.eq(PROPS.tenantId, tenantId))
-              .where(Predicate.eq(PROPS.type, 'meeting'))
+            'note',
+            (canonicalType === undefined
+              ? notes
+              : notes.where(Predicate.eq(PROPS.canonicalType, canonicalType))
+            )
               .limit(1)
               .valueMap(itemProps()),
           )
-          .returning(['meeting'])
+          .returning(['note'])
           .toQueryRequest({ queryName: QUERY.read })
         const result = yield* helix.run(request)
-        const row = firstRow(result, 'meeting')
+        const row = firstRow(result, 'note')
         if (row === undefined) return null
         const item = yield* decodeRow(row)
         return item.tenantId === tenantId &&
-          item.type === 'meeting' &&
-          item.canonical?.value === key
+          item.type === type &&
+          item.canonical?.value === key &&
+          (canonicalType === undefined || item.canonical.type === canonicalType)
           ? item
           : null
       }),

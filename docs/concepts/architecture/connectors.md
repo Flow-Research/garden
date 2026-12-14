@@ -3,7 +3,7 @@ title: Connectors run through Executor inside the Garden Worker
 description: How Garden installs external integrations, gates their tools, and exposes them to agents through scoped Executor MCP sessions and the direct Decide path.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-10
 ---
 
 Garden has one application Worker. Executor v1.5.40 (`@executor-js/sdk` and its plugins in `apps/web/package.json`) runs inside that Worker. Executor handles the connector catalog, installation, OAuth, connections, execution, and hibernating MCP sessions. Garden API routes call the Executor SDK directly. The Worker also exports Executor's MCP session and execution-owner Durable Objects, bound as `EXECUTOR_MCP_SESSION` and `EXECUTOR_MCP_EXECUTION_OWNER` in `apps/web/wrangler.jsonc`.
@@ -54,7 +54,7 @@ Two runtimes with different identities therefore never share an Executor session
 
 An agent's connector call passes Garden's trust check, then runs in the agent's own Executor session, which uses the stored credential to call the outside service.
 
-The [meeting source](../features/meeting-source.md) also uses Executor from a Workflow to read Google Calendar as the connected member. A successful personal OAuth mirror starts the first sync, and an hourly cron starts later syncs. The Workflow resolves the primary calendar, reads its events and writes eligible Meetings to the Brain.
+The [meeting source](../features/meeting-source.md) also uses Executor from a Workflow to read Google Calendar as the connected member. A successful personal OAuth mirror starts the first sync, and an hourly cron starts later syncs. The Workflow resolves the primary calendar, reads its events and writes eligible Meetings to the Brain. After saving the Calendar token and returning its state to idle, separate Workflow steps refresh attached [Gemini notes](../features/meeting-notes.md) through the lead’s and current audience’s personal Drive connections. Metadata ownership must match the freshly read event organizer before text export. Notes failures preserve the Calendar result. Postgres tracks file identities and modification times; notes content lives only in the scoped Brain Document.
 
 ## Whose GitHub access a run uses
 
