@@ -212,7 +212,7 @@ export class BrainWriteBackSubAgent extends Think<AgentRuntimeEnv> {
 
   /**
    * Submits the write-back turn and returns while it runs. The submission id
-   * is fixed per run, so a repeated call reattaches to the same turn, and
+   * is fixed per attempt, so a repeated call reattaches to the same turn, and
    * Think's submission recovery resumes it after an eviction instead of
    * starting a second pass.
    */

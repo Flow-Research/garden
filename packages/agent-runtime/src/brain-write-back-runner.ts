@@ -1,8 +1,5 @@
 import { Context, Effect, Layer, Schema } from 'effect'
-import {
-  brainWriteBackSubmissionId,
-  type BrainWriteBackRunInput,
-} from './brain-write-back'
+import type { BrainWriteBackRunInput } from './brain-write-back'
 
 type BrainWriteBackFacet = {
   runWriteBack(
@@ -33,7 +30,9 @@ export interface BrainWriteBackRunnerService {
     BrainWriteBackRunError
   >
   readonly finish: (
-    input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'>,
+    input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'> & {
+      readonly submissionId: string
+    },
   ) => Effect.Effect<{ readonly status: string | null }, BrainWriteBackRunError>
 }
 
@@ -64,7 +63,8 @@ const facetNameOf = (
  * starts one idempotent write-back turn and returns while it runs; `finish`
  * reads how it ended and releases the facet. Splitting them lets RunWorkflow
  * wait for the turn the way it waits for run turns, so a retried step
- * reattaches to the same submission instead of starting a second pass.
+ * reattaches to the same submission instead of starting a second pass. The
+ * facet is per run, so a later attempt acquires a fresh one.
  */
 export const makeBrainWriteBackRunnerLayer = (
   dependencies: BrainWriteBackRunnerDependencies,
@@ -115,14 +115,16 @@ export const makeBrainWriteBackRunnerLayer = (
   })
 
   const finish = Effect.fn('BrainWriteBackRunner.finish')(function* (
-    input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'>,
+    input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'> & {
+      readonly submissionId: string
+    },
   ) {
     const facetName = facetNameOf(input)
     const facet = yield* operation('acquire write-back facet', () =>
       dependencies.acquire(facetName),
     )
     return yield* operation('read write-back status', () =>
-      facet.readWriteBackStatus(brainWriteBackSubmissionId(input)),
+      facet.readWriteBackStatus(input.submissionId),
     ).pipe(
       Effect.ensuring(
         operation('release write-back facet', () =>

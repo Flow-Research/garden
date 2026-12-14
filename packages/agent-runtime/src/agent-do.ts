@@ -173,10 +173,7 @@ import {
   makeBrainAuditRunnerLayer,
 } from './brain-audit-runner'
 import { BrainWriteBackSubAgent } from './brain-write-back-sub-agent'
-import {
-  brainWriteBackSubmissionId,
-  type BrainWriteBackRunInput,
-} from './brain-write-back'
+import { type BrainWriteBackRunInput } from './brain-write-back'
 import {
   BrainWriteBackRunner,
   makeBrainWriteBackRunnerLayer,
@@ -1012,15 +1009,15 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
   }
 
   /**
-   * Workflow-facing RPC that submits a finished run's Brain write-back. The
-   * summary is read from the issue facet of the context generation that
-   * finished the run, so a later reset cannot validate it against another
-   * context. A run already written back, even by an earlier instance of a
-   * restarted Workflow, is skipped.
+   * Workflow-facing RPC that submits one attempt of a finished run's Brain
+   * write-back. The summary is read from the issue facet of the context
+   * generation that finished the run, so a later reset cannot validate it
+   * against another context.
    */
   async submitBrainWriteBack(input: {
     params: RunWorkflowParams
     originGeneration: number
+    attempt: number
   }): Promise<BrainWriteBackSubmitResult> {
     const { params } = input
     await this.requireRunWorkflowAccess(params)
@@ -1034,6 +1031,7 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     const summary = source.summary.trim()
     agentRuntimeLogger.info('agent_do.brain_write_back.check', {
       runId: params.runId,
+      attempt: input.attempt,
       status: source.status,
       summaryLength: summary.length,
       hasWorkspace: source.workspaceId !== null,
@@ -1051,47 +1049,55 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
       originGeneration: input.originGeneration,
       ownerUserId: source.ownerUserId,
       summary: summary.slice(0, 8000),
+      attempt: input.attempt,
     })
     return { kind: 'submitted', ...submitted }
   }
 
-  /** Workflow-facing RPC: Think's status for a run's write-back turn. */
-  async readBrainWriteBackStatus(
-    params: RunWorkflowParams,
-  ): Promise<{ status: string | null }> {
+  /** Workflow-facing RPC: Think's status for one write-back attempt's turn. */
+  async readBrainWriteBackStatus(input: {
+    params: RunWorkflowParams
+    submissionId: string
+  }): Promise<{ status: string | null }> {
+    const { params } = input
     await this.requireRunWorkflowAccess(params)
     const facet = await this.subAgent(
       BrainWriteBackSubAgent,
       `${params.kind}:${params.runId}`,
     )
-    return await facet.readWriteBackStatus(
-      brainWriteBackSubmissionId({ runKind: params.kind, runId: params.runId }),
-    )
+    return await facet.readWriteBackStatus(input.submissionId)
   }
 
   /**
-   * Workflow-facing RPC that reads how a run's write-back turn ended,
-   * releases its facet, and records a completed write-back so the run is
-   * never written back again.
+   * Workflow-facing RPC that reads how one write-back attempt's turn ended
+   * and releases the run's write-back facet.
    */
-  async finishBrainWriteBack(
-    params: RunWorkflowParams,
-  ): Promise<BrainWriteBackFinishResult> {
+  async finishBrainWriteBack(input: {
+    params: RunWorkflowParams
+    submissionId: string
+  }): Promise<BrainWriteBackFinishResult> {
+    const { params } = input
     await this.requireRunWorkflowAccess(params)
     const { status } = await Effect.runPromise(
       Effect.flatMap(BrainWriteBackRunner, (runner) =>
-        runner.finish({ runKind: params.kind, runId: params.runId }),
+        runner.finish({
+          runKind: params.kind,
+          runId: params.runId,
+          submissionId: input.submissionId,
+        }),
       ).pipe(Effect.provide(this.brainWriteBackRunner())),
     )
     if (status === 'completed') {
       this.markBrainWrittenBack(params.runId)
       agentRuntimeLogger.info('agent_do.brain_write_back.completed', {
         runId: params.runId,
+        submissionId: input.submissionId,
       })
       return { status: 'completed' }
     }
     agentRuntimeLogger.error('agent_do.brain_write_back.failed', {
       runId: params.runId,
+      submissionId: input.submissionId,
       submissionStatus: status,
     })
     return {
