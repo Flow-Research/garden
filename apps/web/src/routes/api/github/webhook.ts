@@ -1,14 +1,16 @@
 import { Result } from 'better-result'
 import { createFileRoute } from '@tanstack/react-router'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
-import { requireAppRequestContext } from '@/lib/server/context'
+import {
+  requireAppRequestContext,
+  type AppRequestContext,
+} from '@/lib/server/context'
 import {
   badRequest,
   json,
   serviceUnavailable,
   unauthorized,
 } from '@/lib/server/control-plane'
-import type { Db } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import { resolveGitHubAppSlug } from '@/lib/server/github-app'
 import { verifyGitHubWebhookSignature } from '@/lib/server/github-webhook'
@@ -59,8 +61,10 @@ const logger = createGardenLogger({
   component: 'github-webhook',
 })
 
+type WebhookDb = Awaited<ReturnType<AppRequestContext['db']>>
+
 type DeliveryContext = {
-  db: Db
+  db: WebhookDb
   waitUntil: (promise: Promise<unknown>) => void
   delivery: GitHubWebhookDelivery
   appSlug: string
