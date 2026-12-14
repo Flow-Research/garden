@@ -3,7 +3,7 @@ title: Garden has three kinds of artifact and no unified model yet
 description: How document artifacts, issue work products, and sandbox previews differ, how live document editing reaches parity with Cloudflare Workspace Docs, and where each kind stops.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-16
+last_reviewed: 2026-11-30
 ---
 
 Agents produce three kinds of output that people review: document artifacts, issue work products, and sandbox files with previews. Each has its own storage and its own limits. They are not one artifact system.
@@ -14,7 +14,7 @@ A document artifact is a file, such as a DOCX or PDF, that a chat agent generate
 
 - Postgres stores metadata in `document` and `document_version` (`packages/db/src/schema/documents.ts`).
 - The R2 `FILES` bucket stores the bytes.
-- Routes under `/api/documents/:id/` serve display, DOCX, metadata, versions, and the live artifact.
+- Routes under `/api/documents/:id/` serve display, DOCX, metadata, versions, and the live artifact. Metadata and thread attachment listing go through `lib/server/documents` + `queries/documents`; access stays session/membership gated before agent-host byte RPCs.
 - `GardenArtifact` and `DocumentArtifact` in `apps/web/src/features/artifacts` render them.
 - Chat agents use the `listDocuments`, `readDocument`, `findInDocument`, `generateDocx`, and `editDocument` tools from `packages/agent-runtime/src/documents/document-tools.ts`.
 

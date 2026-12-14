@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { listChatThreadDocumentVersions } from '@/lib/server/chat-agents'
-import { getChatDocumentAccess } from '@/lib/server/document-access'
+import { getChatDocumentAccess } from '@/lib/server/documents/access'
 
 export const Route = createFileRoute('/api/documents/$id/versions')({
   server: {
