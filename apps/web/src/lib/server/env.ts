@@ -34,6 +34,7 @@ export type AppEnv = AgentModelEnv & {
   AgentDO: RequiredEnvBinding<'AgentDO'>
   AUTOMATION_TRIGGER: RequiredEnvBinding<'AUTOMATION_TRIGGER'>
   WORKSPACE_REALTIME: RequiredEnvBinding<'WORKSPACE_REALTIME'>
+  BRAIN_SYNC_TICKER: RequiredEnvBinding<'BRAIN_SYNC_TICKER'>
   Sandbox: RequiredEnvBinding<'Sandbox'>
   RUN_WORKFLOW: RequiredEnvBinding<'RUN_WORKFLOW'>
   /** Absent on preview, where Calendar sync is off. */

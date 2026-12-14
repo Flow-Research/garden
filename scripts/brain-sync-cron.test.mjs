@@ -4,10 +4,10 @@ import { brainSyncCronProblems, isFiveFieldCron } from './brain-sync-cron.mjs'
 
 const valid = {
   targets: {
-    staging: { brainSyncCron: '* * * * *' },
-    dev: { brainSyncCron: '*/30 * * * *' },
-    preview: { brainSyncCron: null },
-    eval: { brainSyncCron: null },
+    staging: { brainSyncCron: '* * * * *', brainSyncTickSeconds: 2 },
+    dev: { brainSyncCron: '*/30 * * * *', brainSyncTickSeconds: 2 },
+    preview: { brainSyncCron: null, brainSyncTickSeconds: null },
+    eval: { brainSyncCron: null, brainSyncTickSeconds: null },
   },
   alchemySource: 'crons: [...(deployTarget.brainSyncCron === null ? [] : [x])]',
   serverSource:
@@ -20,8 +20,13 @@ test('accepts the configured targets', () => {
 })
 
 test('requires every target to choose a value', () => {
-  const targets = { ...valid.targets, dev: {} }
+  const targets = {
+    ...valid.targets,
+    dev: {},
+    staging: { brainSyncCron: '* * * * *' },
+  }
   assert.deepEqual(brainSyncCronProblems({ ...valid, targets }), [
+    'staging has no brainSyncTickSeconds (use null for no ticker)',
     'dev has no brainSyncCron (use null for no drain cron)',
   ])
 })
@@ -29,8 +34,8 @@ test('requires every target to choose a value', () => {
 test('refuses a drain cron on preview or eval', () => {
   const targets = {
     ...valid.targets,
-    preview: { brainSyncCron: '* * * * *' },
-    eval: { brainSyncCron: '*/30 * * * *' },
+    preview: { brainSyncCron: '* * * * *', brainSyncTickSeconds: null },
+    eval: { brainSyncCron: '*/30 * * * *', brainSyncTickSeconds: null },
   }
   assert.deepEqual(brainSyncCronProblems({ ...valid, targets }), [
     'preview must not have a brainSyncCron',
@@ -38,11 +43,26 @@ test('refuses a drain cron on preview or eval', () => {
   ])
 })
 
+test('refuses a ticker on preview or eval, a bad interval, or no cron to arm it', () => {
+  const targets = {
+    staging: { brainSyncCron: '* * * * *', brainSyncTickSeconds: 0.5 },
+    dev: { brainSyncCron: null, brainSyncTickSeconds: 2 },
+    preview: { brainSyncCron: null, brainSyncTickSeconds: 2 },
+    eval: { brainSyncCron: null, brainSyncTickSeconds: null },
+  }
+  assert.deepEqual(brainSyncCronProblems({ ...valid, targets }), [
+    'staging brainSyncTickSeconds is not a positive whole number: 0.5',
+    'dev has a ticker but no brainSyncCron to arm it',
+    'preview must not have a brainSyncTickSeconds',
+    'preview has a ticker but no brainSyncCron to arm it',
+  ])
+})
+
 test('refuses a value with no scheduled job or an invalid cron', () => {
   const targets = {
     ...valid.targets,
-    staging: { brainSyncCron: '*/5 * * * *' },
-    dev: { brainSyncCron: 'every minute' },
+    staging: { brainSyncCron: '*/5 * * * *', brainSyncTickSeconds: 2 },
+    dev: { brainSyncCron: 'every minute', brainSyncTickSeconds: 2 },
   }
   assert.deepEqual(brainSyncCronProblems({ ...valid, targets }), [
     'staging brainSyncCron */5 * * * * has no scheduled job',

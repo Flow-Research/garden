@@ -1,4 +1,4 @@
-/** Targets that must never run the Brain sync drain on a cron. */
+/** Targets that must never run the Brain sync drain on a cron or ticker. */
 const NO_DRAIN_TARGETS = ['preview', 'eval']
 
 const CRON_FIELD = /^(\*|\d+(-\d+)?)(\/\d+)?(,(\*|\d+(-\d+)?)(\/\d+)?)*$/
@@ -11,10 +11,11 @@ export function isFiveFieldCron(value) {
 }
 
 /**
- * Lists why the per-target Brain sync drain cron is misconfigured. Every
- * target must choose a value deliberately (null for none), preview and eval
- * must not drain, alchemy.run.ts must deploy the value, and the Worker must
- * register the drain job under each value.
+ * Lists why the per-target Brain sync drain cron or ticker is misconfigured.
+ * Every target must choose both values deliberately (null for none), preview
+ * and eval must not drain, a ticker needs a cron to re-arm it, alchemy.run.ts
+ * must deploy the cron, and the Worker must register the drain job under each
+ * cron.
  */
 export function brainSyncCronProblems({
   targets,
@@ -38,6 +39,24 @@ export function brainSyncCronProblems({
     if (cron !== null && !registeredCrons.includes(cron)) {
       problems.push(`${key} brainSyncCron ${cron} has no scheduled job`)
     }
+    if (!Object.hasOwn(target, 'brainSyncTickSeconds')) {
+      problems.push(
+        `${key} has no brainSyncTickSeconds (use null for no ticker)`,
+      )
+      continue
+    }
+    const tick = target.brainSyncTickSeconds
+    if (tick !== null && !(Number.isInteger(tick) && tick > 0)) {
+      problems.push(
+        `${key} brainSyncTickSeconds is not a positive whole number: ${tick}`,
+      )
+    }
+    if (NO_DRAIN_TARGETS.includes(key) && tick !== null) {
+      problems.push(`${key} must not have a brainSyncTickSeconds`)
+    }
+    if (tick !== null && cron === null) {
+      problems.push(`${key} has a ticker but no brainSyncCron to arm it`)
+    }
   }
   if (!alchemySource.includes('deployTarget.brainSyncCron')) {
     problems.push('alchemy.run.ts does not deploy deployTarget.brainSyncCron')
@@ -47,5 +66,6 @@ export function brainSyncCronProblems({
       'apps/web/src/server.ts does not register a job for each brainSyncCron',
     )
   }
+
   return problems
 }

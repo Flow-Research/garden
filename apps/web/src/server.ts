@@ -41,6 +41,7 @@ import {
   logBrainSyncDrainFailure,
   runBrainSyncDrain,
 } from '@/lib/server/brain-sync/run'
+import { BrainSyncTicker } from '@/lib/server/brain-sync/ticker'
 import { brainSyncCrons } from '../../../deploy-targets.mjs'
 import {
   createGardenLogger,
@@ -70,6 +71,7 @@ export { AgentDO }
 export { AutomationRunSubAgent }
 export { AutomationTriggerDO }
 export { BrainAuditSubAgent }
+export { BrainSyncTicker }
 export { BrainWriteBackSubAgent }
 export { ChatSubAgent }
 export { IssueRunSubAgent }
