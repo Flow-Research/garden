@@ -7,9 +7,13 @@ import { createHash } from 'node:crypto'
 export const deploymentTargets = {
   staging: {
     key: 'staging',
-    // Brain sync drain cadence (docs/concepts/features/brain-sync.md). Every
-    // minute keeps search fresh; it also keeps the Neon compute awake.
+    // Brain sync cadence (docs/concepts/features/brain-sync.md). The ticker
+    // drains 2 seconds after each drain ends: 2 seconds of waiting plus about
+    // 3 seconds for one write meets the 5-second goal in issue #560. The
+    // every-minute cron re-arms the ticker and drains as a backstop. Both keep
+    // the Neon compute awake.
     brainSyncCron: '* * * * *',
+    brainSyncTickSeconds: 2,
     branch: 'main',
     // Alchemy v2 already owns staging under this stack/stage pair. Renaming
     // the product target must not create a second owner for existing resources.
@@ -59,8 +63,9 @@ export const deploymentTargets = {
   },
   dev: {
     key: 'dev',
-    // Every 30 minutes lets the dev Neon compute suspend between drains.
-    brainSyncCron: '*/30 * * * *',
+    // Same cadence as staging, so dev shows what users get.
+    brainSyncCron: '* * * * *',
+    brainSyncTickSeconds: 2,
     branch: 'dev',
     stackName: 'garden-dev',
     stage: 'dev',
@@ -108,6 +113,7 @@ export const deploymentTargets = {
     // Preview shares the live Postgres origin, so a drain would copy
     // production rows into the preview Brain.
     brainSyncCron: null,
+    brainSyncTickSeconds: null,
     branch: null,
     stackName: 'garden-preview',
     stage: 'preview',
@@ -155,6 +161,7 @@ export const deploymentTargets = {
     key: 'eval',
     // The eval runner drains once through the eval-only drain route.
     brainSyncCron: null,
+    brainSyncTickSeconds: null,
     // Workers Builds never deploys eval. GitHub Actions runs deploy:eval at the
     // start of each eval run (docs/specs/eval-copy.md, decision 1).
     branch: null,
