@@ -38,6 +38,11 @@ import {
   runModelHealthCheck,
 } from '@/lib/server/model-health-check'
 import {
+  logBrainSyncDrainFailure,
+  runBrainSyncDrain,
+} from '@/lib/server/brain-sync/run'
+import { brainSyncCrons } from '../../../deploy-targets.mjs'
+import {
   createGardenLogger,
   errorFields,
   requestFields,
@@ -361,8 +366,9 @@ async function logReturnedErrorResponse(input: {
 /**
  * One job per Cron Trigger pattern. Cloudflare dispatches a separate
  * `scheduled` event for each pattern in `triggers.crons`, so jobs fail
- * independently. Keep these keys equal to the crons in `wrangler.jsonc` and
- * `alchemy.run.ts`; `server.test.ts` checks both.
+ * independently. The shared keys equal the crons in `wrangler.jsonc` and
+ * `alchemy.run.ts`; the Brain sync drain runs under every target's
+ * `brainSyncCron`. `server.test.ts` checks both.
  */
 const scheduledJobs: Record<
   string,
@@ -380,6 +386,17 @@ const scheduledJobs: Record<
   [MODEL_HEALTH_CHECK_CRON]: async (env) => {
     await runModelHealthCheck(env)
   },
+  ...Object.fromEntries(
+    brainSyncCrons.map((cron) => [
+      cron,
+      async (env: ServerEnv) => {
+        const result = await runBrainSyncDrain(env)
+        if (result.isErr()) {
+          logBrainSyncDrainFailure(result.error)
+        }
+      },
+    ]),
+  ),
 }
 
 export default {
