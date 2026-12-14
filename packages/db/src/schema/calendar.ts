@@ -8,6 +8,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
 import { user } from './users.js'
@@ -144,5 +145,39 @@ export const meetingNotes = pgTable(
     }),
     index('meeting_notes_lead_idx').on(table.workspaceId, table.leadUserId),
     index('meeting_notes_file_idx').on(table.workspaceId, table.fileId),
+  ],
+)
+
+/** One review covers a Drive version and the Meetings attached at request time. */
+export const meetingApproval = pgTable(
+  'meeting_approval',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    fileId: text('file_id').notNull(),
+    meetingKeys: text('meeting_keys').array().notNull(),
+    modifiedTime: text('modified_time').notNull(),
+    status: text('status', {
+      enum: ['pending', 'approved', 'rejected', 'superseded'],
+    })
+      .notNull()
+      .default('pending'),
+    decidedBy: uuid('decided_by'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'meeting_approval_status_check',
+      sql`${table.status} in ('pending', 'approved', 'rejected', 'superseded')`,
+    ),
+    uniqueIndex('meeting_approval_pending_idx')
+      .on(table.workspaceId, table.fileId)
+      .where(sql`${table.status} = 'pending'`),
   ],
 )
