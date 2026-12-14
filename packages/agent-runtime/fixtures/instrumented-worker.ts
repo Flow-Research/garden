@@ -9,7 +9,6 @@ import {
 } from 'istanbul-lib-coverage'
 import {
   mkdtemp,
-  mkdir,
   writeFile,
   readFile,
   cp,
@@ -129,93 +128,19 @@ export function missingNativeBoundaries(
  * Wrangler still owns the actual Worker, Workflow, facet and storage runtime.
  * Generated wrappers emit counters before the SDK reclaims write-back facets.
  */
-/** Per-case fault settings the fixture Worker reads. */
-export type ScenarioConfig = {
-  G08_GRANT_FAULT_KIND?: 'issue' | 'automation'
-  G08_GRANT_FAULT_PHASE?: 'before-turn' | 'injection' | 'tool'
-  G08_ERROR_CANARY_KIND?: 'issue' | 'automation'
-}
-
-const activeWorkflowStatuses = new Set(['queued', 'running'])
-
-type Harness = ReturnType<typeof createTestHarness>
-
-/**
- * Waits until the previous case's Workflows stop running and its facets stop
- * logging, so its late writes and log lines cannot reach the next case. A
- * Workflow reports `complete` before its write-back facet's last log line, and
- * workerd exposes no signal for "no pending Durable Object work", so a quiet
- * second on the log is the final check.
- */
-async function settle(harness: Harness, previousRunIds: string[]) {
-  for (const runId of previousRunIds) {
-    const started = Date.now()
-    for (;;) {
-      const response = await harness.fetch(
-        `/workflow-status?runId=${encodeURIComponent(runId)}`,
-      )
-      // A seeded run that its case never started has no Workflow instance.
-      if (response.status === 404) break
-      if (!response.ok)
-        throw new Error(`Workflow status failed: ${await response.text()}`)
-      const { status } = (await response.json()) as { status: string }
-      if (!activeWorkflowStatuses.has(status)) break
-      if (Date.now() - started > 60_000)
-        throw new Error(`Previous case Workflow ${runId} is still ${status}`)
-      await delay(50)
-    }
-  }
-  const quietStarted = Date.now()
-  let count = harness.getLogs().length
-  let changedAt = Date.now()
-  while (Date.now() - changedAt < 1000) {
-    if (Date.now() - quietStarted > 60_000)
-      throw new Error('Previous case kept logging after its Workflows settled')
-    await delay(50)
-    const next = harness.getLogs().length
-    if (next !== count) {
-      count = next
-      changedAt = Date.now()
-    }
-  }
-}
-
-/** Replaces the fixture's per-case settings and returns the case's log offset. */
-async function configure(harness: Harness, config: ScenarioConfig) {
-  const response = await harness.fetch('/configure', {
-    method: 'POST',
-    body: JSON.stringify(config),
-  })
-  if (!response.ok)
-    throw new Error(`Fixture configure failed: ${await response.text()}`)
-  return harness.getLogs().length
-}
-
-/**
- * Starts one fixture Worker for a whole test file. Each case calls `settle`
- * before resetting shared storage, then `beginScenario`, then `endScenario`;
- * `getLogs` and the native coverage receipts cover only the current case.
- */
-export async function startInstrumentedHarness(config: Unstable_RawConfig) {
+export async function startInstrumentedHarness(
+  config: Unstable_RawConfig,
+  expectedRoles: string[],
+  scenario: string,
+) {
   if (process.env.G06_NATIVE_INSTRUMENTATION === '0') {
     const harness = createTestHarness({ root, workers: [{ config }] })
-    let offset = 0
-    const caseLogs = () => harness.getLogs().slice(offset)
     return {
       listen: () => harness.listen(),
-      settle: (previousRunIds: string[]) => settle(harness, previousRunIds),
-      beginScenario: async (
-        _scenario: string,
-        _expectedRoles: string[],
-        scenarioConfig: ScenarioConfig,
-      ) => {
-        offset = await configure(harness, scenarioConfig)
-      },
-      endScenario: async () => {},
       fetch: (path: string, init?: Parameters<typeof harness.fetch>[1]) =>
         harness.fetch(path, init),
-      getLogs: caseLogs,
-      debug: () => console.info(JSON.stringify(caseLogs())),
+      getLogs: () => harness.getLogs(),
+      debug: () => console.info(JSON.stringify(harness.getLogs())),
       close: async () => {
         await harness.close()
         console.info(
@@ -391,6 +316,8 @@ export async function startInstrumentedHarness(config: Unstable_RawConfig) {
     join(directory, 'instrumentation.json'),
     JSON.stringify(
       {
+        scenario,
+        expectedRoles,
         isBaseline,
         isG08Baseline,
         absentBaselineFiles: isBaseline
@@ -423,13 +350,8 @@ export async function startInstrumentedHarness(config: Unstable_RawConfig) {
       },
     ],
   })
-  let scenario = ''
-  let scenarioIndex = 0
-  let expectedRoles: string[] = []
-  let offset = 0
-  let expectedBoundaries: ExpectedBoundary[] = []
-  let turns = new Map<string, number>()
-  const caseLogs = () => harness.getLogs().slice(offset)
+  const expectedBoundaries: ExpectedBoundary[] = []
+  const turns = new Map<string, number>()
   const requireBoundary = (
     role: string,
     runId: string,
@@ -632,249 +554,232 @@ export async function startInstrumentedHarness(config: Unstable_RawConfig) {
       }
       return harness.fetch(path, init)
     },
-    getLogs: caseLogs,
+    getLogs: () => harness.getLogs(),
     debug: () =>
       console.info(
         JSON.stringify(
-          caseLogs().filter(
-            (log) => !JSON.stringify(log).includes('__G06_COV__:'),
-          ),
+          harness
+            .getLogs()
+            .filter((log) => !JSON.stringify(log).includes('__G06_COV__:')),
         ),
       ),
-    settle: (previousRunIds: string[]) => settle(harness, previousRunIds),
-    beginScenario: async (
-      name: string,
-      roles: string[],
-      scenarioConfig: ScenarioConfig,
-    ) => {
-      offset = await configure(harness, scenarioConfig)
-      scenario = name
-      scenarioIndex += 1
-      expectedRoles = roles
-      expectedBoundaries = []
-      turns = new Map()
-    },
-    endScenario: async () => {
-      if (!listening) return
-      const caseDirectory = join(directory, 'cases', String(scenarioIndex))
-      await mkdir(caseDirectory, { recursive: true })
-      await writeFile(
-        join(caseDirectory, 'scenario.json'),
-        JSON.stringify({ scenario, expectedRoles }, null, 2),
-      )
-      const readReceipts = () =>
-        caseLogs().flatMap((log) => {
-          const encoded = JSON.stringify(log).match(
-            /__G06_COV__:([A-Za-z0-9+/=]+)/,
-          )?.[1]
-          return encoded
-            ? [
-                JSON.parse(
-                  Buffer.from(encoded, 'base64').toString('utf8'),
-                ) as Snapshot,
-              ]
-            : []
-        })
-      const drainStarted = Date.now()
-      let receipts = readReceipts()
-      while (
-        missingNativeBoundaries(receipts, expectedBoundaries).length &&
-        Date.now() - drainStarted < 5000
-      ) {
-        await delay(20)
-        receipts = readReceipts()
+    close: async () => {
+      if (!listening) {
+        await harness.close()
+        return
       }
-      const missing = missingNativeBoundaries(receipts, expectedBoundaries)
-      await writeFile(
-        join(caseDirectory, 'boundary-receipts.json'),
-        JSON.stringify(
-          {
-            scenario,
-            expectedBoundaries,
-            missing,
-            drainMs: Date.now() - drainStarted,
-            receipts: receipts.map(
-              ({ role, runId, invocation, sequence, isolate }) => ({
-                role,
-                runId,
-                invocation,
-                sequence,
-                isolate,
-              }),
+      const collected = await Promise.allSettled([
+        (async () => {
+          const readReceipts = () =>
+            harness.getLogs().flatMap((log) => {
+              const encoded = JSON.stringify(log).match(
+                /__G06_COV__:([A-Za-z0-9+/=]+)/,
+              )?.[1]
+              return encoded
+                ? [
+                    JSON.parse(
+                      Buffer.from(encoded, 'base64').toString('utf8'),
+                    ) as Snapshot,
+                  ]
+                : []
+            })
+          const drainStarted = Date.now()
+          let receipts = readReceipts()
+          while (
+            missingNativeBoundaries(receipts, expectedBoundaries).length &&
+            Date.now() - drainStarted < 5000
+          ) {
+            await delay(20)
+            receipts = readReceipts()
+          }
+          const missing = missingNativeBoundaries(receipts, expectedBoundaries)
+          await writeFile(
+            join(directory, 'boundary-receipts.json'),
+            JSON.stringify(
+              {
+                scenario,
+                expectedBoundaries,
+                missing,
+                drainMs: Date.now() - drainStarted,
+                receipts: receipts.map(
+                  ({ role, runId, invocation, sequence, isolate }) => ({
+                    role,
+                    runId,
+                    invocation,
+                    sequence,
+                    isolate,
+                  }),
+                ),
+              },
+              null,
+              2,
             ),
-          },
-          null,
-          2,
-        ),
-      )
-      if (missing.length)
-        throw new Error(
-          `Missing native role/run receipts: ${JSON.stringify(missing)}`,
-        )
-      const response = await harness.fetch('/coverage')
-      if (!response.ok) {
-        const failure = { status: response.status, body: await response.text(), logs: caseLogs() }
-        await writeFile(join(caseDirectory, 'coverage-snapshot-failure.json'), JSON.stringify(failure, null, 2))
-        throw new Error(`Root coverage snapshot failed (${failure.status}): ${failure.body.slice(0, 1000)}`)
-      }
-      const snapshots: Snapshot[] = [
-        ...receipts,
-        (await response.json()) as Snapshot,
-      ]
-      for (const role of expectedRoles) {
-        const emitted = snapshots.filter(
-          (snapshot) => snapshot.role === role,
-        )
-        if (emitted.length === 0)
-          throw new Error(`Missing native facet coverage: ${role}`)
-        if (
-          !role.startsWith('ChatSubAgent') &&
-          !emitted.every(
-            (snapshot) =>
-              snapshot.target &&
-              snapshot.target.after > snapshot.target.before &&
-              snapshot.counters[snapshot.target.path]?.f[
-                snapshot.target.key
-              ] === snapshot.target.after,
           )
-        )
-          throw new Error(
-            `Native boundary did not execute its owned function: ${role}`,
-          )
-      }
-      // The fixture keeps per-case settings in module state; a second
-      // isolate would have run this case without them.
-      if (new Set(snapshots.map((snapshot) => snapshot.isolate)).size !== 1)
-        throw new Error('Fixture Worker ran this case in more than one isolate')
-      const instances = new Map<string, Record<string, Counters>>()
-      const sequences = new Map<string, Map<number, string>>()
-      for (const snapshot of [...snapshots].sort(
-        (a, b) => a.sequence - b.sequence,
-      )) {
-        if (
-          !Number.isSafeInteger(snapshot.sequence) ||
-          snapshot.sequence < 1
-        )
-          throw new Error('Invalid coverage sequence')
-        const seen =
-          sequences.get(snapshot.isolate) ?? new Map<number, string>()
-        sequences.set(snapshot.isolate, seen)
-        const serialized = JSON.stringify(snapshot)
-        if (
-          seen.has(snapshot.sequence) &&
-          seen.get(snapshot.sequence) !== serialized
-        )
-          throw new Error('Conflicting coverage sequence')
-        seen.set(snapshot.sequence, serialized)
-        if (!snapshot.isolate || !snapshot.runId)
-          throw new Error('Coverage snapshot has no isolate/run identity')
-        const expectedPaths = Object.keys(templates).sort().join('\n')
-        if (
-          Object.keys(snapshot.metadata).sort().join('\n') !==
-            expectedPaths ||
-          Object.keys(snapshot.counters).sort().join('\n') !== expectedPaths
-        )
-          throw new Error(
-            'Coverage snapshot lost module metadata or counters',
-          )
-        const instance = instances.get(snapshot.isolate) ?? {}
-        instances.set(snapshot.isolate, instance)
-        for (const [path, counts] of Object.entries(snapshot.counters)) {
-          if (
-            !templates[path] ||
-            JSON.stringify(snapshot.metadata[path]) !==
-              JSON.stringify(metadata[path])
-          )
-            throw new Error(`Coverage source/map mismatch: ${path}`)
-          for (const kind of ['s', 'f', 'b'] as const) {
+          if (missing.length)
+            throw new Error(
+              `Missing native role/run receipts: ${JSON.stringify(missing)}`,
+            )
+          const response = await harness.fetch('/coverage')
+          if (!response.ok) {
+            const failure = { status: response.status, body: await response.text(), logs: harness.getLogs() }
+            await writeFile(join(directory, 'coverage-snapshot-failure.json'), JSON.stringify(failure, null, 2))
+            throw new Error(`Root coverage snapshot failed (${failure.status}): ${failure.body.slice(0, 1000)}`)
+          }
+          const snapshots: Snapshot[] = [
+            ...receipts,
+            (await response.json()) as Snapshot,
+          ]
+          for (const role of expectedRoles) {
+            const emitted = snapshots.filter(
+              (snapshot) => snapshot.role === role,
+            )
+            if (emitted.length === 0)
+              throw new Error(`Missing native facet coverage: ${role}`)
             if (
-              Object.keys(counts[kind]).sort().join(',') !==
-              Object.keys(templates[path]![kind]).sort().join(',')
+              !role.startsWith('ChatSubAgent') &&
+              !emitted.every(
+                (snapshot) =>
+                  snapshot.target &&
+                  snapshot.target.after > snapshot.target.before &&
+                  snapshot.counters[snapshot.target.path]?.f[
+                    snapshot.target.key
+                  ] === snapshot.target.after,
+              )
             )
               throw new Error(
-                `Coverage counter shape mismatch: ${path}:${kind}`,
+                `Native boundary did not execute its owned function: ${role}`,
               )
           }
-          for (const kind of ['s', 'f'] as const)
-            for (const value of Object.values(counts[kind]))
-              if (!Number.isSafeInteger(value) || value < 0)
-                throw new Error('Invalid coverage count')
-          for (const [key, values] of Object.entries(counts.b))
+          const instances = new Map<string, Record<string, Counters>>()
+          const sequences = new Map<string, Map<number, string>>()
+          for (const snapshot of [...snapshots].sort(
+            (a, b) => a.sequence - b.sequence,
+          )) {
             if (
-              values.length !== templates[path]!.b[key]!.length ||
-              values.some(
-                (value) => !Number.isSafeInteger(value) || value < 0,
-              )
+              !Number.isSafeInteger(snapshot.sequence) ||
+              snapshot.sequence < 1
             )
-              throw new Error('Invalid branch counter shape')
-          const previous = instance[path]
-          if (previous) {
-            for (const kind of ['s', 'f'] as const)
-              for (const [key, value] of Object.entries(counts[kind]))
-                if (value < previous[kind][key]!)
-                  throw new Error(
-                    'Coverage counters reset within an isolate',
-                  )
-            for (const [key, values] of Object.entries(counts.b))
+              throw new Error('Invalid coverage sequence')
+            const seen =
+              sequences.get(snapshot.isolate) ?? new Map<number, string>()
+            sequences.set(snapshot.isolate, seen)
+            const serialized = JSON.stringify(snapshot)
+            if (
+              seen.has(snapshot.sequence) &&
+              seen.get(snapshot.sequence) !== serialized
+            )
+              throw new Error('Conflicting coverage sequence')
+            seen.set(snapshot.sequence, serialized)
+            if (!snapshot.isolate || !snapshot.runId)
+              throw new Error('Coverage snapshot has no isolate/run identity')
+            const expectedPaths = Object.keys(templates).sort().join('\n')
+            if (
+              Object.keys(snapshot.metadata).sort().join('\n') !==
+                expectedPaths ||
+              Object.keys(snapshot.counters).sort().join('\n') !== expectedPaths
+            )
+              throw new Error(
+                'Coverage snapshot lost module metadata or counters',
+              )
+            const instance = instances.get(snapshot.isolate) ?? {}
+            instances.set(snapshot.isolate, instance)
+            for (const [path, counts] of Object.entries(snapshot.counters)) {
               if (
-                values.some(
-                  (value, index) => value < previous.b[key]![index]!,
-                )
+                !templates[path] ||
+                JSON.stringify(snapshot.metadata[path]) !==
+                  JSON.stringify(metadata[path])
               )
-                throw new Error(
-                  'Coverage branch counters reset within an isolate',
+                throw new Error(`Coverage source/map mismatch: ${path}`)
+              for (const kind of ['s', 'f', 'b'] as const) {
+                if (
+                  Object.keys(counts[kind]).sort().join(',') !==
+                  Object.keys(templates[path]![kind]).sort().join(',')
                 )
+                  throw new Error(
+                    `Coverage counter shape mismatch: ${path}:${kind}`,
+                  )
+              }
+              for (const kind of ['s', 'f'] as const)
+                for (const value of Object.values(counts[kind]))
+                  if (!Number.isSafeInteger(value) || value < 0)
+                    throw new Error('Invalid coverage count')
+              for (const [key, values] of Object.entries(counts.b))
+                if (
+                  values.length !== templates[path]!.b[key]!.length ||
+                  values.some(
+                    (value) => !Number.isSafeInteger(value) || value < 0,
+                  )
+                )
+                  throw new Error('Invalid branch counter shape')
+              const previous = instance[path]
+              if (previous) {
+                for (const kind of ['s', 'f'] as const)
+                  for (const [key, value] of Object.entries(counts[kind]))
+                    if (value < previous[kind][key]!)
+                      throw new Error(
+                        'Coverage counters reset within an isolate',
+                      )
+                for (const [key, values] of Object.entries(counts.b))
+                  if (
+                    values.some(
+                      (value, index) => value < previous.b[key]![index]!,
+                    )
+                  )
+                    throw new Error(
+                      'Coverage branch counters reset within an isolate',
+                    )
+              }
+              const prior = previous ?? structuredClone(counts)
+              for (const kind of ['s', 'f'] as const)
+                for (const [key, value] of Object.entries(counts[kind]))
+                  prior[kind][key] = Math.max(prior[kind][key] ?? 0, value)
+              for (const [key, values] of Object.entries(counts.b))
+                prior.b[key] = values.map((value, index) =>
+                  Math.max(prior.b[key]?.[index] ?? 0, value),
+                )
+              instance[path] = prior
+            }
           }
-          const prior = previous ?? structuredClone(counts)
-          for (const kind of ['s', 'f'] as const)
-            for (const [key, value] of Object.entries(counts[kind]))
-              prior[kind][key] = Math.max(prior[kind][key] ?? 0, value)
-          for (const [key, values] of Object.entries(counts.b))
-            prior.b[key] = values.map((value, index) =>
-              Math.max(prior.b[key]?.[index] ?? 0, value),
-            )
-          instance[path] = prior
-        }
-      }
-      const merged = createCoverageMap(templates)
-      for (const instance of instances.values()) {
-        const data: CoverageMapData = {}
-        for (const [path, counts] of Object.entries(instance))
-          data[path] = { ...templates[path]!, ...counts }
-        merged.merge(data)
-      }
-      await writeFile(
-        join(caseDirectory, 'snapshots.json'),
-        JSON.stringify(snapshots),
-      )
-      await writeFile(
-        join(caseDirectory, 'coverage-raw.json'),
-        JSON.stringify(merged.toJSON()),
-      )
-      const remapped =
-        await createSourceMapStore().transformCoverage(merged)
-      await writeFile(
-        join(caseDirectory, 'coverage-final.json'),
-        JSON.stringify(remapped.toJSON()),
-      )
-      await writeFile(
-        join(caseDirectory, 'coverage-summary.json'),
-        JSON.stringify(
-          Object.fromEntries(
-            remapped
-              .files()
-              .map((path) => [
-                path,
-                remapped.fileCoverageFor(path).toSummary().toJSON(),
-              ]),
-          ),
-          null,
-          2,
-        ),
-      )
-    },
-    close: async () => {
+          const merged = createCoverageMap(templates)
+          for (const instance of instances.values()) {
+            const data: CoverageMapData = {}
+            for (const [path, counts] of Object.entries(instance))
+              data[path] = { ...templates[path]!, ...counts }
+            merged.merge(data)
+          }
+          await writeFile(
+            join(directory, 'snapshots.json'),
+            JSON.stringify(snapshots),
+          )
+          await writeFile(
+            join(directory, 'coverage-raw.json'),
+            JSON.stringify(merged.toJSON()),
+          )
+          const remapped =
+            await createSourceMapStore().transformCoverage(merged)
+          await writeFile(
+            join(directory, 'coverage-final.json'),
+            JSON.stringify(remapped.toJSON()),
+          )
+          await writeFile(
+            join(directory, 'coverage-summary.json'),
+            JSON.stringify(
+              Object.fromEntries(
+                remapped
+                  .files()
+                  .map((path) => [
+                    path,
+                    remapped.fileCoverageFor(path).toSummary().toJSON(),
+                  ]),
+              ),
+              null,
+              2,
+            ),
+          )
+        })(),
+      ])
       await harness.close()
+      if (collected[0]?.status === 'rejected') throw collected[0].reason
       console.info('G06 native instrumentation receipt', directory)
     },
   }

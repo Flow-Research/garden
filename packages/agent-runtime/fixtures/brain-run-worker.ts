@@ -31,28 +31,15 @@ export {
 
 const fixtureEnvironmentSchema = z.object({
   GARDEN_MODEL_BASE_URL: z.string().url(),
-})
-
-/** Validate test-only bindings before a synthetic endpoint is used. */
-function fixtureEnvironment(host: object) {
-  return fixtureEnvironmentSchema.parse(Reflect.get(host, 'env'))
-}
-
-const scenarioSchema = z.object({
   G08_GRANT_FAULT_KIND: z.enum(['issue', 'automation']).optional(),
   G08_GRANT_FAULT_PHASE: z.enum(['before-turn', 'injection', 'tool']).optional(),
   G08_ERROR_CANARY_KIND: z.enum(['issue', 'automation']).optional(),
 })
 
-/**
- * Per-case faults. One Worker serves every case in a test
- * file, so `/configure` replaces this at the start of each case. It relies on
- * the Worker, its Durable Objects and their facets sharing one isolate in
- * local workerd; the instrumented harness fails a case whose coverage
- * receipts come from more than one isolate.
- */
-let scenario: z.infer<typeof scenarioSchema> = {}
-
+/** Validate test-only bindings before a synthetic endpoint or fault is used. */
+function fixtureEnvironment(host: object) {
+  return fixtureEnvironmentSchema.parse(Reflect.get(host, 'env'))
+}
 
 // A deterministic local-only barrier between completed-origin handoff and the
 // actual writeback call. It never replaces the production implementation.
@@ -83,8 +70,9 @@ for (const [kind, facet] of [
     return await beforeToolCall.call(this as never, ctx).finally(() => dispatching.delete(this))
   }
   facet.prototype.configure = function (config) {
+    const env = fixtureEnvironment(this)
     const targeted =
-      scenario.G08_GRANT_FAULT_KIND === kind &&
+      env.G08_GRANT_FAULT_KIND === kind &&
       config !== null &&
       typeof config === 'object' &&
       Object.hasOwn(config, 'brainGrantHistory')
@@ -93,7 +81,7 @@ for (const [kind, facet] of [
     writes.set(this, ordinal)
     const provenance = Reflect.get(config, 'brainGrantHistory') as { tools: string[] }
     const phase = dispatching.has(this) ? 'tool' : provenance.tools.length === 0 ? 'before-turn' : 'injection'
-    if (phase === scenario.G08_GRANT_FAULT_PHASE && !failed.has(this)) {
+    if (phase === env.G08_GRANT_FAULT_PHASE && !failed.has(this)) {
       failed.add(this)
       console.info(
         'G08_CONFIG_FAULT',
@@ -128,7 +116,7 @@ for (const [kind, facet] of [['issue', IssueRunSubAgent], ['automation', Automat
   facet.prototype.beforeTurn = async function (ctx) {
     const config = await beforeTurn.call(this as never, ctx)
     const env = fixtureEnvironment(this)
-    if (scenario.G08_ERROR_CANARY_KIND !== kind) return config
+    if (env.G08_ERROR_CANARY_KIND !== kind) return config
     const response = await fetch(`${env.GARDEN_MODEL_BASE_URL}/run-error`, {
       method:'POST',body:JSON.stringify({system:config?.system}),
     })
@@ -228,21 +216,11 @@ export default {
     const url = new URL(request.url)
     if (request.method === 'GET' && url.pathname === '/')
       return new Response('ready')
-    if (request.method === 'POST' && url.pathname === '/configure') {
-      scenario = scenarioSchema.parse(await request.json())
-      return new Response('configured')
-    }
     if (request.method === 'GET' && url.pathname === '/workflow-status') {
       const runId = url.searchParams.get('runId')
       if (!runId) return new Response('Missing runId', { status: 400 })
-      const workflow = await Result.tryPromise(() => env.RUN_WORKFLOW.get(runId))
-      if (workflow.isErr())
-        return new Response(String(workflow.error.cause), {
-          status: String(workflow.error.cause).includes('instance.not_found')
-            ? 404
-            : 500,
-        })
-      return Response.json(await workflow.value.status())
+      const workflow = await env.RUN_WORKFLOW.get(runId)
+      return Response.json(await workflow.status())
     }
     if (
       request.method !== 'POST' ||
