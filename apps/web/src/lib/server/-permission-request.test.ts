@@ -16,6 +16,7 @@ describe('resolveConnectorWritePermissionRequests audit', () => {
     const toolCallId = 'tool-call-1'
     const referenceRow = {
       id: 'request-1',
+      status: 'pending',
       agentId: 'agent-1',
       capabilityId: 'capability-1',
       argsJson: { comment: 'hello' },
@@ -98,6 +99,7 @@ describe('resolveConnectorWritePermissionRequests audit', () => {
     const toolCallId = 'tool-call-2'
     const referenceRow = {
       id: 'request-2',
+      status: 'pending',
       agentId: 'agent-2',
       capabilityId: 'capability-2',
       argsJson: { comment: 'bye' },
@@ -176,6 +178,7 @@ describe('resolveConnectorWritePermissionRequests audit', () => {
     const toolCallId = 'tool-call-3'
     const referenceRow = {
       id: 'request-3',
+      status: 'pending',
       agentId: 'agent-3',
       capabilityId: 'capability-3',
       argsJson: { comment: 'late' },
@@ -245,6 +248,7 @@ describe('resolveConnectorWritePermissionRequests audit', () => {
   it('returns 409 without writing when the request was decided between the two reads', async () => {
     const referenceRow = {
       id: 'request-4',
+      status: 'pending',
       agentId: 'agent-4',
       capabilityId: 'capability-4',
       argsJson: { comment: 'gone' },

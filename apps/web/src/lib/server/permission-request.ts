@@ -77,6 +77,20 @@ async function hashToolArgs(value: unknown) {
   })
 }
 
+// A request ID identifies one decision, including a completed one. Tool call
+// IDs are not unique, so a historical row must not hide a pending request.
+function approvalRequestFilter(input: {
+  permissionRequestId?: string
+  toolCallId?: string
+}) {
+  return input.permissionRequestId
+    ? eq(schema.permissionRequest.id, input.permissionRequestId)
+    : and(
+        eq(schema.permissionRequest.toolCallId, input.toolCallId ?? ''),
+        eq(schema.permissionRequest.status, 'pending'),
+      )
+}
+
 async function loadReferenceRequest(
   input: ResolveConnectorWritePermissionInput,
 ): Promise<
@@ -92,9 +106,6 @@ async function loadReferenceRequest(
     )
   }
 
-  const requestFilter = input.permissionRequestId
-    ? eq(schema.permissionRequest.id, input.permissionRequestId)
-    : eq(schema.permissionRequest.toolCallId, input.toolCallId ?? '')
   const issueFilter = input.issueId
     ? eq(schema.permissionRequest.issueId, input.issueId)
     : undefined
@@ -107,6 +118,7 @@ async function loadReferenceRequest(
       input.db
         .select({
           id: schema.permissionRequest.id,
+          status: schema.permissionRequest.status,
           agentId: schema.permissionRequest.agentId,
           capabilityId: schema.permissionRequest.capabilityId,
           argsJson: schema.permissionRequest.argsJson,
@@ -120,10 +132,9 @@ async function loadReferenceRequest(
         )
         .where(
           and(
-            requestFilter,
+            approvalRequestFilter(input),
             eq(schema.permissionRequest.kind, 'connector_write'),
             isNotNull(schema.permissionRequest.capabilityId),
-            eq(schema.permissionRequest.status, 'pending'),
             eq(schema.agent.workspaceId, input.workspaceId),
             issueFilter,
             teamFilter,
@@ -142,6 +153,7 @@ async function loadReferenceRequest(
 
   const request = requestResult.value[0]
   if (request?.capabilityId) {
+    if (request.status !== 'pending') return Result.err(alreadyResolvedError())
     return Result.ok({
       ...request,
       capabilityId: request.capabilityId,
@@ -369,7 +381,7 @@ export async function resolveConnectorWritePermissionRequests(
 }
 
 /**
- * Finds the Team whose owner may decide a pending connector approval. A Team
+ * Finds the Team whose owner may respond to a connector approval. A Team
  * agent policy records `team_id` on the requests it holds; the Team's current
  * `owner_user_id` is read here, at decision time, so open requests follow an
  * ownership transfer. Returns null when the actor owns no matching request's
@@ -382,9 +394,6 @@ export async function teamOwnerApprovalScope(input: {
   permissionRequestId?: string
   toolCallId?: string
 }): Promise<ResultValue<string | null, PermissionRequestServiceError>> {
-  const requestFilter = input.permissionRequestId
-    ? eq(schema.permissionRequest.id, input.permissionRequestId)
-    : eq(schema.permissionRequest.toolCallId, input.toolCallId ?? '')
   return Result.tryPromise({
     try: async () => {
       const rows = await input.db
@@ -396,9 +405,8 @@ export async function teamOwnerApprovalScope(input: {
         )
         .where(
           and(
-            requestFilter,
+            approvalRequestFilter(input),
             eq(schema.permissionRequest.kind, 'connector_write'),
-            eq(schema.permissionRequest.status, 'pending'),
             eq(schema.team.workspaceId, input.workspaceId),
             eq(schema.team.ownerUserId, input.actorUserId),
           ),

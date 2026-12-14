@@ -183,6 +183,24 @@ describe('resolveConnectorWritePermissionRequests concurrency (integration)', ()
     expect(auditRows).toEqual([{ resultStatus: winningStatus }])
   })
 
+  it('keeps tool call ID lookups limited to pending requests', async () => {
+    const fixture = await seedPendingConnectorWrite(testDb)
+    const input = {
+      approved: true,
+      actorUserId: fixture.approverId,
+      db: testDb.db,
+      toolCallId: fixture.toolCallId,
+      workspaceId: fixture.workspaceId,
+    }
+    const first = await resolveConnectorWritePermissionRequests(input)
+    expect(first.isOk()).toBe(true)
+    const retry = await resolveConnectorWritePermissionRequests(input)
+    expect(retry.isErr() && retry.error).toMatchObject({
+      code: 'permission_request_not_found',
+      status: 404,
+    })
+  })
+
   it('rolls back the whole batch when one matched request was decided first', async () => {
     const fixture = await seedPendingConnectorWrite(testDb)
     const siblingId = randomUUID()
