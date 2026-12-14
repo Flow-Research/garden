@@ -79,28 +79,61 @@ const readRows = <A>(what: string, query: () => Promise<A>) =>
       new BrainSyncDatabaseError({ message: `Failed to read ${what}.`, cause }),
   })
 
-/** Takes the advisory lock that keeps one writer per Brain copy at a time. */
+/** A Brain copy whose advisory lock a writer takes. */
+type LockTarget = { readonly kind: BrainSyncKind; readonly id: string }
+
+const lockKey = (workspaceId: string, target: LockTarget) =>
+  JSON.stringify(['garden.brain-sync', workspaceId, target.kind, target.id])
+
+const takeLock = (tx: Tx, key: string) =>
+  readRows('the Brain sync lock', () =>
+    tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`),
+  )
+
+/**
+ * Takes the advisory lock that keeps one writer per Brain copy at a time.
+ * Returns at once when this transaction already holds it.
+ */
 const lockCopy = (
   tx: Tx,
   workspaceId: string,
   kind: BrainSyncKind,
   id: string,
+) => takeLock(tx, lockKey(workspaceId, { kind, id }))
+
+/**
+ * Takes every lock in sorted key order, so two writers that need the same
+ * locks never wait on each other in a cycle (Postgres `40P01`).
+ */
+const lockInOrder = (
+  tx: Tx,
+  workspaceId: string,
+  targets: readonly LockTarget[],
 ) =>
-  readRows('the Brain sync lock', () =>
-    tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.brain-sync', workspaceId, kind, id])}, 0))`,
-    ),
+  Effect.forEach(
+    [...new Set(targets.map((target) => lockKey(workspaceId, target)))].sort(),
+    (key) => takeLock(tx, key),
+    { discard: true },
   )
+
+const noRelatedLocks = () => Effect.succeed([])
 
 /**
  * Runs one writer inside a Postgres transaction that holds the entity's
- * advisory lock while Helix answers, as `writeBrainPerson` does. The Helix
- * `source_key` index allows duplicates, so the lock is what prevents two
- * writers from creating the same copy.
+ * advisory lock, and the locks of the copies it links to, while Helix
+ * answers, as `writeBrainPerson` does. The Helix `source_key` index allows
+ * duplicates, so the lock is what prevents two writers from creating the same
+ * copy. `related` reads the link targets before any lock is held; `body`
+ * reads them again under the locks. A row that moves between the two reads
+ * makes `ensureCopy` lock its new target out of order; Postgres reports any
+ * resulting deadlock and the note retries.
  */
 const inLockedTransaction = <A>(
   input: BrainSyncWriteInput,
   kind: BrainSyncKind,
+  related: (
+    tx: Tx,
+  ) => Effect.Effect<readonly LockTarget[], BrainSyncDatabaseError>,
   body: (tx: Tx) => Effect.Effect<A, BrainSyncWriteError>,
 ) =>
   Effect.gen(function* () {
@@ -112,7 +145,13 @@ const inLockedTransaction = <A>(
             async (tx) => {
               const helixStartedAt = performance.now()
               const result = await Effect.runPromiseExit(
-                lockCopy(tx, input.workspaceId, kind, input.entityId).pipe(
+                related(tx).pipe(
+                  Effect.flatMap((targets) =>
+                    lockInOrder(tx, input.workspaceId, [
+                      { kind, id: input.entityId },
+                      ...targets,
+                    ]),
+                  ),
                   Effect.andThen(() => body(tx)),
                 ),
               )
@@ -305,8 +344,8 @@ const readProject = (tx: Tx, workspaceId: string, projectId: string) =>
 
 /**
  * Returns the copy a link points at, writing it from Postgres first when it
- * does not exist yet. Takes the target's own lock inside the caller's
- * transaction; `'return'` leaves an existing copy untouched.
+ * does not exist yet. The caller's transaction normally holds the target's
+ * lock already; `'return'` leaves an existing copy untouched.
  */
 const ensureCopy = <Row>(
   tx: Tx,
@@ -339,7 +378,7 @@ export const writeBrainTeam = Effect.fn('BrainSync.writeTeam')(function* (
   input: BrainSyncWriteInput,
 ) {
   const { brain, workspaceId, entityId } = input
-  return yield* inLockedTransaction(input, 'team', (tx) =>
+  return yield* inLockedTransaction(input, 'team', noRelatedLocks, (tx) =>
     Effect.gen(function* () {
       const row = yield* readTeam(tx, workspaceId, entityId)
       if (row === undefined) {
@@ -361,7 +400,7 @@ export const writeBrainProject = Effect.fn('BrainSync.writeProject')(function* (
   input: BrainSyncWriteInput,
 ) {
   const { brain, workspaceId, entityId } = input
-  return yield* inLockedTransaction(input, 'project', (tx) =>
+  return yield* inLockedTransaction(input, 'project', noRelatedLocks, (tx) =>
     Effect.gen(function* () {
       const row = yield* readProject(tx, workspaceId, entityId)
       if (row === undefined) {
@@ -386,118 +425,139 @@ export const writeBrainTask = Effect.fn('BrainSync.writeTask')(function* (
   input: BrainSyncWriteInput,
 ) {
   const { db, brain, workspaceId, entityId } = input
-  return yield* inLockedTransaction(input, 'task', (tx) =>
-    Effect.gen(function* () {
-      const row = yield* readIssue(tx, workspaceId, entityId)
-      if (row === undefined) {
-        yield* brain.deleteItemByKey({
-          tenantId: workspaceId,
-          canonicalValue: brainSyncKey.task(entityId),
-        })
-        return { kind: 'deleted' } as const
-      }
-      const at = yield* DateTime.now
-      const task = yield* brain.addItem(
-        taskItem(workspaceId, row, at),
-        'update',
-      )
-      const skippedLinks: SkippedLink[] = []
+  return yield* inLockedTransaction(
+    input,
+    'task',
+    (tx) =>
+      readIssue(tx, workspaceId, entityId).pipe(
+        Effect.map((row): LockTarget[] =>
+          row === undefined
+            ? []
+            : [
+                ...(row.teamId === null
+                  ? []
+                  : [{ kind: 'team' as const, id: row.teamId }]),
+                ...(row.parentId === null
+                  ? []
+                  : [{ kind: 'task' as const, id: row.parentId }]),
+                ...(row.projectId === null
+                  ? []
+                  : [{ kind: 'project' as const, id: row.projectId }]),
+              ],
+        ),
+      ),
+    (tx) =>
+      Effect.gen(function* () {
+        const row = yield* readIssue(tx, workspaceId, entityId)
+        if (row === undefined) {
+          yield* brain.deleteItemByKey({
+            tenantId: workspaceId,
+            canonicalValue: brainSyncKey.task(entityId),
+          })
+          return { kind: 'deleted' } as const
+        }
+        const at = yield* DateTime.now
+        const task = yield* brain.addItem(
+          taskItem(workspaceId, row, at),
+          'update',
+        )
+        const skippedLinks: SkippedLink[] = []
 
-      const teamCopy =
-        row.teamId === null
-          ? undefined
-          : yield* ensureCopy(
-              tx,
-              brain,
-              workspaceId,
-              'team',
-              row.teamId,
-              readTeam,
-              teamItem,
-            )
-      yield* setLinks(
-        brain,
-        workspaceId,
-        task,
-        'BELONGS_TO',
-        teamCopy === undefined ? [] : [teamCopy],
-      )
+        const teamCopy =
+          row.teamId === null
+            ? undefined
+            : yield* ensureCopy(
+                tx,
+                brain,
+                workspaceId,
+                'team',
+                row.teamId,
+                readTeam,
+                teamItem,
+              )
+        yield* setLinks(
+          brain,
+          workspaceId,
+          task,
+          'BELONGS_TO',
+          teamCopy === undefined ? [] : [teamCopy],
+        )
 
-      // The Person writer runs in its own transaction, so it needs a second
-      // pooled connection while this one is held.
-      const assignee =
-        row.assigneeType === 'user' && row.assigneeId !== null
-          ? yield* writeBrainPerson({
-              db,
-              brain,
-              workspaceId,
-              userId: row.assigneeId,
-            })
-          : undefined
-      if (row.assigneeId !== null && assignee?.kind === 'not_member') {
-        skippedLinks.push({
-          edge: 'ASSIGNED_TO',
-          target: row.assigneeId,
-          reason: 'assignee_not_member',
-        })
-      }
-      yield* setLinks(
-        brain,
-        workspaceId,
-        task,
-        'ASSIGNED_TO',
-        assignee?.kind === 'written' ? [assignee.person.id] : [],
-      )
+        // The Person writer runs in its own transaction, so it needs a second
+        // pooled connection while this one is held.
+        const assignee =
+          row.assigneeType === 'user' && row.assigneeId !== null
+            ? yield* writeBrainPerson({
+                db,
+                brain,
+                workspaceId,
+                userId: row.assigneeId,
+              })
+            : undefined
+        if (row.assigneeId !== null && assignee?.kind === 'not_member') {
+          skippedLinks.push({
+            edge: 'ASSIGNED_TO',
+            target: row.assigneeId,
+            reason: 'assignee_not_member',
+          })
+        }
+        yield* setLinks(
+          brain,
+          workspaceId,
+          task,
+          'ASSIGNED_TO',
+          assignee?.kind === 'written' ? [assignee.person.id] : [],
+        )
 
-      const parentCopy =
-        row.parentId === null
-          ? undefined
-          : yield* ensureCopy(
-              tx,
-              brain,
-              workspaceId,
-              'task',
-              row.parentId,
-              readIssue,
-              taskItem,
-            )
-      if (row.parentId !== null && parentCopy === undefined) {
-        skippedLinks.push({
-          edge: 'SUBTASK_OF',
-          target: row.parentId,
-          reason: 'parent_outside_workspace',
-        })
-      }
-      yield* setLinks(
-        brain,
-        workspaceId,
-        task,
-        'SUBTASK_OF',
-        parentCopy === undefined ? [] : [parentCopy],
-      )
+        const parentCopy =
+          row.parentId === null
+            ? undefined
+            : yield* ensureCopy(
+                tx,
+                brain,
+                workspaceId,
+                'task',
+                row.parentId,
+                readIssue,
+                taskItem,
+              )
+        if (row.parentId !== null && parentCopy === undefined) {
+          skippedLinks.push({
+            edge: 'SUBTASK_OF',
+            target: row.parentId,
+            reason: 'parent_outside_workspace',
+          })
+        }
+        yield* setLinks(
+          brain,
+          workspaceId,
+          task,
+          'SUBTASK_OF',
+          parentCopy === undefined ? [] : [parentCopy],
+        )
 
-      const projectCopy =
-        row.projectId === null
-          ? undefined
-          : yield* ensureCopy(
-              tx,
-              brain,
-              workspaceId,
-              'project',
-              row.projectId,
-              readProject,
-              projectItem,
-            )
-      yield* setLinks(
-        brain,
-        workspaceId,
-        task,
-        'PART_OF',
-        projectCopy === undefined ? [] : [projectCopy],
-      )
+        const projectCopy =
+          row.projectId === null
+            ? undefined
+            : yield* ensureCopy(
+                tx,
+                brain,
+                workspaceId,
+                'project',
+                row.projectId,
+                readProject,
+                projectItem,
+              )
+        yield* setLinks(
+          brain,
+          workspaceId,
+          task,
+          'PART_OF',
+          projectCopy === undefined ? [] : [projectCopy],
+        )
 
-      return written(skippedLinks)
-    }),
+        return written(skippedLinks)
+      }),
   )
 })
 
@@ -533,42 +593,53 @@ export const writeBrainSyncPerson = Effect.fn('BrainSync.writePerson')(
     if (person === null) {
       return { kind: 'skipped', reason: 'no_person_copy' } as const
     }
-    return yield* inLockedTransaction(input, 'person', (tx) =>
-      Effect.gen(function* () {
-        const teamIds =
-          outcome.kind === 'written'
-            ? yield* readRows('the team memberships', () =>
-                tx
-                  .select({ teamId: teamMember.teamId })
-                  .from(teamMember)
-                  .where(
-                    and(
-                      eq(teamMember.workspaceId, workspaceId),
-                      eq(teamMember.userId, entityId),
-                    ),
-                  ),
-              ).pipe(Effect.map((rows) => rows.map((row) => row.teamId)))
-            : []
-        const teamCopies = yield* Effect.forEach(teamIds, (teamId) =>
-          ensureCopy(
-            tx,
+    // A user who left the workspace links to no team.
+    const readTeamIds = (tx: Tx) =>
+      outcome.kind === 'written'
+        ? readRows('the team memberships', () =>
+            tx
+              .select({ teamId: teamMember.teamId })
+              .from(teamMember)
+              .where(
+                and(
+                  eq(teamMember.workspaceId, workspaceId),
+                  eq(teamMember.userId, entityId),
+                ),
+              ),
+          ).pipe(Effect.map((rows) => rows.map((row) => row.teamId)))
+        : Effect.succeed([])
+    return yield* inLockedTransaction(
+      input,
+      'person',
+      (tx) =>
+        readTeamIds(tx).pipe(
+          Effect.map((teamIds) =>
+            teamIds.map((id): LockTarget => ({ kind: 'team', id })),
+          ),
+        ),
+      (tx) =>
+        Effect.gen(function* () {
+          const teamIds = yield* readTeamIds(tx)
+          const teamCopies = yield* Effect.forEach(teamIds, (teamId) =>
+            ensureCopy(
+              tx,
+              brain,
+              workspaceId,
+              'team',
+              teamId,
+              readTeam,
+              teamItem,
+            ),
+          )
+          yield* setLinks(
             brain,
             workspaceId,
-            'team',
-            teamId,
-            readTeam,
-            teamItem,
-          ),
-        )
-        yield* setLinks(
-          brain,
-          workspaceId,
-          person,
-          'MEMBER_OF',
-          teamCopies.filter((id): id is ItemId => id !== undefined),
-        )
-        return written()
-      }),
+            person,
+            'MEMBER_OF',
+            teamCopies.filter((id): id is ItemId => id !== undefined),
+          )
+          return written()
+        }),
     )
   },
 )

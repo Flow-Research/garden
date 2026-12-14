@@ -42,11 +42,12 @@ type BrainSyncEnv = Pick<
 
 /**
  * Runs one Brain sync drain against the Worker's database and Brain.
- * `workspaceId` limits it to one workspace (the eval drain route).
+ * `workspaceId` limits it to one workspace and `budgetMs` overrides the
+ * drain's time budget (the eval drain route passes `0` for one batch).
  */
 export async function runBrainSyncDrain(
   env: BrainSyncEnv,
-  input: { readonly workspaceId?: string } = {},
+  input: { readonly workspaceId?: string; readonly budgetMs?: number } = {},
 ): Promise<Result<BrainSyncDrainSummary, BrainSyncDrainError>> {
   const baseUrl = env.HELIX_URL
   if (baseUrl === undefined) {
@@ -79,6 +80,9 @@ export async function runBrainSyncDrain(
           ...(input.workspaceId === undefined
             ? {}
             : { workspaceId: input.workspaceId }),
+          ...(input.budgetMs === undefined
+            ? {}
+            : { options: { budgetMs: input.budgetMs } }),
         })
       }).pipe(
         Effect.provide(

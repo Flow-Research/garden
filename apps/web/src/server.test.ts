@@ -20,6 +20,7 @@ const harness = vi.hoisted(() => ({
 
 vi.mock('@tanstack/react-start/server-entry', () => ({ default: {} }))
 vi.mock('agents', async () => ({
+  Agent: class {},
   routeAgentRequest: harness.routeAgentRequest,
   parseSubAgentPath: (
     await import(

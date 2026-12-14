@@ -47,7 +47,7 @@ function drain(deployTarget: AppRequestContext['env']['DEPLOY_TARGET']) {
   })
 }
 
-const summary = { claimed: 3, done: 3, retried: 0, skipped: 0 }
+const summary = { batches: 1, claimed: 3, done: 3, retried: 0, skipped: 0 }
 
 describe('POST /api/workspaces/:id/brain-sync/drain', () => {
   beforeEach(() => {
@@ -79,6 +79,7 @@ describe('POST /api/workspaces/:id/brain-sync/drain', () => {
     }
     expect(mocks.runBrainSyncDrain).toHaveBeenCalledWith(expect.anything(), {
       workspaceId,
+      budgetMs: 0,
     })
   })
 

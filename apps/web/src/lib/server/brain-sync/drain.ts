@@ -29,12 +29,21 @@ export const BRAIN_SYNC_DEFAULTS: BrainSyncDrainOptions = {
   batchSize: 50,
   leaseSeconds: 600,
   writerConcurrency: 4,
+  // Well inside the 600-second lease, so no claimed batch outlives its lease,
+  // and short enough that a slow Helix holds a drain for one minute at most.
+  // The next drain continues where this one stopped (issue #560).
+  budgetMs: 60_000,
 }
 
 export type BrainSyncDrainOptions = {
   readonly batchSize: number
   readonly leaseSeconds: number
   readonly writerConcurrency: number
+  /**
+   * Time after which a drain claims no further batch. A drain always runs
+   * one batch, so `0` drains exactly one batch.
+   */
+  readonly budgetMs: number
 }
 
 /** Attempts after which a note is logged as `brain_sync.stuck` each time it fails. */
@@ -48,6 +57,7 @@ type ClaimedNote = {
 }
 
 export type BrainSyncDrainSummary = {
+  readonly batches: number
   readonly claimed: number
   readonly done: number
   readonly retried: number
@@ -200,119 +210,143 @@ const percentile = (values: readonly number[], p: number) => {
   return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0
 }
 
-/**
- * Claims due Brain sync notes, runs the writer for each with bounded
- * concurrency, and removes a note only after its Brain write succeeds.
- * `workspaceId` limits the run to one workspace (the eval drain route).
- */
-export const drainBrainSync = Effect.fn('BrainSync.drain')(function* (input: {
+type DrainInput = {
   db: Db
   brain: BrainShape
   workspaceId?: string
   options?: Partial<BrainSyncDrainOptions>
-}) {
-  const { db, brain } = input
-  const options = { ...BRAIN_SYNC_DEFAULTS, ...input.options }
-  const runToken = randomUUID()
-  const notes = yield* claim(db, runToken, {
-    ...options,
-    ...(input.workspaceId === undefined
-      ? {}
-      : { workspaceId: input.workspaceId }),
-  })
+}
 
-  const workspaceIds = [...new Set(notes.map((note) => note.workspaceId))]
-  const liveWorkspaces = new Set(
-    workspaceIds.length === 0
-      ? []
-      : (yield* database('read workspaces', () =>
-          db
-            .select({ id: organization.id })
-            .from(organization)
-            .where(inArray(organization.id, workspaceIds)),
-        )).map((row) => row.id),
-  )
+/** Claims one batch of due notes and writes each; records held times in `holds`. */
+const drainBatch = (
+  input: DrainInput,
+  options: BrainSyncDrainOptions,
+  holds: number[],
+) =>
+  Effect.gen(function* () {
+    const { db, brain } = input
+    const runToken = randomUUID()
+    const notes = yield* claim(db, runToken, {
+      ...options,
+      ...(input.workspaceId === undefined
+        ? {}
+        : { workspaceId: input.workspaceId }),
+    })
 
-  const holds: number[] = []
-  const results = yield* Effect.forEach(
-    notes,
-    (note) =>
-      Effect.gen(function* () {
-        const fields = {
-          workspace_id: note.workspaceId,
-          kind: note.kind,
-          entity_id: note.entityId,
-        }
-        // A deleted workspace leaves notes behind (no foreign key). Its Brain
-        // items stay: bulk delete by workspace is separate work.
-        if (!liveWorkspaces.has(note.workspaceId)) {
-          yield* complete(db, note, runToken)
-          logger.info('brain_sync.workspace_gone', fields)
-          return 'skipped' satisfies NoteResult
-        }
+    const workspaceIds = [...new Set(notes.map((note) => note.workspaceId))]
+    const liveWorkspaces = new Set(
+      workspaceIds.length === 0
+        ? []
+        : (yield* database('read workspaces', () =>
+            db
+              .select({ id: organization.id })
+              .from(organization)
+              .where(inArray(organization.id, workspaceIds)),
+          )).map((row) => row.id),
+    )
 
-        const timings: BrainSyncTimings = { pgHoldMs: 0, helixMs: 0 }
-        const exit = yield* Effect.exit(
-          brainSyncWriters[note.kind]({
-            db,
-            brain,
-            workspaceId: WorkspaceId.make(note.workspaceId),
-            entityId: note.entityId,
-            timings,
-          }),
-        )
-        holds.push(timings.pgHoldMs)
-        const timing = {
-          pg_hold_ms: Math.round(timings.pgHoldMs),
-          helix_ms: Math.round(timings.helixMs),
-        }
-
-        if (Exit.isSuccess(exit)) {
-          const outcome = exit.value
-          for (const link of outcome.kind === 'written'
-            ? outcome.skippedLinks
-            : []) {
-            logger.warn('brain_sync.link_skipped', {
-              ...fields,
-              error_type: 'MissingLinkTarget',
-              code: link.reason,
-              edge: link.edge,
-              target: link.target,
-            })
+    return yield* Effect.forEach(
+      notes,
+      (note) =>
+        Effect.gen(function* () {
+          const fields = {
+            workspace_id: note.workspaceId,
+            kind: note.kind,
+            entity_id: note.entityId,
           }
-          yield* complete(db, note, runToken)
-          logger.info('brain_sync.write', {
+          // A deleted workspace leaves notes behind (no foreign key). Its Brain
+          // items stay: bulk delete by workspace is separate work.
+          if (!liveWorkspaces.has(note.workspaceId)) {
+            yield* complete(db, note, runToken)
+            logger.info('brain_sync.workspace_gone', fields)
+            return 'skipped' satisfies NoteResult
+          }
+
+          const timings: BrainSyncTimings = { pgHoldMs: 0, helixMs: 0 }
+          const exit = yield* Effect.exit(
+            brainSyncWriters[note.kind]({
+              db,
+              brain,
+              workspaceId: WorkspaceId.make(note.workspaceId),
+              entityId: note.entityId,
+              timings,
+            }),
+          )
+          holds.push(timings.pgHoldMs)
+          const timing = {
+            pg_hold_ms: Math.round(timings.pgHoldMs),
+            helix_ms: Math.round(timings.helixMs),
+          }
+
+          if (Exit.isSuccess(exit)) {
+            const outcome = exit.value
+            for (const link of outcome.kind === 'written'
+              ? outcome.skippedLinks
+              : []) {
+              logger.warn('brain_sync.link_skipped', {
+                ...fields,
+                error_type: 'MissingLinkTarget',
+                code: link.reason,
+                edge: link.edge,
+                target: link.target,
+              })
+            }
+            yield* complete(db, note, runToken)
+            logger.info('brain_sync.write', {
+              ...fields,
+              outcome: outcome.kind,
+              ...timing,
+            })
+            return 'done' satisfies NoteResult
+          }
+
+          const error = describeBrainSyncError(Cause.squash(exit.cause))
+          const attempts = yield* fail(db, note, runToken, error)
+          logger.error('brain_sync.write', {
             ...fields,
-            outcome: outcome.kind,
+            outcome: 'failed',
+            attempts,
+            ...error,
             ...timing,
           })
-          return 'done' satisfies NoteResult
-        }
+          if (attempts !== undefined && attempts >= BRAIN_SYNC_STUCK_ATTEMPTS) {
+            logger.error('brain_sync.stuck', {
+              ...fields,
+              attempts,
+              last_error: `${error.error_type} ${error.code}: ${error.message}`,
+              ...error,
+            })
+          }
+          return 'retried' satisfies NoteResult
+        }),
+      { concurrency: options.writerConcurrency },
+    )
+  })
 
-        const error = describeBrainSyncError(Cause.squash(exit.cause))
-        const attempts = yield* fail(db, note, runToken, error)
-        logger.error('brain_sync.write', {
-          ...fields,
-          outcome: 'failed',
-          attempts,
-          ...error,
-          ...timing,
-        })
-        if (attempts !== undefined && attempts >= BRAIN_SYNC_STUCK_ATTEMPTS) {
-          logger.error('brain_sync.stuck', {
-            ...fields,
-            attempts,
-            last_error: `${error.error_type} ${error.code}: ${error.message}`,
-            ...error,
-          })
-        }
-        return 'retried' satisfies NoteResult
-      }),
-    { concurrency: options.writerConcurrency },
-  )
+/**
+ * Claims due Brain sync notes batch after batch until none is due or the
+ * time budget runs out. Runs the writer for each note with bounded
+ * concurrency, and removes a note only after its Brain write succeeds.
+ * `workspaceId` limits the run to one workspace (the eval drain route).
+ */
+export const drainBrainSync = Effect.fn('BrainSync.drain')(function* (
+  input: DrainInput,
+) {
+  const options = { ...BRAIN_SYNC_DEFAULTS, ...input.options }
+  const startedAt = performance.now()
+  const holds: number[] = []
+  const results: NoteResult[] = []
+  let batches = 0
+  do {
+    const claimed = yield* drainBatch(input, options, holds)
+    if (claimed.length === 0) break
+    batches += 1
+    results.push(...claimed)
+  } while (performance.now() - startedAt < options.budgetMs)
 
   const summary: BrainSyncDrainSummary = {
-    claimed: notes.length,
+    batches,
+    claimed: results.length,
     done: results.filter((result) => result === 'done').length,
     retried: results.filter((result) => result === 'retried').length,
     skipped: results.filter((result) => result === 'skipped').length,
