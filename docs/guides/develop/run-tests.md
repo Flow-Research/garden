@@ -121,7 +121,7 @@ Some `@garden/brain` and `@garden/web` tests need HelixDB on port 6968. Vitest s
 
 CI runs these tests in the `Brain run authorization` job, which `Verify` requires. They use disposable Postgres and Helix containers and a real Worker runtime. Model responses come from a controlled loopback server. No model-provider credentials are required.
 
-The file starts Postgres, Helix and one fixture Worker once, in `beforeAll`. Each case then waits for the previous case's Workflows and log output to settle, empties the Postgres tables, creates fresh workspace, organization, agent and run IDs, and sends its fault and Helix-key settings to the fixture's `/configure` endpoint. `harness.getLogs()` and the native coverage checks read only the current case's log lines.
+The file starts Postgres, Helix and one fixture Worker once, in `beforeAll`. Each case then waits for the previous case's Workflows and log output to settle, empties the Postgres tables, creates fresh workspace, organization, agent and run IDs, and sends its fault settings to the fixture's `/configure` endpoint. `harness.getLogs()` and the native coverage checks read only the current case's log lines.
 
 ```bash
 GARDEN_ITEST_HELIX=1 GARDEN_SHARE_TEST_POSTGRES=1 pnpm --filter @garden/agent-runtime exec vitest run src/brain-run-authorization.integration.test.ts

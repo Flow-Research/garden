@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers'
-import { Agent, getAgentByName, getSubAgentByName } from 'agents'
+import { getAgentByName, getSubAgentByName } from 'agents'
 import { IssueRunSubAgent } from '../src/issue-run-sub-agent'
 import { AgentDO } from '../src/agent-do'
 import { RunWorkflow } from '../src/run-workflow'
@@ -42,11 +42,10 @@ const scenarioSchema = z.object({
   G08_GRANT_FAULT_KIND: z.enum(['issue', 'automation']).optional(),
   G08_GRANT_FAULT_PHASE: z.enum(['before-turn', 'injection', 'tool']).optional(),
   G08_ERROR_CANARY_KIND: z.enum(['issue', 'automation']).optional(),
-  HELIX_API_KEY: z.string().optional(),
 })
 
 /**
- * Per-case faults and credentials. One Worker serves every case in a test
+ * Per-case faults. One Worker serves every case in a test
  * file, so `/configure` replaces this at the start of each case. It relies on
  * the Worker, its Durable Objects and their facets sharing one isolate in
  * local workerd; the instrumented harness fails a case whose coverage
@@ -54,27 +53,6 @@ const scenarioSchema = z.object({
  */
 let scenario: z.infer<typeof scenarioSchema> = {}
 
-// Agents and their facets read HELIX_API_KEY from `this.env`, which the
-// Durable Object base constructor assigns. This accessor serves the case's key.
-const agentBindings = new WeakMap<object, object>()
-Object.defineProperty(Agent.prototype, 'env', {
-  configurable: true,
-  set(this: object, value: object) {
-    agentBindings.set(this, value)
-  },
-  get(this: object) {
-    const env = agentBindings.get(this)
-    return (
-      env &&
-      new Proxy(env, {
-        get: (target, key) =>
-          key === 'HELIX_API_KEY'
-            ? scenario.HELIX_API_KEY
-            : Reflect.get(target, key),
-      })
-    )
-  },
-})
 
 // A deterministic local-only barrier between completed-origin handoff and the
 // actual writeback call. It never replaces the production implementation.

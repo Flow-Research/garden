@@ -129,12 +129,11 @@ export function missingNativeBoundaries(
  * Wrangler still owns the actual Worker, Workflow, facet and storage runtime.
  * Generated wrappers emit counters before the SDK reclaims write-back facets.
  */
-/** Per-case fault and credential settings the fixture Worker reads. */
+/** Per-case fault settings the fixture Worker reads. */
 export type ScenarioConfig = {
   G08_GRANT_FAULT_KIND?: 'issue' | 'automation'
   G08_GRANT_FAULT_PHASE?: 'before-turn' | 'injection' | 'tool'
   G08_ERROR_CANARY_KIND?: 'issue' | 'automation'
-  HELIX_API_KEY?: string
 }
 
 const activeWorkflowStatuses = new Set(['queued', 'running'])

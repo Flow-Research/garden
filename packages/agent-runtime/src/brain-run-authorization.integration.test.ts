@@ -266,6 +266,9 @@ const workerConfig = (
   vars: {
     EXECUTOR_SECRET_KEY: 'g06-synthetic-encryption-key-only',
     HELIX_URL: `http://127.0.0.1:${brainPort}`,
+    // Every case sends this key. Only the configured-key cases read it, and
+    // they expect exactly this value; the local Helix ignores it.
+    HELIX_API_KEY: 'g08-synthetic-helix-key',
     GARDEN_MODEL_PROVIDER: 'openai-compatible',
     GARDEN_MODEL_BASE_URL: `http://127.0.0.1:${modelPort}/v1`,
     GARDEN_MODEL_ID: 'fixture',
@@ -888,9 +891,6 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
                 | 'injection'
                 | 'tool',
             }
-          : {}),
-        ...(context.task.name.includes('configured-key grants')
-          ? { HELIX_API_KEY: 'g08-synthetic-helix-key' }
           : {}),
       }
       const rolesByScenario: Record<string, string[]> = {
