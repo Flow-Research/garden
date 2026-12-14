@@ -53,11 +53,10 @@ not set or enforce that timestamp. The reconciler separately denies pending conn
 The connector runtime first matches an approval by agent, capability, tool call
 ID, and canonical arguments. It also reuses a recent approved request for the
 same agent, capability, and canonical arguments, even when the run or tool call
-ID differs. This is the current approval reuse rule. A rule that requires the
-same run and tool call for every approval conflicts with that rule. The owner
-must decide whether to retain bounded reuse or require call-scoped approval.
-Until then, the model must check current reuse as a separate path and label
-strict run binding as a proposed property, not a verified invariant.
+ID differs, within `PERMISSION_APPROVAL_REUSE_WINDOW_MS`. An approved request
+raised by the current run is reused for the rest of that run, so a run resumed
+after approval can make the call again. The model must check both reuse paths
+and label strict call binding as a proposed property, not a verified invariant.
 
 The agent's `approval_overrides` can auto-approve `send_external` and
 `destructive` risk classes. The runtime also allows calls through an effective
@@ -75,12 +74,12 @@ queued -> running
 queued -> failed | cancelled
 running -> waiting_for_approval | waiting_for_input
 running -> succeeded | failed | cancelled | blocked
-waiting_for_approval -> failed | cancelled
+waiting_for_approval -> running | failed | cancelled
 waiting_for_input -> running | failed | cancelled
 ```
 
 The approval edges are `not_requested -> pending -> approved | denied`.
-Include the timer-driven `pending -> denied` transition in the current model. The approval route can record a decision without waking the Workflow. Treat automatic resumption after approval as an unverified transition. The Workflow identity maps one run ID to one instance ID.
+Include the timer-driven `pending -> denied` transition in the current model. Once no request of the run is pending, the approval route sends one `resume` per wait, recorded by an `approval_resolved` run event. The resume turn fails the run on any denial and otherwise continues it. The Workflow identity maps one run ID to one instance ID.
 Duplicate start requests must not create a second execution path.
 
 Split each sensitive connector action into `ReadRunAndPolicy`,
@@ -103,11 +102,11 @@ proves that they are atomic.
 3. A terminal run cannot resume or dispatch another action.
 4. A denied or still-pending request cannot count as approved.
 5. A reused approval must match the current runtime's agent, capability,
-   canonical arguments, and reuse window. The run-scoped alternative needs the
-   owner decision above.
+   and canonical arguments, and either the reuse window or the run that raised
+   it.
 6. Duplicate Workflow creation for one run ID does not duplicate work.
 7. Every resume event reaches only the Workflow instance recorded for that
-   run. The web route only writes the approval decision. The verified comment/mention resume path applies to `waiting_for_input`. Model a run that continues to wait after approval.
+   run. The approval route resumes a `waiting_for_approval` run once none of its requests is pending. Model a decision that races cancellation and the stale-request sweep.
 
 If a property fails, replay its steps against the named production entry
 points. If the model permits an impossible step, correct the model. If code

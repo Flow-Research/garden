@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
 import { getPooledDb } from '@garden/db/runtime'
 import type {
@@ -157,6 +157,14 @@ export type CancelIssueRunInput = {
   runId: string
   actor: { type: 'member' | 'agent' | 'system'; id: string }
   reason: string
+}
+
+export type ResumeIssueRunsAfterApprovalInput = {
+  workspaceId: string
+  runIds: readonly string[]
+  permissionRequestIds: readonly string[]
+  approved: boolean
+  actor: { type: 'member'; id: string }
 }
 
 type RunUsage = {
@@ -962,6 +970,115 @@ export async function cancelIssueRun(
     if (abortResult.isErr()) return Result.err(abortResult.error)
   }
   return Result.ok()
+}
+
+/**
+ * Resumes each issue run that waited on the decided connector approvals once
+ * none of its approvals is still pending. The run facet's resume turn reads
+ * the decisions: a denial fails the run with `approval_denied`, and approved
+ * calls are made again. An `approval_resolved` event marks each wait as
+ * resumed, so a repeated or concurrent decision sends one resume event.
+ */
+export async function resumeIssueRunsAfterApproval(
+  env: IssueRunEnv,
+  input: ResumeIssueRunsAfterApprovalInput,
+): Promise<ResultValue<{ resumedRunIds: string[] }, IssueRunServiceError>> {
+  const db = getDb(env)
+  const resumedRunIds: string[] = []
+  for (const runId of input.runIds) {
+    const claimResult = await Result.tryPromise({
+      try: async () =>
+        await db.transaction(async (tx) => {
+          await tx.execute(sql`
+            select pg_advisory_xact_lock(hashtextextended(${runId}::text, 0))
+          `)
+          const [run] = await tx
+            .select({
+              issueId: schema.issueRun.issueId,
+              status: schema.issueRun.status,
+              workflowInstanceId: schema.issueRun.workflowInstanceId,
+            })
+            .from(schema.issueRun)
+            .where(
+              and(
+                eq(schema.issueRun.id, runId),
+                eq(schema.issueRun.workspaceId, input.workspaceId),
+              ),
+            )
+            .limit(1)
+          if (run?.status !== 'waiting_for_approval') return null
+
+          const [pending] = await tx
+            .select({ id: schema.permissionRequest.id })
+            .from(schema.permissionRequest)
+            .where(
+              and(
+                eq(schema.permissionRequest.runId, runId),
+                eq(schema.permissionRequest.kind, 'connector_write'),
+                eq(schema.permissionRequest.status, 'pending'),
+              ),
+            )
+            .limit(1)
+          if (pending) return null
+
+          const [latest] = await tx
+            .select({
+              eventType: schema.issueRunEvent.eventType,
+              payload: schema.issueRunEvent.payload,
+            })
+            .from(schema.issueRunEvent)
+            .where(
+              and(
+                eq(schema.issueRunEvent.runId, runId),
+                or(
+                  eq(
+                    schema.issueRunEvent.eventType,
+                    'issue_run:approval_requested',
+                  ),
+                  sql`${schema.issueRunEvent.payload}->>'kind' = 'approval_resolved'`,
+                ),
+              ),
+            )
+            .orderBy(desc(schema.issueRunEvent.seq))
+            .limit(1)
+          if (latest?.eventType !== 'issue_run:approval_requested') return null
+
+          await tx.insert(schema.issueRunEvent).values({
+            id: crypto.randomUUID(),
+            workspaceId: input.workspaceId,
+            issueId: run.issueId,
+            runId,
+            seq: sql<number>`(
+              select cast(coalesce(max(${schema.issueRunEvent.seq}), 0) + 1 as int)
+              from ${schema.issueRunEvent}
+              where ${schema.issueRunEvent.runId} = ${runId}::uuid
+            )`,
+            eventType: 'issue_run:message',
+            stream: 'system',
+            level: 'info',
+            message: input.approved ? 'Approval granted' : 'Approval denied',
+            payload: {
+              kind: 'approval_resolved',
+              approved: input.approved,
+              permission_request_ids: [...input.permissionRequestIds],
+              actor: input.actor,
+            },
+          })
+          return run.workflowInstanceId ?? runId
+        }),
+      catch: (cause) => serviceDbError('claim approval resume', cause),
+    })
+    if (claimResult.isErr()) return Result.err(claimResult.error)
+    if (claimResult.value === null) continue
+
+    const resumeResult = await resumeIssueRunRuntime({
+      env,
+      workflowInstanceId: claimResult.value,
+    })
+    if (resumeResult.isErr()) return Result.err(resumeResult.error)
+    resumedRunIds.push(runId)
+  }
+  return Result.ok({ resumedRunIds })
 }
 
 export async function listIssueRuns(args: {

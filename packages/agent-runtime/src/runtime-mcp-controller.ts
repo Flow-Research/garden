@@ -1491,6 +1491,7 @@ export class RuntimeMcpController {
           .select({
             argsJson: schema.permissionRequest.argsJson,
             resolvedAt: schema.permissionRequest.resolvedAt,
+            runId: schema.permissionRequest.runId,
             status: schema.permissionRequest.status,
             teamId: schema.permissionRequest.teamId,
             context: schema.permissionRequest.context,
@@ -1518,6 +1519,10 @@ export class RuntimeMcpController {
     })
     if (matchingApprovalResult.isErr()) return matchingApprovalResult
 
+    // An approval is reused within the short window, or for the rest of the
+    // issue run that requested it: a run paused on approval makes the call
+    // again in its resume turn, which can start well after the window.
+    const runId = identityResult.value.runId ?? null
     const hasReusableApproval = matchingApprovalResult.value.some((request) => {
       if (request.status !== 'approved' || !request.resolvedAt) {
         return false
@@ -1533,8 +1538,9 @@ export class RuntimeMcpController {
             `${args.connectorId}.${args.toolName}`,
             teamApproval ? [teamApproval.team, ...teamApproval.otherTeams] : [],
           ) &&
-        Date.now() - request.resolvedAt.getTime() <=
-          PERMISSION_APPROVAL_REUSE_WINDOW_MS &&
+        ((runId !== null && request.runId === runId) ||
+          Date.now() - request.resolvedAt.getTime() <=
+            PERMISSION_APPROVAL_REUSE_WINDOW_MS) &&
         canonicalJsonString(request.argsJson) === toolArgsSignature
       )
     })
