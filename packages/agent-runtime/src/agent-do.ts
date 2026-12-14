@@ -1112,7 +1112,10 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     this.ensureBrainWrittenBackTable()
     return (
       this.ctx.storage.sql
-        .exec(`select run_id from brain_written_back_runs where run_id = ?`, runId)
+        .exec(
+          `select run_id from brain_written_back_runs where run_id = ?`,
+          runId,
+        )
         .toArray().length > 0
     )
   }
