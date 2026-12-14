@@ -28,7 +28,7 @@ const threadMethods = [
   'debugThreadTools',
   'debugThreadPrompt',
   'runThreadFixtureTurn',
-  'hasThreadAssistantReply',
+  'getThreadAssistantReplyAttribution',
   'uploadThreadDocument',
   'readThreadDocumentBytes',
   'readThreadDocumentVersionBytes',
@@ -152,6 +152,13 @@ describe('parent thread methods are native RPC only', () => {
     Object.defineProperty(agent, 'messages', { value: [] })
     const getMessage = vi
       .fn()
+      .mockResolvedValueOnce({
+        id: 'stored-reply',
+        role: 'assistant',
+        metadata: {
+          turnMetadata: { modelId: 'model-one', traceId: 'trace-one' },
+        },
+      })
       .mockResolvedValueOnce({ id: 'old-reply', role: 'assistant' })
       .mockResolvedValueOnce({ id: 'user-message', role: 'user' })
       .mockResolvedValueOnce(null)
@@ -159,19 +166,29 @@ describe('parent thread methods are native RPC only', () => {
       value: { session: () => ({ getMessage }) },
     })
 
-    const hasReply = chatClass.prototype.hasPersistedAssistantReply
+    const hasReply = chatClass.prototype.getPersistedAssistantReplyAttribution
     if (typeof hasReply !== 'function') throw new Error('Missing reply lookup')
-    expect(await Reflect.apply(hasReply, agent, ['old-reply'])).toBe(true)
-    expect(await Reflect.apply(hasReply, agent, ['user-message'])).toBe(false)
-    expect(await Reflect.apply(hasReply, agent, ['missing'])).toBe(false)
+    expect(await Reflect.apply(hasReply, agent, ['stored-reply'])).toEqual({
+      modelId: 'model-one',
+      traceId: 'trace-one',
+    })
+    expect(await Reflect.apply(hasReply, agent, ['old-reply'])).toEqual({
+      modelId: null,
+      traceId: null,
+    })
+    expect(await Reflect.apply(hasReply, agent, ['user-message'])).toBeNull()
+    expect(await Reflect.apply(hasReply, agent, ['missing'])).toBeNull()
     expect(getMessage.mock.calls).toEqual([
+      ['stored-reply'],
       ['old-reply'],
       ['user-message'],
       ['missing'],
     ])
-    expect(await dispatch(agent, 'hasPersistedAssistantReply')).toContainEqual(
+    expect(
+      await dispatch(agent, 'getPersistedAssistantReplyAttribution'),
+    ).toContainEqual(
       expect.objectContaining({
-        error: 'Method hasPersistedAssistantReply is not callable',
+        error: 'Method getPersistedAssistantReplyAttribution is not callable',
       }),
     )
   })

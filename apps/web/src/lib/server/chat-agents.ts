@@ -196,14 +196,14 @@ export async function refreshChatThreadPromptConfig(input: {
   )
 }
 
-/** Checks whether the thread contains a persisted assistant reply to rate. */
-export function hasChatThreadAssistantReply(input: {
+/** Reads the model and trace IDs of an authorized assistant reply. */
+export function getChatThreadAssistantReplyAttribution(input: {
   threadId: string
   hostName: string
   messageId: string
 }) {
   return callChatThreadRuntime(input, (stub, threadId) =>
-    stub.hasThreadAssistantReply(threadId, input.messageId),
+    stub.getThreadAssistantReplyAttribution(threadId, input.messageId),
   )
 }
 

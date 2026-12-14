@@ -16,7 +16,7 @@ vi.mock('@/lib/server/control-plane', () => ({
   notFound: (error: string) => Response.json({ error }, { status: 404 }),
 }))
 vi.mock('@/lib/server/chat-agents', () => ({
-  hasChatThreadAssistantReply: hasReply,
+  getChatThreadAssistantReplyAttribution: hasReply,
 }))
 vi.mock('@/lib/server/chat-threads', () => ({
   getThreadAccess: getAccess,
@@ -58,7 +58,7 @@ describe('chat response rating API', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     getAccess.mockResolvedValue(access)
-    hasReply.mockResolvedValue(true)
+    hasReply.mockResolvedValue({ modelId: 'model-one', traceId: 'trace-one' })
     saveRating.mockResolvedValue('saved')
   })
 
@@ -85,9 +85,36 @@ describe('chat response rating API', () => {
         ...body,
         threadId: 'thread-one',
         userId: 'owner-one',
+        modelId: rating === null ? null : 'model-one',
+        traceId: rating === null ? null : 'trace-one',
       })
     },
   )
+
+  it('saves a rating when an older reply has no model or trace metadata', async () => {
+    hasReply.mockResolvedValue({ modelId: null, traceId: null })
+    const response = await request('PUT', {
+      messageId: 'reply-one',
+      rating: 'up',
+    })
+    expect(response.status).toBe(200)
+    expect(saveRating).toHaveBeenCalledWith(
+      access.db,
+      expect.objectContaining({ modelId: null, traceId: null }),
+    )
+  })
+
+  it('rejects model or trace IDs supplied by the client', async () => {
+    const response = await request('PUT', {
+      messageId: 'reply-one',
+      rating: 'up',
+      modelId: 'spoofed',
+      traceId: 'spoofed',
+    })
+    expect(response.status).toBe(400)
+    expect(hasReply).not.toHaveBeenCalled()
+    expect(saveRating).not.toHaveBeenCalled()
+  })
 
   it('returns 404 when the chat is deleted after the reply lookup', async () => {
     saveRating.mockResolvedValue('thread_not_found')
@@ -117,7 +144,7 @@ describe('chat response rating API', () => {
   })
 
   it('refuses a message outside the chat or a message from a non-assistant', async () => {
-    hasReply.mockResolvedValue(false)
+    hasReply.mockResolvedValue(null)
     const response = await request('PUT', {
       messageId: 'other-message',
       rating: 'up',

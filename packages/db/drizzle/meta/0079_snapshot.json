@@ -1,5 +1,5 @@
 {
-  "id": "00ed5ff2-208c-4a39-91a1-f40570f691de",
+  "id": "0d8b192b-14da-4537-9568-55dbeb3ad350",
   "prevId": "3966e0bd-09bc-47ed-8c55-d0a05a4a82f1",
   "version": "7",
   "dialect": "postgresql",
@@ -1894,6 +1894,32 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "model_id": {
+          "name": "model_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "trace_id": {
+          "name": "trace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {},

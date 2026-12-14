@@ -88,6 +88,14 @@ export const chatMessageRating = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
     rating: text('rating', { enum: ['up', 'down'] }).notNull(),
+    modelId: text('model_id'),
+    traceId: text('trace_id'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
   },
   (table) => [
     primaryKey({ columns: [table.threadId, table.userId, table.messageId] }),

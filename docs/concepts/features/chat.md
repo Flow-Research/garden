@@ -63,6 +63,10 @@ rating. You can switch ratings or select the same icon again to clear it.
 Ratings are private to the thread owner and are restored when you reopen the
 chat, including from another browser signed into the same account.
 
+Garden records when a rating was first saved and last updated, along with the
+model and telemetry trace IDs from the assistant reply when available. Replies
+created before those IDs were recorded can still be rated.
+
 ## The composer offers featured apps to connect
 
 A tray under the composer pill reads "Connect your apps" and shows the icons of featured catalog integrations that have no live connection yet. It is `composer-connect-apps.tsx`, passed to `Composer` through its `tray` slot. It reads the same cached queries as the Connections page, the featured catalog and the workspace connection snapshot, so it renders nothing until both are cached and disappears once every featured app is connected.

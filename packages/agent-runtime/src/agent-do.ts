@@ -616,11 +616,14 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     return thread.debugPrompt()
   }
 
-  /** Confirms a persisted assistant reply belongs to the authorized chat. */
-  async hasThreadAssistantReply(threadId: string, messageId: string) {
+  /** Reads rating attribution for an assistant reply in the authorized chat. */
+  async getThreadAssistantReplyAttribution(
+    threadId: string,
+    messageId: string,
+  ) {
     await this.requireThreadAccess(threadId)
     const thread = await this.subAgent(ChatSubAgent, threadId)
-    return thread.hasPersistedAssistantReply(messageId)
+    return thread.getPersistedAssistantReplyAttribution(messageId)
   }
 
   async runThreadFixtureTurn(
@@ -2359,13 +2362,26 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
         : []),
     ]
 
+    const profile = resolveAgentModelProfile(this.env)
+    const tracing = this.aiObservation.modelTracing()
     return {
       model: createAgentModel({
         ai: this.env.AI,
         env: this.env,
         gatewayId: this.env.AI_GATEWAY_ID,
-        tracing: this.aiObservation.modelTracing(),
+        profile,
+        tracing,
       }),
+      // Think preserves this reserved metadata when clients send their transcript.
+      messageMetadata: ({ part }) =>
+        part.type === 'finish'
+          ? {
+              turnMetadata: {
+                modelId: profile.id,
+                traceId: tracing?.traceId ?? null,
+              },
+            }
+          : undefined,
       experimental_telemetry: thinkTurnTelemetry({
         functionId: THINK_TURN_TELEMETRY_FUNCTION_ID,
         metadata: {
@@ -2669,10 +2685,32 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     })
   }
 
-  /** Looks up a reply in durable history even if it is no longer hydrated. */
-  async hasPersistedAssistantReply(messageId: string): Promise<boolean> {
+  /** Reads server-owned attribution from an assistant reply in durable history. */
+  async getPersistedAssistantReplyAttribution(messageId: string) {
     const message = await this.sessions.session().getMessage(messageId)
-    return message?.role === 'assistant'
+    if (message?.role !== 'assistant') return null
+
+    const metadata = message.metadata
+    const turn =
+      metadata && typeof metadata === 'object' && 'turnMetadata' in metadata
+        ? metadata.turnMetadata
+        : null
+    return {
+      modelId:
+        turn &&
+        typeof turn === 'object' &&
+        'modelId' in turn &&
+        typeof turn.modelId === 'string'
+          ? turn.modelId
+          : null,
+      traceId:
+        turn &&
+        typeof turn === 'object' &&
+        'traceId' in turn &&
+        typeof turn.traceId === 'string'
+          ? turn.traceId
+          : null,
+    }
   }
 
   async refreshPromptConfig() {

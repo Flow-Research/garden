@@ -5,6 +5,10 @@ CREATE TABLE "chat_message_rating" (
 	"message_id" text NOT NULL,
 	"user_id" uuid NOT NULL,
 	"rating" text NOT NULL,
+	"model_id" text,
+	"trace_id" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "chat_message_rating_thread_id_user_id_message_id_pk" PRIMARY KEY("thread_id","user_id","message_id"),
 	CONSTRAINT "chat_message_rating_value_check" CHECK ("chat_message_rating"."rating" in ('up', 'down'))
 );

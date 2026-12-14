@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { schema, type Db } from '@/lib/server/db'
 
 const ratings = schema.chatMessageRating
@@ -23,9 +23,11 @@ export async function saveChatMessageRating(
     userId: string
     messageId: string
     rating: 'up' | 'down' | null
+    modelId: string | null
+    traceId: string | null
   },
 ): Promise<'saved' | 'thread_not_found'> {
-  const { threadId, userId, messageId, rating } = input
+  const { threadId, userId, messageId, rating, modelId, traceId } = input
   const threads = schema.chatThread
   return db.transaction(async (tx) => {
     // Hold the parent row through the write so a concurrent delete either
@@ -50,10 +52,10 @@ export async function saveChatMessageRating(
     } else {
       await tx
         .insert(ratings)
-        .values({ threadId, userId, messageId, rating })
+        .values({ threadId, userId, messageId, rating, modelId, traceId })
         .onConflictDoUpdate({
           target: [ratings.threadId, ratings.userId, ratings.messageId],
-          set: { rating },
+          set: { rating, modelId, traceId, updatedAt: sql`now()` },
         })
     }
     return 'saved'

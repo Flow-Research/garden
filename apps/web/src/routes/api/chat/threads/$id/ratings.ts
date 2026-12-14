@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { badRequest, notFound } from '@/lib/server/control-plane'
 import { getThreadAccess } from '@/lib/server/chat-threads'
-import { hasChatThreadAssistantReply } from '@/lib/server/chat-agents'
+import { getChatThreadAssistantReplyAttribution } from '@/lib/server/chat-agents'
 import {
   listChatMessageRatings,
   saveChatMessageRating,
@@ -50,14 +50,15 @@ export const Route = createFileRoute('/api/chat/threads/$id/ratings')({
         if (parsed.isErr()) return badRequest(parsed.error.message)
 
         const { messageId, rating } = parsed.value
-        if (
-          rating !== null &&
-          !(await hasChatThreadAssistantReply({
-            threadId: access.thread.runtimeKey,
-            hostName: access.hostName,
-            messageId,
-          }))
-        ) {
+        const attribution =
+          rating === null
+            ? null
+            : await getChatThreadAssistantReplyAttribution({
+                threadId: access.thread.runtimeKey,
+                hostName: access.hostName,
+                messageId,
+              })
+        if (rating !== null && !attribution) {
           return notFound('Assistant reply not found')
         }
 
@@ -66,6 +67,8 @@ export const Route = createFileRoute('/api/chat/threads/$id/ratings')({
           userId: access.session.user.id,
           messageId,
           rating,
+          modelId: attribution?.modelId ?? null,
+          traceId: attribution?.traceId ?? null,
         })
         if (outcome === 'thread_not_found') {
           return notFound('Chat thread not found')
