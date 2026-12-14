@@ -3,7 +3,7 @@ title: Known gaps
 description: The register of open Garden gaps, with the tracking issue, priority, and code evidence for each one.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-14
 ---
 
 This register lists gaps that are open in the code today. Each row names the code that shows the gap. Ideas that are not scheduled are on the [roadmap](../concepts/product/roadmap.md), not here.
@@ -28,7 +28,7 @@ FLO ids are Linear issues. The GitHub issues that tracked some of these gaps (#2
 | Connectors | None | Workstream MCP needs deployed browser callback, per-member encrypted credential/refresh isolation, and authorized/refused tool-call proof. The deployment-owned client must be registered separately for each Garden origin. Chat/direct calls use the member identity; issue runs still use the agent owner as described in connector architecture. | High | `apps/web/src/lib/server/executor-engine/auth-contract.ts`; [Workstream](../concepts/features/workstream.md) | 2026-11-16 |
 | Connectors | None | Capability catalog sync runs only on OAuth callback, connection actions, GitHub setup, and the internal sync endpoint. No scheduled job checks drift against upstream `tools/list`. | High | `apps/web/src/lib/server/capability-sync.ts`, `scheduled` in `apps/web/src/server.ts` | 2026-12-06 |
 | Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | Disconnecting Google Calendar or leaving a workspace does not immediately reconcile Meeting links, scopes, or sync records. A later sync of another copy can replace an unavailable lead. | Medium | [Google Calendar meeting source](../concepts/features/meeting-source.md) | 2026-12-06 |
-| Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | Approval, Inbox requests, approved notes snapshots and workspace sharing remain C7 part 5. | Planned | [Google Calendar meeting source](../concepts/features/meeting-source.md) | 2026-12-10 |
+| Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | Every workspace owner and admin can review pending notes, including one-on-ones they did not attend. The review policy for private Meetings remains open. | High | [Meeting notes review](../concepts/features/meeting-notes.md#review-in-inbox) | 2026-12-14 |
 | Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | Notes refresh depends on the lead’s Calendar staying connected. A replacement lead is chosen when another member’s active copy syncs. | Medium | [Google Drive meeting notes](../concepts/features/meeting-notes.md) | 2026-12-10 |
 | Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | Shared-drive notes are not imported because no individual owner is visible for the event-organizer ownership check. | Low | [Google Drive meeting notes](../concepts/features/meeting-notes.md#owner-and-content-checks) | 2026-12-10 |
 | Meetings | [#512](https://github.com/Flow-Research/garden/issues/512) | Previously synced calendars need a one-time full resync to discover older attached notes. Before PR #530, no real Gemini notes were detected by the title rule. | Medium | [Google Calendar meeting source](../concepts/features/meeting-source.md#gaps-and-follow-up) | 2026-12-10 |
