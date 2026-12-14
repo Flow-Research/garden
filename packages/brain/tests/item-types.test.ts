@@ -45,9 +45,7 @@ describe('Brain item types', () => {
           ...item,
         }),
       )
-    expect(decodes({ type: 'meeting', attendeeUserIds: ['user-1'] })).toBe(
-      true,
-    )
+    expect(decodes({ type: 'meeting', attendeeUserIds: ['user-1'] })).toBe(true)
     expect(decodes({ type: 'document', attendeeUserIds: ['user-1'] })).toBe(
       false,
     )
@@ -64,7 +62,10 @@ describe('Brain item types', () => {
       readBrainItemTypeFields({ type: 'meeting', attendeeUserIds: ['user-1'] }),
     ).toEqual({ type: 'meeting', attendeeUserIds: ['user-1'] })
     expect(
-      readBrainItemTypeFields({ type: 'document', attendeeUserIds: ['user-1'] }),
+      readBrainItemTypeFields({
+        type: 'document',
+        attendeeUserIds: ['user-1'],
+      }),
     ).toEqual({ type: 'document' })
   })
 

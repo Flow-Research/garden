@@ -197,13 +197,11 @@ describe('inbox recipient scoping (integration)', () => {
     await testDb.db
       .insert(schema.organization)
       .values({ id: workspaceId, name: 'Backfill', slug: workspaceId })
-    await testDb.db
-      .insert(schema.member)
-      .values({
-        organizationId: workspaceId,
-        userId: ownerUserId,
-        role: 'owner',
-      })
+    await testDb.db.insert(schema.member).values({
+      organizationId: workspaceId,
+      userId: ownerUserId,
+      role: 'owner',
+    })
     const requests = Array.from({ length: 4400 }, (_, index) => ({
       workspaceId,
       fileId: `file-${index}`,

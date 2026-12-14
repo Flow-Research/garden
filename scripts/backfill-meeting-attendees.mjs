@@ -84,4 +84,6 @@ if (mode === '--apply') {
   if ((await missing()).length > 0)
     throw new Error('Some Meetings still require backfill.')
 }
-console.log(JSON.stringify({ mode, missingAtStart: rows.length }))
+process.stdout.write(
+  `${JSON.stringify({ mode, missingAtStart: rows.length })}\n`,
+)
