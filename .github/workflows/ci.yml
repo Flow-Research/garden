@@ -159,7 +159,7 @@ jobs:
           - target: pr-head
             ref: ${{ github.event.pull_request.head.sha || github.sha }}
           - target: dev-base
-            ref: 5a592073e20d0c8e4a0d60f0c525fff080f6585a
+            ref: 029c6a3476da95b79f8cef63429b63ede9732b83
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
