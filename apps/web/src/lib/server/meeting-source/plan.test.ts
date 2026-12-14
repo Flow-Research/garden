@@ -577,10 +577,27 @@ describe('removeEmails', () => {
     ).toBe('Ada <>\n said hi\n')
   })
 
+  it.each([
+    String.raw`"a\"b"@example.com`,
+    String.raw`"a\\b"@example.com`,
+    String.raw`"a\"b"@[192.0.2.1]`,
+    String.raw`"a\\b\"c"@[IPv6:2001:db8::1]`,
+  ])(
+    'removes the whole address with escaped quoted local part %s',
+    (address) => {
+      expect(removeEmails(address)).toBe('')
+      expect(removeEmails(`x ${address} y\nnext ${address}\r\nend`)).toBe(
+        'x  y\nnext \r\nend',
+      )
+    },
+  )
+
   it('keeps a long token without an address in linear time', () => {
     const token = 'a'.repeat(1_000_000)
     expect(removeEmails(`${token}\n${token}@`)).toBe(`${token}\n${token}@`)
     const open = 'a@[a'.repeat(250_000)
     expect(removeEmails(open)).toBe(open)
+    const escaped = String.raw`"a\"`.repeat(250_000)
+    expect(removeEmails(escaped)).toBe(escaped)
   })
 })
