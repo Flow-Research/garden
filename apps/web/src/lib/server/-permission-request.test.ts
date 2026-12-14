@@ -171,4 +171,74 @@ describe('resolveConnectorWritePermissionRequests audit', () => {
       }),
     ])
   })
+
+  it('returns 409 and writes no audit row when another decision already resolved the request', async () => {
+    const toolCallId = 'tool-call-3'
+    const referenceRow = {
+      id: 'request-3',
+      agentId: 'agent-3',
+      capabilityId: 'capability-3',
+      argsJson: { comment: 'late' },
+      issueId: null,
+      toolCallId,
+    }
+    const insertedValues: unknown[] = []
+    let selectCalls = 0
+
+    const db = {
+      select: vi.fn(() => {
+        selectCalls += 1
+        if (selectCalls === 1) {
+          return {
+            from: vi.fn(() => ({
+              innerJoin: vi.fn(() => ({
+                where: vi.fn(() => ({
+                  limit: vi.fn(() => Promise.resolve([referenceRow])),
+                })),
+              })),
+            })),
+          }
+        }
+        return {
+          from: vi.fn(() => chainableTerminal([referenceRow])),
+        }
+      }),
+      transaction: vi.fn(
+        async (fn: (tx: unknown) => Promise<unknown>): Promise<unknown> => {
+          const tx = {
+            // The pending-only update matches nothing: the request was
+            // decided between this caller's read and its write.
+            update: () => ({
+              set: () => ({
+                where: () => ({
+                  returning: () => Promise.resolve([]),
+                }),
+              }),
+            }),
+            insert: () => ({
+              values: (rows: unknown) => {
+                insertedValues.push(rows)
+                return Promise.resolve()
+              },
+            }),
+          }
+          return fn(tx)
+        },
+      ),
+    }
+
+    const result = await resolveConnectorWritePermissionRequests({
+      approved: true,
+      actorUserId: 'user-3',
+      db: db as never,
+      toolCallId,
+      workspaceId: 'workspace-3',
+    })
+
+    expect(result.isErr() && result.error).toMatchObject({
+      code: 'permission_request_already_resolved',
+      status: 409,
+    })
+    expect(insertedValues).toHaveLength(0)
+  })
 })

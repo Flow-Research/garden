@@ -21,7 +21,11 @@ type ConnectorWritePermissionRequestRow = PermissionRequestRow & {
 export class PermissionRequestServiceError extends TaggedError(
   'PermissionRequestServiceError',
 )<{
-  code: 'database_failed' | 'hash_failed' | 'permission_request_not_found'
+  code:
+    | 'database_failed'
+    | 'hash_failed'
+    | 'permission_request_already_resolved'
+    | 'permission_request_not_found'
   status: number
   message: string
   cause?: unknown
@@ -305,12 +309,27 @@ export async function resolveConnectorWritePermissionRequests(
             resolvedBy: input.actorUserId,
             resolvedAt,
           })
-          .where(inArray(schema.permissionRequest.id, matchingRequestIds))
+          .where(
+            and(
+              inArray(schema.permissionRequest.id, matchingRequestIds),
+              eq(schema.permissionRequest.status, 'pending'),
+            ),
+          )
           .returning({
             argsJson: schema.permissionRequest.argsJson,
             capabilityId: schema.permissionRequest.capabilityId,
             toolCallId: schema.permissionRequest.toolCallId,
           })
+        // A concurrent decision that committed first leaves fewer pending rows
+        // than were matched. Throwing rolls back this decision, so the loser
+        // writes no audit rows and hands back no tool calls to retry.
+        if (updated.length !== matchingRequestIds.length) {
+          throw new PermissionRequestServiceError({
+            code: 'permission_request_already_resolved',
+            status: 409,
+            message: 'This approval was already decided',
+          })
+        }
         if (auditRows.length > 0) {
           await tx.insert(schema.toolCallAudit).values(auditRows)
         }

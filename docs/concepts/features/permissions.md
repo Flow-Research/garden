@@ -2,7 +2,7 @@
 title: One permission story covers direct tools, codemode, and connectors
 description: How agent permissions, capability risk classes, and trust levels decide whether a tool call runs, asks for approval, or is blocked, and the rules that keep approvals out of codemode.
 status: current
-owner: "@Flow-Research/security"
+owner: '@Flow-Research/security'
 last_reviewed: 2026-11-28
 ---
 
@@ -58,7 +58,7 @@ Older planning documents used `ask_always`, `ask_on_risky`, and `never_ask`. Tho
 
 `packages/agent-runtime/src/runtime-mcp-controller.ts` wraps each MCP tool with a `needsApproval` check. For a connector call, it looks up the capability's risk class, then takes the trust level from the agent's tool grant, else its connection grant, else the risk-based default that Executor and the Connectors page use (`resolveEffectiveTrust`), so read tools do not raise stale approval cards. Calls routed through Executor are resolved to their connector first and then checked the same way.
 
-An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
+An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. A request takes one decision. `resolveConnectorWritePermissionRequests` moves only `pending` rows, so when two people decide the same request at once, the first decision commits and the second gets a 409 `permission_request_already_resolved` with no audit row and no retried tool call. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
 
 ![Permission decision](../../diagrams/permission-decision.drawio.svg)
 
