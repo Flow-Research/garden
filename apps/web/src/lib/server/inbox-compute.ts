@@ -4,18 +4,17 @@ import {
   count,
   desc,
   eq,
-  exists,
   inArray,
   like,
   ne,
   notInArray,
   or,
   sql,
-  type SQL,
 } from 'drizzle-orm'
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
 import { appEnv } from '@/lib/server/env'
+import { reviewableMeetingApproval } from '@/lib/server/queries/meetings/approval'
 import type {
   InboxItem,
   InboxItemType,
@@ -423,30 +422,12 @@ function rowToInboxItem(row: InboxItemRow): InboxItem {
 
 function pendingMeetingApprovals(
   db: Db,
-  { workspaceId, userId }: { workspaceId: string; userId: string },
-  filter?: SQL,
+  args: { workspaceId: string; userId: string },
 ) {
-  return db
-    .select({
-      id: schema.meetingApproval.id,
-      createdAt: schema.meetingApproval.createdAt,
-    })
-    .from(schema.meetingApproval)
-    .innerJoin(
-      schema.member,
-      and(
-        eq(schema.member.organizationId, schema.meetingApproval.workspaceId),
-        eq(schema.member.userId, userId),
-        inArray(schema.member.role, ['owner', 'admin']),
-      ),
-    )
-    .where(
-      and(
-        eq(schema.meetingApproval.workspaceId, workspaceId),
-        eq(schema.meetingApproval.status, 'pending'),
-        filter,
-      ),
-    )
+  return and(
+    reviewableMeetingApproval({ ...args, db }),
+    eq(schema.meetingApproval.status, 'pending'),
+  )
 }
 
 // Dashboard and unread counts read stored cards between Inbox reconciliations.
@@ -461,12 +442,14 @@ function visibleInboxItems(
     eq(schema.inboxItem.archived, false),
     or(
       ne(schema.inboxItem.type, 'meeting_approval'),
-      exists(
-        pendingMeetingApprovals(
-          db,
-          args,
-          sql`${schema.inboxItem.itemKey} = 'meeting_approval:' || ${schema.meetingApproval.id}`,
-        ),
+      inArray(
+        schema.inboxItem.itemKey,
+        db
+          .select({
+            key: sql<string>`'meeting_approval:' || ${schema.meetingApproval.id}`,
+          })
+          .from(schema.meetingApproval)
+          .where(pendingMeetingApprovals(db, args)),
       ),
     ),
   )
@@ -600,7 +583,13 @@ async function computeInboxSourceItems(args: {
       )
       .orderBy(desc(schema.brainWriteProposal.createdAt))
       .limit(100),
-    pendingMeetingApprovals(db, args),
+    db
+      .select({
+        id: schema.meetingApproval.id,
+        createdAt: schema.meetingApproval.createdAt,
+      })
+      .from(schema.meetingApproval)
+      .where(pendingMeetingApprovals(db, args)),
     db
       .select()
       .from(schema.issueRun)
