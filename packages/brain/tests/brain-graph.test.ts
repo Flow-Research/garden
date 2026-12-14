@@ -237,19 +237,28 @@ it.effect.skipIf(skipHelixIntegration)(
       const created = yield* brain.addItem(input, { ifRevision: null })
       expect(created.revision).toBeDefined()
       expect(
-        yield* brain.readMeetingNotesByCanonicalKey(
-          tenantId,
-          input.canonical.value,
-        ),
+        yield* brain.readNoteByCanonicalKey({
+          tenantId: tenantId,
+          key: input.canonical.value,
+          type: 'document',
+          canonicalType: 'gdrive',
+        }),
       ).toEqual(created)
       expect(
-        yield* brain.readMeetingNotesByCanonicalKey(
-          WorkspaceId.make('another-workspace'),
-          input.canonical.value,
-        ),
+        yield* brain.readNoteByCanonicalKey({
+          tenantId: WorkspaceId.make('another-workspace'),
+          key: input.canonical.value,
+          type: 'document',
+          canonicalType: 'gdrive',
+        }),
       ).toBeNull()
       expect(
-        yield* brain.readMeetingNotesByCanonicalKey(tenantId, 'user:reader'),
+        yield* brain.readNoteByCanonicalKey({
+          tenantId: tenantId,
+          key: 'user:reader',
+          type: 'document',
+          canonicalType: 'gdrive',
+        }),
       ).toBeNull()
 
       const uploaded = yield* brain.addItem(
@@ -288,12 +297,21 @@ it.effect.skipIf(skipHelixIntegration)(
         ).toEqual(conflict)
         expect(yield* brain.read(item.id, tenantId, null)).toEqual(item)
       }
+      expect(
+        yield* brain.readNoteByCanonicalKey({
+          tenantId,
+          key: differentSource.canonical?.value ?? '',
+          type: 'document',
+        }),
+      ).toEqual(differentSource)
       for (const item of [otherDocument, person, differentSource]) {
         expect(
-          yield* brain.readMeetingNotesByCanonicalKey(
-            tenantId,
-            item.canonical?.value ?? '',
-          ),
+          yield* brain.readNoteByCanonicalKey({
+            tenantId: tenantId,
+            key: item.canonical?.value ?? '',
+            type: 'document',
+            canonicalType: 'gdrive',
+          }),
         ).toBeNull()
       }
       const meeting = yield* brain.addItem({
@@ -354,10 +372,12 @@ it.effect.skipIf(skipHelixIntegration)(
       })
       expect(yield* brain.read(created.id, tenantId, null)).toBeNull()
       expect(
-        yield* brain.readMeetingNotesByCanonicalKey(
-          tenantId,
-          input.canonical.value,
-        ),
+        yield* brain.readNoteByCanonicalKey({
+          tenantId: tenantId,
+          key: input.canonical.value,
+          type: 'document',
+          canonicalType: 'gdrive',
+        }),
       ).toBeNull()
       expect(yield* notesEdges()).toEqual([])
       expect(yield* brain.read(uploaded.id, tenantId, null)).toEqual(uploaded)

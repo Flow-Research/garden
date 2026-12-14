@@ -185,18 +185,15 @@ export type BrainShape = {
   ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
   /**
    * Finds an existing Note of one type by canonical key, for trusted server
-   * reconciliation. Returns null when no Note of that type has the key.
+   * reconciliation. Returns null when no Note of that type has the key, or,
+   * with `canonicalType`, when its canonical source is another type.
    */
   readonly readNoteByCanonicalKey: (input: {
     tenantId: WorkspaceId
     key: string
     type: BrainItemType
+    canonicalType?: string
   }) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
-  /** Finds a Drive notes Document in Note storage for trusted server reconciliation. */
-  readonly readMeetingNotesByCanonicalKey: (
-    tenantId: WorkspaceId,
-    key: string,
-  ) => Effect.Effect<BrainItem | null, HelixError | WriteConflict>
   /**
    * Reads only a file storage node inside the specified workspace.
    */
@@ -2352,18 +2349,22 @@ export const makeBrain = Effect.gen(function* () {
           ? item
           : null
       }),
-    readNoteByCanonicalKey: ({ tenantId, key, type }) =>
+    readNoteByCanonicalKey: ({ tenantId, key, type, canonicalType }) =>
       Effect.gen(function* () {
+        const notes = g()
+          .nWithLabelWhere(
+            LABELS.Note,
+            SourcePredicate.eq(SOURCE_KEY_PROP, key),
+          )
+          .where(Predicate.eq(PROPS.tenantId, tenantId))
+          .where(Predicate.eq(PROPS.type, type))
         const request = readBatch()
           .varAs(
             'note',
-            g()
-              .nWithLabelWhere(
-                LABELS.Note,
-                SourcePredicate.eq(SOURCE_KEY_PROP, key),
-              )
-              .where(Predicate.eq(PROPS.tenantId, tenantId))
-              .where(Predicate.eq(PROPS.type, type))
+            (canonicalType === undefined
+              ? notes
+              : notes.where(Predicate.eq(PROPS.canonicalType, canonicalType))
+            )
               .limit(1)
               .valueMap(itemProps()),
           )
@@ -2375,37 +2376,8 @@ export const makeBrain = Effect.gen(function* () {
         const item = yield* decodeRow(row)
         return item.tenantId === tenantId &&
           item.type === type &&
-          item.canonical?.value === key
-          ? item
-          : null
-      }),
-    readMeetingNotesByCanonicalKey: (tenantId, key) =>
-      Effect.gen(function* () {
-        if (!key.startsWith('gdrive:')) return null
-        const request = readBatch()
-          .varAs(
-            'document',
-            g()
-              .nWithLabelWhere(
-                LABELS.Note,
-                SourcePredicate.eq(SOURCE_KEY_PROP, key),
-              )
-              .where(Predicate.eq(PROPS.tenantId, tenantId))
-              .where(Predicate.eq(PROPS.type, 'document'))
-              .where(Predicate.eq(PROPS.canonicalType, 'gdrive'))
-              .limit(1)
-              .valueMap(itemProps()),
-          )
-          .returning(['document'])
-          .toQueryRequest({ queryName: QUERY.read })
-        const result = yield* helix.run(request)
-        const row = firstRow(result, 'document')
-        if (row === undefined) return null
-        const item = yield* decodeRow(row)
-        return item.tenantId === tenantId &&
-          item.type === 'document' &&
-          item.canonical?.type === 'gdrive' &&
-          item.canonical.value === key
+          item.canonical?.value === key &&
+          (canonicalType === undefined || item.canonical.type === canonicalType)
           ? item
           : null
       }),

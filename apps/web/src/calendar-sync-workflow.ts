@@ -23,6 +23,7 @@ import { planMeeting } from '@/lib/server/meeting-source/plan'
 import { writeMeeting } from '@/lib/server/meeting-source/write-meeting'
 import { readMeetingNotes } from '@/lib/server/meeting-source/read-notes'
 import {
+  readNotesDocument,
   saveMeetingNotes,
   type NotesRow,
 } from '@/lib/server/meeting-source/notes'
@@ -496,9 +497,10 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           })
           return
         }
-        const document = yield* brain.readMeetingNotesByCanonicalKey(
+        const document = yield* readNotesDocument(
+          brain,
           workspaceId,
-          `gdrive:${row.fileId}`,
+          row.fileId,
         )
         const eligible = new Set(members.map(({ id }) => id))
         const memberIds = [

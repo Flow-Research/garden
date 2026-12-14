@@ -68,7 +68,7 @@ const readMeeting = vi.hoisted(() =>
   vi.fn<typeof Brain.Service.readNoteByCanonicalKey>(),
 )
 const readDocument = vi.hoisted(() =>
-  vi.fn<typeof Brain.Service.readMeetingNotesByCanonicalKey>(),
+  vi.fn<typeof Brain.Service.readNoteByCanonicalKey>(),
 )
 const getEvent = vi.hoisted(() =>
   vi.fn<
@@ -108,7 +108,10 @@ vi.mock('@/lib/server/meeting-source/write-meeting', () => ({
 vi.mock('@/lib/server/meeting-source/read-notes', () => ({
   readMeetingNotes: notesReader,
 }))
-vi.mock('@/lib/server/meeting-source/notes', () => ({
+vi.mock('@/lib/server/meeting-source/notes', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@/lib/server/meeting-source/notes')
+  >()),
   saveMeetingNotes: notesWriter,
 }))
 vi.mock(
@@ -121,8 +124,8 @@ vi.mock(
 vi.mock('@garden/brain/services/web', () => ({
   makeWebBrainLive: () =>
     Layer.mock(Brain, {
-      readNoteByCanonicalKey: readMeeting,
-      readMeetingNotesByCanonicalKey: readDocument,
+      readNoteByCanonicalKey: (input) =>
+        input.type === 'meeting' ? readMeeting(input) : readDocument(input),
     }),
 }))
 

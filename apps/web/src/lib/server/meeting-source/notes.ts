@@ -31,6 +31,19 @@ const notesQuery = <A>(run: () => PromiseLike<A>) =>
 
 export type NotesRow = typeof meetingNotes.$inferSelect
 type Store = { db: Db; brain: BrainShape; workspaceId: WorkspaceId }
+
+/** Reads the Brain Document that holds one Drive file's Gemini notes. */
+export const readNotesDocument = (
+  brain: BrainShape,
+  workspaceId: WorkspaceId,
+  fileId: string,
+) =>
+  brain.readNoteByCanonicalKey({
+    tenantId: workspaceId,
+    key: `gdrive:${fileId}`,
+    type: 'document',
+    canonicalType: 'gdrive',
+  })
 type NotesText = {
   row: NotesRow
   memberId: string
@@ -116,7 +129,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   { restricts, unlinkedMeeting, text, narrowOnly = false }: Reconcile,
 ) {
   const key = `gdrive:${fileId}`
-  const document = yield* brain.readMeetingNotesByCanonicalKey(workspaceId, key)
+  const document = yield* readNotesDocument(brain, workspaceId, fileId)
   const ledger = yield* readLedger(db, workspaceId, fileId)
   const rows = ledger.map(({ row }) => row)
   const attachedLedger = ledger.filter(({ row }) => !row.detaching)
@@ -158,7 +171,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
                 key: meeting.canonical?.value ?? '',
                 type: 'meeting',
               }),
-              brain.readMeetingNotesByCanonicalKey(workspaceId, key),
+              readNotesDocument(brain, workspaceId, fileId),
             ])
             return yield* Effect.fail(
               current?.id === meeting.id && notes?.id === documentId
@@ -360,10 +373,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       )
     }
   }
-  const latestDocument = yield* brain.readMeetingNotesByCanonicalKey(
-    workspaceId,
-    key,
-  )
+  const latestDocument = yield* readNotesDocument(brain, workspaceId, fileId)
   const latestMeetings = yield* Effect.forEach(attached, (row) =>
     brain.readNoteByCanonicalKey({
       tenantId: workspaceId,
@@ -505,10 +515,7 @@ export const saveMeetingNotes = Effect.fn('MeetingNotes.save')(function* (
 const discardPlaceholder = ({ brain, workspaceId }: Store, fileId: string) =>
   retryNotesConflicts(
     Effect.gen(function* () {
-      const document = yield* brain.readMeetingNotesByCanonicalKey(
-        workspaceId,
-        `gdrive:${fileId}`,
-      )
+      const document = yield* readNotesDocument(brain, workspaceId, fileId)
       if (document === null || !isPlaceholder(document)) return
       yield* brain.deleteMeetingNotes({
         tenantId: workspaceId,

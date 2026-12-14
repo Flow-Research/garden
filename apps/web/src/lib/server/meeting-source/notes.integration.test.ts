@@ -22,7 +22,7 @@ import { z } from 'zod'
 import type { Db } from '../db'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
 import { expireMeetingAccess } from './expire-access'
-import { saveMeetingNotes } from './notes'
+import { readNotesDocument, saveMeetingNotes } from './notes'
 import { planMeeting } from './plan'
 import { writeMeeting } from './write-meeting'
 
@@ -205,9 +205,7 @@ async function setup(db: Db) {
     return found
   }
   const document = () =>
-    Effect.runPromise(
-      brain.readMeetingNotesByCanonicalKey(workspaceId, `gdrive:${fileId}`),
-    )
+    Effect.runPromise(readNotesDocument(brain, workspaceId, fileId))
   const meeting = (meetingKey = key) =>
     Effect.runPromise(
       brain.readNoteByCanonicalKey({
@@ -925,15 +923,15 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               ),
           deleteMeeting: (...args) =>
             brain.deleteMeeting(...args).pipe(Effect.tap(() => wrote)),
-          readMeetingNotesByCanonicalKey: (...args) =>
-            written
+          readNoteByCanonicalKey: (input) =>
+            written && input.type === 'document'
               ? Effect.fail(
                   new HelixError({
                     message: 'Injected notes read failure',
                     status: 503,
                   }),
                 )
-              : brain.readMeetingNotesByCanonicalKey(...args),
+              : brain.readNoteByCanonicalKey(input),
         }
         const copy =
           operation === 'restriction'
@@ -1114,15 +1112,15 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
                 : Effect.void,
             ),
           ),
-        readMeetingNotesByCanonicalKey: (...args) =>
-          written
+        readNoteByCanonicalKey: (input) =>
+          written && input.type === 'document'
             ? Effect.fail(
                 new HelixError({
                   message: 'Injected notes read failure',
                   status: 503,
                 }),
               )
-            : brain.readMeetingNotesByCanonicalKey(...args),
+            : brain.readNoteByCanonicalKey(input),
       }
       await expect(write(tunde.id, second, broken)).rejects.toBeInstanceOf(
         HelixError,
@@ -1157,13 +1155,15 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       // before it narrows notes.
       const failing: BrainShape = {
         ...brain,
-        readMeetingNotesByCanonicalKey: () =>
-          Effect.fail(
-            new HelixError({
-              message: 'Injected notes read failure',
-              status: 503,
-            }),
-          ),
+        readNoteByCanonicalKey: (input) =>
+          input.type !== 'document'
+            ? brain.readNoteByCanonicalKey(input)
+            : Effect.fail(
+                new HelixError({
+                  message: 'Injected notes read failure',
+                  status: 503,
+                }),
+              ),
       }
       await expect(write(tunde.id, second, failing)).rejects.toBeInstanceOf(
         HelixError,
@@ -1619,9 +1619,10 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               interleaved = true
               yield* Effect.promise(() => save({ text: 'Concurrent fetch' }))
               expect(
-                yield* brain.readMeetingNotesByCanonicalKey(
+                yield* readNotesDocument(
+                  brain,
                   args[0].tenantId,
-                  `gdrive:${event(ada.id).attachments?.[0]?.fileId}`,
+                  event(ada.id).attachments?.[0]?.fileId ?? '',
                 ),
               ).toBeNull()
             }
@@ -1825,8 +1826,10 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         })
       const writer: BrainShape = {
         ...brain,
-        readMeetingNotesByCanonicalKey: (...args) =>
-          recorded('read', () => brain.readMeetingNotesByCanonicalKey(...args)),
+        readNoteByCanonicalKey: (input) =>
+          input.type === 'document'
+            ? recorded('read', () => brain.readNoteByCanonicalKey(input))
+            : brain.readNoteByCanonicalKey(input),
         // A Person write holds its advisory-lock transaction by design.
         addItem: (...args) =>
           args[0].type === 'person'

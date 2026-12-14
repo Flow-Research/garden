@@ -343,7 +343,6 @@ describe('default agent recovery (Postgres and Better Auth)', () => {
         deleteFile: unused,
         readNoteByCanonicalKey: () =>
           Effect.die('unused readNoteByCanonicalKey'),
-        readMeetingNotesByCanonicalKey: unused,
         deleteMeeting: unused,
         deleteItemByKey: unused,
         deleteMeetingNotes: unused,
