@@ -48,7 +48,15 @@ async function seedPendingConnectorWrite(testDb: TestDb) {
     toolCallId,
   })
 
-  return { approverId, denierId, requestId, toolCallId, workspaceId }
+  return {
+    agentId,
+    approverId,
+    capabilityId,
+    denierId,
+    requestId,
+    toolCallId,
+    workspaceId,
+  }
 }
 
 /**
@@ -76,6 +84,36 @@ function holdTransactionsUntil(db: Db, parties: number): Db {
       return typeof value === 'function' ? value.bind(target) : value
     },
   })
+}
+
+/**
+ * Pauses the first caller at the start of its transaction, after it has read
+ * its matching requests, until the test calls `release`. `reached` resolves
+ * once the caller is paused.
+ */
+function pauseBeforeTransaction(db: Db) {
+  let markReached!: () => void
+  let release!: () => void
+  const reached = new Promise<void>((resolve) => {
+    markReached = resolve
+  })
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const paused = new Proxy(db, {
+    get(target, property) {
+      if (property === 'transaction') {
+        return async (...args: Parameters<Db['transaction']>) => {
+          markReached()
+          await released
+          return target.transaction(...args)
+        }
+      }
+      const value: unknown = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  return { db: paused, reached, release }
 }
 
 describe('resolveConnectorWritePermissionRequests concurrency (integration)', () => {
@@ -143,5 +181,57 @@ describe('resolveConnectorWritePermissionRequests concurrency (integration)', ()
       .from(schema.toolCallAudit)
       .where(eq(schema.toolCallAudit.toolCallId, fixture.toolCallId))
     expect(auditRows).toEqual([{ resultStatus: winningStatus }])
+  })
+
+  it('rolls back the whole batch when one matched request was decided first', async () => {
+    const fixture = await seedPendingConnectorWrite(testDb)
+    const siblingId = randomUUID()
+    await testDb.db.insert(schema.permissionRequest).values({
+      id: siblingId,
+      agentId: fixture.agentId,
+      capabilityId: fixture.capabilityId,
+      kind: 'connector_write',
+      argsJson: { body: 'hello' },
+      toolCallId: `tool-call-${siblingId}`,
+    })
+    const paused = pauseBeforeTransaction(testDb.db)
+
+    const decision = resolveConnectorWritePermissionRequests({
+      approved: true,
+      actorUserId: fixture.approverId,
+      db: paused.db,
+      permissionRequestId: fixture.requestId,
+      workspaceId: fixture.workspaceId,
+    })
+    await paused.reached
+    // Another decision settles the sibling after this caller matched both.
+    await testDb.db
+      .update(schema.permissionRequest)
+      .set({ status: 'denied', resolvedBy: fixture.denierId })
+      .where(eq(schema.permissionRequest.id, siblingId))
+    paused.release()
+    const outcome = await decision
+
+    const [storedRequest] = await testDb.db
+      .select({ status: schema.permissionRequest.status })
+      .from(schema.permissionRequest)
+      .where(eq(schema.permissionRequest.id, fixture.requestId))
+    const auditRows = await testDb.db
+      .select({ id: schema.toolCallAudit.id })
+      .from(schema.toolCallAudit)
+      .where(eq(schema.toolCallAudit.agentId, fixture.agentId))
+
+    expect({
+      error: outcome.isErr() && outcome.error,
+      clickedRequestStatus: storedRequest?.status,
+      auditRows,
+    }).toEqual({
+      error: expect.objectContaining({
+        code: 'permission_request_already_resolved',
+        status: 409,
+      }),
+      clickedRequestStatus: 'pending',
+      auditRows: [],
+    })
   })
 })

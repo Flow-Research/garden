@@ -241,4 +241,59 @@ describe('resolveConnectorWritePermissionRequests audit', () => {
     })
     expect(insertedValues).toHaveLength(0)
   })
+
+  it('returns 409 without writing when the request was decided between the two reads', async () => {
+    const referenceRow = {
+      id: 'request-4',
+      agentId: 'agent-4',
+      capabilityId: 'capability-4',
+      argsJson: { comment: 'gone' },
+      issueId: null,
+      toolCallId: 'tool-call-4',
+    }
+    // An equivalent request that is still pending. The caller clicked
+    // request-4, so it must not decide this one on request-4's behalf.
+    const siblingRow = {
+      ...referenceRow,
+      id: 'request-5',
+      toolCallId: 'tool-call-5',
+    }
+    let selectCalls = 0
+    const transaction = vi.fn()
+
+    const db = {
+      select: vi.fn(() => {
+        selectCalls += 1
+        if (selectCalls === 1) {
+          return {
+            from: vi.fn(() => ({
+              innerJoin: vi.fn(() => ({
+                where: vi.fn(() => ({
+                  limit: vi.fn(() => Promise.resolve([referenceRow])),
+                })),
+              })),
+            })),
+          }
+        }
+        return {
+          from: vi.fn(() => chainableTerminal([siblingRow])),
+        }
+      }),
+      transaction,
+    }
+
+    const result = await resolveConnectorWritePermissionRequests({
+      approved: true,
+      actorUserId: 'user-4',
+      db: db as never,
+      permissionRequestId: referenceRow.id,
+      workspaceId: 'workspace-4',
+    })
+
+    expect(result.isErr() && result.error).toMatchObject({
+      code: 'permission_request_already_resolved',
+      status: 409,
+    })
+    expect(transaction).not.toHaveBeenCalled()
+  })
 })

@@ -218,15 +218,15 @@ async function loadMatchingPendingRequests(args: {
       : [],
   )
 
-  return matchingRequests.length > 0
-    ? Result.ok(matchingRequests)
-    : Result.err(
-        new PermissionRequestServiceError({
-          code: 'permission_request_not_found',
-          status: 404,
-          message: 'Permission request not found',
-        }),
-      )
+  return Result.ok(matchingRequests)
+}
+
+function alreadyResolvedError() {
+  return new PermissionRequestServiceError({
+    code: 'permission_request_already_resolved',
+    status: 409,
+    message: 'This approval was already decided',
+  })
 }
 
 /**
@@ -290,6 +290,12 @@ export async function resolveConnectorWritePermissionRequests(
 
   const matchingRequests = matchingRequestsResult.value
   const matchingRequestIds = matchingRequests.map((request) => request.id)
+  // The reference request was pending when loadReferenceRequest read it. If it
+  // is missing now, another decision committed in between, so this caller lost
+  // the race and must not decide the remaining equivalent requests.
+  if (!matchingRequestIds.includes(referenceRequestResult.value.id)) {
+    return Result.err(alreadyResolvedError())
+  }
   const resolvedAt = new Date()
   const auditRowsResult = await buildResolutionAuditRows({
     requests: matchingRequests,
@@ -324,11 +330,7 @@ export async function resolveConnectorWritePermissionRequests(
         // than were matched. Throwing rolls back this decision, so the loser
         // writes no audit rows and hands back no tool calls to retry.
         if (updated.length !== matchingRequestIds.length) {
-          throw new PermissionRequestServiceError({
-            code: 'permission_request_already_resolved',
-            status: 409,
-            message: 'This approval was already decided',
-          })
+          throw alreadyResolvedError()
         }
         if (auditRows.length > 0) {
           await tx.insert(schema.toolCallAudit).values(auditRows)
