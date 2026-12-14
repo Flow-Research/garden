@@ -2,7 +2,7 @@
 title: Garden has three kinds of artifact and no unified model yet
 description: How document artifacts, issue work products, and sandbox previews differ, how live document editing reaches parity with Cloudflare Workspace Docs, and where each kind stops.
 status: current
-owner: '@Umoren'
+owner: "@Umoren"
 last_reviewed: 2026-12-14
 ---
 
