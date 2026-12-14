@@ -349,10 +349,11 @@ describe('RunWorkflow run status invariant', () => {
 })
 
 /**
- * An issue run whose single turn finishes the run. The step runs `do`
- * callbacks inline and, like Workflow, rejects a step whose callback keeps
- * failing after its retries. `waitForEvent` resolves at once, as if the
- * write-back turn reported it settled.
+ * An issue run whose single turn finishes the run. The step caches each
+ * result by step name, as Workflow does, so running the same instance again
+ * replays instead of calling the agent. Like Workflow, it rejects a step whose
+ * callback keeps failing after its retries. `waitForEvent` resolves at once,
+ * as if the write-back turn reported it settled.
  */
 function finishedIssueRun(input: {
   completion?: Record<string, unknown>
@@ -381,22 +382,28 @@ function finishedIssueRun(input: {
     ),
     submitBrainWriteBack:
       input.submit ??
-      vi.fn(async () => ({
+      vi.fn(async ({ attempt }: { attempt: number }) => ({
         kind: 'submitted',
-        submissionId: 'brain-write-back:issue:run-1',
+        submissionId: `brain-write-back:issue:run-1:${attempt}`,
         status: 'running',
       })),
     readBrainWriteBackStatus: vi.fn(async () => ({ status: 'completed' })),
     finishBrainWriteBack:
       input.finish ?? vi.fn(async () => ({ status: 'completed' })),
   }
+  const cache = new Map<string, unknown>()
   const step = {
     do: vi.fn(
       async (
-        _name: string,
+        name: string,
         _config: unknown,
         callback: () => Promise<unknown>,
-      ) => await callback(),
+      ) => {
+        if (cache.has(name)) return cache.get(name)
+        const result = await callback()
+        cache.set(name, result)
+        return result
+      },
     ),
     waitForEvent: vi.fn(async (name: string) => ({ payload: {}, type: name })),
     reportComplete: vi.fn(async () => undefined),
@@ -404,9 +411,21 @@ function finishedIssueRun(input: {
   return { workflow, step }
 }
 
+/** Finish results in attempt order; the last one repeats. */
+function finishing(...statuses: Array<'completed' | 'failed' | 'unsettled'>) {
+  return vi.fn(async () => ({
+    status: statuses.length > 1 ? statuses.shift() : statuses[0],
+  }))
+}
+
 const issueEvent = {
   payload: { kind: 'issue' as const, runId: 'run-1', issueId: 'issue-1' },
 }
+
+const writeBackSteps = (step: { do: ReturnType<typeof vi.fn> }) =>
+  step.do.mock.calls
+    .map(([name]) => name as string)
+    .filter((name) => name.startsWith('brain-write-back'))
 
 describe('RunWorkflow Brain write-back', () => {
   afterEach(() => {
@@ -414,34 +433,118 @@ describe('RunWorkflow Brain write-back', () => {
   })
 
   it('submits, waits for and finishes the write-back before reporting the run complete', async () => {
-    const finish = vi.fn(async () => ({ status: 'completed' }))
+    const finish = finishing('completed')
     const { workflow, step } = finishedIssueRun({ finish })
 
     const result = await workflow.run(issueEvent, step)
 
     expect(result).toEqual({ runId: 'run-1', status: 'succeeded' })
+    expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(1)
     expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledWith({
       params: issueEvent.payload,
       originGeneration: 3,
+      attempt: 1,
     })
-    expect(step.do.mock.calls.map(([name]) => name)).toEqual(
-      expect.arrayContaining([
-        'brain-write-back-submit',
-        'brain-write-back-finish',
-      ]),
-    )
+    expect(writeBackSteps(step)).toEqual([
+      'brain-write-back-submit',
+      'brain-write-back-finish',
+    ])
     expect(step.waitForEvent).toHaveBeenCalledWith(
       'brain-write-back-complete-event',
       expect.objectContaining({
         type: getRunWorkflowTurnCompleteEventType(
-          'brain-write-back:issue:run-1',
+          'brain-write-back:issue:run-1:1',
         ),
       }),
     )
-    expect(finish).toHaveBeenCalledWith(issueEvent.payload)
+    expect(finish).toHaveBeenCalledWith({
+      params: issueEvent.payload,
+      submissionId: 'brain-write-back:issue:run-1:1',
+    })
     expect(finish.mock.invocationCallOrder[0]).toBeLessThan(
       step.reportComplete.mock.invocationCallOrder[0]!,
     )
+  })
+
+  it('retries a failed write-back turn with a fresh submission', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const finish = finishing('failed', 'completed')
+    const { workflow, step } = finishedIssueRun({ finish })
+
+    const result = await workflow.run(issueEvent, step)
+
+    expect(result).toEqual({ runId: 'run-1', status: 'succeeded' })
+    expect(writeBackSteps(step)).toEqual([
+      'brain-write-back-submit',
+      'brain-write-back-finish',
+      'brain-write-back-submit-2',
+      'brain-write-back-finish-2',
+    ])
+    expect(step.waitForEvent).toHaveBeenCalledWith(
+      'brain-write-back-2-complete-event',
+      expect.objectContaining({
+        type: getRunWorkflowTurnCompleteEventType(
+          'brain-write-back:issue:run-1:2',
+        ),
+      }),
+    )
+    expect(finish).toHaveBeenLastCalledWith({
+      params: issueEvent.payload,
+      submissionId: 'brain-write-back:issue:run-1:2',
+    })
+    expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(2)
+  })
+
+  it('logs the attempt count and keeps the run status when every attempt fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { workflow, step } = finishedIssueRun({
+      finish: finishing('failed'),
+    })
+
+    const result = await workflow.run(issueEvent, step)
+
+    expect(result).toEqual({ runId: 'run-1', status: 'succeeded' })
+    expect(step.reportComplete).toHaveBeenCalledWith({
+      runId: 'run-1',
+      status: 'succeeded',
+    })
+    expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(3)
+    expect(writeBackSteps(step)).toContain('brain-write-back-finish-3')
+    const failure = JSON.stringify(logged.mock.calls)
+    expect(failure).toContain('run_workflow.brain_write_back_failed')
+    expect(failure).toContain('"attempts":3')
+  })
+
+  it('does not start another attempt while an unsettled turn may still write', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { workflow, step } = finishedIssueRun({
+      finish: finishing('unsettled'),
+    })
+
+    const result = await workflow.run(issueEvent, step)
+
+    expect(result).toEqual({ runId: 'run-1', status: 'succeeded' })
+    expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(1)
+    const failure = JSON.stringify(logged.mock.calls)
+    expect(failure).toContain('run_workflow.brain_write_back_failed')
+    expect(failure).toContain('"status":"unsettled"')
+  })
+
+  it('replays cached attempts without submitting again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { workflow, step } = finishedIssueRun({
+      finish: finishing('failed', 'completed'),
+    })
+
+    await workflow.run(issueEvent, step)
+    const replayed = await workflow.run(issueEvent, step)
+
+    expect(replayed).toEqual({ runId: 'run-1', status: 'succeeded' })
+    expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(2)
+    expect(workflow.agent.finishBrainWriteBack).toHaveBeenCalledTimes(2)
   })
 
   it('does not wait or finish when the write-back was skipped', async () => {
@@ -456,6 +559,7 @@ describe('RunWorkflow Brain write-back', () => {
 
     expect(step.waitForEvent).not.toHaveBeenCalled()
     expect(workflow.agent.finishBrainWriteBack).not.toHaveBeenCalled()
+    expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(1)
   })
 
   it('skips write-back for a run that ended without knowledge to file', async () => {
@@ -467,20 +571,6 @@ describe('RunWorkflow Brain write-back', () => {
 
     expect(result).toEqual({ runId: 'run-1', status: 'failed' })
     expect(workflow.agent.submitBrainWriteBack).not.toHaveBeenCalled()
-  })
-
-  it('keeps the run status when the write-back turn fails', async () => {
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const { workflow, step } = finishedIssueRun({
-      finish: vi.fn(async () => ({ status: 'failed' })),
-    })
-
-    const result = await workflow.run(issueEvent, step)
-
-    expect(result).toEqual({ runId: 'run-1', status: 'succeeded' })
-    expect(JSON.stringify(logged.mock.calls)).toContain(
-      'run_workflow.brain_write_back_failed',
-    )
   })
 
   it('keeps the run status when submitting still fails after retries', async () => {
@@ -498,6 +588,7 @@ describe('RunWorkflow Brain write-back', () => {
       runId: 'run-1',
       status: 'succeeded',
     })
+    expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(1)
     expect(JSON.stringify(logged.mock.calls)).toContain(
       'run_workflow.brain_write_back_failed',
     )

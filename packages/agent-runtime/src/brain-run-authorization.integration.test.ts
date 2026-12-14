@@ -62,6 +62,8 @@ let dedupeRevocationRequest: string | undefined
 const modelBrainCounts: number[] = []
 const runErrorRequests: string[] = []
 let handoffCount = 0
+/** Write-back model requests still to reject with a non-retryable 400. */
+let failWriteBackModelRequests = 0
 const externalEffects: string[] = []
 let mutationArmed = false
 let mutationBoundary: string | undefined
@@ -192,6 +194,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       grantScenario = undefined
       runErrorRequests.length = 0
       handoffCount = 0
+      failWriteBackModelRequests = 0
       externalEffects.length = 0
       mutationArmed = false
       mutationBoundary = undefined
@@ -389,6 +392,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           body.tools?.some(
             (tool) => tool.function.name === 'propose_brain_item',
           ) ?? false
+        if (writeback && failWriteBackModelRequests > 0) {
+          failWriteBackModelRequests -= 1
+          response.writeHead(400).end('{"error":"G523_WRITE_BACK_FAILURE"}')
+          return
+        }
         const visibleText = JSON.stringify(body.messages)
         const observations = {
           markers: [allowedMarker, ...deniedMarkers].filter((marker) =>
@@ -3141,6 +3149,41 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         expect(proposalEvidence.itemIds).not.toContain(id)
       }
     }, 90_000)
+
+    it('retries a failed write-back turn on a fresh submission and files the claim once', async () => {
+      failWriteBackModelRequests = 1
+      const response = await harness!.fetch('/start', {
+        method: 'POST',
+        body: JSON.stringify({ agentId, issueId, runId }),
+      })
+      expect(response.status, await response.clone().text()).toBe(200)
+      const logPattern = (event: string) =>
+        new RegExp(`${event.replaceAll('.', '\\.')}[^\n]*${runId}`, 'g')
+      await expect
+        .poll(() => JSON.stringify(harness!.getLogs()), { timeout: 90_000 })
+        .toMatch(logPattern('agent_do.brain_write_back.completed'))
+      const logs = JSON.stringify(harness!.getLogs())
+      expect(failWriteBackModelRequests).toBe(0)
+      expect(logs).toMatch(logPattern('run_workflow.brain_write_back_retrying'))
+      expect(
+        logs.match(logPattern('agent_do.brain_write_back.completed')),
+      ).toHaveLength(1)
+      const [run] = await database!.db
+        .select()
+        .from(schema.issueRun)
+        .where(eq(schema.issueRun.id, runId))
+      expect(run?.status, run?.error ?? 'Run did not succeed').toBe('succeeded')
+      const proposals = await database!.db
+        .select()
+        .from(schema.brainWriteProposal)
+        .where(
+          eq(
+            schema.brainWriteProposal.runId,
+            `brain-write-back:issue:${runId}`,
+          ),
+        )
+      expect(proposals).toHaveLength(1)
+    }, 120_000)
     it('retains owner-private retrieval in a real private chat', async () => {
       modelMode = 'chat'
       const start = modelRequests.length
