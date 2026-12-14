@@ -8,6 +8,7 @@ import {
 import {
   MAX_MEMBERS_SCOPE_USER_IDS,
   membersScope,
+  orgScope,
 } from '@garden/brain/domain/scope'
 import { WriteConflict } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
@@ -281,11 +282,19 @@ const meetingAuthor = (item: BrainItem | null) =>
   item?.origin.actor._tag === 'Human' ? item.origin.actor.userId : undefined
 
 const meetingAudience = (
-  item: Pick<BrainItem, 'scope'> | null,
-): readonly string[] =>
-  item?.scope?.kind === 'members' ? item.scope.userIds : []
+  item: Pick<BrainItem, 'attendeeUserIds'> | null,
+): readonly string[] => item?.attendeeUserIds ?? []
 
-const attendeeKeys = (item: Pick<BrainItem, 'scope'> | null) =>
+const meetingVisibility = (item: NewBrainItem, approved: boolean) => {
+  const attendeeUserIds = [...new Set(meetingAudience(item))].sort()
+  return {
+    ...item,
+    attendeeUserIds,
+    scope: approved ? orgScope() : membersScope(attendeeUserIds),
+  }
+}
+
+const attendeeKeys = (item: Pick<BrainItem, 'attendeeUserIds'> | null) =>
   new Map(meetingAudience(item).map((id) => [personSourceKey(id), id]))
 
 /** Records each Person in `relinked` before changing their link. */
@@ -611,7 +620,9 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     let item = stored
     const ifRevision = stored === null ? null : (stored.revision ?? '')
     if (change.item) {
-      item = yield* brain.addItem(change.item, { ifRevision })
+      item = yield* brain.addItem(meetingVisibility(change.item, false), {
+        ifRevision,
+      })
       unconfirmed ||= stored === null
     } else if (deletes) {
       yield* brain.deleteMeeting({
@@ -720,7 +731,7 @@ export const keepMembers = (
     ? { item: null }
     : {
         restricts: true,
-        item: { ...item, scope: membersScope(audience) },
+        item: { ...item, attendeeUserIds: audience },
         people: new Map(),
       }
 }
@@ -1044,7 +1055,6 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
         }),
     }
 
-    const scope = membersScope(audience)
     if (details !== undefined) {
       const origin =
         item !== null && meetingAuthor(item) === userId
@@ -1064,7 +1074,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
           body: details.body,
           occurredAt: DateTime.makeUnsafe(details.occurredAt),
           canonical: { type: 'gcal', value: key },
-          scope,
+          attendeeUserIds: audience,
           origin,
         },
       }
@@ -1089,7 +1099,7 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
       ...change,
       item: {
         ...item,
-        scope,
+        attendeeUserIds: audience,
         body,
         summary: restored ? '' : item.summary,
       },

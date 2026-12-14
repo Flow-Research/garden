@@ -79,7 +79,7 @@ const fileFilter = (workspaceId: string, fileId: string) =>
     eq(meetingNotes.fileId, fileId),
   )
 
-const audience = (item: BrainItem | null): readonly string[] =>
+const documentAudience = (item: BrainItem | null): readonly string[] =>
   item?.scope?.kind === 'members' ? item.scope.userIds : []
 
 /**
@@ -144,9 +144,10 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   const audiences = meetings.map((item, index) => {
     const pending = attachedLedger[index]?.pending ?? null
     if (item === null) return pending ?? []
+    const attendees = item.attendeeUserIds ?? []
     return pending === null
-      ? audience(item)
-      : audience(item).filter((id) => pending.includes(id))
+      ? attendees
+      : attendees.filter((id) => pending.includes(id))
   })
   const [first = [], ...rest] = audiences
   // Until text fills it, a placeholder reveals that notes exist, so only its
@@ -184,7 +185,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   const userIds = first.filter(
     (id) =>
       rest.every((ids) => ids.includes(id)) &&
-      ((!narrowOnly && sharing) || audience(document).includes(id)),
+      ((!narrowOnly && sharing) || documentAudience(document).includes(id)),
   )
 
   if (document !== null) {

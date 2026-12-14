@@ -273,7 +273,8 @@ function mockNotesSources() {
         type: 'meeting',
         label: 'Test',
         indexed: false,
-        scope: { kind: 'members', userIds: [userId] },
+        scope: { kind: 'org' },
+        attendeeUserIds: [userId],
         origin: {
           actor: { _tag: 'Human', userId },
           at: DateTime.makeUnsafe('2026-12-10'),

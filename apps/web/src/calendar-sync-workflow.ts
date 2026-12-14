@@ -490,7 +490,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           key: row.meetingKey,
           type: 'meeting',
         })
-        if (meeting?.scope?.kind !== 'members') {
+        const attendees = meeting?.attendeeUserIds
+        if (!attendees?.length) {
           logger.info('meeting_notes.skipped', {
             ...owner,
             reason: 'meeting_missing',
@@ -503,13 +504,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           row.fileId,
         )
         const eligible = new Set(members.map(({ id }) => id))
-        const memberIds = [
-          ...new Set([row.leadUserId, ...meeting.scope.userIds]),
-        ].filter(
-          (id) =>
-            eligible.has(id) &&
-            meeting.scope?.kind === 'members' &&
-            meeting.scope.userIds.includes(id),
+        const memberIds = [...new Set([row.leadUserId, ...attendees])].filter(
+          (id) => eligible.has(id) && attendees.includes(id),
         )
         const outcome = yield* readMeetingNotes(env, {
           workspaceId,
