@@ -1,0 +1,137 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { InboxItem } from '@garden/core/types'
+import { LoadError } from '@garden/ui/components/common/load-error'
+import { Button } from '@garden/ui/components/ui/button'
+import { toast } from 'sonner'
+import { api, ApiError } from '@/lib/api'
+import type { MeetingApprovalDecision } from '@/lib/server/validation/meeting-approval'
+import { inboxKeys, meetingApprovalOptions } from '@/lib/inbox/queries'
+
+function reviewUnavailable(error: unknown) {
+  return (
+    error instanceof ApiError && (error.status === 404 || error.status === 409)
+  )
+}
+
+/** Reviews the exact version returned by the owner/admin endpoint. */
+export function MeetingApprovalDetail({
+  item,
+  approvalId,
+}: {
+  item: InboxItem
+  approvalId: string
+}) {
+  const client = useQueryClient()
+  const listKey = inboxKeys.list(item.workspace_id)
+  const options = meetingApprovalOptions(item, approvalId)
+  const refreshInbox = () => client.invalidateQueries({ queryKey: listKey })
+  const decision = useMutation({
+    mutationFn: (input: MeetingApprovalDecision) =>
+      api.resolveMeetingApproval(approvalId, input),
+    onSuccess: ({ status }) => {
+      client.setQueryData<InboxItem[]>(listKey, (items) =>
+        items?.filter((entry) => entry.id !== item.id),
+      )
+      client.removeQueries({ queryKey: options.queryKey })
+      toast.success(
+        status === 'approved'
+          ? 'Meeting notes approved'
+          : 'Meeting notes rejected',
+      )
+    },
+    onError: (error) => {
+      if (reviewUnavailable(error))
+        client.removeQueries({ queryKey: options.queryKey })
+      toast.error(
+        error instanceof ApiError && error.status === 503
+          ? error.message
+          : reviewUnavailable(error)
+            ? 'This request has changed. Reload your Inbox.'
+            : 'Could not save your decision. Try again.',
+      )
+    },
+    onSettled: refreshInbox,
+  })
+
+  const review = useQuery({
+    ...options,
+    enabled:
+      decision.isIdle ||
+      (decision.isError && !reviewUnavailable(decision.error)),
+  })
+  if (reviewUnavailable(review.error) || reviewUnavailable(decision.error)) {
+    return (
+      <div className="space-y-3 text-sm">
+        <p role="alert">These notes are no longer available for review.</p>
+        <Button size="sm" variant="outline" onClick={() => void refreshInbox()}>
+          Reload Inbox
+        </Button>
+      </div>
+    )
+  }
+  if (review.isError) {
+    return (
+      <LoadError
+        message="Could not load the meeting notes."
+        retrying={review.isFetching}
+        onRetry={() => void review.refetch()}
+      />
+    )
+  }
+  if (review.isPending) {
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        Loading meeting notes…
+      </p>
+    )
+  }
+  const { meetings, body, modifiedTime } = review.data
+  return (
+    <article className="ph-no-capture space-y-4 rounded-lg border bg-card p-4 text-sm sm:p-5">
+      <ul className="space-y-3">
+        {meetings.map((meeting, index) => (
+          <li key={index}>
+            <h3 className="break-words font-semibold">{meeting.title}</h3>
+            {meeting.occurredAt && (
+              <time
+                className="text-xs text-muted-foreground"
+                dateTime={meeting.occurredAt}
+              >
+                {new Date(meeting.occurredAt).toLocaleString(undefined, {
+                  dateStyle: 'medium',
+                  timeStyle: 'short',
+                })}
+              </time>
+            )}
+          </li>
+        ))}
+      </ul>
+      <div className="border-y py-4 leading-relaxed whitespace-pre-wrap break-words">
+        {body}
+      </div>
+      <p className="text-muted-foreground">
+        Approving shares{' '}
+        {meetings.length === 1 ? 'this meeting' : 'all listed meetings'} and
+        this version of the notes with everyone in the workspace. Later edits to
+        the notes need a new approval.
+      </p>
+      <div className="flex gap-2">
+        <Button
+          size="sm"
+          disabled={decision.isPending}
+          onClick={() => decision.mutate({ action: 'approve', modifiedTime })}
+        >
+          Approve
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={decision.isPending}
+          onClick={() => decision.mutate({ action: 'reject', modifiedTime })}
+        >
+          Reject
+        </Button>
+      </div>
+    </article>
+  )
+}

@@ -22,22 +22,26 @@ export function InboxListItemV2({
   eventCount,
   isSelected,
   onClick,
+  onPreload,
   onArchive,
 }: {
   item: InboxItem
   eventCount: number
   isSelected: boolean
   onClick: () => void
+  onPreload?: () => void
   onArchive: () => void
 }) {
   const { getActorName } = useActorName()
   const actorName =
-    item.details?.actor_name ??
-    getActorName(
-      item.actor_type ?? item.recipient_type,
-      item.actor_id ?? item.recipient_id,
-    ) ??
-    'Garden'
+    item.type === 'meeting_approval'
+      ? 'Garden'
+      : (item.details?.actor_name ??
+        getActorName(
+          item.actor_type ?? item.recipient_type,
+          item.actor_id ?? item.recipient_id,
+        ) ??
+        'Garden')
 
   // The row and Archive are siblings. Archive used to sit inside a
   // role="button" row with its own key handler, so Enter on it fired it
@@ -52,6 +56,8 @@ export function InboxListItemV2({
       <button
         type="button"
         onClick={onClick}
+        onFocus={onPreload}
+        onPointerEnter={onPreload}
         aria-current={isSelected ? 'true' : undefined}
         className="grid min-h-20.25 w-full cursor-pointer grid-cols-[32px_minmax(0,1fr)] gap-x-3 px-3 py-3 pr-10 text-left"
       >
