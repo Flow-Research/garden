@@ -41,7 +41,11 @@ import {
   logBrainSyncDrainFailure,
   runBrainSyncDrain,
 } from '@/lib/server/brain-sync/run'
-import { BrainSyncTicker } from '@/lib/server/brain-sync/ticker'
+import {
+  BrainSyncTicker,
+  ensureBrainSyncTicker,
+  logBrainSyncTickerFailure,
+} from '@/lib/server/brain-sync/ticker'
 import { brainSyncCrons } from '../../../deploy-targets.mjs'
 import {
   createGardenLogger,
@@ -369,8 +373,8 @@ async function logReturnedErrorResponse(input: {
  * One job per Cron Trigger pattern. Cloudflare dispatches a separate
  * `scheduled` event for each pattern in `triggers.crons`, so jobs fail
  * independently. The shared keys equal the crons in `wrangler.jsonc` and
- * `alchemy.run.ts`; the Brain sync drain runs under every target's
- * `brainSyncCron`. `server.test.ts` checks both.
+ * `alchemy.run.ts`; the Brain sync job arms the ticker and drains under every
+ * target's `brainSyncCron`. `server.test.ts` checks both.
  */
 const scheduledJobs: Record<
   string,
@@ -392,6 +396,9 @@ const scheduledJobs: Record<
     brainSyncCrons.map((cron) => [
       cron,
       async (env: ServerEnv) => {
+        // Arm first, so a slow drain never delays restoring the ticker.
+        const armed = await ensureBrainSyncTicker(env)
+        if (armed.isErr()) logBrainSyncTickerFailure(armed.error)
         const result = await runBrainSyncDrain(env)
         if (result.isErr()) {
           logBrainSyncDrainFailure(result.error)

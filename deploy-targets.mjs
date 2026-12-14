@@ -63,8 +63,8 @@ export const deploymentTargets = {
   },
   dev: {
     key: 'dev',
-    // Every 30 minutes lets the dev Neon compute suspend between drains.
-    brainSyncCron: '*/30 * * * *',
+    // Same cadence as staging, so dev shows what users get.
+    brainSyncCron: '* * * * *',
     brainSyncTickSeconds: 2,
     branch: 'dev',
     stackName: 'garden-dev',

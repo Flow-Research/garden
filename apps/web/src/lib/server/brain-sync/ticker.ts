@@ -65,6 +65,16 @@ export class BrainSyncTickerError extends TaggedError('BrainSyncTickerError')<{
   readonly cause: unknown
 }>() {}
 
+/** Logs a failure to arm the ticker. */
+export function logBrainSyncTickerFailure(error: BrainSyncTickerError) {
+  logger.error('brain_sync.ticker_arm_failed', {
+    error_type: error._tag,
+    code: 'ticker_arm_failed',
+    message:
+      error.cause instanceof Error ? error.cause.message : String(error.cause),
+  })
+}
+
 /**
  * Makes sure this target's ticker is scheduled. The Brain sync cron calls it
  * every minute, so a deploy or a lost schedule costs at most a minute of

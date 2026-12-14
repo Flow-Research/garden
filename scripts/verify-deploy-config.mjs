@@ -562,7 +562,7 @@ assert.deepEqual(
   [],
 )
 assert.equal(deploymentTargets.staging.brainSyncCron, '* * * * *')
-assert.equal(deploymentTargets.dev.brainSyncCron, '*/30 * * * *')
+assert.equal(deploymentTargets.dev.brainSyncCron, '* * * * *')
 assert.equal(deploymentTargets.staging.brainSyncTickSeconds, 2)
 assert.equal(deploymentTargets.dev.brainSyncTickSeconds, 2)
 

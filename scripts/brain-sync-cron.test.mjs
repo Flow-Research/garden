@@ -11,7 +11,7 @@ const valid = {
   },
   alchemySource: 'crons: [...(deployTarget.brainSyncCron === null ? [] : [x])]',
   serverSource:
-    '...Object.fromEntries(brainSyncCrons.map((cron) => [cron, job]))',
+    '...Object.fromEntries(brainSyncCrons.map((cron) => [cron, job])); await ensureBrainSyncTicker(env)',
   registeredCrons: ['* * * * *', '*/30 * * * *'],
 }
 
@@ -81,6 +81,7 @@ test('refuses a deploy or Worker that ignores the target value', () => {
     [
       'alchemy.run.ts does not deploy deployTarget.brainSyncCron',
       'apps/web/src/server.ts does not register a job for each brainSyncCron',
+      'apps/web/src/server.ts does not arm the Brain sync ticker from the cron',
     ],
   )
 })

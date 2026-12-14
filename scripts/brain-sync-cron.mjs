@@ -15,7 +15,7 @@ export function isFiveFieldCron(value) {
  * Every target must choose both values deliberately (null for none), preview
  * and eval must not drain, a ticker needs a cron to re-arm it, alchemy.run.ts
  * must deploy the cron, and the Worker must register the drain job under each
- * cron.
+ * cron and arm the ticker from it.
  */
 export function brainSyncCronProblems({
   targets,
@@ -66,6 +66,10 @@ export function brainSyncCronProblems({
       'apps/web/src/server.ts does not register a job for each brainSyncCron',
     )
   }
-
+  if (!/\bensureBrainSyncTicker\(/.test(serverSource)) {
+    problems.push(
+      'apps/web/src/server.ts does not arm the Brain sync ticker from the cron',
+    )
+  }
   return problems
 }
