@@ -9,7 +9,8 @@ import {
 } from '@/lib/server/brain-sync/run'
 
 /**
- * Drains this workspace's Brain sync notes once. Exists only on the `eval`
+ * Drains one batch of this workspace's Brain sync notes, so each call does a
+ * bounded amount of work. Exists only on the `eval`
  * target, which has no drain cron: the eval runner calls it after loading
  * its test company. Owners and admins only.
  */
@@ -28,6 +29,7 @@ export const Route = createFileRoute('/api/workspaces/$id/brain-sync/drain')({
 
         const result = await runBrainSyncDrain(appContext.env, {
           workspaceId: params.id,
+          budgetMs: 0,
         })
         return result.match({
           ok: (summary) => Response.json(summary),

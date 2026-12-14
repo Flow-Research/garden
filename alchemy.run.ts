@@ -212,6 +212,9 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       'EXECUTOR_MCP_EXECUTION_OWNER',
       { className: 'ExecutorMcpExecutionOwnerDirectory' },
     ),
+    BRAIN_SYNC_TICKER: Cloudflare.DurableObject('BRAIN_SYNC_TICKER', {
+      className: 'BrainSyncTicker',
+    }),
     EXECUTOR_SECRET_KEY: Config.redacted('EXECUTOR_SECRET_KEY'),
     BRAIN_FILES: brainFiles,
     FILES: files,
