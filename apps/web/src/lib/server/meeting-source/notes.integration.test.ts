@@ -595,7 +595,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           text: 'Must never be saved',
           modifiedTime: editedModifiedTime,
         }),
-      ).resolves.toEqual({ kind: 'skipped' })
+      ).resolves.toEqual({ kind: 'skipped', reason: 'reader_ineligible' })
       await expect(document()).resolves.toMatchObject({
         body: 'Decisions\nNext steps\n',
         scope: membersScope([ada.id]),
@@ -678,7 +678,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       }
       await expect(
         save({ memberId: tunde.id, text: 'Fetched while invited', writer }),
-      ).resolves.toEqual({ kind: 'skipped' })
+      ).resolves.toEqual({ kind: 'skipped', reason: 'reader_ineligible' })
       expect(interleaved).toBe(true)
       // The placeholder was scoped to Tunde alone, so it must not outlive the
       // save that can no longer fill it.
@@ -727,7 +727,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const placeholder = await document()
       await expect(
         save({ memberId: tunde.id, text: 'Fetched while invited' }),
-      ).resolves.toEqual({ kind: 'skipped' })
+      ).resolves.toEqual({ kind: 'skipped', reason: 'reader_ineligible' })
       await expect(document()).resolves.toMatchObject({
         id: placeholder?.id,
         revision: placeholder?.revision,
@@ -754,7 +754,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             },
           ),
         ),
-      ).resolves.toEqual({ kind: 'skipped' })
+      ).resolves.toEqual({ kind: 'skipped', reason: 'reader_ineligible' })
       await expect(document()).resolves.toBeNull()
     })
 
@@ -799,7 +799,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           text: 'Detached private text',
           modifiedTime: editedModifiedTime,
         }),
-      ).resolves.toEqual({ kind: 'skipped' })
+      ).resolves.toEqual({ kind: 'skipped', reason: 'reader_ineligible' })
       await expect(document()).resolves.toMatchObject({
         id: shared?.id,
         body: shared?.body,
@@ -1283,7 +1283,10 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             return yield* brain.linkItems(...args)
           }),
       }
-      await expect(save({ writer })).resolves.toEqual({ kind: 'skipped' })
+      await expect(save({ writer })).resolves.toEqual({
+        kind: 'skipped',
+        reason: 'audience_empty',
+      })
       expect(deleted).toBe(true)
       await expect(meeting()).resolves.toBeNull()
       await expect(document()).resolves.toBeNull()

@@ -235,7 +235,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
         .set({ modifiedTime: null })
         .where(fileFilter(workspaceId, fileId)),
     )
-    return { kind: 'skipped' } as const
+    return { kind: 'skipped', reason: 'audience_empty' } as const
   }
 
   if (text !== undefined) {
@@ -274,12 +274,13 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
           itemId: document.id,
           ifRevision: document.revision ?? '',
         })
-      return { kind: 'skipped' } as const
+      return { kind: 'skipped', reason: 'reader_ineligible' } as const
     }
   }
 
   if (document === null) {
-    if (text === undefined) return { kind: 'skipped' } as const
+    if (text === undefined)
+      return { kind: 'skipped', reason: 'document_missing' } as const
     yield* brain.addItem(
       {
         tenantId: workspaceId,

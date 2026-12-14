@@ -545,6 +545,13 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           { db, brain, workspaceId },
           { ...outcome, row },
         )
+        if (result.kind === 'skipped') {
+          logger.info('meeting_notes.skipped', {
+            ...owner,
+            reason: result.reason,
+          })
+          return
+        }
         if (result.kind === 'oversized')
           logger.warn('meeting_notes.oversized', { ...owner })
       }).pipe(Effect.provide(live)),

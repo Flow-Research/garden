@@ -468,6 +468,18 @@ describe('Calendar sync', () => {
         notesReader.mockReturnValue(Effect.succeed({ kind: 'unchanged' })),
     },
     {
+      reason: 'reader_ineligible',
+      level: 'info',
+      arrange: () => {
+        notesReader.mockReturnValue(
+          Effect.succeed({ ...exportedNotes, memberId: userId }),
+        )
+        notesWriter.mockReturnValue(
+          Effect.succeed({ kind: 'skipped', reason: 'reader_ineligible' }),
+        )
+      },
+    },
+    {
       reason: 'attachment_removed',
       level: 'info',
       arrange: () =>
