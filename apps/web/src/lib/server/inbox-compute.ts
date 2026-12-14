@@ -1,5 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { and, count, desc, eq, inArray, like, ne, or, sql } from 'drizzle-orm'
+import {
+  and,
+  count,
+  desc,
+  eq,
+  inArray,
+  like,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm'
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
 import { appEnv } from '@/lib/server/env'
@@ -1039,7 +1050,6 @@ async function persistInboxSourceItems(args: {
     'wp_review:',
     'failed_run:',
     'brain_proposal:',
-    'meeting_approval:',
   ]
   const staleFilter = and(
     visibleFilter,
@@ -1055,6 +1065,31 @@ async function persistInboxSourceItems(args: {
     .update(schema.inboxItem)
     .set({ archived: true, read: true, updatedAt: now })
     .where(staleFilter)
+  // Losing the reviewer role only hides a card, so promotion restores it. A
+  // request that is no longer pending retires the card for every recipient.
+  await db
+    .update(schema.inboxItem)
+    .set({ archived: true, read: true, updatedAt: now })
+    .where(
+      and(
+        visibleFilter,
+        eq(schema.inboxItem.type, 'meeting_approval'),
+        notInArray(
+          schema.inboxItem.itemKey,
+          db
+            .select({
+              key: sql<string>`'meeting_approval:' || ${schema.meetingApproval.id}`,
+            })
+            .from(schema.meetingApproval)
+            .where(
+              and(
+                eq(schema.meetingApproval.workspaceId, args.workspaceId),
+                eq(schema.meetingApproval.status, 'pending'),
+              ),
+            ),
+        ),
+      ),
+    )
 
   return computeInboxItems({
     db,

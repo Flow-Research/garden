@@ -28,26 +28,29 @@ export function MeetingApprovalDetail({
   const decision = useMutation({
     mutationFn: (input: MeetingApprovalDecision) =>
       api.resolveMeetingApproval(approvalId, input),
-    onSuccess: ({ status }) => {
+    onSuccess: (result) => {
       client.setQueryData<InboxItem[]>(listKey, (items) =>
         items?.filter((entry) => entry.id !== item.id),
       )
       client.removeQueries({ queryKey: options.queryKey })
-      toast.success(
-        status === 'approved'
-          ? 'Meeting notes approved'
-          : 'Meeting notes rejected',
-      )
+      if (result.deferred)
+        toast.warning(
+          'Approved. Sharing failed and will be retried on the next Calendar sync.',
+        )
+      else
+        toast.success(
+          result.status === 'approved'
+            ? 'Meeting notes approved'
+            : 'Meeting notes rejected',
+        )
     },
     onError: (error) => {
       if (reviewUnavailable(error))
         client.removeQueries({ queryKey: options.queryKey })
       toast.error(
-        error instanceof ApiError && error.status === 503
-          ? error.message
-          : reviewUnavailable(error)
-            ? 'This request has changed. Reload your Inbox.'
-            : 'Could not save your decision. Try again.',
+        reviewUnavailable(error)
+          ? 'This request has changed. Reload your Inbox.'
+          : 'Could not save your decision. Try again.',
       )
     },
     onSettled: refreshInbox,

@@ -175,8 +175,15 @@ describe('inbox recipient scoping (integration)', () => {
       .update(schema.member)
       .set({ role: 'member' })
       .where(eq(schema.member.userId, adminId))
-    expect(await computeInboxItems(admin)).toEqual([])
+    expect(await reconcileInboxItems(admin)).toEqual([])
     expect(await computeInboxUnreadCount(admin)).toBe(0)
+    await testDb.db
+      .update(schema.member)
+      .set({ role: 'admin' })
+      .where(eq(schema.member.userId, adminId))
+    expect(
+      (await computeInboxItems(admin)).some((item) => item.id === key),
+    ).toBe(true)
     await testDb.db
       .update(schema.meetingApproval)
       .set({ status: 'superseded' })

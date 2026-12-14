@@ -240,10 +240,10 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         ...env,
         HELIX_URL: undefined,
       })
-      expect(response.status).toBe(503)
-      expect(await response.json()).toMatchObject({
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
         status: 'approved',
-        error: expect.stringMatching(/retried/),
+        deferred: true,
       })
       expect(await rows()).toMatchObject([
         { status: 'approved', decidedBy: owner.userId, publishedAt: null },

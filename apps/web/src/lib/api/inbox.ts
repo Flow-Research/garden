@@ -98,11 +98,14 @@ export function getMeetingApproval(
   )
 }
 
-/** Binds a reviewer’s decision to the Drive version they read. */
+/**
+ * Binds a reviewer’s decision to the Drive version they read. A `deferred`
+ * approval is committed; Calendar sync retries sharing it.
+ */
 export function resolveMeetingApproval(
   id: string,
   decision: MeetingApprovalDecision,
-): Promise<{ status: 'approved' | 'rejected' }> {
+): Promise<{ status: 'approved' | 'rejected'; deferred?: true }> {
   return getApiTransport().request(
     `/api/meetings/approvals/${encodeURIComponent(id)}/resolve`,
     { method: 'POST', body: JSON.stringify(decision) },

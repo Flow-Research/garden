@@ -14,15 +14,9 @@ import { parseJsonBody } from '@/lib/server/validation/common'
 import { meetingApprovalDecisionSchema } from '@/lib/server/validation/meeting-approval'
 import { requireMeetingApproval, staleReview } from '../-request'
 
-const deferredShare = () =>
-  json(
-    {
-      status: 'approved',
-      error:
-        'Approved. Sharing failed and will be retried on the next Calendar sync.',
-    },
-    503,
-  )
+// The decision is committed, so the client must close the review rather than
+// offer a retry. The Calendar Workflow retries publication.
+const deferredShare = () => json({ status: 'approved', deferred: true })
 
 export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
   server: {

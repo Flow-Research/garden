@@ -54,7 +54,9 @@ vi.mock('../../navigation', async () => {
 vi.mock('@/features/navigation/use-surface-navigation', () => ({
   useSurfaceNavigation: () => ({ openIssue: vi.fn() }),
 }))
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('sonner', () => ({
+  toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
+}))
 vi.mock('@/lib/workspace/hooks', () => ({
   useActorName: () => ({ getActorName: () => 'Ada' }),
 }))
@@ -342,21 +344,28 @@ describe('Inbox meeting approvals', () => {
     await waitFor(() => expect(api.listInbox).toHaveBeenCalled())
   })
 
-  it('explains a deferred share without asking for another decision', async () => {
-    const message =
-      'Approved. Sharing will be retried on the next Calendar sync.'
-    vi.mocked(api.resolveMeetingApproval).mockRejectedValueOnce(
-      new ApiError({
-        status: 503,
-        statusText: 'Service Unavailable',
-        message,
-      }),
-    )
+  it('closes a deferred share even when the Inbox refresh fails', async () => {
+    vi.mocked(api.resolveMeetingApproval).mockResolvedValueOnce({
+      status: 'approved',
+      deferred: true,
+    })
     nav.setSearch(`item=${item.id}`)
-    renderInbox([item])
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message))
+    const { queryClient } = renderInbox([item])
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+    vi.mocked(api.listInbox).mockRejectedValueOnce(new Error('offline'))
+    fireEvent.click(approve)
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/retried/),
+      ),
+    )
     await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
+    expect(
+      queryClient.getQueryData(
+        meetingApprovalOptions(item, 'review-id').queryKey,
+      ),
+    ).toBeUndefined()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
     expect(api.resolveMeetingApproval).toHaveBeenCalledTimes(1)
   })
 
