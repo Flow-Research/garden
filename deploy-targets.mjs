@@ -7,6 +7,9 @@ import { createHash } from 'node:crypto'
 export const deploymentTargets = {
   staging: {
     key: 'staging',
+    // Brain sync drain cadence (docs/concepts/features/brain-sync.md). Every
+    // minute keeps search fresh; it also keeps the Neon compute awake.
+    brainSyncCron: '* * * * *',
     branch: 'main',
     // Alchemy v2 already owns staging under this stack/stage pair. Renaming
     // the product target must not create a second owner for existing resources.
@@ -56,6 +59,8 @@ export const deploymentTargets = {
   },
   dev: {
     key: 'dev',
+    // Every 30 minutes lets the dev Neon compute suspend between drains.
+    brainSyncCron: '*/30 * * * *',
     branch: 'dev',
     stackName: 'garden-dev',
     stage: 'dev',
@@ -100,6 +105,9 @@ export const deploymentTargets = {
   },
   preview: {
     key: 'preview',
+    // Preview shares the live Postgres origin, so a drain would copy
+    // production rows into the preview Brain.
+    brainSyncCron: null,
     branch: null,
     stackName: 'garden-preview',
     stage: 'preview',
@@ -145,6 +153,8 @@ export const deploymentTargets = {
   },
   eval: {
     key: 'eval',
+    // The eval runner drains once through the eval-only drain route.
+    brainSyncCron: null,
     // Workers Builds never deploys eval. GitHub Actions runs deploy:eval at the
     // start of each eval run (docs/specs/eval-copy.md, decision 1).
     branch: null,
@@ -205,6 +215,18 @@ export const deploymentTargets = {
     neonDatabaseName: 'garden-eval',
   },
 }
+
+/**
+ * Every distinct Brain sync drain cron. The Worker registers the drain job
+ * under each, so a target's cron always has a job.
+ */
+export const brainSyncCrons = [
+  ...new Set(
+    Object.values(deploymentTargets)
+      .map((target) => target.brainSyncCron)
+      .filter((cron) => cron !== null),
+  ),
+]
 
 export function deploymentTargetFromEnv(
   value = process.env.GARDEN_DEPLOY_TARGET,
