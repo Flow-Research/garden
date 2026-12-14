@@ -10,11 +10,12 @@ import {
   toCommentReaction,
 } from '@/lib/server/control-plane'
 import { requireIssueAccess } from '@/lib/server/issue-access'
+import { getCommentIssueId } from '@/lib/server/queries/issues'
 import {
-  addReactionRow,
-  getCommentIssueId,
-  removeReactionRow,
-} from '@/lib/server/queries/issues'
+  addReaction,
+  removeReaction,
+} from '@/lib/server/issues/reactions-service'
+import { serviceErrorResponse } from '@/lib/server/service-error-response'
 
 async function loadCommentIssueId(
   appContext: ReturnType<typeof requireAppRequestContext>,
@@ -42,15 +43,17 @@ export const Route = createFileRoute('/api/comments/$id/reactions')({
         const access = await requireIssueAccess(appContext, issueId)
         if (access instanceof Response) return access
 
-        const row = await addReactionRow(access.db, {
+        const added = await addReaction(access.db, {
           workspaceId: access.issue.workspaceId,
           target: { kind: 'comment', commentId: params.id },
           actor: { actorType: 'member', actorId: access.session.user.id },
           emoji: bodyResult.value.emoji,
         })
-        return Response.json(
-          toCommentReaction({ ...row, commentId: params.id }),
-        )
+        return added.match({
+          ok: (row) =>
+            Response.json(toCommentReaction({ ...row, commentId: params.id })),
+          err: (error) => serviceErrorResponse(error),
+        })
       },
       /** Removes the caller's reaction with the emoji in the body. */
       DELETE: async ({ context, request, params }) => {
@@ -67,12 +70,15 @@ export const Route = createFileRoute('/api/comments/$id/reactions')({
         const access = await requireIssueAccess(appContext, issueId)
         if (access instanceof Response) return access
 
-        await removeReactionRow(access.db, {
+        const removed = await removeReaction(access.db, {
           target: { kind: 'comment', commentId: params.id },
           actor: { actorType: 'member', actorId: access.session.user.id },
           emoji: bodyResult.value.emoji,
         })
-        return new Response(null, { status: 204 })
+        return removed.match({
+          ok: () => new Response(null, { status: 204 }),
+          err: (error) => serviceErrorResponse(error),
+        })
       },
     },
   },

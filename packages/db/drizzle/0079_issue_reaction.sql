@@ -1,3 +1,8 @@
+-- The foreign keys below block writes to "organization", "issue" and
+-- "issue_comment". If one is busy, fail the deploy rather than queue every
+-- later write behind it.
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 CREATE TABLE "issue_reaction" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"workspace_id" uuid NOT NULL,

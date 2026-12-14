@@ -6,7 +6,11 @@ import {
 } from '@/lib/server/validation/issues'
 import { badRequest, toIssueReaction } from '@/lib/server/control-plane'
 import { requireIssueAccess } from '@/lib/server/issue-access'
-import { addReactionRow, removeReactionRow } from '@/lib/server/queries/issues'
+import {
+  addReaction,
+  removeReaction,
+} from '@/lib/server/issues/reactions-service'
+import { serviceErrorResponse } from '@/lib/server/service-error-response'
 
 export const Route = createFileRoute('/api/issues/$id/reactions')({
   server: {
@@ -24,15 +28,19 @@ export const Route = createFileRoute('/api/issues/$id/reactions')({
         )
         if (bodyResult.isErr()) return badRequest(bodyResult.error.message)
 
-        const row = await addReactionRow(access.db, {
+        const added = await addReaction(access.db, {
           workspaceId: access.issue.workspaceId,
           target: { kind: 'issue', issueId: access.issue.id },
           actor: { actorType: 'member', actorId: access.session.user.id },
           emoji: bodyResult.value.emoji,
         })
-        return Response.json(
-          toIssueReaction({ ...row, issueId: access.issue.id }),
-        )
+        return added.match({
+          ok: (row) =>
+            Response.json(
+              toIssueReaction({ ...row, issueId: access.issue.id }),
+            ),
+          err: (error) => serviceErrorResponse(error),
+        })
       },
       /** Removes the caller's reaction with the emoji in the body. */
       DELETE: async ({ context, request, params }) => {
@@ -47,12 +55,15 @@ export const Route = createFileRoute('/api/issues/$id/reactions')({
         )
         if (bodyResult.isErr()) return badRequest(bodyResult.error.message)
 
-        await removeReactionRow(access.db, {
+        const removed = await removeReaction(access.db, {
           target: { kind: 'issue', issueId: access.issue.id },
           actor: { actorType: 'member', actorId: access.session.user.id },
           emoji: bodyResult.value.emoji,
         })
-        return new Response(null, { status: 204 })
+        return removed.match({
+          ok: () => new Response(null, { status: 204 }),
+          err: (error) => serviceErrorResponse(error),
+        })
       },
     },
   },

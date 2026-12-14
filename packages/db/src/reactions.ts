@@ -54,6 +54,7 @@ export async function addReaction(
     actor: ReactionActor
     emoji: string
   },
+  retriesLeft = 1,
 ): Promise<IssueReactionRow> {
   const { target, actor, emoji } = args
   const conflictTarget =
@@ -87,11 +88,12 @@ export async function addReaction(
     .from(schema.issueReaction)
     .where(and(targetCondition(target), actorEmojiCondition(actor, emoji)))
     .limit(1)
-  if (!existing) {
-    // The conflicting row was deleted between the insert and this read.
-    return await addReaction(db, args)
-  }
-  return existing
+  if (existing) return existing
+  // The conflicting row was deleted between the insert and this read, by the
+  // same actor removing the reaction. Try once more, then give up so a
+  // add/remove loop cannot keep this request running.
+  if (retriesLeft > 0) return await addReaction(db, args, retriesLeft - 1)
+  throw new Error('Reaction changed during add; try again')
 }
 
 /** Delete the actor's reaction with this emoji. Missing rows are a no-op. */

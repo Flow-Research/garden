@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
+import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Route as CommentReactionsRoute } from '../comments/$id/reactions'
 import { Route as IssueRoute } from './$id'
@@ -48,12 +49,13 @@ describe('issue and comment reactions (integration)', () => {
 
   async function callAs(args: {
     route: unknown
-    method: 'GET' | 'POST' | 'DELETE'
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE'
     url: string
     workspaceId: string
     userId: string
     params: Record<string, string>
     body?: unknown
+    role?: 'owner' | 'member'
   }): Promise<Response> {
     const request = jsonRequest(
       `https://garden.test${args.url}`,
@@ -66,7 +68,12 @@ describe('issue and comment reactions (integration)', () => {
       args.method,
     )(
       invocation(
-        makeContext({ testDb, userId: args.userId, role: 'member', request }),
+        makeContext({
+          testDb,
+          userId: args.userId,
+          role: args.role ?? 'member',
+          request,
+        }),
         request,
         args.params,
         new URL(request.url).pathname,
@@ -185,6 +192,106 @@ describe('issue and comment reactions (integration)', () => {
       reactions: [
         expect.objectContaining({ emoji: '👍', actor_id: fixture.otherId }),
       ],
+    })
+  })
+
+  it('removes a comment reaction', async () => {
+    const fixture = await seedIssueWithComment()
+    const react = (method: 'POST' | 'DELETE') =>
+      callAs({
+        route: CommentReactionsRoute,
+        method,
+        url: `/api/comments/${fixture.commentId}/reactions`,
+        workspaceId: fixture.workspaceId,
+        userId: fixture.memberId,
+        params: { id: fixture.commentId },
+        body: { emoji: '🎉' },
+      })
+
+    await react('POST')
+    const removed = await react('DELETE')
+    const timeline = await callAs({
+      route: IssueTimelineRoute,
+      method: 'GET',
+      url: `/api/issues/${fixture.issueId}/timeline`,
+      workspaceId: fixture.workspaceId,
+      userId: fixture.memberId,
+      params: { id: fixture.issueId },
+    })
+    const entries = (await timeline.json()) as Array<{
+      id: string
+      reactions?: unknown
+    }>
+    const comment = entries.find((entry) => entry.id === fixture.commentId)
+
+    expect({
+      removeStatus: removed.status,
+      reactions: comment?.reactions,
+    }).toEqual({
+      removeStatus: 204,
+      reactions: [],
+    })
+  })
+
+  it('keeps reactions on the issue returned by an edit', async () => {
+    const fixture = await seedIssueWithComment()
+    const params = { id: fixture.issueId }
+    await callAs({
+      route: IssueReactionsRoute,
+      method: 'POST',
+      url: `/api/issues/${fixture.issueId}/reactions`,
+      workspaceId: fixture.workspaceId,
+      userId: fixture.memberId,
+      params,
+      body: { emoji: '👀' },
+    })
+
+    const edited = await callAs({
+      route: IssueRoute,
+      method: 'PUT',
+      url: `/api/issues/${fixture.issueId}`,
+      workspaceId: fixture.workspaceId,
+      userId: fixture.memberId,
+      params,
+      body: { title: 'Renamed' },
+      role: 'owner',
+    })
+    const issue = (await edited.json()) as {
+      title: string
+      reactions: Array<{ emoji: string }>
+    }
+
+    expect({
+      status: edited.status,
+      title: issue.title,
+      reactions: issue.reactions,
+    }).toEqual({
+      status: 200,
+      title: 'Renamed',
+      reactions: [expect.objectContaining({ emoji: '👀' })],
+    })
+  })
+
+  it('rejects an emoji longer than one reaction', async () => {
+    const fixture = await seedIssueWithComment()
+
+    const response = await callAs({
+      route: IssueReactionsRoute,
+      method: 'POST',
+      url: `/api/issues/${fixture.issueId}/reactions`,
+      workspaceId: fixture.workspaceId,
+      userId: fixture.memberId,
+      params: { id: fixture.issueId },
+      body: { emoji: 'x'.repeat(33) },
+    })
+    const stored = await testDb.db
+      .select({ id: schema.issueReaction.id })
+      .from(schema.issueReaction)
+      .where(eq(schema.issueReaction.issueId, fixture.issueId))
+
+    expect({ status: response.status, stored }).toEqual({
+      status: 400,
+      stored: [],
     })
   })
 })
