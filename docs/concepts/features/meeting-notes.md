@@ -38,6 +38,25 @@ Shared files use the intersection of all their Meetings’ audiences. If no memb
 
 Helix accepts at most 16 MiB for the complete serialized request, not just the text body. Garden checks the complete Document write request before sending it. Longer notes are rejected explicitly; the previous version and modification time stay intact. Notes are never silently truncated. When added members would push a saved Document past the limit, reconciliation keeps it for members who could already read it and leaves the new members out, so Calendar sync does not fail. [Helix request bound](https://github.com/HelixDB/helix-db/blob/v3.9.0/crates/server/src/lib.rs#L32).
 
+## The meeting_notes ledger
+
+The ledger decides who may read a notes Document, so a change to these rules is an access change.
+
+- **Row creation.** The Meeting writer inserts one row per Meeting key and file ID in its first guarded transaction, when the confirmed lead copy's attachments differ from the attached rows. Re-attaching a detaching row clears `detaching` instead of inserting.
+- **`lead_user_id`, `calendar_key`, `google_event_id`.** These name the lead copy that refresh rereads. The final guarded transaction rewrites them when the lead moves.
+- **`occurred_at`.** This is the Meeting start from the lead copy. Refresh reads only rows whose start is inside the Calendar sync window, so a row with a null start is never refreshed until a lead save sets it.
+- **`modified_time`.** Null means no exported body is recorded: the row is new, or the Document was deleted because no audience was left. When set, it is the Drive modification time of the last saved export. It only moves forward, and refresh skips export only when it equals the Document's `occurredAt`.
+- **`detaching`.** The lead copy dropped the file or the Meeting is gone. Reconciliation leaves the row out of the audience and unlinks the file. Refresh skips it.
+- **`calendar_meeting.pending_user_ids`.** While set, a save that narrows that Meeting's audience or fences a shared file is in flight. Every notes save intersects that Meeting's audience with it, or uses it alone if the Meeting is not published. Null means no save is pending.
+- **Row removal.** The writer's final guarded transaction deletes the rows still marked `detaching`, after reconciliation has unlinked them. Deleting the workspace or the lead's account cascades to the rows.
+
+A change to the ledger must keep these invariants:
+
+- The ledger stores no notes text, titles or email addresses.
+- Reconciliation and refresh ignore `detaching` rows.
+- A pending audience can only narrow access. A save intersects its new audience with an existing pending audience, and only the save that writes the Meeting clears it.
+- A row is reserved before any Brain write that could widen notes access, and a detach commits before reconciliation drops that Meeting's audience.
+
 ## What the user sees
 
 In **Connections**, a member with a personal Calendar connection and no personal Drive connection sees **Connect Google Drive to bring in meeting notes** beside Calendar. Clicking installs Drive for the member, or opens an installed Drive so they can authorize or reconnect a personal connection. If the catalog failed to load, clicking retries it and reports a failure. Garden waits for connection data to load. Only a personal connection on the `google_drive` integration hides the prompt, because the notes reader uses only that integration’s tools.
