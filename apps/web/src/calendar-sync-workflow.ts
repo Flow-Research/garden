@@ -430,7 +430,10 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     members: readonly NotesMember[],
     row: NotesRow,
   ) {
-    if (!members.some(({ id }) => id === row.leadUserId)) return
+    if (!members.some(({ id }) => id === row.leadUserId)) {
+      logger.info('meeting_notes.skipped', { ...owner, reason: 'lead_missing' })
+      return
+    }
     const copy = await runExecutorForEnv(
       this.env,
       { tenant: owner.workspaceId, subject: row.leadUserId },
@@ -444,7 +447,14 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           }).getEvent(source.value.id, row.googleEventId)
         }),
     )
-    if (copy?.kind !== 'ok') return
+    if (copy?.kind !== 'ok') {
+      logger.warn('meeting_notes.skipped', {
+        ...owner,
+        reason: 'calendar_read_failed',
+        code: copy?.kind ?? 'calendar_missing',
+      })
+      return
+    }
     const membersByEmail = new Map(
       members.map((member) => [member.email.toLowerCase(), member]),
     )
@@ -453,8 +463,13 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       plan.kind !== 'meeting' ||
       plan.key !== row.meetingKey ||
       !plan.notesFileIds.includes(row.fileId)
-    )
+    ) {
+      logger.info('meeting_notes.skipped', {
+        ...owner,
+        reason: 'attachment_removed',
+      })
       return
+    }
     const baseUrl = this.env.HELIX_URL
     if (baseUrl === undefined)
       throw new CalendarSyncError('Brain is missing HELIX_URL.')
@@ -474,7 +489,13 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           key: row.meetingKey,
           type: 'meeting',
         })
-        if (meeting?.scope?.kind !== 'members') return
+        if (meeting?.scope?.kind !== 'members') {
+          logger.info('meeting_notes.skipped', {
+            ...owner,
+            reason: 'meeting_missing',
+          })
+          return
+        }
         const document = yield* brain.readMeetingNotesByCanonicalKey(
           workspaceId,
           `gdrive:${row.fileId}`,
@@ -504,7 +525,20 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
               : null,
           organizerEmail: copy.value.organizer?.email ?? '',
         })
-        if (outcome.kind !== 'notes') return
+        if (outcome.kind === 'unchanged') {
+          logger.info('meeting_notes.skipped', {
+            ...owner,
+            reason: 'unchanged',
+          })
+          return
+        }
+        if (outcome.kind === 'unavailable') {
+          logger.warn('meeting_notes.skipped', {
+            ...owner,
+            reason: 'drive_unavailable',
+          })
+          return
+        }
         const result = yield* saveMeetingNotes(
           { db, brain, workspaceId },
           { ...outcome, row },

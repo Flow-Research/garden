@@ -451,6 +451,68 @@ describe('Calendar sync', () => {
     },
   )
 
+  it.each([
+    {
+      reason: 'drive_unavailable',
+      level: 'warn',
+      arrange: () =>
+        notesReader.mockReturnValue(Effect.succeed({ kind: 'unavailable' })),
+    },
+    {
+      reason: 'unchanged',
+      level: 'info',
+      arrange: () =>
+        notesReader.mockReturnValue(Effect.succeed({ kind: 'unchanged' })),
+    },
+    {
+      reason: 'attachment_removed',
+      level: 'info',
+      arrange: () =>
+        getEvent.mockImplementation((_calendar, id) =>
+          Effect.succeed({
+            kind: 'ok',
+            value: {
+              id,
+              iCalUID: id,
+              start: { date: '2026-12-10' },
+              organizer: { email: `${userId}@example.test`, self: true },
+            },
+          }),
+        ),
+    },
+    {
+      reason: 'calendar_read_failed',
+      level: 'warn',
+      arrange: () =>
+        getEvent.mockReturnValue(Effect.succeed({ kind: 'not_found' })),
+    },
+  ] as const)(
+    'logs a $reason notes skip at $level',
+    async ({ reason, level, arrange }) => {
+      await seedCursor('previous')
+      reader.mockReturnValueOnce(
+        page({ items: [], nextSyncToken: 'saved-token' }),
+      )
+      await database.db.insert(meetingNotes).values(notesRows(['notes']))
+      mockNotesSources()
+      readDocument.mockReturnValue(Effect.succeed(null))
+      arrange()
+      const log = vi.spyOn(console, level).mockImplementation(() => undefined)
+
+      await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+      expect(log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'meeting_notes.skipped',
+          workspaceId,
+          userId,
+          reason,
+        }),
+      )
+      expect(JSON.stringify(log.mock.calls)).not.toContain('@example.test')
+      log.mockRestore()
+    },
+  )
+
   it.each(['queued', 'running', 'waiting', 'paused'])(
     'leaves a %s sync in control of its cursor',
     async (status) => {
