@@ -70,6 +70,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         workspaceId?: string
         batchSize?: number
         writerConcurrency?: number
+        budgetMs?: number
       } = {},
     ) =>
       Effect.runPromise(
@@ -80,6 +81,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             ? {}
             : { workspaceId: options.workspaceId }),
           options: {
+            // One batch per call unless a test asks for the drain loop.
+            budgetMs: options.budgetMs ?? 0,
             ...(options.batchSize === undefined
               ? {}
               : { batchSize: options.batchSize }),
@@ -746,6 +749,30 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         claimed: 1,
         done: 1,
       })
+    })
+
+    it('drains batch after batch until nothing is due, with one summary log', async () => {
+      const ids = await seed()
+      const pending = (await outbox(ids.workspaceId)).length
+      expect(pending).toBeGreaterThan(2)
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+      const summary = await drain({
+        workspaceId: ids.workspaceId,
+        batchSize: 2,
+        budgetMs: 60_000,
+      })
+      const drains = info.mock.calls
+        .map(([record]) => record as Record<string, unknown>)
+        .filter((record) => record.event === 'brain_sync.drain')
+      info.mockRestore()
+      expect(summary).toMatchObject({
+        batches: Math.ceil(pending / 2),
+        claimed: pending,
+        done: pending,
+      })
+      expect(drains).toHaveLength(1)
+      expect(drains[0]).toMatchObject({ batches: summary.batches })
+      expect(await outbox(ids.workspaceId)).toEqual([])
     })
 
     it('locks shared teams in one order, so two person writers never deadlock', async () => {
