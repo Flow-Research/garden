@@ -94,21 +94,22 @@ const documentAudience = (item: BrainItem | null): readonly string[] =>
  * narrowing save commits that audience before it touches Brain, so a
  * reconciliation that reads it cannot restore a member being removed.
  */
+const ledgerQuery = (db: Db, workspaceId: string, fileId: string) =>
+  db
+    .select({ row: meetingNotes, pending: calendarMeeting.pendingUserIds })
+    .from(meetingNotes)
+    .leftJoin(
+      calendarMeeting,
+      and(
+        eq(calendarMeeting.workspaceId, meetingNotes.workspaceId),
+        eq(calendarMeeting.meetingKey, meetingNotes.meetingKey),
+      ),
+    )
+    .where(fileFilter(workspaceId, fileId))
+    .orderBy(meetingNotes.meetingKey)
+
 const readLedger = (db: Db, workspaceId: string, fileId: string) =>
-  notesQuery(() =>
-    db
-      .select({ row: meetingNotes, pending: calendarMeeting.pendingUserIds })
-      .from(meetingNotes)
-      .leftJoin(
-        calendarMeeting,
-        and(
-          eq(calendarMeeting.workspaceId, meetingNotes.workspaceId),
-          eq(calendarMeeting.meetingKey, meetingNotes.meetingKey),
-        ),
-      )
-      .where(fileFilter(workspaceId, fileId))
-      .orderBy(meetingNotes.meetingKey),
-  )
+  notesQuery(() => ledgerQuery(db, workspaceId, fileId))
 
 const conflict = () =>
   new WriteConflict({ message: 'Meeting notes changed during reconciliation.' })
@@ -238,9 +239,16 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     }
     // Also repair a crash after deletion but before the ledger reset.
     if (attached.length > 0) {
-      yield* notesQuery(() =>
+      const reset = yield* notesQuery(() =>
         db.transaction(async (tx) => {
           await lockNotesFile(tx, workspaceId, fileId)
+          // A save that committed since the reads above recreated the Document
+          // and owns its checkpoint and review. Restart from fresh reads.
+          if (
+            JSON.stringify(await ledgerQuery(tx, workspaceId, fileId)) !==
+            JSON.stringify(ledger)
+          )
+            return 'conflict' as const
           const cleared = await tx
             .update(meetingNotes)
             .set({ modifiedTime: null })
@@ -259,8 +267,10 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
               change: 'deleted',
               meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
             })
+          return 'reset' as const
         }),
       )
+      if (reset === 'conflict') return yield* Effect.fail(conflict())
     }
     return { kind: 'skipped', reason: 'audience_empty' } as const
   }

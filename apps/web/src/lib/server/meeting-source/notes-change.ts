@@ -157,10 +157,21 @@ const reviewChange: Handler = async (tx, event) => {
   const fileId = event.fileKey.slice('gdrive:'.length)
   const file = approvalFile(workspaceId, fileId)
   if (event.change !== 'saved') {
-    await tx
+    const [pending] = await tx
       .update(approval)
       .set({ status: 'superseded' })
       .where(and(file, eq(approval.status, 'pending')))
+      .returning({ modifiedTime: approval.modifiedTime })
+    // The remaining Meetings keep the same live version and need a request
+    // without its departed parent. No later Drive save would create one.
+    if (event.change === 'detached' && pending)
+      await requestReview(
+        tx,
+        workspaceId,
+        fileId,
+        pending.modifiedTime,
+        await attachedMeetingKeys(tx, workspaceId, fileId),
+      )
     return
   }
   await requestReview(tx, workspaceId, fileId, event.modifiedTime, meetingKeys)

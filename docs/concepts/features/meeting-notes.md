@@ -85,14 +85,14 @@ An empty placeholder or a change to access alone never starts a review. A Brain 
 
 Each request records a workspace, a file, a Drive `modified_time` and the Meeting keys attached at review creation. Rows marked `detaching` are excluded. One partial unique index permits at most one `pending` request per workspace and file.
 
-- Replaying a save for the same version and Meetings creates no duplicate. A later Meeting attaching an approved file requires another review before it can be shared.
-- A newer version supersedes the pending request. It also supersedes an unpublished approval for text that the live Document no longer holds. Detach and deletion supersede pending requests.
+- Replaying a save for the same version and Meetings creates no duplicate. A later Meeting attaching an approved file requires another review before it can be shared. Every Calendar save that carries a Meeting's attachments checks review coverage for each attached version, so a retry after a committed reservation still requests the review.
+- A newer version supersedes the pending request. It also supersedes an unpublished approval for text that the live Document no longer holds. A detach supersedes the pending request and issues a new one for the same version to the Meetings still attached. Deletion supersedes it. An empty-audience reset rereads the ledger under the file lock and restarts if a newer save committed, so it cannot supersede that save's request.
 - The first reviewer to claim a pending request with the matching version sets `approved` or `rejected`, `decided_by` and `decided_at`. Garden archives the cards for all recipients.
 - A Meeting is shared while an `approved` row with `published_at` set includes its key and the file is still attached. A newer pending or rejected request leaves that approval in effect.
 
-The computed Inbox key is `meeting_approval:<id>`. The only field in `details` is `approval_id`. Postgres stores neither Meeting titles nor notes text.
+The computed Inbox key is `meeting_approval:<id>`. The only field in `details` is `approval_id`. Postgres stores neither Meeting titles nor notes text. Inbox reads show a stored card only while its request is pending and the recipient is an owner or admin. Losing the role only hides a card, so an admin who is demoted and promoted again still sees pending requests. Inbox archives the card once the request is no longer pending.
 
-The review endpoint (`GET /api/meetings/approvals/$id`) checks the workspace and the current owner or admin role before reading the Brain. It returns content only for a pending request whose version matches the live Document. A stale review gets HTTP 409. The resolve endpoint (`POST /api/meetings/approvals/$id/resolve`) checks the role and workspace again and requires the reviewed `modifiedTime`.
+The review endpoint (`GET /api/meetings/approvals/$id`) checks the workspace and the current owner or admin role before reading the Brain. It returns content only for a pending request whose version matches the live Document. A stale review gets HTTP 409. The resolve endpoint (`POST /api/meetings/approvals/$id/resolve`) checks the role and workspace again and requires the reviewed `modifiedTime`. If sharing fails after the decision commits, it returns `{ "status": "approved", "deferred": true }`. Inbox closes the review and says that Calendar sync will retry sharing.
 
 ### Publishing and removing a snapshot
 

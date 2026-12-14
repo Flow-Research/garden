@@ -700,8 +700,13 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     })
 
     const { eventLinks, notes } = change
+    // A retry finds its reservation committed, so review coverage of every
+    // attached version is reconciled, not only new reservations. Requesting a
+    // review is idempotent.
+    const reviews = (notes?.fileIds ?? []).filter((id) => versions.has(id))
     if (
       eventLinks === undefined &&
+      reviews.length === 0 &&
       !deletes &&
       !reservesNotes &&
       !movesLead &&
@@ -733,15 +738,11 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
             eq(meetingNotes.detaching, true),
           ),
         )
-      const additions = reservesNotes
-        ? (notes?.fileIds ?? []).filter((id) => !reserved.has(id))
-        : []
       for (const fileId of [
-        ...additions,
-        ...removals.map((row) => row.fileId),
+        ...new Set([...reviews, ...removals.map((row) => row.fileId)]),
       ].sort())
         await lockNotesFile(tx, workspaceId, fileId)
-      for (const fileId of additions) {
+      for (const fileId of reviews) {
         const version = versions.get(fileId)
         if (version) await reviewNewAttachment(tx, workspaceId, fileId, version)
       }

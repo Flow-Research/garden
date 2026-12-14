@@ -6,7 +6,15 @@ import { meetingApproval } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
 import * as changes from './notes-change'
 import { documentCount, editedModifiedTime, setup } from '@/test/meeting-notes'
 import {
@@ -65,6 +73,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const f = await setup(database.db)
       await f.write(f.ada.id)
       const delivery = vi.spyOn(changes, 'notifyNotesChange')
+      onTestFinished(() => delivery.mockRestore())
       delivery.mockImplementationOnce(async (tx, event) => {
         await changes.meetingNotesChangeHandlers[0]?.(tx, event)
         return Promise.reject(new Error('Injected consumer failure'))
@@ -89,7 +98,6 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         modifiedTime: '2026-12-01T15:00:00.000Z',
       })
       expect(await rows()).toHaveLength(1)
-      delivery.mockRestore()
     })
 
     it('preserves the last approved text and visibility across sync, edits, decline and cancellation', async () => {
@@ -291,6 +299,58 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await f.write(ada.id, f.event(ada.id, { iCalUID: uid, attachments: [] }))
       expect(await f.snapshot()).toBeNull()
       expect((await f.meeting(second))?.scope?.kind).toBe('members')
+    })
+
+    it('keeps an unchanged version reviewable for the Meetings left after a partial detach', async () => {
+      const f = await ready(database.db)
+      const { ada } = f
+      const uid = randomUUID()
+      const second = `gcal:${uid}`
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid }))
+      await f.write(ada.id, f.event(ada.id, { attachments: [] }))
+      const pending = (await f.requests()).filter(
+        (row) => row.status === 'pending',
+      )
+      expect(pending.map((row) => row.meetingKeys)).toEqual([[second]])
+      expect(await f.publish((await f.claim()).id)).toBe('published')
+      expect((await f.meeting(second))?.scope).toEqual(orgScope())
+      expect((await f.meeting())?.scope?.kind).toBe('members')
+    })
+
+    it('requests review for a new attachment when a retry finds its reservation committed', async () => {
+      const f = await ready(database.db)
+      const { ada, brain } = f
+      await f.publish((await f.claim()).id)
+      const uid = randomUUID()
+      const second = `gcal:${uid}`
+      const attach = f.event(ada.id, { iCalUID: uid })
+      const failing: BrainShape = {
+        ...brain,
+        addItem: (item, options) =>
+          item.type === 'meeting'
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected Meeting write failure',
+                  status: 503,
+                }),
+              )
+            : brain.addItem(item, options),
+      }
+      await expect(f.write(ada.id, attach, failing)).rejects.toThrow()
+      expect((await f.rows()).some((row) => row.meetingKey === second)).toBe(
+        true,
+      )
+      await f.write(ada.id, attach)
+      const pending = (await f.requests()).filter(
+        (row) => row.status === 'pending',
+      )
+      expect(pending.map((row) => [...row.meetingKeys].sort())).toEqual([
+        [f.key, second].sort(),
+      ])
+      await f.write(ada.id, attach)
+      expect(
+        (await f.requests()).filter((row) => row.status === 'pending'),
+      ).toHaveLength(1)
     })
 
     it('publishes and replaces a large escaped body on one canonical snapshot', async () => {
