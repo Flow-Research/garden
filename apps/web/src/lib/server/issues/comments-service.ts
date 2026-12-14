@@ -1,15 +1,19 @@
 import { Result, type Result as ResultValue } from 'better-result'
 import {
   IssueServiceError,
+  groupCommentReactions,
   toIssueAttachment,
   toIssueComment,
 } from '@garden/server/issues/server'
 import type { Comment } from '@garden/core/types/comment'
 import type { Db } from '@/lib/server/db'
-import { listIssueCommentRowsWithAttachments } from '@/lib/server/queries/issues'
+import {
+  listCommentReactionRows,
+  listIssueCommentRowsWithAttachments,
+} from '@/lib/server/queries/issues'
 
 /**
- * Lists issue comments with attachments for `GET /api/issues/$id/comments`.
+ * Lists issue comments with attachments and reactions for `GET /api/issues/$id/comments`.
  */
 export async function listIssueComments(
   db: Db,
@@ -28,8 +32,18 @@ export async function listIssueComments(
           ),
         ]),
       )
+      const reactionsByCommentId = groupCommentReactions(
+        await listCommentReactionRows(
+          db,
+          comments.map((comment) => comment.id),
+        ),
+      )
       return comments.map((comment) =>
-        toIssueComment(comment, attachmentsByCommentId.get(comment.id) ?? []),
+        toIssueComment(
+          comment,
+          attachmentsByCommentId.get(comment.id) ?? [],
+          reactionsByCommentId.get(comment.id) ?? [],
+        ),
       )
     },
     catch: (cause) =>

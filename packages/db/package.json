@@ -35,6 +35,7 @@
     "./runtime": "./src/runtime.ts",
     "./inbox": "./src/inbox.ts",
     "./subscribers": "./src/subscribers.ts",
+    "./reactions": "./src/reactions.ts",
     "./team-issue-visibility": "./src/team-issue-visibility.ts",
     "./brain-viewer": "./src/brain-viewer.ts",
     "./schema": "./src/schema/index.ts",

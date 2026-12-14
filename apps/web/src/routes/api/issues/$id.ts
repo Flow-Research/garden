@@ -12,6 +12,7 @@ import {
   getWorkspaceIssuePrefix,
   notFound,
   toIssue,
+  toIssueReaction,
 } from '@/lib/server/control-plane'
 import {
   requireWorkspacePermission,
@@ -39,6 +40,7 @@ import {
   getOrganizationName,
   getUserEmail,
   isTeamAssigneeMember,
+  listIssueReactionRows,
   updateIssueRow,
   upsertIssueAssignmentInboxItem,
   type IssueRowUpdate,
@@ -60,7 +62,14 @@ export const Route = createFileRoute('/api/issues/$id')({
           access.db,
           access.issue.workspaceId,
         )
-        return Response.json(toIssue(access.issue, { issuePrefix }))
+        const reactionRows = await listIssueReactionRows(
+          access.db,
+          access.issue.id,
+        )
+        const reactions = reactionRows.map((row) =>
+          toIssueReaction({ ...row, issueId: access.issue.id }),
+        )
+        return Response.json(toIssue(access.issue, { issuePrefix, reactions }))
       },
       PUT: async ({ context, request, params }) => {
         const appContext = requireAppRequestContext(context)
