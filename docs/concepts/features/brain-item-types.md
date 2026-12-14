@@ -28,7 +28,6 @@ In scope:
 
 Out of scope:
 
-- Sync native records through an outbox.
 - Create a Project table or copy Project rows.
 - Add custom types or their registry.
 - Write native Brain links from external records or approved content. Other Garden services own those writes.

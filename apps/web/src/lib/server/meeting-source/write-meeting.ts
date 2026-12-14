@@ -411,7 +411,11 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
           .from(calendarMeeting)
           .where(meetingFilter(workspaceId, key)),
       )
-    const stored = yield* brain.readMeetingByCanonicalKey(workspaceId, key)
+    const stored = yield* brain.readNoteByCanonicalKey({
+      tenantId: workspaceId,
+      key: key,
+      type: 'meeting',
+    })
     const copies = yield* fromPromise(() => readCopies(db))
     const change = yield* decide({ ...row, item: stored, unconfirmed }, copies)
 
@@ -469,7 +473,11 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       )
       if (relinked.size > 0) {
         const latest = attendeeKeys(
-          yield* brain.readMeetingByCanonicalKey(workspaceId, key),
+          yield* brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: key,
+            type: 'meeting',
+          }),
         )
         for (const person of relinked.keys()) {
           if (latest.has(person) !== attendees.has(person))
