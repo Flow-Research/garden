@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers'
-import { getAgentByName, getSubAgentByName } from 'agents'
+import { Agent, getAgentByName, getSubAgentByName } from 'agents'
 import { IssueRunSubAgent } from '../src/issue-run-sub-agent'
 import { AgentDO } from '../src/agent-do'
 import { RunWorkflow } from '../src/run-workflow'
@@ -31,15 +31,50 @@ export {
 
 const fixtureEnvironmentSchema = z.object({
   GARDEN_MODEL_BASE_URL: z.string().url(),
-  G08_GRANT_FAULT_KIND: z.enum(['issue', 'automation']).optional(),
-  G08_GRANT_FAULT_PHASE: z.enum(['before-turn', 'injection', 'tool']).optional(),
-  G08_ERROR_CANARY_KIND: z.enum(['issue', 'automation']).optional(),
 })
 
-/** Validate test-only bindings before a synthetic endpoint or fault is used. */
+/** Validate test-only bindings before a synthetic endpoint is used. */
 function fixtureEnvironment(host: object) {
   return fixtureEnvironmentSchema.parse(Reflect.get(host, 'env'))
 }
+
+const scenarioSchema = z.object({
+  G08_GRANT_FAULT_KIND: z.enum(['issue', 'automation']).optional(),
+  G08_GRANT_FAULT_PHASE: z.enum(['before-turn', 'injection', 'tool']).optional(),
+  G08_ERROR_CANARY_KIND: z.enum(['issue', 'automation']).optional(),
+  HELIX_API_KEY: z.string().optional(),
+})
+
+/**
+ * Per-case faults and credentials. One Worker serves every case in a test
+ * file, so `/configure` replaces this at the start of each case. It relies on
+ * the Worker, its Durable Objects and their facets sharing one isolate in
+ * local workerd; the instrumented harness fails a case whose coverage
+ * receipts come from more than one isolate.
+ */
+let scenario: z.infer<typeof scenarioSchema> = {}
+
+// Agents and their facets read HELIX_API_KEY from `this.env`, which the
+// Durable Object base constructor assigns. This accessor serves the case's key.
+const agentBindings = new WeakMap<object, object>()
+Object.defineProperty(Agent.prototype, 'env', {
+  configurable: true,
+  set(this: object, value: object) {
+    agentBindings.set(this, value)
+  },
+  get(this: object) {
+    const env = agentBindings.get(this)
+    return (
+      env &&
+      new Proxy(env, {
+        get: (target, key) =>
+          key === 'HELIX_API_KEY'
+            ? scenario.HELIX_API_KEY
+            : Reflect.get(target, key),
+      })
+    )
+  },
+})
 
 // A deterministic local-only barrier between completed-origin handoff and the
 // actual writeback call. It never replaces the production implementation.
@@ -70,9 +105,8 @@ for (const [kind, facet] of [
     return await beforeToolCall.call(this as never, ctx).finally(() => dispatching.delete(this))
   }
   facet.prototype.configure = function (config) {
-    const env = fixtureEnvironment(this)
     const targeted =
-      env.G08_GRANT_FAULT_KIND === kind &&
+      scenario.G08_GRANT_FAULT_KIND === kind &&
       config !== null &&
       typeof config === 'object' &&
       Object.hasOwn(config, 'brainGrantHistory')
@@ -81,7 +115,7 @@ for (const [kind, facet] of [
     writes.set(this, ordinal)
     const provenance = Reflect.get(config, 'brainGrantHistory') as { tools: string[] }
     const phase = dispatching.has(this) ? 'tool' : provenance.tools.length === 0 ? 'before-turn' : 'injection'
-    if (phase === env.G08_GRANT_FAULT_PHASE && !failed.has(this)) {
+    if (phase === scenario.G08_GRANT_FAULT_PHASE && !failed.has(this)) {
       failed.add(this)
       console.info(
         'G08_CONFIG_FAULT',
@@ -116,7 +150,7 @@ for (const [kind, facet] of [['issue', IssueRunSubAgent], ['automation', Automat
   facet.prototype.beforeTurn = async function (ctx) {
     const config = await beforeTurn.call(this as never, ctx)
     const env = fixtureEnvironment(this)
-    if (env.G08_ERROR_CANARY_KIND !== kind) return config
+    if (scenario.G08_ERROR_CANARY_KIND !== kind) return config
     const response = await fetch(`${env.GARDEN_MODEL_BASE_URL}/run-error`, {
       method:'POST',body:JSON.stringify({system:config?.system}),
     })
@@ -216,11 +250,21 @@ export default {
     const url = new URL(request.url)
     if (request.method === 'GET' && url.pathname === '/')
       return new Response('ready')
+    if (request.method === 'POST' && url.pathname === '/configure') {
+      scenario = scenarioSchema.parse(await request.json())
+      return new Response('configured')
+    }
     if (request.method === 'GET' && url.pathname === '/workflow-status') {
       const runId = url.searchParams.get('runId')
       if (!runId) return new Response('Missing runId', { status: 400 })
-      const workflow = await env.RUN_WORKFLOW.get(runId)
-      return Response.json(await workflow.status())
+      const workflow = await Result.tryPromise(() => env.RUN_WORKFLOW.get(runId))
+      if (workflow.isErr())
+        return new Response(String(workflow.error.cause), {
+          status: String(workflow.error.cause).includes('instance.not_found')
+            ? 404
+            : 500,
+        })
+      return Response.json(await workflow.value.status())
     }
     if (
       request.method !== 'POST' ||

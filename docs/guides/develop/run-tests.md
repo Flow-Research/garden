@@ -16,7 +16,7 @@ From the repository root, run:
 pnpm test
 ```
 
-CI splits this work across jobs in `.github/workflows/ci.yml`. The `Checks` job runs every package except `@garden/web` and `@garden/agent-sdk-call-budget`. The `Web tests (1/2)` and `Web tests (2/2)` jobs run `@garden/web` as two Vitest shards in parallel, and the `Agent SDK call budget` job runs that package alone. The required `Verify` check requires `Checks` to pass and both shards to report that their Vitest step passed. `Checks` and the web shards also start HelixDB, and CI sets `GARDEN_ITEST_HELIX=1` for the `@garden/brain` and `@garden/web` tests.
+CI splits this work across jobs in `.github/workflows/ci.yml`. The `Checks` job runs every package except `@garden/web` and `@garden/agent-sdk-call-budget`. The `Web tests (1/2)` and `Web tests (2/2)` jobs run `@garden/web` as two Vitest shards in parallel, and the `Agent SDK call budget` job runs that package alone. The `Brain run authorization` job runs `packages/agent-runtime/src/brain-run-authorization.integration.test.ts` against real workerd, Postgres and Helix. The required `Verify` check requires `Checks` and `Brain run authorization` to pass and both shards to report that their Vitest step passed. `Checks` and the web shards also start HelixDB, and CI sets `GARDEN_ITEST_HELIX=1` for the `@garden/brain` and `@garden/web` tests.
 
 To reproduce one web shard locally:
 
@@ -119,10 +119,12 @@ Some `@garden/brain` and `@garden/web` tests need HelixDB on port 6968. Vitest s
 
 ## Run native Brain authority tests
 
-CI skips these tests. They use disposable Postgres and Helix containers and a real Worker runtime. Model responses come from a controlled loopback server. No model-provider credentials are required. The fixture validates its test-only bindings before it uses a fault or synthetic endpoint.
+CI runs these tests in the `Brain run authorization` job, which `Verify` requires. They use disposable Postgres and Helix containers and a real Worker runtime. Model responses come from a controlled loopback server. No model-provider credentials are required.
+
+The file starts Postgres, Helix and one fixture Worker once, in `beforeAll`. Each case then waits for the previous case's Workflows and log output to settle, empties the Postgres tables, creates fresh workspace, organization, agent and run IDs, and sends its fault and Helix-key settings to the fixture's `/configure` endpoint. `harness.getLogs()` and the native coverage checks read only the current case's log lines.
 
 ```bash
-GARDEN_ITEST_HELIX=1 pnpm --filter @garden/agent-runtime exec vitest run src/brain-run-authorization.integration.test.ts --maxWorkers=1
+GARDEN_ITEST_HELIX=1 GARDEN_SHARE_TEST_POSTGRES=1 pnpm --filter @garden/agent-runtime exec vitest run src/brain-run-authorization.integration.test.ts
 ```
 
 ## Run the other checks CI runs

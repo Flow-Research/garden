@@ -1,9 +1,20 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import type { Unstable_RawConfig } from 'wrangler'
-import { startInstrumentedHarness } from '../fixtures/instrumented-worker'
+import {
+  startInstrumentedHarness,
+  type ScenarioConfig,
+} from '../fixtures/instrumented-worker'
 import {
   GenericContainer,
   Wait,
@@ -15,14 +26,26 @@ import { and, eq, sql } from 'drizzle-orm'
 import { Result } from 'better-result'
 import { HISTORY_UNVERIFIED_MESSAGES } from './brain-run-authority'
 
-const ownerId = crypto.randomUUID()
-const initiatorId = crypto.randomUUID()
-const workspaceId = crypto.randomUUID()
-const foreignWorkspaceId = crypto.randomUUID()
-const teamId = crypto.randomUUID()
-const agentId = crypto.randomUUID()
-const issueId = crypto.randomUUID()
-const runId = crypto.randomUUID()
+// Every case gets fresh identities: the shared Worker keys Durable Object and
+// facet state by agent, and Helix keeps each workspace's items between cases.
+let ownerId = ''
+let initiatorId = ''
+let workspaceId = ''
+let foreignWorkspaceId = ''
+let teamId = ''
+let agentId = ''
+let issueId = ''
+let runId = ''
+function renewIdentities() {
+  ownerId = crypto.randomUUID()
+  initiatorId = crypto.randomUUID()
+  workspaceId = crypto.randomUUID()
+  foreignWorkspaceId = crypto.randomUUID()
+  teamId = crypto.randomUUID()
+  agentId = crypto.randomUUID()
+  issueId = crypto.randomUUID()
+  runId = crypto.randomUUID()
+}
 const allowedMarker = 'G06_ORG_ALLOWED_MARKER'
 const deniedMarkers = [
   'G06_OWNER_PRIVATE_MARKER',
@@ -164,6 +187,95 @@ const executorAliases = {
   ),
 }
 
+/** The fixture Worker that every case in this file shares. */
+const workerConfig = (
+  databaseUrl: string,
+  brainPort: number,
+  modelPort: number,
+): Unstable_RawConfig => ({
+  name: 'garden-g06-integration',
+  alias: executorAliases,
+  main: fileURLToPath(
+    new URL('../fixtures/brain-run-worker.ts', import.meta.url),
+  ),
+  compatibility_date: '2026-04-18',
+  compatibility_flags: ['nodejs_compat'],
+  rules: [{ type: 'Text', globs: ['**/*.md*'], fallthrough: true }],
+  durable_objects: {
+    bindings: [
+      { name: 'AgentDO', class_name: 'AgentDO' },
+      {
+        name: 'EXECUTOR_MCP_SESSION',
+        class_name: 'ExecutorMcpSession',
+      },
+      {
+        name: 'EXECUTOR_MCP_EXECUTION_OWNER',
+        class_name: 'ExecutorMcpExecutionOwnerDirectory',
+      },
+    ],
+  },
+  migrations: [
+    {
+      tag: 'fixture',
+      new_sqlite_classes: [
+        'AgentDO',
+        'ExecutorMcpSession',
+        'ExecutorMcpExecutionOwnerDirectory',
+      ],
+    },
+  ],
+  r2_buckets: [
+    { binding: 'FILES', bucket_name: 'fixture-files' },
+    { binding: 'BRAIN_FILES', bucket_name: 'fixture-brain' },
+    { binding: 'EXECUTOR_BLOBS', bucket_name: 'fixture-executor' },
+  ],
+  d1_databases: [
+    {
+      binding: 'EXECUTOR_DB',
+      database_name: 'fixture-executor',
+      database_id: '00000000-0000-0000-0000-000000000000',
+    },
+  ],
+  services: [
+    {
+      binding: 'BROWSER',
+      service: 'garden-g06-integration',
+      entrypoint: 'FixtureBrowser',
+    },
+    {
+      binding: 'AI',
+      service: 'garden-g06-integration',
+      entrypoint: 'FixtureEmbeddings',
+    },
+  ],
+  workflows: [
+    {
+      binding: 'RUN_WORKFLOW',
+      class_name: 'RunWorkflow',
+      name: 'garden-g06-integration',
+    },
+  ],
+  worker_loaders: [{ binding: 'LOADER' }],
+  hyperdrive: [
+    {
+      binding: 'HYPERDRIVE',
+      id: '00000000000000000000000000000000',
+      localConnectionString: databaseUrl,
+    },
+  ],
+  vars: {
+    EXECUTOR_SECRET_KEY: 'g06-synthetic-encryption-key-only',
+    HELIX_URL: `http://127.0.0.1:${brainPort}`,
+    GARDEN_MODEL_PROVIDER: 'openai-compatible',
+    GARDEN_MODEL_BASE_URL: `http://127.0.0.1:${modelPort}/v1`,
+    GARDEN_MODEL_ID: 'fixture',
+    GARDEN_OFFLINE: '1',
+    ENVIRONMENT: 'test',
+    BETTER_AUTH_SECRET: 'synthetic-fixture-only',
+    BETTER_AUTH_URL: 'http://fixture',
+  },
+})
+
 /** Uses real services only when explicitly selected; the required QA command enables this suite. */
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
   'shared issue-run Brain authorization — real Worker/storage',
@@ -177,28 +289,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       | Awaited<ReturnType<typeof startInstrumentedHarness>>
       | undefined
 
-    beforeEach(async (context) => {
-      // A failed setup must not close resources retained from the previous case.
-      database = undefined
-      helix = undefined
-      model = undefined
-      brainProxy = undefined
-      harness = undefined
-      nextIssueNumber = 2
-      modelRequests.length = 0
-      modelBrainCounts.length = 0
-      seededIds.length = 0
-      modelMode = 'issue'
-      grantScenario = undefined
-      runErrorRequests.length = 0
-      handoffCount = 0
-      externalEffects.length = 0
-      mutationArmed = false
-      mutationBoundary = undefined
-      brainRequests = []
-      brainAuthorizationHeaders = []
-      revokedAtBrainRequest = undefined
-      dedupeRevocationRequest = undefined
+    beforeAll(async () => {
       database = await startTestDb()
       helix = await new GenericContainer('ghcr.io/helixdb/helixdb:v0.0.21')
         .withTmpFs({ '/var/lib/helix': 'uid=65532,gid=65532,mode=0700' })
@@ -643,20 +734,91 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const address = model.address()
       if (!address || typeof address === 'string')
         throw new Error('Model fixture did not bind a TCP port')
+      harness = await startInstrumentedHarness(
+        workerConfig(database.databaseUrl, brainAddress.port, address.port),
+      )
+      await harness.listen()
+      // Setup checks throw instead of asserting: expect() is reserved for test bodies.
+      const readiness = await (await harness.fetch('/')).text()
+      if (readiness !== 'ready')
+        throw new Error(`Instrumented harness not ready: ${readiness}`)
+    }, 300_000)
 
-      await database.db.insert(schema.user).values([
+    afterAll(async () => {
+      const workerCleanup = await Promise.allSettled([harness?.close()])
+      const cleanup = await Promise.allSettled([
+        new Promise<void>((resolve, reject) =>
+          model
+            ? model.close((error) => (error ? reject(error) : resolve()))
+            : resolve(),
+        ),
+        new Promise<void>((resolve, reject) =>
+          brainProxy
+            ? brainProxy.close((error) => (error ? reject(error) : resolve()))
+            : resolve(),
+        ),
+        helix?.stop(),
+        database?.cleanup(),
+      ])
+      const failures = [...workerCleanup, ...cleanup].filter(
+        (result) => result.status === 'rejected',
+      )
+      if (failures.length)
+        throw new AggregateError(
+          failures.map((result) => result.reason),
+          'Fixture cleanup failed',
+        )
+    })
+
+    beforeEach(async (context) => {
+      nextIssueNumber = 2
+      modelRequests.length = 0
+      modelBrainCounts.length = 0
+      seededIds.length = 0
+      modelMode = 'issue'
+      grantScenario = undefined
+      runErrorRequests.length = 0
+      handoffCount = 0
+      externalEffects.length = 0
+      mutationArmed = false
+      mutationBoundary = undefined
+      brainRequests = []
+      brainAuthorizationHeaders = []
+      revokedAtBrainRequest = undefined
+      dedupeRevocationRequest = undefined
+      const previousRunIds = [
+        ...(await database!.db
+          .select({ id: schema.issueRun.workflowInstanceId })
+          .from(schema.issueRun)),
+        ...(await database!.db
+          .select({ id: schema.automationRun.workflowInstanceId })
+          .from(schema.automationRun)),
+      ].flatMap((row) => (row.id ? [row.id] : []))
+      await harness!.settle(previousRunIds)
+      // Several cases assert on whole tables, so each starts from empty ones.
+      const tables = await database!.db.execute<{ name: string }>(
+        sql`select quote_ident(tablename) as name from pg_tables where schemaname = 'public'`,
+      )
+      await database!.db.execute(
+        sql.raw(
+          `truncate table ${tables.rows.map((row) => row.name).join(', ')} restart identity cascade`,
+        ),
+      )
+      renewIdentities()
+
+      await database!.db.insert(schema.user).values([
         { id: ownerId, email: 'g06-owner@example.test' },
         { id: initiatorId, email: 'g06-initiator@example.test' },
       ])
-      await database.db.insert(schema.organization).values([
+      await database!.db.insert(schema.organization).values([
         { id: workspaceId, name: 'G06', slug: workspaceId },
         { id: foreignWorkspaceId, name: 'Foreign', slug: foreignWorkspaceId },
       ])
-      await database.db.insert(schema.member).values([
+      await database!.db.insert(schema.member).values([
         { organizationId: workspaceId, userId: ownerId, role: 'owner' },
         { organizationId: workspaceId, userId: initiatorId, role: 'member' },
       ])
-      await database.db.insert(schema.agent).values({
+      await database!.db.insert(schema.agent).values({
         id: agentId,
         workspaceId,
         ownerUserId: ownerId,
@@ -664,7 +826,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         hostName: agentId,
         permissions: { full_access: true },
       })
-      await database.db.insert(schema.issue).values({
+      await database!.db.insert(schema.issue).values({
         id: issueId,
         workspaceId,
         number: 1,
@@ -673,7 +835,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         assigneeType: 'agent',
         assigneeId: agentId,
       })
-      await database.db.insert(schema.issueRun).values({
+      await database!.db.insert(schema.issueRun).values({
         id: runId,
         workspaceId,
         issueId,
@@ -681,113 +843,37 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         hostName: agentId,
         workflowInstanceId: runId,
       })
-      await database.db
+      await database!.db
         .update(schema.issue)
         .set({ activeRunId: runId })
         .where(eq(schema.issue.id, issueId))
       const persistenceFault = context.task.name.match(
         /^simulates (issue|automation) (before-turn|injection|tool) provenance persistence failure$/,
       )
-      const config: Unstable_RawConfig = {
-        name: 'garden-g06-integration',
-        alias: executorAliases,
-        main: fileURLToPath(
-          new URL('../fixtures/brain-run-worker.ts', import.meta.url),
-        ),
-        compatibility_date: '2026-04-18',
-        compatibility_flags: ['nodejs_compat'],
-        rules: [{ type: 'Text', globs: ['**/*.md*'], fallthrough: true }],
-        durable_objects: {
-          bindings: [
-            { name: 'AgentDO', class_name: 'AgentDO' },
-            {
-              name: 'EXECUTOR_MCP_SESSION',
-              class_name: 'ExecutorMcpSession',
-            },
-            {
-              name: 'EXECUTOR_MCP_EXECUTION_OWNER',
-              class_name: 'ExecutorMcpExecutionOwnerDirectory',
-            },
-          ],
-        },
-        migrations: [
-          {
-            tag: 'fixture',
-            new_sqlite_classes: [
-              'AgentDO',
-              'ExecutorMcpSession',
-              'ExecutorMcpExecutionOwnerDirectory',
-            ],
-          },
-        ],
-        r2_buckets: [
-          { binding: 'FILES', bucket_name: 'fixture-files' },
-          { binding: 'BRAIN_FILES', bucket_name: 'fixture-brain' },
-          { binding: 'EXECUTOR_BLOBS', bucket_name: 'fixture-executor' },
-        ],
-        d1_databases: [
-          {
-            binding: 'EXECUTOR_DB',
-            database_name: 'fixture-executor',
-            database_id: '00000000-0000-0000-0000-000000000000',
-          },
-        ],
-        services: [
-          {
-            binding: 'BROWSER',
-            service: 'garden-g06-integration',
-            entrypoint: 'FixtureBrowser',
-          },
-          {
-            binding: 'AI',
-            service: 'garden-g06-integration',
-            entrypoint: 'FixtureEmbeddings',
-          },
-        ],
-        workflows: [
-          {
-            binding: 'RUN_WORKFLOW',
-            class_name: 'RunWorkflow',
-            name: 'garden-g06-integration',
-          },
-        ],
-        worker_loaders: [{ binding: 'LOADER' }],
-        hyperdrive: [
-          {
-            binding: 'HYPERDRIVE',
-            id: '00000000000000000000000000000000',
-            localConnectionString: database.databaseUrl,
-          },
-        ],
-        vars: {
-          ...(context.task.name.match(/^guards (issue|automation) run error/)
-            ? {
-                G08_ERROR_CANARY_KIND: context.task.name.includes(
-                  'issue run error',
-                )
-                  ? 'issue'
-                  : 'automation',
-              }
-            : {}),
-          ...(persistenceFault
-            ? {
-                G08_GRANT_FAULT_KIND: persistenceFault[1]!,
-                G08_GRANT_FAULT_PHASE: persistenceFault[2]!,
-              }
-            : {}),
-          EXECUTOR_SECRET_KEY: 'g06-synthetic-encryption-key-only',
-          HELIX_URL: `http://127.0.0.1:${brainAddress.port}`,
-          ...(context.task.name.includes('configured-key grants')
-            ? { HELIX_API_KEY: 'g08-synthetic-helix-key' }
-            : {}),
-          GARDEN_MODEL_PROVIDER: 'openai-compatible',
-          GARDEN_MODEL_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
-          GARDEN_MODEL_ID: 'fixture',
-          GARDEN_OFFLINE: '1',
-          ENVIRONMENT: 'test',
-          BETTER_AUTH_SECRET: 'synthetic-fixture-only',
-          BETTER_AUTH_URL: 'http://fixture',
-        },
+      const scenarioConfig: ScenarioConfig = {
+        ...(context.task.name.match(/^guards (issue|automation) run error/)
+          ? {
+              G08_ERROR_CANARY_KIND: context.task.name.includes(
+                'issue run error',
+              )
+                ? 'issue'
+                : 'automation',
+            }
+          : {}),
+        ...(persistenceFault
+          ? {
+              G08_GRANT_FAULT_KIND: persistenceFault[1] as
+                | 'issue'
+                | 'automation',
+              G08_GRANT_FAULT_PHASE: persistenceFault[2] as
+                | 'before-turn'
+                | 'injection'
+                | 'tool',
+            }
+          : {}),
+        ...(context.task.name.includes('configured-key grants')
+          ? { HELIX_API_KEY: 'g08-synthetic-helix-key' }
+          : {}),
       }
       const rolesByScenario: Record<string, string[]> = {
         'keeps owner/initiator private, foreign and team memory out of a real shared work product':
@@ -1017,16 +1103,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const expectedRoles = rolesByScenario[context.task.name]
       if (!expectedRoles)
         throw new Error('Scenario has no declared native coverage boundary')
-      harness = await startInstrumentedHarness(
-        config,
-        expectedRoles,
+      await harness!.beginScenario(
         context.task.name,
+        expectedRoles,
+        scenarioConfig,
       )
-      await harness.listen()
-      // Setup checks throw instead of asserting: expect() is reserved for test bodies.
-      const readiness = await (await harness.fetch('/')).text()
-      if (readiness !== 'ready')
-        throw new Error(`Instrumented harness not ready: ${readiness}`)
       const seeds = [
         { workspaceId, label: allowedMarker, scope: { kind: 'org' } },
         {
@@ -1051,7 +1132,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         },
       ]
       for (const seed of seeds) {
-        const response = await harness.fetch('/seed', {
+        const response = await harness!.fetch('/seed', {
           method: 'POST',
           body: JSON.stringify(seed),
         })
@@ -1064,7 +1145,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           throw new Error('Seed response has no string id')
         seededIds.push(item.id)
       }
-      const link = await harness.fetch('/link', {
+      const link = await harness!.fetch('/link', {
         method: 'POST',
         body: JSON.stringify({
           workspaceId,
@@ -1074,7 +1155,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
       if (link.status !== 200)
         throw new Error(`Link failed (${link.status}): ${await link.text()}`)
-    }, 120_000)
+    })
 
     afterEach((context) => {
       if (context.task.result?.state === 'fail') {
@@ -1088,29 +1169,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         harness?.debug()
         console.info('G08 scenario failure', context.task.result.errors)
       }
-      const workerCleanup = await Promise.allSettled([harness?.close()])
-      const cleanup = await Promise.allSettled([
-        new Promise<void>((resolve, reject) =>
-          model
-            ? model.close((error) => (error ? reject(error) : resolve()))
-            : resolve(),
-        ),
-        new Promise<void>((resolve, reject) =>
-          brainProxy
-            ? brainProxy.close((error) => (error ? reject(error) : resolve()))
-            : resolve(),
-        ),
-        helix?.stop(),
-        database?.cleanup(),
-      ])
-      const failures = [...workerCleanup, ...cleanup].filter(
-        (result) => result.status === 'rejected',
-      )
-      if (failures.length)
-        throw new AggregateError(
-          failures.map((result) => result.reason),
-          'Fixture cleanup failed',
-        )
+      await harness?.endScenario()
     })
 
     async function seedIssue(title: string) {
