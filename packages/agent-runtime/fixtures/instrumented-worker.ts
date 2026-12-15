@@ -521,6 +521,18 @@ export async function startInstrumentedHarness(
           )
           const remapped =
             await createSourceMapStore().transformCoverage(merged)
+          // DIAGNOSTIC ONLY (not for merge): one line of covered branch arms per case.
+          const arms: string[] = []
+          for (const path of remapped.files()) {
+            const data = remapped.fileCoverageFor(path).data
+            const rel = path.slice(path.indexOf('packages/agent-runtime/src/'))
+            for (const [key, counts] of Object.entries(data.b))
+              counts.forEach((count, index) => {
+                if (count > 0)
+                  arms.push(`${rel}:${data.branchMap[key]!.loc.start.line}:${data.branchMap[key]!.type}:${index}`)
+              })
+          }
+          console.info('G08 cov ' + JSON.stringify({ case: scenario, arms }))
           await writeFile(
             join(directory, 'coverage-final.json'),
             JSON.stringify(remapped.toJSON()),
