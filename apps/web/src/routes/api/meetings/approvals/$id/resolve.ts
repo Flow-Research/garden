@@ -64,11 +64,16 @@ export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
           ).pipe(Effect.provide(input.live), Effect.result),
         )
         if (EffectResult.isFailure(published)) return deferredShare()
-        // A text change that landed after the check above retires the
-        // decision, and its checkpoint requests a new review.
-        return published.success === 'stale'
-          ? staleReview()
-          : json({ status: 'approved' })
+        switch (published.success) {
+          // A text change that landed after the check above retires the
+          // decision, and its checkpoint requests a new review.
+          case 'stale':
+            return staleReview()
+          case 'deferred':
+            return deferredShare()
+          case 'published':
+            return json({ status: 'approved' })
+        }
       },
     },
   },

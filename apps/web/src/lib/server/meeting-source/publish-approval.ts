@@ -72,6 +72,21 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
           return 'stale' as const
         }
 
+        const meetings = []
+        for (const key of keys) {
+          const meeting = await Effect.runPromise(
+            brain.readNoteByCanonicalKey({
+              tenantId: workspaceId,
+              key,
+              type: 'meeting',
+            }),
+          )
+          // The Meeting write for this attachment has not landed yet. Write
+          // nothing and leave the decision for the next Calendar sync.
+          if (!meeting) return 'deferred' as const
+          meetings.push(meeting)
+        }
+
         const actor = { _tag: 'Human' as const, userId: row.decidedBy }
         const canonical = {
           type: 'gdrive_approved',
@@ -105,18 +120,7 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
             },
           ),
         )
-        for (const key of keys) {
-          const meeting = await Effect.runPromise(
-            brain.readNoteByCanonicalKey({
-              tenantId: workspaceId,
-              key,
-              type: 'meeting',
-            }),
-          )
-          if (!meeting)
-            throw new Error(
-              'Attached Meeting missing during notes publication.',
-            )
+        for (const meeting of meetings) {
           await Effect.runPromise(
             brain.linkItems({
               tenantId: workspaceId,
