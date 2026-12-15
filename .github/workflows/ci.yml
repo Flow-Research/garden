@@ -148,8 +148,9 @@ jobs:
         run: pnpm --filter @garden/web exec vitest run --shard=${{ matrix.shard }}/2
 
   # Runs the Brain run authorization suite on real workerd, Workflows, Postgres
-  # and Helix. Each case starts its own containers and fixture Worker, so the
-  # file is split by case across three jobs; Vitest's --shard splits by file.
+  # and Helix. Each case starts its own workerd and Postgres database (Helix and
+  # the built bundle are shared per job), so the file is split by case across
+  # three jobs; Vitest's --shard splits by file.
   brain-run-authorization:
     name: Brain run authorization (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
