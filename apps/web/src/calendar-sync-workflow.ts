@@ -344,8 +344,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             withDb(
               this.env,
               owner,
-              (db) =>
-                Effect.runPromise(
+              async (db) => {
+                const failures = await Effect.runPromise(
                   Effect.flatMap(Brain, (brain) =>
                     publishPendingMeetingApprovals({
                       db,
@@ -353,7 +353,14 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                       workspaceId: WorkspaceId.make(owner.workspaceId),
                     }),
                   ).pipe(Effect.provide(this.brainLayer())),
-                ),
+                )
+                for (const failure of failures)
+                  logger.error('meeting_approval.publish_failed', {
+                    ...owner,
+                    approvalId: failure.id,
+                    ...failureFields(failure.cause),
+                  })
+              },
               'notes',
             ),
           ),

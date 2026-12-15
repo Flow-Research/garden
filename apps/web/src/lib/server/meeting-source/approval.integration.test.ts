@@ -200,14 +200,20 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               : f.brain.addItem(item, condition),
         }
         await expect(f.publish(row.id, broken)).rejects.toThrow()
+        expect(
+          await Effect.runPromise(
+            publishPendingMeetingApprovals({ ...f, brain: broken }),
+          ),
+        ).toEqual([{ id: row.id, cause: expect.anything() }])
         expect(await f.requests()).toMatchObject([
           { status: 'approved', publishedAt: null },
         ])
-        await Promise.all(
+        const retries = await Promise.all(
           [1, 2].map(() =>
             Effect.runPromise(publishPendingMeetingApprovals(f)),
           ),
         )
+        expect(retries).toEqual([[], []])
         expect(await f.requests()).toMatchObject([
           { id: row.id, publishedAt: expect.any(Date) },
         ])

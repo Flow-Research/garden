@@ -3,7 +3,7 @@ import { orgScope } from '@garden/brain/domain/scope'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { calendarMeeting, meetingApproval as approval } from '@garden/db/schema'
 import { and, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
-import { DateTime, Effect } from 'effect'
+import { Cause, DateTime, Effect, Exit } from 'effect'
 import type { Db } from '../db'
 import { notesQuery, readNotesVersion } from './notes'
 import { attachedMeetingKeys, lockNotesFile } from './notes-change'
@@ -169,7 +169,11 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
   },
 )
 
-/** Retry durable decisions from any connected member's hourly calendar sync. */
+/**
+ * Retry durable decisions from any connected member's hourly calendar sync.
+ * One decision that cannot publish must not block the others or fail the
+ * Workflow step, so failures are returned for the caller to log.
+ */
 export const publishPendingMeetingApprovals = Effect.fn(
   'MeetingApproval.retry',
 )(function* (store: Store) {
@@ -179,8 +183,12 @@ export const publishPendingMeetingApprovals = Effect.fn(
       .from(approval)
       .where(unpublished(store.workspaceId)),
   )
-  const results = yield* Effect.forEach(rows, (row) =>
-    Effect.exit(publishMeetingApproval(store, row.id)),
+  const failures = yield* Effect.forEach(rows, ({ id }) =>
+    Effect.exit(publishMeetingApproval(store, id)).pipe(
+      Effect.map((exit) =>
+        Exit.isFailure(exit) ? [{ id, cause: Cause.squash(exit.cause) }] : [],
+      ),
+    ),
   )
-  for (const result of results) yield* result
+  return failures.flat()
 })
