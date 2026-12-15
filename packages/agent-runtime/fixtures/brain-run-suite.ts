@@ -217,7 +217,7 @@ export let harness:
   | Awaited<ReturnType<typeof startInstrumentedHarness>>
   | undefined
 
-/** Registers the per-job and per-case setup every Brain run authorization file shares. */
+/** Registers the per-file and per-case setup every Brain run authorization file shares. */
 export function registerBrainRunHooks() {
     beforeAll(async () => {
       helix = await new GenericContainer('ghcr.io/helixdb/helixdb:v0.0.21')
@@ -1093,7 +1093,7 @@ export function registerBrainRunHooks() {
         expectedRoles,
         context.task.name,
       )
-      lap('overlay + bundle (once per job)')
+      lap('overlay + bundle (once per file)')
       await harness.listen()
       lap('workerd start')
       // Setup checks throw instead of asserting: expect() is reserved for test bodies.
