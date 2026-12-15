@@ -277,6 +277,28 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(await f.snapshot()).toBeNull()
     })
 
+    it('retires a decision once the live Document moves past its version', async () => {
+      const f = await ready(database.db)
+      const row = await f.claim()
+      const live = await f.document()
+      if (!live) throw new Error('Expected live notes')
+      await Effect.runPromise(
+        f.brain.addItem(
+          {
+            ...live,
+            body: 'Edited',
+            occurredAt: DateTime.makeUnsafe(editedModifiedTime),
+          },
+          { ifRevision: live.revision ?? '' },
+        ),
+      )
+      expect(await f.publish(row.id)).toBe('stale')
+      expect(await f.requests()).toMatchObject([
+        { id: row.id, status: 'superseded', publishedAt: null },
+      ])
+      expect(await f.snapshot()).toBeNull()
+    })
+
     it('requires separate review for a later attachment and retires only detached links', async () => {
       const f = await ready(database.db)
       const { ada } = f

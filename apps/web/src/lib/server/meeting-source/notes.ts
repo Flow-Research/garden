@@ -51,6 +51,22 @@ export const readNotesDocument = (
     type: 'document',
     canonicalType: 'gdrive',
   })
+
+/** The live Document only while it still holds the reviewed Drive version. */
+export const readNotesVersion = (
+  brain: BrainShape,
+  workspaceId: WorkspaceId,
+  row: { fileId: string; modifiedTime: string },
+) =>
+  readNotesDocument(brain, workspaceId, row.fileId).pipe(
+    Effect.map((document) =>
+      document?.occurredAt &&
+      DateTime.formatIso(document.occurredAt) === row.modifiedTime
+        ? { ...document, occurredAt: document.occurredAt }
+        : null,
+    ),
+  )
+
 type NotesText = {
   row: NotesRow
   memberId: string

@@ -4,7 +4,7 @@ import { DateTime, Effect } from 'effect'
 import type { Db } from '../db'
 import { findMeetingApproval } from '../queries/meetings/approval'
 import type { MeetingApprovalReview } from '../validation/meeting-approval'
-import { notesQuery, readNotesDocument } from './notes'
+import { notesQuery, readNotesVersion } from './notes'
 
 /** Read the reviewed version with trusted Brain access, then recheck permission before disclosure. */
 export const readMeetingApproval = Effect.fn('MeetingApproval.review')(
@@ -17,12 +17,8 @@ export const readMeetingApproval = Effect.fn('MeetingApproval.review')(
   }) {
     const { workspaceId, row } = input
     const brain = yield* Brain
-    const document = yield* readNotesDocument(brain, workspaceId, row.fileId)
-    if (
-      !document?.occurredAt ||
-      DateTime.formatIso(document.occurredAt) !== row.modifiedTime
-    )
-      return { kind: 'stale' } as const
+    const document = yield* readNotesVersion(brain, workspaceId, row)
+    if (document === null) return { kind: 'stale' } as const
 
     const meetings: MeetingApprovalReview['meetings'] = []
     for (const key of row.meetingKeys) {

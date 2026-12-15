@@ -8,6 +8,7 @@ import {
   notFound,
   serviceUnavailable,
 } from '@/lib/server/control-plane'
+import { readNotesVersion } from '@/lib/server/meeting-source/notes'
 import { publishMeetingApproval } from '@/lib/server/meeting-source/publish-approval'
 import { claimMeetingApproval } from '@/lib/server/queries/meetings/approval'
 import { parseJsonBody } from '@/lib/server/validation/common'
@@ -32,6 +33,17 @@ export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
         if (body.isErr()) return badRequest(body.error.message)
         if (body.value.modifiedTime !== input.row.modifiedTime)
           return staleReview()
+        // Brain saves a newer body before its checkpoint supersedes this row.
+        // Refuse a decision on text the reviewer can no longer load.
+        if (input.live !== null) {
+          const live = await Effect.runPromise(
+            Effect.flatMap(Brain, (brain) =>
+              readNotesVersion(brain, input.workspaceId, input.row),
+            ).pipe(Effect.provide(input.live), Effect.result),
+          )
+          if (EffectResult.isFailure(live)) return serviceUnavailable()
+          if (live.success === null) return staleReview()
+        }
 
         const decision = await Result.tryPromise(() =>
           claimMeetingApproval(input, body.value),
@@ -52,6 +64,8 @@ export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
           ).pipe(Effect.provide(input.live), Effect.result),
         )
         if (EffectResult.isFailure(published)) return deferredShare()
+        // A text change that landed after the check above retires the
+        // decision, and its checkpoint requests a new review.
         return published.success === 'stale'
           ? staleReview()
           : json({ status: 'approved' })

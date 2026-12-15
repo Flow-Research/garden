@@ -5,7 +5,7 @@ import { calendarMeeting, meetingApproval as approval } from '@garden/db/schema'
 import { and, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
 import type { Db } from '../db'
-import { notesQuery, readNotesDocument } from './notes'
+import { notesQuery, readNotesVersion } from './notes'
 import { attachedMeetingKeys, lockNotesFile } from './notes-change'
 import { updateMeeting } from './write-meeting'
 
@@ -56,17 +56,21 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
           return 'stale' as const
         if (row.publishedAt) return 'published' as const
         const live = await Effect.runPromise(
-          readNotesDocument(brain, workspaceId, fileId),
+          readNotesVersion(brain, workspaceId, row),
         )
-        if (
-          !live?.occurredAt ||
-          DateTime.formatIso(live.occurredAt) !== row.modifiedTime
-        )
-          return 'stale' as const
         const keys = (
           await attachedMeetingKeys(tx, workspaceId, fileId)
         ).filter((key) => row.meetingKeys.includes(key))
-        if (!keys.length) return 'stale' as const
+        // The Brain body never returns to an older version, and a reattached
+        // Meeting needs a fresh review, so this decision can never publish.
+        // Retire it so the hourly retry stops selecting it.
+        if (live === null || !keys.length) {
+          await tx
+            .update(approval)
+            .set({ status: 'superseded' })
+            .where(and(match, unpublished(workspaceId)))
+          return 'stale' as const
+        }
 
         const actor = { _tag: 'Human' as const, userId: row.decidedBy }
         const canonical = {

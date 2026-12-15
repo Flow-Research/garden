@@ -152,7 +152,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
 
     it('rejects access when the live Document moved ahead of its pending checkpoint', async () => {
-      const { invoke, source, snapshots } = await fixture()
+      const { invoke, source, rows, snapshots } = await fixture()
       const live = await source.document()
       if (!live) throw new Error('Expected live notes')
       await Effect.runPromise(
@@ -170,7 +170,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(await response.json()).toEqual({
         error: expect.stringMatching(/reload/i),
       })
-      expect((await invoke(owner, approve)).status).toBe(409)
+      for (const decision of [approve, reject])
+        expect((await invoke(owner, decision)).status).toBe(409)
+      expect(await rows()).toMatchObject([
+        { status: 'pending', decidedBy: null, decidedAt: null },
+      ])
       expect(await snapshots()).toBe(0)
     })
 

@@ -20,6 +20,6 @@ The approved Document needs its own key because Brain writes match canonical val
 
 ## Consequences
 
-The workspace can keep reading a reviewed version while attendees see edits. The Calendar Workflow can retry an unpublished decision as long as the live version still matches. If the text has changed, the newer version needs review.
+The workspace can keep reading a reviewed version while attendees see edits. The Calendar Workflow can retry an unpublished decision as long as the live version still matches. If the text has changed, the decision is superseded and the newer version needs review.
 
 Every owner and admin can read every pending request through Inbox, including one-on-ones they did not attend. This access is wider than the [live notes audience](./2026-12-meeting-notes-access.md). Whether to limit review of sensitive meetings remains an [open product question](../reference/known-gaps.md).
