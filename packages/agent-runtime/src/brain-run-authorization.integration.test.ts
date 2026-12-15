@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
@@ -15,11 +23,13 @@ import { and, eq, sql } from 'drizzle-orm'
 import { Result } from 'better-result'
 import { HISTORY_UNVERIFIED_MESSAGES } from './brain-run-authority'
 
-const ownerId = crypto.randomUUID()
-const initiatorId = crypto.randomUUID()
-const workspaceId = crypto.randomUUID()
-const foreignWorkspaceId = crypto.randomUUID()
-const teamId = crypto.randomUUID()
+// Fresh per case (see beforeEach): cases share one Helix container, so these
+// IDs are what keeps each case's Brain items out of every other case.
+let ownerId = ''
+let initiatorId = ''
+let workspaceId = ''
+let foreignWorkspaceId = ''
+let teamId = ''
 const agentId = crypto.randomUUID()
 const issueId = crypto.randomUUID()
 const runId = crypto.randomUUID()
@@ -216,10 +226,25 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       | Awaited<ReturnType<typeof startInstrumentedHarness>>
       | undefined
 
+    beforeAll(async () => {
+      helix = await new GenericContainer('ghcr.io/helixdb/helixdb:v0.0.21')
+        .withTmpFs({ '/var/lib/helix': 'uid=65532,gid=65532,mode=0700' })
+        .withEnvironment({ HELIX_DATA_DIR: '/var/lib/helix' })
+        .withExposedPorts(8080)
+        // The minimal Helix image cannot execute Testcontainers' internal-port
+        // shell probe. HTTP 405 proves the query listener exists; seeds below
+        // additionally prove actual durable writes through the Brain service.
+        .withWaitStrategy(Wait.forHttp('/v2/query', 8080).forStatusCode(405))
+        .start()
+    }, 120_000)
+
+    afterAll(async () => {
+      await helix?.stop()
+    })
+
     beforeEach(async (context) => {
       // A failed setup must not close resources retained from the previous case.
       database = undefined
-      helix = undefined
       model = undefined
       brainProxy = undefined
       timings = undefined
@@ -227,6 +252,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       if (staleCases.has(context.task.name) || !inCaseShard(context.task.name))
         return context.skip()
       timings = { at: performance.now(), laps: {} }
+      ownerId = crypto.randomUUID()
+      initiatorId = crypto.randomUUID()
+      workspaceId = crypto.randomUUID()
+      foreignWorkspaceId = crypto.randomUUID()
+      teamId = crypto.randomUUID()
       nextIssueNumber = 2
       modelRequests.length = 0
       modelBrainCounts.length = 0
@@ -245,16 +275,6 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       dedupeRevocationRequest = undefined
       database = await startTestDb()
       lap('postgres')
-      helix = await new GenericContainer('ghcr.io/helixdb/helixdb:v0.0.21')
-        .withTmpFs({ '/var/lib/helix': 'uid=65532,gid=65532,mode=0700' })
-        .withEnvironment({ HELIX_DATA_DIR: '/var/lib/helix' })
-        .withExposedPorts(8080)
-        // The minimal Helix image cannot execute Testcontainers' internal-port
-        // shell probe. HTTP 405 proves the query listener exists; seeds below
-        // additionally prove actual durable writes through the Brain service.
-        .withWaitStrategy(Wait.forHttp('/v2/query', 8080).forStatusCode(405))
-        .start()
-      lap('helix')
       brainProxy = createServer(async (request, response) => {
         let body = ''
         for await (const chunk of request) body += String(chunk)
@@ -1162,7 +1182,6 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             ? brainProxy.close((error) => (error ? reject(error) : resolve()))
             : resolve(),
         ),
-        helix?.stop(),
         database?.cleanup(),
       ])
       lap('teardown')
