@@ -3,7 +3,7 @@ title: Maintain the Garden queue
 description: Triage, review, verify, and release Garden pull requests as a maintainer.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-03
+last_reviewed: 2026-12-15
 ---
 
 Use these steps to move issues and pull requests from triage to release.
@@ -132,6 +132,12 @@ Use separate agent passes for separate jobs:
 
 The final merge decision remains with a maintainer. An agent report, a green
 typecheck, or a passing unit test does not prove a user flow by itself.
+
+Each repository skill lives once, in `.agents/skills/<name>/`, where Codex finds
+it. `.claude/skills/<name>` is a symlink to that folder, so Claude Code finds the
+same copy. When you add a skill, add both. Sources:
+[Claude Code skills](https://code.claude.com/docs/en/skills) and
+[Codex skills](https://developers.openai.com/codex/skills).
 
 ## Record workflow lessons
 
