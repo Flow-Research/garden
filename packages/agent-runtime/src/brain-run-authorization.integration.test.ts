@@ -194,6 +194,15 @@ function inCaseShard(name: string) {
   return (hash >>> 0) % Number(caseShard[2]) === Number(caseShard[1]) - 1
 }
 
+/** Per-case setup timings, logged as one `G08 timing` line per case to find where setup time goes. */
+let timings: { at: number; laps: Record<string, number> } | undefined
+function lap(step: string) {
+  if (!timings) return
+  const now = performance.now()
+  timings.laps[step] = Math.round(now - timings.at)
+  timings.at = now
+}
+
 /** Uses real services only when explicitly selected; the required QA command enables this suite. */
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
   'shared issue-run Brain authorization — real Worker/storage',
@@ -213,9 +222,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       helix = undefined
       model = undefined
       brainProxy = undefined
+      timings = undefined
       harness = undefined
       if (staleCases.has(context.task.name) || !inCaseShard(context.task.name))
         return context.skip()
+      timings = { at: performance.now(), laps: {} }
       nextIssueNumber = 2
       modelRequests.length = 0
       modelBrainCounts.length = 0
@@ -233,6 +244,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       revokedAtBrainRequest = undefined
       dedupeRevocationRequest = undefined
       database = await startTestDb()
+      lap('postgres')
       helix = await new GenericContainer('ghcr.io/helixdb/helixdb:v0.0.21')
         .withTmpFs({ '/var/lib/helix': 'uid=65532,gid=65532,mode=0700' })
         .withEnvironment({ HELIX_DATA_DIR: '/var/lib/helix' })
@@ -242,6 +254,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         // additionally prove actual durable writes through the Brain service.
         .withWaitStrategy(Wait.forHttp('/v2/query', 8080).forStatusCode(405))
         .start()
+      lap('helix')
       brainProxy = createServer(async (request, response) => {
         let body = ''
         for await (const chunk of request) body += String(chunk)
@@ -678,6 +691,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
       model.listen(0, '127.0.0.1')
       await once(model, 'listening')
+      lap('model + brain proxy servers')
       const address = model.address()
       if (!address || typeof address === 'string')
         throw new Error('Model fixture did not bind a TCP port')
@@ -1060,12 +1074,15 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const expectedRoles = rolesByScenario[context.task.name]
       if (!expectedRoles)
         throw new Error('Scenario has no declared native coverage boundary')
+      lap('db rows + config')
       harness = await startInstrumentedHarness(
         config,
         expectedRoles,
         context.task.name,
       )
+      lap('instrument overlay')
       await harness.listen()
+      lap('bundle + workerd start')
       // Setup checks throw instead of asserting: expect() is reserved for test bodies.
       const readiness = await (await harness.fetch('/')).text()
       if (readiness !== 'ready')
@@ -1117,6 +1134,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
       if (link.status !== 200)
         throw new Error(`Link failed (${link.status}): ${await link.text()}`)
+      lap('brain seed')
     }, 120_000)
 
     afterEach((context) => {
@@ -1131,6 +1149,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         harness?.debug()
         console.info('G08 scenario failure', context.task.result.errors)
       }
+      lap('body')
       const workerCleanup = await Promise.allSettled([harness?.close()])
       const cleanup = await Promise.allSettled([
         new Promise<void>((resolve, reject) =>
@@ -1146,6 +1165,12 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         helix?.stop(),
         database?.cleanup(),
       ])
+      lap('teardown')
+      if (timings)
+        console.info(
+          'G08 timing',
+          JSON.stringify({ case: context.task.name, ...timings.laps }),
+        )
       const failures = [...workerCleanup, ...cleanup].filter(
         (result) => result.status === 'rejected',
       )
