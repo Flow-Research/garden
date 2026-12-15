@@ -24,6 +24,10 @@ test('prototype-assign counts assignments to a prototype member', () => {
     count('apps/web/src/a.ts', "Object['assign'](Thing.prototype, {})", rule),
     1,
   )
+  assert.equal(
+    count('apps/web/src/a.ts', "Reflect.set(Thing.prototype, 'x', 1)", rule),
+    1,
+  )
 })
 
 test('prototype-assign ignores reads and ordinary assignments', () => {
@@ -64,6 +68,8 @@ test('package-imports-app counts package imports that resolve into apps/', () =>
     count(file, "const g = require('../../../apps/web/src/g')", rule),
     1,
   )
+  assert.equal(count(file, "import { h } from '@garden/web/src/h'", rule), 1)
+  assert.equal(count(file, "import web from '@garden/web'", rule), 1)
 })
 
 test('package-imports-app ignores package imports and app files', () => {
@@ -71,7 +77,7 @@ test('package-imports-app ignores package imports and app files', () => {
   assert.equal(
     count(
       'packages/agent-runtime/src/a.ts',
-      "import { b } from '../../brain/src/b'\nimport { z } from 'zod'\nimport { c } from '@garden/core'",
+      "import { b } from '../../brain/src/b'\nimport { z } from 'zod'\nimport { c } from '@garden/core'\nimport { w } from '@garden/webhooks'",
       rule,
     ),
     0,

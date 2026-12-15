@@ -112,10 +112,12 @@ function isPrototypeAssignment(node) {
   return (
     node.type === 'CallExpression' &&
     node.callee.type === 'MemberExpression' &&
-    node.callee.object.name === 'Object' &&
-    ['defineProperty', 'defineProperties', 'assign'].includes(
-      memberName(node.callee),
-    ) &&
+    ((node.callee.object.name === 'Object' &&
+      ['defineProperty', 'defineProperties', 'assign'].includes(
+        memberName(node.callee),
+      )) ||
+      (node.callee.object.name === 'Reflect' &&
+        ['set', 'defineProperty'].includes(memberName(node.callee)))) &&
     isPrototypeMember(node.arguments[0])
   )
 }
@@ -141,11 +143,25 @@ function moduleSpecifier(node) {
   }
 }
 
+/** Workspace package names of the apps, such as `@garden/web`. */
+const appPackageNames = existsSync('apps')
+  ? readdirSync('apps', { withFileTypes: true })
+      .filter((entry) => existsSync(`apps/${entry.name}/package.json`))
+      .map(
+        (entry) =>
+          JSON.parse(readFileSync(`apps/${entry.name}/package.json`, 'utf8'))
+            .name,
+      )
+  : []
+
 function importsApp(file, node) {
   const source = moduleSpecifier(node)
   if (source?.type !== 'Literal' || typeof source.value !== 'string')
     return false
-  if (!source.value.startsWith('.')) return false
+  if (!source.value.startsWith('.'))
+    return appPackageNames.some(
+      (name) => source.value === name || source.value.startsWith(`${name}/`),
+    )
   const target = path.posix.normalize(
     path.posix.join(path.posix.dirname(file), source.value),
   )
