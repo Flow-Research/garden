@@ -71,7 +71,7 @@ The C2 field mapping and open implementation choices are in [Brain item types](.
 
 ![Brain flow](../../diagrams/brain-flow.drawio.svg)
 
-Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) stores attendance separately from Meeting visibility. Revision checks keep the live [Gemini notes](../features/meeting-notes.md) at `gdrive:<fileId>` readable in the Brain only by attendees common to all linked Meetings. When an owner or admin approves sharing, the Meeting and a snapshot at `gdrive:<fileId>#approved` get `org` scope. Each Document has its own `HAS_NOTES` link. Agents read back what their workspace and scope allow.
+Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) stores attendance separately from Meeting visibility. Revision checks keep the live [Gemini notes](../features/meeting-notes.md) at `gdrive:<fileId>` readable in the Brain only by attendees common to all linked Meetings. An owner or admin's approval alone changes no access. Publishing the approved version creates a snapshot at `gdrive:<fileId>#approved` with `org` scope, and gives `org` scope to each covered Meeting still attached to the file. Each Document has its own `HAS_NOTES` link. Agents read back what their workspace and scope allow.
 
 ## When a run is written back
 

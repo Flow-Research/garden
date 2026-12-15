@@ -220,11 +220,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         invoke(owner, approve),
         invoke(admin, approve),
       ])
-      expect(responses.some((response) => response.ok)).toBe(true)
-      for (const response of responses) {
-        expect([200, 409]).toContain(response.status)
+      expect(responses.map((response) => response.status).sort()).toEqual([
+        200, 409,
+      ])
+      for (const response of responses)
         expect(await response.json()).toMatchObject({ status: 'approved' })
-      }
       const decisions = await rows()
       expect(decisions).toHaveLength(1)
       expect(decisions[0]).toMatchObject({
