@@ -2,7 +2,7 @@ import { Result, TaggedError } from 'better-result'
 import { and, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { makeWebBrainLive } from '@garden/brain/services/web'
-import { createRuntimeDbClient, schema } from '@garden/db/runtime'
+import { createRuntimeDbClient, schema, type Db } from '@garden/db/runtime'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import type { AppEnv } from '@/lib/server/env'
 import { connectedCalendar, expireMeetingAccess } from './expire-access'
@@ -12,6 +12,15 @@ export const CALENDAR_SYNC_CRON = '*/5 * * * *'
 export type CalendarSyncParams = {
   workspaceId: string
   userId: string
+}
+
+/**
+ * Workflow payload. Only connects and top-of-hour deliveries refresh notes,
+ * because every notes row costs Calendar and Drive reads even when unchanged.
+ * A payload without `refreshNotes` refreshes them.
+ */
+export type CalendarSyncPayload = CalendarSyncParams & {
+  refreshNotes?: boolean
 }
 
 const logger = createGardenLogger({
@@ -33,6 +42,44 @@ function isDuplicateInstance({ cause }: CalendarSyncStartError) {
   )
 }
 
+/**
+ * Whether a delivery is the hourly one. It reads the scheduled time, not the
+ * clock, so a late top-of-hour delivery still counts.
+ */
+function isHourlyDelivery(scheduledTime: number) {
+  return new Date(scheduledTime).getUTCMinutes() === 0
+}
+
+/** Whether a Calendar sync Workflow instance has not finished yet. */
+export async function isWorkflowRunning(
+  env: Pick<AppEnv, 'CALENDAR_SYNC_WORKFLOW'>,
+  instanceId: string,
+) {
+  const status = await Result.tryPromise({
+    try: async () => {
+      const instance = await env.CALENDAR_SYNC_WORKFLOW?.get(instanceId)
+      return (await instance?.status())?.status
+    },
+    catch: (cause) => cause,
+  })
+  return status.match({
+    ok: (value) =>
+      value === 'queued' ||
+      value === 'running' ||
+      value === 'paused' ||
+      value === 'waiting' ||
+      value === 'waitingForPause',
+    err: (cause) => {
+      if (
+        cause instanceof Error &&
+        cause.message.includes('instance.not_found')
+      )
+        return false
+      throw cause
+    },
+  })
+}
+
 type CalendarSyncTrigger =
   | { kind: 'connect'; mirroredAt: number }
   | { kind: 'cron'; scheduledTime: number }
@@ -51,6 +98,12 @@ export async function startCalendarSync(
       ? `connect:${trigger.mirroredAt}`
       : trigger.scheduledTime
   const key = `calendar-sync:${workspaceId}:${userId}:${delivery}`
+  const payload: CalendarSyncPayload = {
+    workspaceId,
+    userId,
+    refreshNotes:
+      trigger.kind === 'connect' || isHourlyDelivery(trigger.scheduledTime),
+  }
   const started = await Result.tryPromise({
     try: async () => {
       // Cloudflare permits at most 100 characters and excludes colons.
@@ -59,7 +112,7 @@ export async function startCalendarSync(
         new TextEncoder().encode(key),
       )
       const id = `calendar-sync-${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')}`
-      await workflow.create({ id, params })
+      await workflow.create({ id, params: payload })
     },
     catch: (cause) =>
       new CalendarSyncStartError({
@@ -82,8 +135,64 @@ export async function startCalendarSync(
 }
 
 /**
- * Starts a sync for each connected workspace member and checks for expired
- * Meeting access on the hour.
+ * Starts a sync for each connected member whose last sync is not still
+ * running. Members whose last sync failed or needs reconnecting retry only on
+ * the hour; reconnecting starts its own sync.
+ */
+async function startScheduledSyncs(
+  env: Pick<AppEnv, 'CALENDAR_SYNC_WORKFLOW'>,
+  db: Db,
+  scheduledTime: number,
+) {
+  const { account, member, calendarSyncState: state } = schema
+  const owners = await db
+    .selectDistinct({
+      workspaceId: member.organizationId,
+      userId: member.userId,
+      status: state.status,
+      runId: state.runId,
+    })
+    .from(account)
+    .innerJoin(
+      member,
+      and(
+        eq(account.workspaceId, member.organizationId),
+        eq(account.userId, member.userId),
+      ),
+    )
+    .leftJoin(
+      state,
+      and(
+        eq(state.workspaceId, member.organizationId),
+        eq(state.userId, member.userId),
+      ),
+    )
+    .where(connectedCalendar)
+  const hourly = isHourlyDelivery(scheduledTime)
+  for (const { workspaceId, userId, status, runId } of owners) {
+    if (!hourly && (status === 'failed' || status === 'needs_reconnect'))
+      continue
+    // A status that cannot be read leaves the check to the Workflow itself.
+    if (
+      status === 'syncing' &&
+      runId !== null &&
+      (await Result.tryPromise(() => isWorkflowRunning(env, runId))).unwrapOr(
+        false,
+      )
+    )
+      continue
+    // The next run retries a member whose sync could not start.
+    await startCalendarSync(
+      env,
+      { workspaceId, userId },
+      { kind: 'cron', scheduledTime },
+    )
+  }
+}
+
+/**
+ * Starts Calendar syncs on every delivery and checks for expired Meeting
+ * access on the hourly one.
  */
 export async function scheduleCalendarSyncs(
   env: Pick<
@@ -98,29 +207,12 @@ export async function scheduleCalendarSyncs(
   scheduledTime: number,
 ) {
   const client = await createRuntimeDbClient(env.HYPERDRIVE)
-  const work = await Result.tryPromise(async () => {
-    const { account, member } = schema
-    const owners = await client.db
-      .selectDistinct({
-        workspaceId: member.organizationId,
-        userId: member.userId,
-      })
-      .from(account)
-      .innerJoin(
-        member,
-        and(
-          eq(account.workspaceId, member.organizationId),
-          eq(account.userId, member.userId),
-        ),
-      )
-      .where(connectedCalendar)
-    // The next run retries a member whose sync could not start.
-    for (const owner of owners) {
-      await startCalendarSync(env, owner, { kind: 'cron', scheduledTime })
-    }
-    // Use the scheduled time so delayed deliveries keep the hourly expiry check.
-    if (new Date(scheduledTime).getUTCMinutes() !== 0) return
-    if (env.HELIX_URL === undefined) return
+  const started = await Result.tryPromise(() =>
+    startScheduledSyncs(env, client.db, scheduledTime),
+  )
+  // Runs even when syncs could not start, since the next scan is an hour away.
+  const expired = await Result.tryPromise(async () => {
+    if (!isHourlyDelivery(scheduledTime) || env.HELIX_URL === undefined) return
     const brainLive = makeWebBrainLive({
       baseUrl: env.HELIX_URL,
       apiKey: env.HELIX_API_KEY,
@@ -132,5 +224,12 @@ export async function scheduleCalendarSyncs(
     )
   })
   await Result.tryPromise(() => client.close())
-  if (work.isErr()) throw work.error.cause
+  const [, errors] = Result.partition([started, expired])
+  const [first, second] = errors
+  if (second !== undefined)
+    throw new AggregateError(
+      [first?.cause, second.cause],
+      'Calendar syncs and access expiry failed.',
+    )
+  if (first !== undefined) throw first.cause
 }

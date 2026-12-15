@@ -183,7 +183,10 @@ function state() {
   })
 }
 
-async function runWorkflow(observe?: (name: string, result: unknown) => void) {
+async function runWorkflow(
+  observe?: (name: string, result: unknown) => void,
+  delivery: { refreshNotes?: boolean } = {},
+) {
   const workflow = Object.create(CalendarSyncWorkflow.prototype) as {
     env: Pick<AppEnv, 'HELIX_URL'> & {
       HYPERDRIVE: { connectionString: string }
@@ -192,7 +195,7 @@ async function runWorkflow(observe?: (name: string, result: unknown) => void) {
     run: (
       event: {
         instanceId: string
-        payload: { workspaceId: string; userId: string }
+        payload: { workspaceId: string; userId: string; refreshNotes?: boolean }
       },
       step: {
         do: <T>(name: string, run: () => Promise<T>) => Promise<T>
@@ -205,7 +208,10 @@ async function runWorkflow(observe?: (name: string, result: unknown) => void) {
     CALENDAR_SYNC_WORKFLOW: { get: getInstance },
   }
   return workflow.run(
-    { instanceId: 'calendar-run', payload: { workspaceId, userId } },
+    {
+      instanceId: 'calendar-run',
+      payload: { workspaceId, userId, ...delivery },
+    },
     {
       do: async (name, run) => {
         const result = structuredClone(await run())
@@ -421,6 +427,27 @@ describe('Calendar sync', () => {
       ]),
     )
     expect(JSON.stringify([...steps])).not.toMatch(/Private|@example/)
+  })
+
+  it('saves the Calendar token without reading notes when the delivery skips them', async () => {
+    await seedCursor('previous')
+    reader.mockReturnValueOnce(
+      page({ items: [], nextSyncToken: 'saved-token' }),
+    )
+    await database.db.insert(meetingNotes).values(notesRows(['notes']))
+    mockNotesSources()
+    const steps: string[] = []
+
+    await expect(
+      runWorkflow((name) => steps.push(name), { refreshNotes: false }),
+    ).resolves.toEqual({ status: 'idle' })
+    expect(steps.filter((name) => name.startsWith('notes-'))).toEqual([])
+    expect(getEvent).not.toHaveBeenCalled()
+    expect(notesReader).not.toHaveBeenCalled()
+    expect(await state()).toMatchObject({
+      status: 'idle',
+      syncToken: 'saved-token',
+    })
   })
 
   it.each([
@@ -1150,6 +1177,49 @@ describe('Calendar sync', () => {
 })
 
 describe('Calendar sync delivery', () => {
+  const hour = Date.UTC(2026, 11, 6, 21)
+  const fiveMinutes = 5 * 60 * 1000
+
+  function deliveryEnv(
+    workflow: Partial<NonNullable<AppEnv['CALENDAR_SYNC_WORKFLOW']>> = {},
+  ) {
+    return {
+      HYPERDRIVE: {
+        connectionString: database.databaseUrl,
+      } as AppEnv['HYPERDRIVE'],
+      CALENDAR_SYNC_WORKFLOW: {
+        create: vi.fn().mockResolvedValue({}),
+        get: vi.fn(),
+        createBatch: vi.fn(),
+        deleteBatch: vi.fn(),
+        ...workflow,
+      },
+      HELIX_URL: 'http://unused.test',
+      AI: {} as AppEnv['AI'],
+      BRAIN_FILES: {} as AppEnv['BRAIN_FILES'],
+    }
+  }
+
+  const connectCalendar = () =>
+    database.db.insert(account).values({
+      workspaceId,
+      userId,
+      accountId: 'calendar',
+      providerId: 'executor:google_calendar:primary',
+      status: 'connected',
+    })
+
+  const setStatus = (status: 'failed' | 'needs_reconnect' | 'syncing') =>
+    database.db
+      .update(calendarSyncState)
+      .set({ status })
+      .where(
+        and(
+          eq(calendarSyncState.workspaceId, workspaceId),
+          eq(calendarSyncState.userId, userId),
+        ),
+      )
+
   it('starts nothing where Calendar sync is off', async () => {
     await expect(
       startCalendarSync(
@@ -1230,23 +1300,8 @@ describe('Calendar sync delivery', () => {
     ])
 
     const create = vi.fn().mockResolvedValue({})
-    const env = {
-      HYPERDRIVE: {
-        connectionString: database.databaseUrl,
-      } as AppEnv['HYPERDRIVE'],
-      CALENDAR_SYNC_WORKFLOW: {
-        create,
-        get: vi.fn(),
-        createBatch: vi.fn(),
-        deleteBatch: vi.fn(),
-      },
-      HELIX_URL: 'http://unused.test',
-      AI: {} as AppEnv['AI'],
-      BRAIN_FILES: {} as AppEnv['BRAIN_FILES'],
-    }
+    const env = deliveryEnv({ create })
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const hour = Date.UTC(2026, 11, 6, 21)
-    const fiveMinutes = 5 * 60 * 1000
 
     await scheduleCalendarSyncs(env, hour)
     expect(expireMeetingAccess).toHaveBeenCalledOnce()
@@ -1255,12 +1310,15 @@ describe('Calendar sync delivery', () => {
     }
     expect(expireMeetingAccess).toHaveBeenCalledOnce()
 
-    const start = {
+    const start = (refreshNotes: boolean) => ({
       id: expect.stringMatching(/^calendar-sync-[a-f0-9]{64}$/),
-      params: { workspaceId, userId },
-    }
+      params: { workspaceId, userId, refreshNotes },
+    })
     expect(create).toHaveBeenCalledTimes(12)
-    for (const [delivery] of create.mock.calls) expect(delivery).toEqual(start)
+    // Only the hourly delivery refreshes notes.
+    expect(create.mock.calls[0]?.[0]).toEqual(start(true))
+    for (const [delivery] of create.mock.calls.slice(1))
+      expect(delivery).toEqual(start(false))
     expect(
       new Set(create.mock.calls.map(([delivery]) => delivery.id)).size,
     ).toBe(12)
@@ -1271,5 +1329,65 @@ describe('Calendar sync delivery', () => {
     expect(expireMeetingAccess).toHaveBeenCalledOnce()
     expect(error).not.toHaveBeenCalled()
     error.mockRestore()
+  })
+
+  it('skips a running sync and retries failed calendars only on the hour', async () => {
+    await connectCalendar()
+    const create = vi.fn().mockResolvedValue({})
+    const status = vi.fn().mockResolvedValue({ status: 'running' })
+    const get = vi.fn().mockResolvedValue({ status })
+    const env = deliveryEnv({ create, get })
+    // Other tests' workspaces stay connected, so count only this member.
+    const starts = () =>
+      create.mock.calls.filter(
+        ([delivery]) => delivery.params.userId === userId,
+      ).length
+
+    await claim('live-run', new Date(hour))
+    await scheduleCalendarSyncs(env, hour)
+    expect(get).toHaveBeenCalledWith('live-run')
+    expect(starts()).toBe(0)
+
+    for (const stopped of ['failed', 'needs_reconnect'] as const) {
+      await setStatus(stopped)
+      await scheduleCalendarSyncs(env, hour + fiveMinutes)
+      expect(starts()).toBe(0)
+      await scheduleCalendarSyncs(env, hour)
+      expect(starts()).toBe(1)
+      create.mockClear()
+    }
+
+    await setStatus('syncing')
+    status.mockResolvedValueOnce({ status: 'complete' })
+    await scheduleCalendarSyncs(env, hour + fiveMinutes)
+    expect(starts()).toBe(1)
+
+    // An unreadable status leaves the decision to the Workflow.
+    get.mockRejectedValueOnce(new Error('rpc failed'))
+    await scheduleCalendarSyncs(env, hour + 2 * fiveMinutes)
+    expect(starts()).toBe(2)
+  })
+
+  it('checks access on the hour even when syncs cannot start', async () => {
+    await connectCalendar()
+    const failure = new Error('Workflow binding unavailable.')
+    const env = {
+      ...deliveryEnv(),
+      get CALENDAR_SYNC_WORKFLOW(): never {
+        throw failure
+      },
+    }
+
+    await expect(scheduleCalendarSyncs(env, hour)).rejects.toBe(failure)
+    expect(expireMeetingAccess).toHaveBeenCalledOnce()
+
+    const expiryFailure = new Error('Expiry scan failed.')
+    expireMeetingAccess.mockReturnValueOnce(Effect.die(expiryFailure))
+    const rejected = await scheduleCalendarSyncs(env, hour).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    )
+    expect(rejected).toBeInstanceOf(AggregateError)
+    expect(rejected).toMatchObject({ errors: [failure, expect.anything()] })
   })
 })

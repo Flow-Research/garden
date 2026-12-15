@@ -37,7 +37,11 @@ import {
   type CalendarCursor,
   type CalendarSourceCursor,
 } from '@/lib/server/meeting-source/sync-state'
-import type { CalendarSyncParams } from '@/lib/server/meeting-source/schedule'
+import {
+  isWorkflowRunning,
+  type CalendarSyncParams,
+  type CalendarSyncPayload,
+} from '@/lib/server/meeting-source/schedule'
 
 const logger = createGardenLogger({
   service: 'garden-staging',
@@ -139,32 +143,6 @@ const notesPageEnd = (rows: readonly NotesRow[]): NotesCursor | null => {
     : { meetingKey: last.meetingKey, fileId: last.fileId }
 }
 
-async function isWorkflowRunning(env: AppEnv, instanceId: string) {
-  const status = await Result.tryPromise({
-    try: async () => {
-      const instance = await env.CALENDAR_SYNC_WORKFLOW?.get(instanceId)
-      return (await instance?.status())?.status
-    },
-    catch: (cause) => cause,
-  })
-  return status.match({
-    ok: (value) =>
-      value === 'queued' ||
-      value === 'running' ||
-      value === 'paused' ||
-      value === 'waiting' ||
-      value === 'waitingForPause',
-    err: (cause) => {
-      if (
-        cause instanceof Error &&
-        cause.message.includes('instance.not_found')
-      )
-        return false
-      throw cause
-    },
-  })
-}
-
 function startsBeforeWindow(event: GoogleCalendarEvent, windowStart: Date) {
   const start = event.start?.dateTime ?? event.start?.date
   return start !== undefined && Date.parse(start) < windowStart.getTime()
@@ -173,13 +151,13 @@ function startsBeforeWindow(event: GoogleCalendarEvent, windowStart: Date) {
 /** Reconciles one member's Calendar into Brain using a durable step for each page. */
 export class CalendarSyncWorkflow extends WorkflowEntrypoint<
   AppEnv,
-  CalendarSyncParams
+  CalendarSyncPayload
 > {
   override async run(
-    event: WorkflowEvent<CalendarSyncParams>,
+    event: WorkflowEvent<CalendarSyncPayload>,
     step: WorkflowStep,
   ) {
-    const owner = event.payload
+    const { refreshNotes = true, ...owner } = event.payload
     let cursor: CalendarCursor | undefined
     const execution = await Result.tryPromise(async () => {
       const begun = await step.do('begin', () =>
@@ -336,7 +314,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       return { status: applied ? status : ('superseded' as const) }
     })
     if (execution.isOk()) {
-      if (execution.value.status === 'idle') await this.syncNotes(owner, step)
+      if (execution.value.status === 'idle' && refreshNotes)
+        await this.syncNotes(owner, step)
       return execution.value
     }
 
