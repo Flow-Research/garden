@@ -31,7 +31,6 @@ Session rules:
 - Never use `try/catch`. `pnpm verify:code-policy` enforces this, together with the `useEffect` ban and the `as any` / `as unknown as T` ban, against `scripts/code-policy-baseline.json`. New violations fail CI. After you remove one, run `pnpm verify:code-policy --update` so the baseline only shrinks. `pnpm verify:code-policy` enforces this, together with the `useEffect` ban and the `as any` / `as unknown as T` ban, against `scripts/code-policy-baseline.json`. New violations fail CI. After you remove one, run `pnpm verify:code-policy --update` so the baseline only shrinks.
 - React `useEffect` is banned. Use loaders, server functions, event handlers, subscriptions, or derived state instead.
 - For API and server boundary validation, prefer shared Zod schemas and use `drizzle-zod` where DB-backed shapes should stay in sync with Drizzle schema.
-- For schema migrations, edit the Drizzle schema first and run `pnpm --filter @garden/db db:generate`. Do not hand-write raw schema SQL. Raw SQL is only acceptable for data migrations or hand-authored data repair/backfill steps that Drizzle cannot generate.
 - Only invoke skills once you understand the problem surface — never preemptively. First read the relevant files, confirm what the task actually touches, then decide if a skill applies. If you invoke a skill, state which one and why it fits the verified surface.
 - When listing available skills to the user, do it as a check — name only the ones whose trigger conditions match what you've already verified about the task. Do not dump the full skill list or claim a skill is relevant before you've looked at the code.
 - The `better-result` skill applies when you've confirmed the change touches TypeScript Result workflows, error handling, domain outcomes, callback statuses, retries, serialization, or tagged errors. Read its bundled `opensrc/better-result` source before non-trivial changes. Don't invoke it for unrelated edits (docs, config, non-TS files).
@@ -40,27 +39,13 @@ Session rules:
 - Do not use `git stash` by default. Multiple agents may be working concurrently on this branch and a stash hides their in-flight work from them. If the user explicitly asks to stash, do it. Otherwise, stage clean commits by path with `git add <files>` and let unrelated dirty files stay in the working tree.
 - Commit after every major change. Stage only the files relevant to that change with `git add <files>` and write a focused commit message — don't batch unrelated work into one commit, and don't leave large completed work uncommitted.
 
-TanStack docs:
+Package rules:
 
-- This repo has TanStack skill docs installed inside `node_modules/@tanstack/**/skills/**/SKILL.md`.
-- Read those before changing TanStack Start, Router, auth guards, loaders, server functions, or related routing patterns.
-- Useful commands:
-  - `sed -n '1,260p' node_modules/@tanstack/router-core/skills/router-core/SKILL.md`
-  - `sed -n '1,260p' node_modules/@tanstack/start-client-core/skills/start-core/SKILL.md`
-  - `sed -n '1,260p' node_modules/@tanstack/router-core/skills/router-core/auth-and-guards/SKILL.md`
-  - `find node_modules/@tanstack -path '*/skills/*/SKILL.md' | sort | sed -n '1,260p'`
-
-Terminology:
-
-- "Context menu" or "explore menu" refers to the inner rail (the context rail tied to the active tab), not the sidebar rail.
-
-Cloudflare Agents SDK / MCP storage:
-
-- Don't monkey-patch SDK manager methods (`MCPClientManager.restoreConnectionsFromStorage`, etc.). The SDK methods reference `this.sql`/`this.storage` — destructuring or reassigning them silently breaks `this` binding and the failure surfaces deep inside an alarm dispatch with `Cannot read properties of undefined (reading 'sql')`.
-- Operate on data we own via `ctx.storage.sql` directly when you need to influence what the SDK restores from `cf_agents_mcp_servers`. Tables created by the SDK base `Agent` constructor (`_ensureSchema`) are available right after `super(ctx, env)` returns, so a synchronous prune in the subclass constructor runs before the SDK's wrapped `onStart` calls `restoreConnectionsFromStorage`.
-- The SDK auto-restores every row in `cf_agents_mcp_servers` on wake. For garden connectors the only valid `server_url` is `rpc:<connectorId>` — never persist HTTP MCP URLs there.
-- One-time data migrations live as a one-shot script (or a manual cleanup), then get deleted. Don't leave migration logic running on every cold start "just in case" — that's how silent bugs accumulate (we just removed `enforceRpcOnlyMcpConnectorRestore` for exactly this reason).
-- Sub-agent (facet) lifecycle: `_cf_initAsFacet` calls `__unsafe_ensureInitialized` which calls the SDK-wrapped `onStart`, which (1) runs `restoreConnectionsFromStorage` then (2) runs the user's `onStart`. The user's `onStart` is too late to influence restore — do that work in the constructor.
+- Package-specific rules live in an `AGENTS.md` next to the code, with a `CLAUDE.md` symlink beside it. Read the one for each package you touch:
+  - `apps/web/AGENTS.md`: TanStack docs and UI terminology.
+  - `packages/agent-runtime/AGENTS.md`: Cloudflare Agents SDK and MCP storage.
+  - `packages/db/AGENTS.md`: schema migrations.
+- Codex reads one instruction file per directory (`AGENTS.override.md` if present, else `AGENTS.md`) from the repository root down to its working directory. Claude Code reads a nested `CLAUDE.md` when it reads files in that directory. Start Codex in the package directory, or read the package file yourself, when you work in one package from the root. Sources: https://code.claude.com/docs/en/memory and https://developers.openai.com/codex/guides/agents-md.
 
 Cloudflare run orchestration:
 
