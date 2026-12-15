@@ -166,7 +166,7 @@ const latestReview = (tx: Transaction, workspaceId: string, fileId: string) =>
     .select()
     .from(approval)
     .where(approvalFile(workspaceId, fileId))
-    .orderBy(desc(approval.modifiedTime), desc(approval.createdAt))
+    .orderBy(desc(approval.modifiedTime), desc(approval.seq))
     .limit(1)
 
 const reviewChange: Handler = async (tx, event) => {
@@ -280,9 +280,6 @@ async function requestReview(
     fileId,
     meetingKeys: [...meetingKeys],
     modifiedTime,
-    // `now()` is the transaction start, which can predate a request inserted
-    // earlier under this file lock. Review order must follow the lock.
-    createdAt: sql`clock_timestamp()`,
   })
 }
 

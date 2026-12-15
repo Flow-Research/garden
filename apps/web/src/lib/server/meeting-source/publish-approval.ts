@@ -145,7 +145,7 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
               unpublished(workspaceId),
               eq(approval.fileId, fileId),
               eq(approval.modifiedTime, row.modifiedTime),
-              lt(approval.createdAt, row.createdAt),
+              lt(approval.seq, row.seq),
             ),
           )
         // A sync can read the old decision before publication but the new Helix

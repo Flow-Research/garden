@@ -1,5 +1,5 @@
 {
-  "id": "ae70e116-0bf2-444c-ace0-d9bf099fa9fe",
+  "id": "41940c01-8c1c-4b62-875f-d50093466184",
   "prevId": "3966e0bd-09bc-47ed-8c55-d0a05a4a82f1",
   "version": "7",
   "dialect": "postgresql",
@@ -9088,6 +9088,23 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "seq": {
+          "name": "seq",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "meeting_approval_seq_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
         }
       },
       "indexes": {

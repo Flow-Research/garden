@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import {
+  bigint,
   boolean,
   check,
   index,
@@ -170,6 +171,14 @@ export const meetingApproval = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
+    /**
+     * Orders a file's reviews. Each insert takes its value under the file
+     * lock, so the order follows the lock. Timestamps can repeat or move back,
+     * and a JavaScript `Date` drops their microseconds.
+     */
+    seq: bigint('seq', { mode: 'number' })
+      .notNull()
+      .generatedAlwaysAsIdentity(),
   },
   (table) => [
     check(

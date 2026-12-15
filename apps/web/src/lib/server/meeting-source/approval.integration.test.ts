@@ -32,7 +32,7 @@ async function ready(db: TestDb['db']) {
       .select()
       .from(meetingApproval)
       .where(workspace)
-      .orderBy(meetingApproval.createdAt)
+      .orderBy(meetingApproval.seq)
   expect(await requests()).toEqual([])
   await save()
   const snapshot = () =>
@@ -555,6 +555,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const original = await f.claim()
       await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: randomUUID() }))
       const latest = await f.claim()
+      // Creation times can repeat; only the insertion sequence orders them.
+      await database.db
+        .update(meetingApproval)
+        .set({ createdAt: original.createdAt })
+        .where(eq(meetingApproval.id, latest.id))
       await f.publish(latest.id)
       expect(await f.publish(original.id)).toBe('stale')
       expect((await f.snapshot())?.origin.at).toEqual(

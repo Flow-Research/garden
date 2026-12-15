@@ -13,6 +13,7 @@ CREATE TABLE "meeting_approval" (
 	"decided_at" timestamp with time zone,
 	"published_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"seq" bigint GENERATED ALWAYS AS IDENTITY (sequence name "meeting_approval_seq_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1),
 	CONSTRAINT "meeting_approval_status_check" CHECK ("meeting_approval"."status" in ('pending', 'approved', 'rejected', 'superseded'))
 );
 --> statement-breakpoint
