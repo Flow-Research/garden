@@ -24,7 +24,8 @@ type StepRetries = NonNullable<
  */
 export async function waitForTurnToSettle(input: {
   step: TurnWaitStep
-  turn: number
+  /** Prefix of this wait's step names, unique within the Workflow. */
+  name: string
   eventType: string
   retries: StepRetries
   readStatus: () => Promise<{ status: string | null }>
@@ -34,8 +35,8 @@ export async function waitForTurnToSettle(input: {
     // already waiting when this shipped replay onto it.
     const waitName =
       check === 0
-        ? `turn-${input.turn}-complete-event`
-        : `turn-${input.turn}-complete-event-${check}`
+        ? `${input.name}-complete-event`
+        : `${input.name}-complete-event-${check}`
     const received = await input.step
       .waitForEvent(waitName, {
         type: input.eventType,
@@ -48,7 +49,7 @@ export async function waitForTurnToSettle(input: {
     if (received) return 'event'
 
     const { status } = await input.step.do(
-      `turn-${input.turn}-status-check-${check}`,
+      `${input.name}-status-check-${check}`,
       { retries: input.retries },
       input.readStatus,
     )

@@ -567,7 +567,9 @@ assert.deepEqual(
   [],
 )
 assert.equal(deploymentTargets.staging.brainSyncCron, '* * * * *')
-assert.equal(deploymentTargets.dev.brainSyncCron, '*/30 * * * *')
+assert.equal(deploymentTargets.dev.brainSyncCron, '* * * * *')
+assert.equal(deploymentTargets.staging.brainSyncTickSeconds, 2)
+assert.equal(deploymentTargets.dev.brainSyncTickSeconds, 2)
 
 console.log(
   'deploy config passed: garden-staging, garden-dev, garden-preview, and garden-eval are isolated Alchemy targets',

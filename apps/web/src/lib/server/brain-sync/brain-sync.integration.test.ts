@@ -70,6 +70,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         workspaceId?: string
         batchSize?: number
         writerConcurrency?: number
+        budgetMs?: number
       } = {},
     ) =>
       Effect.runPromise(
@@ -80,6 +81,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             ? {}
             : { workspaceId: options.workspaceId }),
           options: {
+            // One batch per call unless a test asks for the drain loop.
+            budgetMs: options.budgetMs ?? 0,
             ...(options.batchSize === undefined
               ? {}
               : { batchSize: options.batchSize }),
@@ -746,6 +749,97 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         claimed: 1,
         done: 1,
       })
+    })
+
+    it('drains batch after batch until nothing is due, with one summary log', async () => {
+      const ids = await seed()
+      const pending = (await outbox(ids.workspaceId)).length
+      expect(pending).toBeGreaterThan(2)
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+      const summary = await drain({
+        workspaceId: ids.workspaceId,
+        batchSize: 2,
+        budgetMs: 60_000,
+      })
+      const drains = info.mock.calls
+        .map(([record]) => record as Record<string, unknown>)
+        .filter((record) => record.event === 'brain_sync.drain')
+      info.mockRestore()
+      expect(summary).toMatchObject({
+        batches: Math.ceil(pending / 2),
+        claimed: pending,
+        done: pending,
+      })
+      expect(drains).toHaveLength(1)
+      expect(drains[0]).toMatchObject({ batches: summary.batches })
+      expect(await outbox(ids.workspaceId)).toEqual([])
+    })
+
+    it('locks shared teams in one order, so two person writers never deadlock', async () => {
+      const ids = await seed()
+      const { db } = testDb
+      // Re-adding Bola to Payments after Billing makes the unsorted membership
+      // read return the two teams in the opposite order to Ada's.
+      await db
+        .delete(teamMember)
+        .where(
+          and(
+            eq(teamMember.teamId, ids.payments),
+            eq(teamMember.userId, ids.bola),
+          ),
+        )
+      await db.insert(teamMember).values([
+        {
+          workspaceId: ids.workspaceId,
+          teamId: ids.billing,
+          userId: ids.bola,
+          createdBy: ids.ada,
+        },
+        {
+          workspaceId: ids.workspaceId,
+          teamId: ids.billing,
+          userId: ids.ada,
+          createdBy: ids.ada,
+        },
+        {
+          workspaceId: ids.workspaceId,
+          teamId: ids.payments,
+          userId: ids.bola,
+          createdBy: ids.ada,
+        },
+      ])
+      // Each writer holds its first team lock long enough for the other to ask.
+      const slowBrain: BrainShape = {
+        ...brain,
+        addItem: (input, onExisting) =>
+          Effect.sleep(
+            onExisting === 'return' ? '200 millis' : '0 millis',
+          ).pipe(Effect.andThen(() => brain.addItem(input, onExisting))),
+      }
+      const write = (userId: string) =>
+        Effect.runPromiseExit(
+          writeBrainSyncPerson({
+            db,
+            brain: slowBrain,
+            workspaceId: WorkspaceId.make(ids.workspaceId),
+            entityId: userId,
+            timings: { pgHoldMs: 0, helixMs: 0 },
+          }),
+        )
+      const exits = await Promise.all([write(ids.ada), write(ids.bola)])
+      expect(exits.map(Exit.isSuccess)).toEqual([true, true])
+      for (const userId of [ids.ada, ids.bola]) {
+        const person = await copy(
+          ids.workspaceId,
+          personSourceKey(userId),
+          'person',
+        )
+        if (person === null) throw new Error('missing person copy')
+        expect(await linkLabels(person, 'MEMBER_OF')).toEqual([
+          'Billing',
+          'Payments',
+        ])
+      }
     })
 
     it('removes leftover notes of a deleted workspace without writing the Brain', async () => {

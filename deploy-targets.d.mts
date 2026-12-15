@@ -38,6 +38,11 @@ export interface DeploymentTarget {
   readonly emptyBucketsOnDestroy: boolean
   /** Brain sync drain cron, or null for no drain cron on this target. */
   readonly brainSyncCron: string | null
+  /**
+   * Seconds the Brain sync ticker waits between drains, or null for no
+   * ticker. A target with a ticker needs a cron to arm it.
+   */
+  readonly brainSyncTickSeconds: number | null
   readonly helixUrlEnv?: string
   readonly helixApiKeyEnv?: string
   readonly helixHostSha256?: string
