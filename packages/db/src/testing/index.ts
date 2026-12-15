@@ -1,5 +1,6 @@
 export {
   MIGRATIONS_DIR,
+  createMigratedTemplate,
   startTestDb,
   startTestPostgres,
   withTestDb,
