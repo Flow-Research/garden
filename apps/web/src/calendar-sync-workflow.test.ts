@@ -1198,7 +1198,7 @@ describe('Calendar sync delivery', () => {
     error.mockRestore()
   })
 
-  it('starts only current members with connected Calendar mirrors, once per delivery id', async () => {
+  it('syncs connected members every five minutes and checks access only on the hour', async () => {
     const formerMemberId = randomUUID()
     await database.db.insert(user).values({
       id: formerMemberId,
@@ -1229,10 +1229,7 @@ describe('Calendar sync delivery', () => {
       },
     ])
 
-    const create = vi
-      .fn()
-      .mockResolvedValueOnce({})
-      .mockRejectedValueOnce(new Error('instance.already_exists'))
+    const create = vi.fn().mockResolvedValue({})
     const env = {
       HYPERDRIVE: {
         connectionString: database.databaseUrl,
@@ -1248,19 +1245,30 @@ describe('Calendar sync delivery', () => {
       BRAIN_FILES: {} as AppEnv['BRAIN_FILES'],
     }
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const scheduledTime = 1_796_590_800_000
+    const hour = Date.UTC(2026, 11, 6, 21)
+    const fiveMinutes = 5 * 60 * 1000
 
-    await scheduleCalendarSyncs(env, scheduledTime)
-    await scheduleCalendarSyncs(env, scheduledTime)
+    await scheduleCalendarSyncs(env, hour)
+    expect(expireMeetingAccess).toHaveBeenCalledOnce()
+    for (let tick = 1; tick < 12; tick++) {
+      await scheduleCalendarSyncs(env, hour + tick * fiveMinutes)
+    }
+    expect(expireMeetingAccess).toHaveBeenCalledOnce()
 
     const start = {
       id: expect.stringMatching(/^calendar-sync-[a-f0-9]{64}$/),
       params: { workspaceId, userId },
     }
-    expect(create).toHaveBeenCalledTimes(2)
-    expect(create).toHaveBeenNthCalledWith(1, start)
-    expect(create.mock.calls[1]).toEqual(create.mock.calls[0])
-    expect(expireMeetingAccess).toHaveBeenCalledTimes(2)
+    expect(create).toHaveBeenCalledTimes(12)
+    for (const [delivery] of create.mock.calls) expect(delivery).toEqual(start)
+    expect(
+      new Set(create.mock.calls.map(([delivery]) => delivery.id)).size,
+    ).toBe(12)
+
+    create.mockRejectedValueOnce(new Error('instance.already_exists'))
+    await scheduleCalendarSyncs(env, hour + fiveMinutes)
+    expect(create.mock.calls.at(-1)).toEqual(create.mock.calls[1])
+    expect(expireMeetingAccess).toHaveBeenCalledOnce()
     expect(error).not.toHaveBeenCalled()
     error.mockRestore()
   })

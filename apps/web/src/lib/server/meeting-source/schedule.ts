@@ -7,7 +7,7 @@ import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import type { AppEnv } from '@/lib/server/env'
 import { connectedCalendar, expireMeetingAccess } from './expire-access'
 
-export const CALENDAR_SYNC_CRON = '0 * * * *'
+export const CALENDAR_SYNC_CRON = '*/5 * * * *'
 
 export type CalendarSyncParams = {
   workspaceId: string
@@ -82,8 +82,8 @@ export async function startCalendarSync(
 }
 
 /**
- * Starts one sync per current workspace member with a connected Calendar mirror,
- * then expires Meeting access that stopped syncing can no longer confirm.
+ * Starts a sync for each connected workspace member and checks for expired
+ * Meeting access on the hour.
  */
 export async function scheduleCalendarSyncs(
   env: Pick<
@@ -118,6 +118,8 @@ export async function scheduleCalendarSyncs(
     for (const owner of owners) {
       await startCalendarSync(env, owner, { kind: 'cron', scheduledTime })
     }
+    // Use the scheduled time so delayed deliveries keep the hourly expiry check.
+    if (new Date(scheduledTime).getUTCMinutes() !== 0) return
     if (env.HELIX_URL === undefined) return
     const brainLive = makeWebBrainLive({
       baseUrl: env.HELIX_URL,

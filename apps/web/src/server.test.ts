@@ -483,8 +483,8 @@ describe('scheduled', () => {
     expect(harness.reconcile).not.toHaveBeenCalled()
   })
 
-  it('dispatches Calendar sync using the scheduled delivery time', async () => {
-    await fire(CALENDAR_SYNC_CRON)
+  it('dispatches Calendar sync every five minutes using the scheduled delivery time', async () => {
+    await fire('*/5 * * * *')
 
     expect(harness.calendarSync).toHaveBeenCalledWith(
       expect.anything(),
@@ -508,11 +508,12 @@ describe('scheduled', () => {
     )
   })
 
-  it('runs no job for an unknown cron', async () => {
+  it('ignores the retired hourly Calendar cron', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
 
-    await fire('*/5 * * * *')
+    await fire('0 * * * *')
 
+    expect(harness.calendarSync).not.toHaveBeenCalled()
     expect(harness.reconcile).not.toHaveBeenCalled()
     expect(harness.modelHealthCheck).not.toHaveBeenCalled()
     expect(error).toHaveBeenCalledWith(
@@ -530,6 +531,10 @@ describe('scheduled', () => {
       new URL('../wrangler.jsonc', import.meta.url),
       'utf8',
     )
+    const containers = readFileSync(
+      new URL('../wrangler.containers.jsonc', import.meta.url),
+      'utf8',
+    )
     const alchemy = readFileSync(
       new URL('../../../alchemy.run.ts', import.meta.url),
       'utf8',
@@ -541,8 +546,14 @@ describe('scheduled', () => {
 
     // Local development keeps the shared crons and never drains the Brain.
     expect(crons(wrangler, /"crons":\s*\[([^\]]*)\]/)).toEqual(sharedJobs)
+    expect(crons(containers, /"crons":\s*\[([^\]]*)\]/)).toContain(
+      CALENDAR_SYNC_CRON,
+    )
     expect(crons(alchemy, /crons:\s*\[\s*\.\.\.\[([^\]]*)\]/)).toEqual(
       sharedJobs,
+    )
+    expect(alchemy).toContain(
+      `calendarSyncEnabled || cron !== '${CALENDAR_SYNC_CRON}'`,
     )
     expect(alchemy).toContain('deployTarget.brainSyncCron')
     for (const target of Object.values(deploymentTargets)) {
