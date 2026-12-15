@@ -87,7 +87,7 @@ Each request records a workspace, a file, a Drive `modified_time` and the Meetin
 
 - Replaying a save for the same version and Meetings creates no duplicate. A later Meeting attaching an approved file requires another review before it can be shared. Every Calendar save that carries a Meeting's attachments checks review coverage for each attached version, so a retry after a committed reservation still requests the review.
 - A newer version supersedes the pending request. It also supersedes an unpublished approval for text that the live Document no longer holds. A detach supersedes the pending request and issues a new one for the same version to the Meetings still attached. Deletion supersedes it. An empty-audience reset rereads the ledger under the file lock and restarts if a newer save committed, so it cannot supersede that save's request.
-- The first reviewer to claim a pending request with the matching version sets `approved` or `rejected`, `decided_by` and `decided_at`. Garden archives the cards for all recipients. A reviewer whose claim loses gets 409 with the winning status.
+- The first reviewer to claim a pending request with the matching version sets `approved` or `rejected`, `decided_by` and `decided_at`. Garden archives the cards for all recipients. A reviewer whose claim loses gets 409 with the winning status. Requests are ordered by `created_at`, which Garden sets with `clock_timestamp()` under the file lock so it follows lock order rather than transaction start.
 - A Meeting is shared while an `approved` row with `published_at` set includes its key and the file is still attached. A newer pending or rejected request leaves that approval in effect.
 
 The computed Inbox key is `meeting_approval:<id>`. The only field in `details` is `approval_id`. Postgres stores neither Meeting titles nor notes text. Inbox reads show a stored card only while its request is pending and the recipient is an owner or admin. Losing the role only hides a card, so an admin who is demoted and promoted again still sees pending requests. Inbox archives the card once the request is no longer pending.
@@ -102,7 +102,7 @@ A transaction-scoped lock on the workspace and file serializes publishers. Helix
 
 A decline removes the attendee link and live access. Whole-Meeting cancellation keeps both links and the snapshot. After a detach or deletion commits, Garden removes obsolete links and restores attendee-only visibility to any Meeting that has lost its last approved attachment. When no approved Meeting retains the file, `deleteItemByKey` removes the snapshot. See the [sharing decision](../../decisions/2026-12-meeting-approval.md).
 
-A detached Meeting key stays on its approved rows until cleanup succeeds. A Workflow retry can then find the snapshot even after the attachment row is gone. Cleanup removes that key so reattaching the file requires a fresh review.
+A detached Meeting key stays on its approved rows until cleanup succeeds. It also stays on approvals superseded before publication committed, because a partial publication can leave a snapshot behind. A Workflow retry can then find the snapshot even after the attachment row is gone. An attachment still marked `detaching` counts as detached, so a save that restores it runs cleanup first. Cleanup removes that key so reattaching the file requires a fresh review.
 
 ## Connecting Drive
 

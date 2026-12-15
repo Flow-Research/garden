@@ -92,7 +92,22 @@ const publishedParents = (
 export const publishedAttachment = (db: Db, workspaceId: string, key: string) =>
   exists(publishedParents(db, workspaceId, key)).mapWith(Boolean)
 
-/** A committed detach keeps its approval keys until Helix cleanup succeeds. */
+/**
+ * A decision that may have written a snapshot: approved, or approved and then
+ * superseded before publication committed. A partial publication can leave an
+ * org snapshot behind, so cleanup must still find it after supersession.
+ */
+const decided = () =>
+  or(
+    eq(approval.status, 'approved'),
+    and(eq(approval.status, 'superseded'), isNotNull(approval.decidedAt)),
+  )
+
+/**
+ * A committed detach keeps its approval keys until Helix cleanup succeeds. An
+ * attachment still marked `detaching` counts as detached, so restoring it
+ * cannot revive the earlier decision.
+ */
 export const detachedApprovalFiles = (
   db: Db,
   workspaceId: string,
@@ -104,7 +119,7 @@ export const detachedApprovalFiles = (
     .where(
       and(
         eq(approval.workspaceId, workspaceId),
-        eq(approval.status, 'approved'),
+        decided(),
         sql`${key} = any(${approval.meetingKeys})`,
         notExists(
           db
@@ -115,6 +130,7 @@ export const detachedApprovalFiles = (
                 eq(meetingNotes.workspaceId, workspaceId),
                 eq(meetingNotes.meetingKey, key),
                 eq(meetingNotes.fileId, approval.fileId),
+                eq(meetingNotes.detaching, false),
               ),
             ),
         ),
@@ -138,7 +154,7 @@ export async function retireApprovalKey(
     .where(
       and(
         approvalFile(workspaceId, fileId),
-        eq(approval.status, 'approved'),
+        decided(),
         sql`${key} = any(${approval.meetingKeys})`,
       ),
     )
@@ -221,6 +237,9 @@ async function requestReview(
     fileId,
     meetingKeys: [...meetingKeys],
     modifiedTime,
+    // `now()` is the transaction start, which can predate a request inserted
+    // earlier under this file lock. Review order must follow the lock.
+    createdAt: sql`clock_timestamp()`,
   })
 }
 
