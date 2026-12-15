@@ -46,10 +46,17 @@ function listSources(dir) {
     const full = path.join(dir, entry.name)
     if (entry.isDirectory())
       return skipDirs.has(entry.name) ? [] : listSources(full)
-    const isSource =
-      /\.(ts|tsx|mts|cts)$/.test(entry.name) && !entry.name.endsWith('.d.ts')
-    return isSource && !entry.name.endsWith('.gen.ts') ? [full] : []
+    return isPolicySource(entry.name) ? [full] : []
   })
+}
+
+/** Whether the ratchet scans a file with this name. */
+export function isPolicySource(name) {
+  return (
+    /\.(ts|tsx|mts|cts|js|mjs)$/.test(name) &&
+    !name.endsWith('.d.ts') &&
+    !name.endsWith('.gen.ts')
+  )
 }
 
 const escapeTypes = new Set(['TSAnyKeyword', 'TSUnknownKeyword'])
