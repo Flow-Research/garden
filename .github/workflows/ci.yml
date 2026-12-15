@@ -190,6 +190,19 @@ jobs:
           GARDEN_ITEST_CASE_SHARD: ${{ matrix.shard }}/3
         run: pnpm --filter @garden/agent-runtime exec vitest run --maxWorkers=1 src/brain-run-authorization.run-guards.integration.test.ts src/brain-run-authorization.write-back.integration.test.ts src/brain-run-authorization.entry-boundaries.integration.test.ts src/brain-run-authorization.memory-and-context.integration.test.ts
 
+      # The harness removes its garden-g06-* temp folders in teardown. A
+      # leftover folder means a case or test file leaked one.
+      - name: No Brain run temp folders left behind
+        if: ${{ !cancelled() }}
+        run: |
+          leftover=$(find "${RUNNER_TEMP:-/tmp}" /tmp -maxdepth 1 -name 'garden-g06-*' 2>/dev/null | sort -u)
+          ls -la /tmp
+          if [ -n "$leftover" ]; then
+            echo "::error::Temp folders left behind:"
+            echo "$leftover"
+            exit 1
+          fi
+
   # GitHub treats a skipped required check as passing, so Verify uses always().
   # https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks
   verify:
