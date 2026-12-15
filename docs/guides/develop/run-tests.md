@@ -16,7 +16,7 @@ From the repository root, run:
 pnpm test
 ```
 
-CI splits this work across jobs in `.github/workflows/ci.yml`. The `Checks` job runs every package except `@garden/web` and `@garden/agent-sdk-call-budget`. The `Web tests (1/2)` and `Web tests (2/2)` jobs run `@garden/web` as two Vitest shards in parallel, and the `Agent SDK call budget` job runs that package alone. The required `Verify` check requires `Checks` to pass and both shards to report that their Vitest step passed. `Checks` and the web shards also start HelixDB, and CI sets `GARDEN_ITEST_HELIX=1` for the `@garden/brain` and `@garden/web` tests.
+CI splits this work across jobs in `.github/workflows/ci.yml`. The `Checks` job runs every package except `@garden/web` and `@garden/agent-sdk-call-budget`. The `Web tests (1/2)` and `Web tests (2/2)` jobs run `@garden/web` as two Vitest shards in parallel, and the `Agent SDK call budget` job runs that package alone. The three `Brain run authorization` jobs split `packages/agent-runtime/src/brain-run-authorization.integration.test.ts` by case with `GARDEN_ITEST_CASE_SHARD`. The required `Verify` check requires `Checks` to pass and every web and Brain run authorization shard to report that its Vitest step passed. `Checks` and the web shards also start HelixDB, and CI sets `GARDEN_ITEST_HELIX=1` for the `@garden/brain` and `@garden/web` tests.
 
 To reproduce one web shard locally:
 
@@ -119,11 +119,13 @@ Some `@garden/brain` and `@garden/web` tests need HelixDB on port 6968. Vitest s
 
 ## Run native Brain authority tests
 
-CI skips these tests. They use disposable Postgres and Helix containers and a real Worker runtime. Model responses come from a controlled loopback server. No model-provider credentials are required. The fixture validates its test-only bindings before it uses a fault or synthetic endpoint.
+CI runs these tests in three `Brain run authorization` jobs. They use disposable Postgres and Helix containers and a real Worker runtime, started again for every case. Model responses come from a controlled loopback server. No model-provider credentials are required. The fixture validates its test-only bindings before it uses a fault or synthetic endpoint.
 
 ```bash
 GARDEN_ITEST_HELIX=1 pnpm --filter @garden/agent-runtime exec vitest run src/brain-run-authorization.integration.test.ts --maxWorkers=1
 ```
+
+Set `GARDEN_ITEST_CASE_SHARD=1/3` (or `2/3`, `3/3`) to run one CI shard's cases. Cases listed in `staleCases` are skipped until their tracking issue is resolved.
 
 ## Run the other checks CI runs
 
