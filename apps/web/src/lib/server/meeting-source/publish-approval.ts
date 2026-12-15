@@ -100,7 +100,9 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
               scope: orgScope(),
               origin: { actor, at: DateTime.makeUnsafe(row.decidedAt) },
             },
-            { ifRevision: previous?.revision ?? null },
+            {
+              ifRevision: previous === null ? null : (previous.revision ?? ''),
+            },
           ),
         )
         for (const key of keys) {
