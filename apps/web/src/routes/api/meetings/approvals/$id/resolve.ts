@@ -49,12 +49,11 @@ export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
           claimMeetingApproval(input, body.value),
         )
         if (decision.isErr()) return serviceUnavailable()
+        // Another reviewer's decision won, so this reviewer's action was not
+        // recorded and must not be reported as success.
         if (decision.value.kind === 'conflict') {
           const { status } = decision.value
-          if (status === undefined) return notFound()
-          return status === 'approved' || status === 'rejected'
-            ? json({ status })
-            : staleReview(status)
+          return status === undefined ? notFound() : staleReview(status)
         }
         if (body.value.action === 'reject') return json({ status: 'rejected' })
         if (input.live === null) return deferredShare()

@@ -21,6 +21,8 @@ export const Route = createFileRoute('/api/meetings/approvals/$id')({
         switch (result.success.kind) {
           case 'forbidden':
             return notFound()
+          case 'unavailable':
+            return serviceUnavailable()
           case 'stale':
             return staleReview()
           case 'review':
