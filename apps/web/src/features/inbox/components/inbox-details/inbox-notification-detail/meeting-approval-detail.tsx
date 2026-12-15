@@ -66,7 +66,15 @@ export function MeetingApprovalDetail({
     return (
       <div className="space-y-3 text-sm">
         <p role="alert">These notes are no longer available for review.</p>
-        <Button size="sm" variant="outline" onClick={() => void refreshInbox()}>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            void refreshInbox()
+            // A re-export of the same version can make this request readable again.
+            void client.invalidateQueries({ queryKey: options.queryKey })
+          }}
+        >
           Reload Inbox
         </Button>
       </div>
