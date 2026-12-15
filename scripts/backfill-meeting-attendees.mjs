@@ -57,18 +57,19 @@ async function missing() {
   return items.filter((item) => item.attendee_user_ids == null)
 }
 
+// 50 is MAX_MEMBERS_SCOPE_USER_IDS in packages/brain/src/domain/scope.ts.
+const valid = (row) =>
+  Array.isArray(row.scope_user_ids) &&
+  row.scope_user_ids.length > 0 &&
+  row.scope_user_ids.length <= 50 &&
+  row.scope_user_ids.every((id) => typeof id === 'string' && id.length > 0) &&
+  (row.revision == null || typeof row.revision === 'string')
+
 const rows = await missing()
+const invalid = rows.filter((row) => !valid(row))
 if (mode === '--apply') {
   for (const row of rows) {
-    const ids = row.scope_user_ids
-    if (
-      !Array.isArray(ids) ||
-      !ids.length ||
-      ids.length > 50 ||
-      !ids.every((id) => typeof id === 'string' && id.length > 0) ||
-      (row.revision != null && typeof row.revision !== 'string')
-    )
-      throw new Error('Invalid Meeting audience or revision.')
+    if (!valid(row)) continue
     await request(
       writeBatch()
         .varAs(
@@ -80,15 +81,27 @@ if (mode === '--apply') {
                 ? Predicate.isNull('revision')
                 : Predicate.eq('revision', row.revision),
             )
-            .setProperty('attendee_user_ids', PropertyValue.stringArray(ids)),
+            .setProperty(
+              'attendee_user_ids',
+              PropertyValue.stringArray(row.scope_user_ids),
+            ),
         )
         .returning(['updated']),
       'write',
     )
   }
-  if ((await missing()).length > 0)
-    throw new Error('Some Meetings still require backfill.')
 }
+const remaining = mode === '--apply' ? await missing() : rows
 process.stdout.write(
-  `${JSON.stringify({ mode, missingAtStart: rows.length })}\n`,
+  `${JSON.stringify({
+    mode,
+    missingAtStart: rows.length,
+    invalidIds: invalid.map((row) => String(row.$id)),
+    ...(mode === '--apply' && {
+      stillMissingIds: remaining.map((row) => String(row.$id)),
+    }),
+  })}\n`,
 )
+// The ids above name the Meetings that need repair by hand.
+if (invalid.length > 0 || (mode === '--apply' && remaining.length > 0))
+  process.exitCode = 1
