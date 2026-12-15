@@ -12,15 +12,15 @@ Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Fl
 
 Garden's evals give Garden real tasks through its public APIs and score the results. They run against `garden-eval`, a fourth deploy target with its own Worker, Cloudflare resources, Neon branch and Helix stack. A maintainer deploys the current `dev` commit to it from the **Evals** GitHub Actions workflow.
 
-The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The nightly workflow will call this command before each trial.
+The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The nightly workflow calls this command before each trial.
 
 ## Why it works this way
 
 - **Nothing is shared with dev or staging.** An eval writes issues, chats, documents and Brain notes. A shared database or Helix stack would mix test data with the team's real data. Each eval resource has its own name in `deploy-targets.mjs`, and `scripts/verify-deploy-config.mjs` fails CI if two targets share one.
-- **The deploy proves it has the eval database before it migrates.** `deploy-targets.mjs` pins the database identity: the direct and pooled host names of Neon endpoint `ep-billowing-mode-abiagx2w` and the database name `garden-eval`. A URL with another host, a host list, no `sslmode=require` or stronger, or a query option that can redirect the connection is refused. A second guard refuses any database that holds a workspace whose slug does not start with `garden-eval`. Comparing against dev's URL was rejected because the eval environment does not hold dev's URL.
+- **The deploy proves it has the eval database before it migrates.** `deploy-targets.mjs` pins the database identity: the direct and pooled host names of Neon endpoint `ep-billowing-mode-abiagx2w` and the database name `garden-eval`. A URL with another host, a host list, no `sslmode=require` or stronger, or a query option that can redirect the connection is refused. A second guard refuses any database that holds a workspace whose slug is outside the reserved `garden-eval` and `garden-eval-` namespace. Comparing against dev's URL was rejected because the eval environment does not hold dev's URL.
 - **The deploy proves it has the eval Helix.** `deploy-targets.mjs` pins the eval Helix host by its SHA-256, not by name, because the address contains the IP of a server that also runs production and the repo is public. `helixUrlRefusal` accepts only an https URL on port 443 with no credentials, path, query or fragment whose host hashes to the pin. Refusals name the failed rule and never print the URL.
 - **The eval AI Gateway uses authentication.** Cloudflare rejects new gateways without authentication (error 7001), and authentication cannot be turned off later. `deploy-targets.mjs` enables it only for eval. Existing staging, dev and preview gateways keep their current setting. Worker calls through the AI binding are pre-authenticated; HTTP callers need a `cf-aig-authorization` token.
-- **The two guards live in one place.** `packages/eval-fixtures` owns them. A root script cannot import a workspace package, so `scripts/deploy-eval.mjs` starts `packages/eval-fixtures/src/check-database.ts` with `node --import tsx`. The reset will call the same functions.
+- **The two guards live in one place.** `packages/eval-fixtures` owns them. A root script cannot import a workspace package, so `scripts/deploy-eval.mjs` starts `packages/eval-fixtures/src/check-database.ts` with `node --import tsx`. The reset calls the same functions.
 - **GitHub Actions deploys eval, not Workers Builds.** `eval.branch` is `null`, so `scripts/deploy-ci.mjs` never selects it. Deploying at the start of a run lets the report name the exact `dev` commit it tested.
 
 ## Scope
@@ -29,12 +29,11 @@ In scope:
 
 - the `eval` entry in `deploy-targets.mjs` and `helixEnvForTarget`;
 - `pnpm deploy:eval` and its guards;
-- the **Evals** workflow, run by hand, with a health check;
+- the scheduled and manual **Evals** workflow, with a health check and a report for both tasks;
 - the database checks, Helix marker, and per-trial reset and minimal seed.
 
 Out of scope here, and specified in the spec:
 
-- the promptfoo `beforeEach` hook, sign-in and the nightly schedule;
 - the test company and Brain seeding (phase 2).
 
 ## What the user sees
@@ -53,9 +52,13 @@ Out of scope here, and specified in the spec:
 - `packages/eval-fixtures/src/reset-guards.ts`: verifies deployment and store identity before the reset can write.
 - `.github/workflows/evals.yml`: the workflow.
 
+## Run the nightly suite
+
+**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Set the manual workflow's **reset** input to false for a deploy and health check only.
+
 ## Reset a trial
 
-Run `pnpm eval:reset --dry-run --task <task-id> --repeat 1` to check the eval stores and count records without deleting them. The Helix stack must be marked first with `pnpm --filter @garden/eval-fixtures mark-helix`. The marker command accepts an empty eval graph, or the existing valid marker. Remove `--dry-run` to perform the reset with the same guards. The successful reset prints one JSON line with the workspace and agent IDs and reset timing.
+Run `GARDEN_DEPLOY_TARGET=eval node scripts/run-with-root-env.mjs pnpm eval:reset --dry-run --task <task-id> --repeat 1` to check the eval stores and count records without deleting them. The Helix stack must be marked first with `pnpm --filter @garden/eval-fixtures mark-helix`. The marker command accepts an empty eval graph, or the existing valid marker. Remove `--dry-run` to perform the reset with the same guards. The successful reset prints one JSON line with the workspace and agent IDs and reset timing.
 
 ## Data and permissions
 
@@ -71,6 +74,6 @@ The deploy reads the `organization` table of the eval database and then migrates
 
 ## Gaps and follow-up
 
-- The nightly schedule, sign-in, and eval step are still follow-up work.
+- The first full nightly run on the dedicated target must verify both task reports and sign-out.
 - The reset's dry run and first real run on the eval stack are manual. The URL guards refuse every host except the pinned eval ones, so no test can run the whole `reset.ts` end to end.
 - The end-to-end path where a pinned-host URL reaches a database with a non-eval workspace runs only on the real eval branch. Tests cover the workspace guard against a test Postgres.

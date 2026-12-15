@@ -135,6 +135,8 @@ GARDEN_ITEST_HELIX=1 pnpm --filter @garden/agent-runtime exec vitest run --maxWo
 
 Set `GARDEN_ITEST_CASE_SHARD=1/3` (or `2/3`, `3/3`) to run one CI shard's cases. Cases listed in `staleCases` are skipped until their tracking issue is resolved.
 
+The harness writes each case's worker files to a `garden-g06-case-*` folder and each test file's instrumented bundle to a `garden-g06-instrumented-*` folder in the system temp directory. It removes a case folder after the case's teardown checks coverage, and the bundle folder in the file's `afterAll`. Set `GARDEN_ITEST_KEEP_TMP=1` to keep a failed case's folder, and its file's bundle, for debugging; the test log prints their paths. CI fails the Brain run authorization job if any `garden-g06-*` folder is left after the run.
+
 ## Run the other checks CI runs
 
 CI also runs these root scripts. Run them before you open a pull request:
