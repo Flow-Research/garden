@@ -6,6 +6,7 @@ import {
   exists,
   isNotNull,
   isNull,
+  ne,
   notExists,
   or,
   sql,
@@ -171,26 +172,56 @@ const latestReview = (tx: Transaction, workspaceId: string, fileId: string) =>
 const reviewChange: Handler = async (tx, event) => {
   const { workspaceId, meetingKeys } = event
   const fileId = event.fileKey.slice('gdrive:'.length)
-  const file = approvalFile(workspaceId, fileId)
   if (event.change !== 'saved') {
-    const [pending] = await tx
-      .update(approval)
-      .set({ status: 'superseded' })
-      .where(and(file, eq(approval.status, 'pending')))
-      .returning({ modifiedTime: approval.modifiedTime })
-    // The remaining Meetings keep the same live version and need a request
-    // without its departed parent. No later Drive save would create one.
-    if (event.change === 'detached' && pending)
-      await requestReview(
-        tx,
-        workspaceId,
-        fileId,
-        pending.modifiedTime,
-        await attachedMeetingKeys(tx, workspaceId, fileId),
-      )
+    // `leavePendingReview` already moved the request off a detached Meeting.
+    if (event.change === 'deleted')
+      await tx
+        .update(approval)
+        .set({ status: 'superseded' })
+        .where(
+          and(
+            approvalFile(workspaceId, fileId),
+            eq(approval.status, 'pending'),
+          ),
+        )
     return
   }
   await requestReview(tx, workspaceId, fileId, event.modifiedTime, meetingKeys)
+}
+
+/**
+ * Takes a departing Meeting off the pending request in the transaction that
+ * marks its attachment `detaching`, under the file lock. Approval claims take
+ * no file lock, so a request still listing the Meeting could be approved
+ * before cleanup and then cover it again if Calendar restores the attachment.
+ * The Meetings still attached keep the same live version, and no later Drive
+ * save would ask for them, so they get their own request.
+ */
+export async function leavePendingReview(
+  tx: Transaction,
+  workspaceId: string,
+  fileId: string,
+  key: string,
+) {
+  const [pending] = await tx
+    .update(approval)
+    .set({ status: 'superseded' })
+    .where(
+      and(
+        approvalFile(workspaceId, fileId),
+        eq(approval.status, 'pending'),
+        sql`${key} = any(${approval.meetingKeys})`,
+      ),
+    )
+    .returning({ modifiedTime: approval.modifiedTime })
+  if (pending)
+    await requestReview(
+      tx,
+      workspaceId,
+      fileId,
+      pending.modifiedTime,
+      await attachedMeetingKeys(tx, workspaceId, fileId),
+    )
 }
 
 async function requestReview(
@@ -208,13 +239,25 @@ async function requestReview(
   // writer can extend a review to a new parent without another text export.
   if (attachment && latest?.modifiedTime !== modifiedTime) return
   if (latest && latest.modifiedTime > modifiedTime) return
-  // A decision on this version covers only the Meetings it listed.
-  if (
-    latest?.modifiedTime === modifiedTime &&
-    latest.status !== 'superseded' &&
-    meetingKeys.every((key) => latest.meetingKeys.includes(key))
-  )
-    return
+  // A request or decision on this version covers only the Meetings it listed.
+  // It need not be the latest row: a detach supersedes the request that added
+  // a Meeting, which leaves an earlier decision for the rest in effect.
+  const [covered] = await tx
+    .select({ id: approval.id })
+    .from(approval)
+    .where(
+      and(
+        file,
+        eq(approval.modifiedTime, modifiedTime),
+        ne(approval.status, 'superseded'),
+        sql`${approval.meetingKeys} @> array[${sql.join(
+          meetingKeys.map((key) => sql`${key}`),
+          sql`, `,
+        )}]::text[]`,
+      ),
+    )
+    .limit(1)
+  if (covered) return
 
   await tx
     .update(approval)

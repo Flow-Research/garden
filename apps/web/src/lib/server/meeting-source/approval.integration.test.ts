@@ -345,6 +345,61 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect((await f.meeting())?.scope?.kind).toBe('members')
     })
 
+    it('does not let a claim made during a detach cover the Meeting once it is restored', async () => {
+      const f = await ready(database.db)
+      const { ada, brain } = f
+      const uid = randomUUID()
+      const second = `gcal:${uid}`
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid }))
+      const failing: BrainShape = {
+        ...brain,
+        addItem: (item, options) =>
+          item.type === 'meeting'
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected Meeting write failure',
+                  status: 503,
+                }),
+              )
+            : brain.addItem(item, options),
+      }
+      await expect(
+        f.write(
+          ada.id,
+          f.event(ada.id, { iCalUID: uid, attachments: [] }),
+          failing,
+        ),
+      ).rejects.toThrow()
+      expect(
+        (await f.rows()).find((row) => row.meetingKey === second)?.detaching,
+      ).toBe(true)
+      const row = await f.claim()
+      expect(row.meetingKeys).toEqual([f.key])
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid }))
+      expect(await f.publish(row.id)).toBe('published')
+      expect((await f.meeting())?.scope).toEqual(orgScope())
+      expect((await f.meeting(second))?.scope?.kind).toBe('members')
+      const pending = (await f.requests()).filter(
+        (request) => request.status === 'pending',
+      )
+      expect(pending.map((request) => [...request.meetingKeys].sort())).toEqual(
+        [[f.key, second].sort()],
+      )
+    })
+
+    it('does not reopen a review for Meetings an earlier decision still covers', async () => {
+      const f = await ready(database.db)
+      const { ada } = f
+      await f.publish((await f.claim()).id)
+      const uid = randomUUID()
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid }))
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid, attachments: [] }))
+      expect((await f.requests()).map((request) => request.status)).toEqual([
+        'approved',
+        'superseded',
+      ])
+    })
+
     it('retires the request of an unsaved attachment when its notes are deleted', async () => {
       const f = await ready(database.db)
       const { ada, tunde, third } = f

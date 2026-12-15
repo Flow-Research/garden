@@ -33,6 +33,7 @@ import {
 } from './notes'
 import {
   detachedApprovalFiles,
+  leavePendingReview,
   lockNotesFile,
   notifyRemovedAttachment,
   publishedAttachment,
@@ -599,6 +600,28 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
               : undefined,
           )
         }
+        const keeps = reservesNotes ? (change.notes?.fileIds ?? []) : null
+        // A notes save locks its file before writing the attachment row, so
+        // the attachments this save detaches are locked before any row write.
+        const detaching =
+          gone || keeps !== null
+            ? (
+                await tx
+                  .select({ fileId: meetingNotes.fileId })
+                  .from(meetingNotes)
+                  .where(
+                    and(
+                      notesMeetingFilter(workspaceId, key),
+                      eq(meetingNotes.detaching, false),
+                    ),
+                  )
+                  .orderBy(meetingNotes.fileId)
+              )
+                .map((row) => row.fileId)
+                .filter((fileId) => gone || !keeps?.includes(fileId))
+            : []
+        for (const fileId of detaching)
+          await lockNotesFile(tx, workspaceId, fileId)
         // Reservations are visible before any Brain write can narrow shared
         // notes, and a detach commits before reconciliation widens them.
         if (change.notes !== undefined && reservesNotes) {
@@ -620,7 +643,13 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
                   meetingNotes.meetingKey,
                   meetingNotes.fileId,
                 ],
-                set: { detaching: false },
+                // A restored attachment needs a fresh review. Its live
+                // Document may be gone, and an export of the same version
+                // requests that review only through a newer checkpoint.
+                set: {
+                  detaching: false,
+                  modifiedTime: sql`case when ${meetingNotes.detaching} then null else ${meetingNotes.modifiedTime} end`,
+                },
               })
           await tx
             .update(meetingNotes)
@@ -646,6 +675,8 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
             .update(meetingNotes)
             .set({ detaching: true })
             .where(notesMeetingFilter(workspaceId, key))
+        for (const fileId of detaching)
+          await leavePendingReview(tx, workspaceId, fileId, key)
         return 'saved'
       })
       if (guarded === 'superseded') return superseded
