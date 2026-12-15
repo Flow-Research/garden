@@ -49,12 +49,14 @@ describe('Brain item types', () => {
     expect(decodes({ type: 'document', attendeeUserIds: ['user-1'] })).toBe(
       false,
     )
-    expect(
-      decodes({
-        type: 'meeting',
-        attendeeUserIds: Array.from({ length: 51 }, (_, i) => `user-${i}`),
-      }),
-    ).toBe(false)
+    const attendees = (length: number) =>
+      Array.from({ length }, (_, i) => `user-${i}`)
+    expect(decodes({ type: 'meeting', attendeeUserIds: attendees(50) })).toBe(
+      true,
+    )
+    expect(decodes({ type: 'meeting', attendeeUserIds: attendees(51) })).toBe(
+      false,
+    )
   })
 
   it('reads attendees only from meetings', () => {
