@@ -265,7 +265,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             JSON.stringify(ledger)
           )
             return 'conflict' as const
-          const cleared = await tx
+          await tx
             .update(meetingNotes)
             .set({ modifiedTime: null })
             .where(
@@ -275,14 +275,14 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
                 isNotNull(meetingNotes.modifiedTime),
               ),
             )
-            .returning({ meetingKey: meetingNotes.meetingKey })
-          if (cleared.length)
-            await notifyNotesChange(tx, {
-              workspaceId,
-              fileKey: key,
-              change: 'deleted',
-              meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
-            })
+          // A request can outlive every checkpoint: a partial detach moves it
+          // to a Meeting whose reservation never saved text.
+          await notifyNotesChange(tx, {
+            workspaceId,
+            fileKey: key,
+            change: 'deleted',
+            meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
+          })
           return 'reset' as const
         }),
       )

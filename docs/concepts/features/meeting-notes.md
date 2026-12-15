@@ -77,7 +77,7 @@ Each change carries `workspaceId`, the live `fileKey` (`gdrive:<fileId>`), `meet
 | --- | --- |
 | `saved` | The writer records the saved Drive version after writing and linking the live Document. Its `occurredAt` identifies the version. |
 | `detached` | The Meeting writer removes a dropped attachment in its final guarded transaction. Another Meeting still uses the file. |
-| `deleted` | The last attachment goes away or the live Document loses its entire audience. An empty audience clears the modification time. |
+| `deleted` | The last attachment goes away or the live Document loses its entire audience. An empty audience clears the modification time. It sends `deleted` even when no checkpoint was set, because a partial detach can leave a request for a Meeting whose reservation never saved text. |
 
 An empty placeholder or a change to access alone never starts a review. A Brain `revision` can change on an access update, so it cannot identify a saved Drive version.
 

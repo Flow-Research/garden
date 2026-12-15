@@ -345,6 +345,36 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect((await f.meeting())?.scope?.kind).toBe('members')
     })
 
+    it('retires the request of an unsaved attachment when its notes are deleted', async () => {
+      const f = await ready(database.db)
+      const { ada, tunde, third } = f
+      const second = `gcal:${randomUUID()}`
+      await f.write(
+        ada.id,
+        f.event(ada.id, { iCalUID: second.slice('gcal:'.length) }),
+      )
+      await f.write(ada.id, f.event(ada.id, { attachments: [] }))
+      const pending = async () =>
+        (await f.requests()).filter((row) => row.status === 'pending')
+      expect((await pending()).map((row) => row.meetingKeys)).toEqual([
+        [second],
+      ])
+      await f.write(
+        third.id,
+        f.event(third.id, {
+          iCalUID: randomUUID(),
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'declined' }],
+        }),
+      )
+      expect(await f.document()).toBeNull()
+      expect((await f.rows()).map((row) => row.modifiedTime)).toEqual([
+        null,
+        null,
+      ])
+      expect(await pending()).toEqual([])
+    })
+
     it('requests review for a new attachment when a retry finds its reservation committed', async () => {
       const f = await ready(database.db)
       const { ada, brain } = f
