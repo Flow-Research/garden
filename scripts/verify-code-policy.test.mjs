@@ -100,6 +100,8 @@ test('counts violations in a .mjs file', () => {
     count('packages/x/scripts/a.mjs', 'try { f() } catch {}', 'try-catch'),
     1,
   )
+})
+
 test('debug-leftover counts debugger and console.log in app and package source', () => {
   const rule = 'debug-leftover'
   assert.equal(count('apps/web/src/a.ts', 'debugger', rule), 1)
