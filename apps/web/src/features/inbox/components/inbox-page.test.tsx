@@ -306,7 +306,8 @@ describe('Inbox meeting approvals', () => {
       const { queryClient } = renderInbox([item])
       expect(api.getMeetingApproval).not.toHaveBeenCalled()
       const row = screen.getByRole('button', { name: /Garden\s*Meeting notes/ })
-      fireEvent.focus(row)
+      act(() => row.focus())
+      expect(row).toHaveFocus()
       const key = meetingApprovalOptions(item, 'review-id').queryKey
       await waitFor(() => expect(queryClient.getQueryData(key)).toEqual(review))
       expect(screen.queryByText(review.body)).toBeNull()
