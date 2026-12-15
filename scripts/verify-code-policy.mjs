@@ -94,12 +94,16 @@ function isEffectCall(callee, { effectNames, moduleNames }) {
   )
 }
 
+/** A member's property name, for both `a.name` and `a['name']`. */
+function memberName(node) {
+  if (node?.type !== 'MemberExpression') return undefined
+  if (!node.computed) return node.property.name
+  return node.property.type === 'Literal' ? node.property.value : undefined
+}
+
 function isPrototypeMember(node) {
   return (
-    node?.type === 'MemberExpression' &&
-    ((node.object.type === 'MemberExpression' &&
-      node.object.property.name === 'prototype') ||
-      node.property.name === 'prototype')
+    memberName(node) === 'prototype' || memberName(node?.object) === 'prototype'
   )
 }
 
@@ -110,15 +114,35 @@ function isPrototypeAssignment(node) {
     node.callee.type === 'MemberExpression' &&
     node.callee.object.name === 'Object' &&
     ['defineProperty', 'defineProperties', 'assign'].includes(
-      node.callee.property.name,
+      memberName(node.callee),
     ) &&
     isPrototypeMember(node.arguments[0])
   )
 }
 
+/** The module specifier literal of an import-like node, if it has one. */
+function moduleSpecifier(node) {
+  switch (node.type) {
+    case 'ImportDeclaration':
+    case 'ExportNamedDeclaration':
+    case 'ExportAllDeclaration':
+    case 'ImportExpression':
+      return node.source
+    case 'TSImportEqualsDeclaration':
+      return node.moduleReference?.expression
+    case 'TSImportType':
+      return node.argument?.literal
+    case 'CallExpression':
+      return node.callee.type === 'Identifier' && node.callee.name === 'require'
+        ? node.arguments[0]
+        : undefined
+    default:
+      return undefined
+  }
+}
+
 function importsApp(file, node) {
-  const source =
-    node.type === 'ImportExpression' ? node.source : (node.source ?? undefined)
+  const source = moduleSpecifier(node)
   if (source?.type !== 'Literal' || typeof source.value !== 'string')
     return false
   if (!source.value.startsWith('.')) return false
@@ -127,13 +151,6 @@ function importsApp(file, node) {
   )
   return target.startsWith('apps/')
 }
-
-const importTypes = new Set([
-  'ImportDeclaration',
-  'ExportNamedDeclaration',
-  'ExportAllDeclaration',
-  'ImportExpression',
-])
 
 /**
  * Counts each rule's violations in one source file. `file` is the
@@ -161,8 +178,7 @@ export function countViolations(file, source) {
         counts['type-escape'] += 1
     }
     if (isPrototypeAssignment(node)) counts['prototype-assign'] += 1
-    if (inPackage && importTypes.has(node.type) && importsApp(file, node))
-      counts['package-imports-app'] += 1
+    if (inPackage && importsApp(file, node)) counts['package-imports-app'] += 1
     for (const [key, value] of Object.entries(node)) {
       if (key !== 'parent' && value && typeof value === 'object') visit(value)
     }

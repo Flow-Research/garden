@@ -19,6 +19,11 @@ test('prototype-assign counts assignments to a prototype member', () => {
     1,
   )
   assert.equal(count('apps/web/src/a.ts', 'Thing.prototype = {}', rule), 1)
+  assert.equal(count('apps/web/src/a.ts', "Thing['prototype'].x = 1", rule), 1)
+  assert.equal(
+    count('apps/web/src/a.ts', "Object['assign'](Thing.prototype, {})", rule),
+    1,
+  )
 })
 
 test('prototype-assign ignores reads and ordinary assignments', () => {
@@ -45,6 +50,18 @@ test('package-imports-app counts package imports that resolve into apps/', () =>
   assert.equal(count(file, "export * from '../../../apps/web/src/c'", rule), 1)
   assert.equal(
     count(file, "const m = await import('../../../apps/web/src/d')", rule),
+    1,
+  )
+  assert.equal(
+    count(file, "import Foo = require('../../../apps/web/src/e')", rule),
+    1,
+  )
+  assert.equal(
+    count(file, "type T = import('../../../apps/web/src/f').T", rule),
+    1,
+  )
+  assert.equal(
+    count(file, "const g = require('../../../apps/web/src/g')", rule),
     1,
   )
 })
