@@ -28,11 +28,12 @@ export const helixUrl = 'http://localhost:6968'
 export const firstModifiedTime = '2026-12-01T15:00:00Z'
 export const editedModifiedTime = '2026-12-02T15:00:00Z'
 
+const equals = (property: string, value: string) => ({
+  eq: { left: { property }, right: { constant: { string: value } } },
+})
+
 /** Counts matching Notes directly, since a canonical read returns only the first match. */
 export async function documentCount(workspaceId: WorkspaceId, fileId: string) {
-  const equals = (property: string, value: string) => ({
-    eq: { left: { property }, right: { constant: { string: value } } },
-  })
   const response = await fetch(`${helixUrl}/v2/query`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -75,6 +76,55 @@ export async function documentCount(workspaceId: WorkspaceId, fileId: string) {
   return z
     .object({ notes: z.array(z.record(z.string(), z.unknown())) })
     .parse(await response.json()).notes.length
+}
+
+/** Leaves a Meeting as one saved before `attendee_user_ids` existed. */
+export async function forgetAttendees(
+  workspaceId: WorkspaceId,
+  meetingKey: string,
+) {
+  const response = await fetch(`${helixUrl}/v2/query`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-helix-await-durable': 'true',
+    },
+    body: JSON.stringify({
+      request_type: 'write',
+      query_name: 'brain.test_forget_attendees',
+      query: {
+        write: {
+          entries: [
+            {
+              query: {
+                name: 'updated',
+                root: {
+                  remove_property: {
+                    input: {
+                      nodes_where: {
+                        predicate: {
+                          and: {
+                            predicates: [
+                              equals('$label', LABELS.Note),
+                              equals(PROPS.tenantId, workspaceId),
+                              equals(SOURCE_KEY_PROP, meetingKey),
+                            ],
+                          },
+                        },
+                      },
+                    },
+                    name: PROPS.attendeeUserIds,
+                  },
+                },
+              },
+            },
+          ],
+          returns: ['updated'],
+        },
+      },
+    }),
+  })
+  expect(response.ok).toBe(true)
 }
 
 /** Creates an isolated workspace with real Calendar and Drive writers backed by Postgres and Helix. */

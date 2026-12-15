@@ -16,6 +16,7 @@ import {
   documentCount,
   editedModifiedTime,
   firstModifiedTime,
+  forgetAttendees,
   setup,
 } from '@/test/meeting-notes'
 import { expireMeetingAccess } from './expire-access'
@@ -1336,6 +1337,46 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         null,
         null,
       ])
+    })
+
+    it('keeps shared notes when another Meeting predates attendee lists', async () => {
+      const { workspaceId, ada, third, event, write, save, document, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const other = randomUUID()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: other,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: ada.email, responseStatus: 'accepted' }],
+        }),
+      )
+      const shared = await document()
+      if (shared === null) throw new Error('Missing notes Document')
+      expect(shared.scope).toEqual(membersScope([ada.id]))
+      await forgetAttendees(workspaceId, `gcal:${other}`)
+      await write(ada.id)
+      await expect(document()).resolves.toMatchObject({
+        id: shared.id,
+        scope: membersScope([ada.id]),
+      })
+      await expect(read(shared.id, ada.id)).resolves.not.toBeNull()
+    })
+
+    it('keeps every attendee when a guest saves a Meeting that predates attendee lists', async () => {
+      const { workspaceId, key, ada, tunde, write, meeting } = await setup(
+        testDb.db,
+      )
+      await write(ada.id)
+      await write(tunde.id)
+      await forgetAttendees(workspaceId, key)
+      expect((await meeting())?.attendeeUserIds).toBeUndefined()
+      await write(tunde.id)
+      expect((await meeting())?.scope).toEqual(
+        membersScope([ada.id, tunde.id].sort()),
+      )
     })
 
     it('a saved reservation narrows an in-flight save before the second Meeting is written', async () => {

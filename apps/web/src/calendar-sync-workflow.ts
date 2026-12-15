@@ -24,6 +24,7 @@ import { planMeeting } from '@/lib/server/meeting-source/plan'
 import { writeMeeting } from '@/lib/server/meeting-source/write-meeting'
 import { readMeetingNotes } from '@/lib/server/meeting-source/read-notes'
 import {
+  meetingAudience,
   readNotesDocument,
   saveMeetingNotes,
   type NotesRow,
@@ -529,8 +530,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           key: row.meetingKey,
           type: 'meeting',
         })
-        const attendees = meeting?.attendeeUserIds
-        if (!attendees?.length) {
+        const attendees = meetingAudience(meeting)
+        if (!attendees.length) {
           logger.info('meeting_notes.skipped', {
             ...owner,
             reason: 'meeting_missing',

@@ -106,6 +106,20 @@ const documentAudience = (item: BrainItem | null): readonly string[] =>
   item?.scope?.kind === 'members' ? item.scope.userIds : []
 
 /**
+ * A Meeting's attendees. A Meeting saved before `attendeeUserIds` existed has
+ * its attendance only in `members` scope, and every such Meeting was private.
+ * Reading that scope keeps a sync that runs before
+ * `scripts/backfill-meeting-attendees.mjs --apply`, such as one started by a
+ * Calendar connection, from treating the Meeting as unattended. Remove the
+ * scope read once every retained database has been backfilled.
+ */
+export const meetingAudience = (
+  item: Pick<BrainItem, 'attendeeUserIds' | 'scope'> | null,
+): readonly string[] =>
+  item?.attendeeUserIds ??
+  (item?.scope?.kind === 'members' ? item.scope.userIds : [])
+
+/**
  * Reads a file's rows with each Meeting's pending audience in one snapshot. A
  * narrowing save commits that audience before it touches Brain, so a
  * reconciliation that reads it cannot restore a member being removed.
@@ -168,7 +182,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   const audiences = meetings.map((item, index) => {
     const pending = attachedLedger[index]?.pending ?? null
     if (item === null) return pending ?? []
-    const attendees = item.attendeeUserIds ?? []
+    const attendees = meetingAudience(item)
     return pending === null
       ? attendees
       : attendees.filter((id) => pending.includes(id))

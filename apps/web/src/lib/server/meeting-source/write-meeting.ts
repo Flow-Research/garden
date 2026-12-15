@@ -27,6 +27,7 @@ import type { Db } from '../db'
 import type { MeetingPlan } from './plan'
 import {
   detachSnapshot,
+  meetingAudience,
   narrowMeetingNotes,
   notesMeetingFilter,
   reconcileMeetingNotes,
@@ -291,10 +292,6 @@ const copyDetails = (plan: MeetingPlan) =>
 
 const meetingAuthor = (item: BrainItem | null) =>
   item?.origin.actor._tag === 'Human' ? item.origin.actor.userId : undefined
-
-const meetingAudience = (
-  item: Pick<BrainItem, 'attendeeUserIds'> | null,
-): readonly string[] => item?.attendeeUserIds ?? []
 
 const meetingVisibility = (item: NewBrainItem, approved: boolean) => {
   const attendeeUserIds = [...new Set(meetingAudience(item))].sort()
