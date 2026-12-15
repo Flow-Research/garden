@@ -199,7 +199,7 @@ describe('inbox recipient scoping (integration)', () => {
     ])
   })
 
-  it('retains every pending card when a Calendar backfill exceeds one Postgres insert', async () => {
+  it('retains every pending card of a Calendar backfill without crowding other cards out of the list', async () => {
     const workspaceId = randomUUID()
     await testDb.db
       .insert(schema.organization)
@@ -216,9 +216,55 @@ describe('inbox recipient scoping (integration)', () => {
       modifiedTime: '2026-12-14T09:00:00.000Z',
     }))
     await testDb.db.insert(schema.meetingApproval).values(requests)
+    const connectorKey = `connector_needed:${randomUUID()}:slack`
+    await testDb.db.insert(schema.inboxItem).values({
+      id: randomUUID(),
+      workspaceId,
+      recipientType: 'member',
+      recipientId: ownerUserId,
+      itemKey: connectorKey,
+      type: 'connector_needed',
+      severity: 'action_required',
+      title: 'Connect Slack to continue',
+      activityAt: new Date('2026-01-01T00:00:00Z'),
+    })
     const reviewer = { workspaceId, userId: ownerUserId }
     await reconcileInboxItems(reviewer)
-    expect(await computeInboxUnreadCount(reviewer)).toBe(requests.length)
+    expect(await computeInboxUnreadCount(reviewer)).toBe(requests.length + 1)
+    const items = await computeInboxItems(reviewer)
+    expect(
+      items.filter((item) => item.type === 'meeting_approval'),
+    ).toHaveLength(100)
+    expect(items.at(-1)?.id).toBe(connectorKey)
+  })
+
+  it('rewrites no unchanged card on repeat reconcile', async () => {
+    const workspaceId = randomUUID()
+    await testDb.db
+      .insert(schema.organization)
+      .values({ id: workspaceId, name: 'Repeat', slug: workspaceId })
+    await testDb.db.insert(schema.member).values({
+      organizationId: workspaceId,
+      userId: ownerUserId,
+      role: 'owner',
+    })
+    await testDb.db.insert(schema.meetingApproval).values({
+      workspaceId,
+      fileId: 'file-id',
+      meetingKeys: ['gcal:meeting-id'],
+      modifiedTime: '2026-12-14T09:00:00.000Z',
+    })
+    const reviewer = { workspaceId, userId: ownerUserId }
+    const cards = () =>
+      testDb.db
+        .select({ updatedAt: schema.inboxItem.updatedAt })
+        .from(schema.inboxItem)
+        .where(eq(schema.inboxItem.workspaceId, workspaceId))
+    await reconcileInboxItems(reviewer)
+    const first = await cards()
+    expect(first).toHaveLength(1)
+    await reconcileInboxItems(reviewer)
+    expect(await cards()).toEqual(first)
   })
 
   it('shows the proposal to the run owner', async () => {

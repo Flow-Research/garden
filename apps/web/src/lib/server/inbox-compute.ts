@@ -1002,6 +1002,11 @@ async function persistInboxSourceItems(args: {
           activityAt: sql`greatest(${schema.inboxItem.activityAt}, excluded.activity_at)`,
           updatedAt: now,
         },
+        // Every reconcile resends each pending approval, so an unchanged
+        // card must not cost a row write.
+        setWhere: sql`excluded.activity_at > ${schema.inboxItem.activityAt}
+          or (${schema.inboxItem.actorType}, ${schema.inboxItem.actorId}, ${schema.inboxItem.type}, ${schema.inboxItem.severity}, ${schema.inboxItem.issueId}, ${schema.inboxItem.issueStatus}, ${schema.inboxItem.title}, ${schema.inboxItem.body}, ${schema.inboxItem.details})
+            is distinct from (excluded.actor_type, excluded.actor_id, excluded.type, excluded.severity, excluded.issue_id, excluded.issue_status, excluded.title, excluded.body, excluded.details)`,
       })
   }
 
@@ -1107,14 +1112,28 @@ export async function computeInboxItems(args: {
   limit?: number
 }): Promise<InboxItem[]> {
   const db = args.db ?? (await getDb(appEnv))
-  const rows = await db
-    .select()
-    .from(schema.inboxItem)
-    .where(visibleInboxItems(db, args))
-    .orderBy(desc(schema.inboxItem.activityAt))
-    .limit(args.limit ?? 100)
+  const visible = visibleInboxItems(db, args)
+  const newest = (approvals: boolean) =>
+    db
+      .select()
+      .from(schema.inboxItem)
+      .where(
+        and(
+          visible,
+          approvals
+            ? eq(schema.inboxItem.type, 'meeting_approval')
+            : ne(schema.inboxItem.type, 'meeting_approval'),
+        ),
+      )
+      .orderBy(desc(schema.inboxItem.activityAt))
+      .limit(args.limit ?? 100)
+  // Meeting approvals get their own budget, so a Calendar backfill cannot
+  // push every other notification out of the list.
+  const [approvals, others] = await Promise.all([newest(true), newest(false)])
 
-  return rows.map(rowToInboxItem)
+  return [...approvals, ...others]
+    .sort((a, b) => b.activityAt.getTime() - a.activityAt.getTime())
+    .map(rowToInboxItem)
 }
 
 export async function reconcileInboxItems(args: {
