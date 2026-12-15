@@ -130,5 +130,13 @@
     "packages/server/src/issues/cancel-issue-run.integration.test.ts": 1,
     "packages/server/src/issues/start-issue-run.integration.test.ts": 1,
     "packages/ui/components/common/emoji-picker.tsx": 1
+  },
+  "prototype-assign": {
+    "apps/web/src/features/search/search-command.test.tsx": 2,
+    "apps/web/vitest.setup.ts": 1,
+    "packages/agent-runtime/fixtures/brain-run-worker.ts": 7
+  },
+  "package-imports-app": {
+    "packages/agent-runtime/fixtures/brain-run-worker.ts": 1
   }
 }

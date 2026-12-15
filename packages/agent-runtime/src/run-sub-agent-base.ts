@@ -84,6 +84,7 @@ import {
   type RunWorkflowBinding,
   type RunWorkflowTurnCompleteEvent,
   type RunWorkflowTurnStartResult,
+  type RunWorkflowTurnCompletion,
   type RunWorkflowWait,
 } from './run-workflow'
 import type { DecideAnalysisOwner } from './decide-analysis-types'
@@ -887,13 +888,7 @@ export abstract class RunSubAgentBase<
   async completeWorkflowTurn(input: {
     runId: string
     submissionId: string
-  }): Promise<{
-    status: string
-    workspaceId: string | null
-    ownerUserId: string | null
-    summary: string
-    waitingOn?: RunWorkflowWait
-  }> {
+  }): Promise<RunWorkflowTurnCompletion> {
     const entry = await this.verifyRunEntry(input.runId)
     if (entry.isErr()) throw entry.error
 
@@ -974,13 +969,26 @@ export abstract class RunSubAgentBase<
       runStatus: statusResult.value,
       waiting: waitingOn !== null,
     })
-    const turnSummary = await this.readWorkflowTurnSummary(input.runId)
+    return waitingOn === null ? { status } : { status, waitingOn }
+  }
+
+  /**
+   * Workflow RPC for RunWorkflow's Brain write-back step: the run's ledger
+   * status plus the workspace, owner, and summary the write-back files.
+   */
+  async readBrainWriteBackSource(runId: string): Promise<{
+    status: string
+    workspaceId: string | null
+    ownerUserId: string | null
+    summary: string
+  }> {
+    const entry = await this.verifyRunEntry(runId)
+    if (entry.isErr()) throw entry.error
+    const statusResult = await this.readRunStatus(runId)
+    if (statusResult.isErr()) throw statusResult.error
     return {
-      status,
-      workspaceId: turnSummary.workspaceId,
-      ownerUserId: turnSummary.ownerUserId,
-      summary: turnSummary.summary,
-      ...(waitingOn === null ? {} : { waitingOn }),
+      status: statusResult.value,
+      ...(await this.readWorkflowTurnSummary(runId)),
     }
   }
 
