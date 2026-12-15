@@ -3,7 +3,7 @@ title: Pull request contract
 description: What the PR contract check enforces on a pull request body and diff, and what it cannot prove.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-15
 ---
 
 The `PR contract` job in `.github/workflows/pr-contract.yml` runs `pnpm verify:pr`, which runs `scripts/verify-pr-contract.mjs`.
@@ -70,6 +70,10 @@ If the diff changes a behavior path and no documentation path, the Documentation
 ## Architecture changes need a diagram check
 
 `docs/diagrams/manifest.json` lists the code paths each diagram in `docs/diagrams/` shows. If the diff changes one of those paths, the check fails unless the diff also changes that diagram's `.drawio.svg` file, or the PR body has a line `Diagrams: not affected (<name>) — <reason>` for that diagram. Each affected diagram needs its own line and a reason on that line. A file watch matches its exact path, including a deletion or rename. A directory watch ends in a slash and includes its descendants. A diff that touches no watched path is not checked. To update a diagram, follow `.agents/skills/diagrams/SKILL.md`.
+
+## Feature changes need a feature-doc check
+
+`docs/concepts/features/manifest.json` lists the code paths each feature document in `docs/concepts/features/` describes. If the diff changes one of those paths, the check fails unless the diff also changes that document, or the PR body has a line `Docs: not affected (<name>) — <reason>` for it. The matching rules are the same as for diagrams. Every feature document needs a manifest entry; `pnpm test:pr-contract` fails when one is missing or when a watched path does not exist. A policy document with no code gets an empty `watches` list.
 
 ## Run the check locally
 
