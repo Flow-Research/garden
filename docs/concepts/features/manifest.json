@@ -47,7 +47,7 @@
       "watches": ["apps/web/src/features/dashboard/"]
     },
     "database-load-testing": {
-      "watches": []
+      "watches": ["packages/db/src/load-test.ts"]
     },
     "decide": {
       "watches": [
