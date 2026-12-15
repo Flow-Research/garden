@@ -27,19 +27,26 @@ import { setTimeout as delay } from 'node:timers/promises'
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 
 /**
- * `GARDEN_ITEST_KEEP_TMP=1` keeps a failed case's temp folder, and its test
- * file's bundle folder, for debugging. Every other temp folder is removed.
+ * Decides which temp folders a finished case leaves behind. A failed case is
+ * kept only when `keepFailed` is set (`GARDEN_ITEST_KEEP_TMP=1`). A kept case
+ * runs from its test file's bundle, so it keeps the bundle too.
  */
-const keepFailedTemp = process.env.GARDEN_ITEST_KEEP_TMP === '1'
-let keptFailedCase = false
+export function tempFolderPlan(failed: boolean, keepFailed: boolean) {
+  const keep = failed && keepFailed
+  return {
+    caseFolder: keep ? 'keep' : 'remove',
+    bundleFolder: keep ? 'keep' : 'remove',
+  } as const
+}
 
-async function removeCaseDirectory(directory: string, failed: boolean) {
-  if (failed && keepFailedTemp) {
-    keptFailedCase = true
-    console.info('G06 kept failed case folder', directory)
-    return
-  }
-  await rm(directory, { recursive: true, force: true })
+const keepFailedTemp = process.env.GARDEN_ITEST_KEEP_TMP === '1'
+let keepBundleFolders = false
+
+async function finishCaseDirectory(directory: string, failed: boolean) {
+  const plan = tempFolderPlan(failed, keepFailedTemp)
+  if (plan.bundleFolder === 'keep') keepBundleFolders = true
+  if (plan.caseFolder === 'remove')
+    await rm(directory, { recursive: true, force: true })
 }
 
 // The run lifecycle (executeWorkflowTurn, completeWorkflowTurn,
@@ -159,6 +166,7 @@ export async function startInstrumentedHarness(
       fetch: (path: string, init?: Parameters<typeof harness.fetch>[1]) =>
         harness.fetch(path, init),
       getLogs: () => harness.getLogs(),
+      keptTempFolders: (): string[] => [],
       debug: () => console.info(JSON.stringify(harness.getLogs())),
       close: async (_options: { failed?: boolean } = {}) => {
         await harness.close()
@@ -337,6 +345,11 @@ export async function startInstrumentedHarness(
       return harness.fetch(path, init)
     },
     getLogs: () => harness.getLogs(),
+    /** The folders a failed case leaves behind, for the failure log. */
+    keptTempFolders: () =>
+      tempFolderPlan(true, keepFailedTemp).caseFolder === 'keep'
+        ? [directory, bundle.directory]
+        : [],
     debug: () =>
       console.info(
         JSON.stringify(
@@ -352,7 +365,7 @@ export async function startInstrumentedHarness(
     close: async ({ failed = false }: { failed?: boolean } = {}) => {
       if (!listening) {
         await harness.close()
-        await removeCaseDirectory(directory, failed)
+        await finishCaseDirectory(directory, failed)
         return
       }
       const collected = await Promise.allSettled([
@@ -566,7 +579,7 @@ export async function startInstrumentedHarness(
         })(),
       ])
       await harness.close()
-      await removeCaseDirectory(
+      await finishCaseDirectory(
         directory,
         failed || collected[0]?.status === 'rejected',
       )
@@ -595,11 +608,7 @@ const bundleDirectories: string[] = []
 export async function removeInstrumentedBundle() {
   instrumentedBundle = undefined
   const directories = bundleDirectories.splice(0)
-  if (keptFailedCase) {
-    for (const directory of directories)
-      console.info('G06 kept bundle folder', directory)
-    return
-  }
+  if (keepBundleFolders) return
   await Promise.all(
     directories.map((directory) =>
       rm(directory, { recursive: true, force: true }),

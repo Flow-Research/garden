@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { missingNativeBoundaries } from './instrumented-worker'
+import { missingNativeBoundaries, tempFolderPlan } from './instrumented-worker'
 
 describe('native coverage receipt integrity', () => {
   const expected = [
@@ -91,5 +91,35 @@ describe('native coverage receipt integrity', () => {
         [boundary],
       ),
     ).toEqual([])
+  })
+})
+
+describe('temp folder plan', () => {
+  it('removes a passed case when keeping is off', () => {
+    expect(tempFolderPlan(false, false)).toEqual({
+      caseFolder: 'remove',
+      bundleFolder: 'remove',
+    })
+  })
+
+  it('removes a passed case even when keeping is on', () => {
+    expect(tempFolderPlan(false, true)).toEqual({
+      caseFolder: 'remove',
+      bundleFolder: 'remove',
+    })
+  })
+
+  it('removes a failed case when keeping is off', () => {
+    expect(tempFolderPlan(true, false)).toEqual({
+      caseFolder: 'remove',
+      bundleFolder: 'remove',
+    })
+  })
+
+  it('keeps a failed case and its bundle when keeping is on', () => {
+    expect(tempFolderPlan(true, true)).toEqual({
+      caseFolder: 'keep',
+      bundleFolder: 'keep',
+    })
   })
 })

@@ -1172,7 +1172,11 @@ export function registerBrainRunHooks() {
     afterEach(async (context) => {
       if (context.task.result?.state === 'fail') {
         harness?.debug()
-        console.info('G08 scenario failure', context.task.result.errors)
+        console.info(
+          'G08 scenario failure',
+          context.task.result.errors,
+          harness?.keptTempFolders(),
+        )
       }
       lap('body')
       const workerCleanup = await Promise.allSettled([
