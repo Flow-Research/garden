@@ -3,7 +3,7 @@ title: Run the tests
 description: Run all Garden tests, one package's tests, a single test file, or the Postgres integration tests.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-15
 ---
 
 Garden uses Vitest in every package. The root `pnpm test` script runs `turbo run test`, which runs `vitest run` in each package that has a `test` script.
@@ -117,6 +117,10 @@ Some `@garden/brain` and `@garden/web` tests need HelixDB on port 6968. Vitest s
    docker stop garden-itest-helix
    ```
 
+## Add a test that only runs with an environment variable
+
+A suite gated with `describe.skipIf(process.env.X !== '1')` passes silently wherever `X` is unset. `pnpm verify:gated-suites` fails CI unless a step in `.github/workflows/ci.yml` sets `X` to the gate's value and runs the file, either by naming it or by running its whole package. A suite that needs a service CI cannot run goes in `scripts/gated-suites-allowlist.json` with the reason. Today that is only the Ollama model test in `packages/agent-runtime/src/model.integration.test.ts`.
+
 ## Run native Brain authority tests
 
 CI runs these tests in three `Brain run authorization` jobs. They use disposable Postgres and Helix containers and a real Worker runtime. Each case gets its own Postgres database and its own workerd; each test file shares one Helix container and one built Worker bundle. The suite is split by area into four files, and its shared setup lives in `packages/agent-runtime/fixtures/brain-run-suite.ts`. Model responses come from a controlled loopback server. No model-provider credentials are required. The fixture validates its test-only bindings before it uses a fault or synthetic endpoint.
@@ -142,5 +146,6 @@ pnpm verify:code-policy
 pnpm typecheck
 pnpm verify:connectors
 pnpm verify:docs
+pnpm verify:gated-suites
 pnpm verify:deploy-config
 ```
