@@ -45,7 +45,9 @@ dependency.
    - Read the final diff as a reviewer.
    - Remove generated or unrelated code.
    - Check the change's effect on callers, permissions, migrations, and
-     deployment targets.
+     deployment targets, and record it in the pull request's
+     `## Blast radius` section. Write `None` with the reason when nothing
+     outside the diff is affected.
 7. Handoff a complete pull request.
    - Target `dev`.
    - State what changed, why, checks run, evidence, risk, and follow-up.
