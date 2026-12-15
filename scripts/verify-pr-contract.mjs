@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { diagramFailures } from './diagram-contract.mjs'
+import { featureDocFailures } from './feature-doc-contract.mjs'
 import { evidenceFailures } from './pr-evidence.mjs'
 
 const REQUIRED_HEADINGS = [
@@ -251,18 +252,23 @@ function main() {
       }),
     )
 
+    const watchedFiles = changedFiles(
+      pullRequest.base.sha,
+      pullRequest.head.sha,
+      { includeRemoved: true },
+    )
+    const readManifest = (path) =>
+      JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
     failures.push(
       ...diagramFailures({
-        files: changedFiles(pullRequest.base.sha, pullRequest.head.sha, {
-          includeRemoved: true,
-        }),
+        files: watchedFiles,
         body,
-        manifest: JSON.parse(
-          readFileSync(
-            new URL('../docs/diagrams/manifest.json', import.meta.url),
-            'utf8',
-          ),
-        ),
+        manifest: readManifest('../docs/diagrams/manifest.json'),
+      }),
+      ...featureDocFailures({
+        files: watchedFiles,
+        body,
+        manifest: readManifest('../docs/concepts/features/manifest.json'),
       }),
     )
   }
