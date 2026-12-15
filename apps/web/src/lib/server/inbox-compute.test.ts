@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import {
@@ -350,7 +350,12 @@ describe('inbox recipient scoping (integration)', () => {
     const rows = await testDb.db
       .select()
       .from(schema.inboxItem)
-      .where(eq(schema.inboxItem.recipientId, ownerUserId))
+      .where(
+        and(
+          eq(schema.inboxItem.workspaceId, workspaceId),
+          eq(schema.inboxItem.recipientId, ownerUserId),
+        ),
+      )
     expect(
       rows.filter(
         (row) => row.itemKey.startsWith('connector_needed:') && !row.archived,
