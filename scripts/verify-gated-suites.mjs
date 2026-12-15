@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 
 const gatePattern =
   /\.skipIf\(\s*process\.env\.([A-Z0-9_]+)\s*!==\s*['"]([^'"]*)['"]\s*\)/g
-const testFilePattern = /\.test\.tsx?$/
+const testFilePattern = /\.test\.(?:[cm]?[jt]s|tsx)$/
 const skippedDirs = new Set(['node_modules', 'dist', '.git', '.turbo'])
 
 /** Lists repo-relative test files under the workspace package roots. */
@@ -35,7 +35,7 @@ export function listTestFiles(root) {
         files.push(path.relative(root, full))
     }
   }
-  for (const top of ['apps', 'packages', 'workers']) {
+  for (const top of ['apps', 'packages', 'workers', 'scripts']) {
     const dir = path.join(root, top)
     if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) walk(dir)
   }
@@ -61,13 +61,13 @@ export function parseWorkflowSteps(yaml) {
   let blockIndent = 0
   for (const line of yaml.split('\n')) {
     const indent = line.length - line.trimStart().length
-    const text = line.trim()
-    const stepStart = text.startsWith('- name:')
-    if (stepStart) {
+    let text = line.trim()
+    if (/^- (?:name|run|uses|id|if|env|with):/.test(text)) {
       step = { env: {}, run: '' }
       steps.push(step)
       block = undefined
-      continue
+      text = text.slice(2)
+      if (text.startsWith('name:')) continue
     }
     if (!step || text === '' || text.startsWith('#')) continue
     if (block && indent > blockIndent) {
@@ -109,7 +109,7 @@ export function readPackageDirs(root) {
 export function coveredTargets(run, packageDirs) {
   const targets = []
   const commandPattern =
-    /pnpm --filter (\S+) (?:test\b|exec vitest run((?:[ \t]+\S+)*))/g
+    /pnpm --filter (\S+) (?:test|exec vitest run)\b((?:[ \t]+\S+)*)/g
   // GitHub expressions such as `${{ matrix.shard }}` contain spaces; drop them
   // so they are not read as file arguments.
   const command = run.replace(/\$\{\{[^}]*\}\}/g, '')

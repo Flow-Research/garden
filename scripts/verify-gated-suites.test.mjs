@@ -35,8 +35,10 @@ jobs:
 const gate = (file) => ({ file, env: 'GARDEN_ITEST_HELIX', value: '1' })
 
 test('finds skipIf gates on environment variables', () => {
-  const source = `describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')('x', () => {})
-it.skipIf(process.env.GARDEN_ITEST_OLLAMA !== "1")('y', () => {})`
+  // Built from parts so this file is not itself read as a gated suite.
+  const skipIf = '.skipIf(process.env.'
+  const source = `describe${skipIf}GARDEN_ITEST_HELIX !== '1')('x', () => {})
+it${skipIf}GARDEN_ITEST_OLLAMA !== "1")('y', () => {})`
   assert.deepEqual(findGates(source), [
     { env: 'GARDEN_ITEST_HELIX', value: '1' },
     { env: 'GARDEN_ITEST_OLLAMA', value: '1' },
@@ -127,4 +129,32 @@ test('rejects allowlist entries without a reason or without a matching gate', ()
     gatedFiles,
   )
   assert.equal(problems.length, 2)
+})
+
+test('a targeted package test run covers only the named file', () => {
+  const run =
+    'pnpm --filter @garden/agent-runtime test src/auth.integration.test.ts'
+  assert.deepEqual(coveredTargets(run, packageDirs), [
+    'packages/agent-runtime/src/auth.integration.test.ts',
+  ])
+  const problems = findUncoveredGates({
+    gatedFiles: [gate('packages/agent-runtime/src/other.integration.test.ts')],
+    steps: [{ env: { GARDEN_ITEST_HELIX: '1' }, run }],
+    packageDirs,
+    allowlist: [],
+  })
+  assert.equal(problems.length, 1)
+})
+
+test('reads unnamed steps', () => {
+  const steps = parseWorkflowSteps(`
+    steps:
+      - uses: actions/checkout@v5
+      - run: pnpm --filter @garden/web test
+        env:
+          GARDEN_ITEST_HELIX: '1'
+`)
+  assert.equal(steps.length, 2)
+  assert.deepEqual(steps[1].env, { GARDEN_ITEST_HELIX: '1' })
+  assert.deepEqual(coveredTargets(steps[1].run, packageDirs), ['apps/web/'])
 })
