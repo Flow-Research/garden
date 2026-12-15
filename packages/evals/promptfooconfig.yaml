@@ -6,10 +6,17 @@ prompts:
 providers:
   - id: file://./src/promptfoo/garden-provider.ts
 
+extensions:
+  - file://./src/promptfoo/reset-hook.ts:beforeEach
+
 tests:
   - description: Answer a question from an uploaded project brief
     vars:
       taskId: answers.uploaded-brief-facts
+
+  - description: Complete an issue run
+    vars:
+      taskId: durability.issue-run-status-succeeds
 
 defaultTest:
   assert:
@@ -26,9 +33,5 @@ evaluateOptions:
   cache: false
   maxConcurrency: 1
   repeat: 1
-
-commandLineOptions:
-  envPath:
-    - ../../.env
 
 writeLatestResults: false

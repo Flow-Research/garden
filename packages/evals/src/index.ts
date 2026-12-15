@@ -18,16 +18,17 @@ const taskSuiteSchema = z.enum([
 ])
 
 /**
- * Limits authenticated eval traffic to local Garden or the dev deployment.
+ * Limits authenticated eval traffic to local Garden or the dedicated eval deployment.
  * The CLI checked this before, but direct runner callers did not. This shared
  * schema now checks both paths. Reference: `runner/garden-api.ts`.
  */
-const evalTargetUrlSchema = z.url().refine((value) => {
+export const evalTargetUrlSchema = z.url().refine((value) => {
   const url = new URL(value)
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-  const gardenDevHost = url.hostname === 'garden-dev.flow-research.workers.dev'
+  const gardenEvalHost =
+    url.hostname === 'garden-eval.flow-research.workers.dev'
   return (
-    ((gardenDevHost && url.protocol === 'https:') ||
+    ((gardenEvalHost && url.protocol === 'https:' && url.port === '') ||
       (loopback && url.protocol === 'http:')) &&
     url.pathname === '/' &&
     !url.search &&

@@ -21,5 +21,6 @@ export class GardenEvalError extends TaggedError('GardenEvalError')<{
   issueId?: string
   threadId?: string
   runId?: string
+  cleanupUnconfirmed?: boolean
   cause?: unknown
 }>() {}
