@@ -9,6 +9,7 @@ import {
 } from 'istanbul-lib-coverage'
 import {
   mkdtemp,
+  rm,
   writeFile,
   readFile,
   cp,
@@ -24,6 +25,30 @@ import { existsSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
+
+/**
+ * Decides which temp folders a finished case leaves behind. A failed case is
+ * kept only when `keepFailed` is set (`GARDEN_ITEST_KEEP_TMP=1`). A kept case
+ * runs from its test file's bundle, so it keeps the bundle too.
+ */
+export function tempFolderPlan(failed: boolean, keepFailed: boolean) {
+  const keep = failed && keepFailed
+  return {
+    caseFolder: keep ? 'keep' : 'remove',
+    bundleFolder: keep ? 'keep' : 'remove',
+  } as const
+}
+
+const keepFailedTemp = process.env.GARDEN_ITEST_KEEP_TMP === '1'
+let keepBundleFolders = false
+
+async function finishCaseDirectory(directory: string, failed: boolean) {
+  const plan = tempFolderPlan(failed, keepFailedTemp)
+  if (plan.bundleFolder === 'keep') keepBundleFolders = true
+  if (plan.caseFolder === 'remove')
+    await rm(directory, { recursive: true, force: true })
+}
+
 // The run lifecycle (executeWorkflowTurn, completeWorkflowTurn,
 // onSubmissionStatus) lives in run-sub-agent-base.ts and is inherited by
 // IssueRunSubAgent, so the base must be instrumented before the issue facet.
@@ -141,8 +166,9 @@ export async function startInstrumentedHarness(
       fetch: (path: string, init?: Parameters<typeof harness.fetch>[1]) =>
         harness.fetch(path, init),
       getLogs: () => harness.getLogs(),
+      keptTempFolders: (): string[] => [],
       debug: () => console.info(JSON.stringify(harness.getLogs())),
-      close: async () => {
+      close: async (_options: { failed?: boolean } = {}) => {
         await harness.close()
         console.info(
           'G06 uninstrumented native parity run: no native coverage claimed',
@@ -319,6 +345,11 @@ export async function startInstrumentedHarness(
       return harness.fetch(path, init)
     },
     getLogs: () => harness.getLogs(),
+    /** The folders a failed case leaves behind, for the failure log. */
+    keptTempFolders: () =>
+      tempFolderPlan(true, keepFailedTemp).caseFolder === 'keep'
+        ? [directory, bundle.directory]
+        : [],
     debug: () =>
       console.info(
         JSON.stringify(
@@ -327,9 +358,14 @@ export async function startInstrumentedHarness(
             .filter((log) => !JSON.stringify(log).includes('__G06_COV__:')),
         ),
       ),
-    close: async () => {
+    /**
+     * Stops the worker, checks the coverage contract, then removes the case
+     * folder. Pass `failed` when the case itself failed.
+     */
+    close: async ({ failed = false }: { failed?: boolean } = {}) => {
       if (!listening) {
         await harness.close()
+        await finishCaseDirectory(directory, failed)
         return
       }
       const collected = await Promise.allSettled([
@@ -543,8 +579,11 @@ export async function startInstrumentedHarness(
         })(),
       ])
       await harness.close()
+      await finishCaseDirectory(
+        directory,
+        failed || collected[0]?.status === 'rejected',
+      )
       if (collected[0]?.status === 'rejected') throw collected[0].reason
-      console.info('G06 native instrumentation receipt', directory)
     },
   }
 }
@@ -558,6 +597,24 @@ export async function startInstrumentedHarness(
  */
 let instrumentedBundle: Promise<InstrumentedBundle> | undefined
 type InstrumentedBundle = Awaited<ReturnType<typeof buildInstrumentedBundle>>
+/** Recorded at creation, so a build that fails partway is still removed. */
+const bundleDirectories: string[] = []
+
+/**
+ * Removes this test file's bundle folders. Call it from the file's
+ * `afterAll`. A failed case kept for debugging runs from the bundle, so the
+ * bundle is kept with it.
+ */
+export async function removeInstrumentedBundle() {
+  instrumentedBundle = undefined
+  const directories = bundleDirectories.splice(0)
+  if (keepBundleFolders) return
+  await Promise.all(
+    directories.map((directory) =>
+      rm(directory, { recursive: true, force: true }),
+    ),
+  )
+}
 
 /**
  * Instruments owned modules in a source overlay, lets Wrangler bundle it, and
@@ -586,6 +643,7 @@ async function buildInstrumentedBundle(config: Unstable_RawConfig) {
       (!isG08Baseline || file !== 'brain-run-authority.ts'),
   )
   const directory = await mkdtemp(join(tmpdir(), 'garden-g06-instrumented-'))
+  bundleDirectories.push(directory)
   await cp(
     join(root, 'packages/agent-runtime/src'),
     join(directory, 'packages/agent-runtime/src'),
