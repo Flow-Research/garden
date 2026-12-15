@@ -3,7 +3,10 @@ import { createServer, type Server } from 'node:http'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import type { Unstable_RawConfig } from 'wrangler'
-import { startInstrumentedHarness } from './instrumented-worker'
+import {
+  removeInstrumentedBundle,
+  startInstrumentedHarness,
+} from './instrumented-worker'
 import {
   GenericContainer,
   Wait,
@@ -232,7 +235,16 @@ export function registerBrainRunHooks() {
     }, 120_000)
 
     afterAll(async () => {
-      await helix?.stop()
+      const cleanup = await Promise.allSettled([
+        helix?.stop(),
+        removeInstrumentedBundle(),
+      ])
+      const failures = cleanup.filter((result) => result.status === 'rejected')
+      if (failures.length)
+        throw new AggregateError(
+          failures.map((result) => result.reason),
+          'File cleanup failed',
+        )
     })
 
     beforeEach(async (context) => {
@@ -1163,7 +1175,9 @@ export function registerBrainRunHooks() {
         console.info('G08 scenario failure', context.task.result.errors)
       }
       lap('body')
-      const workerCleanup = await Promise.allSettled([harness?.close()])
+      const workerCleanup = await Promise.allSettled([
+        harness?.close({ failed: context.task.result?.state === 'fail' }),
+      ])
       const cleanup = await Promise.allSettled([
         new Promise<void>((resolve, reject) =>
           model

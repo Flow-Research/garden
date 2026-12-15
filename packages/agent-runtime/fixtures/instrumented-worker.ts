@@ -9,6 +9,7 @@ import {
 } from 'istanbul-lib-coverage'
 import {
   mkdtemp,
+  rm,
   writeFile,
   readFile,
   cp,
@@ -24,6 +25,23 @@ import { existsSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
+
+/**
+ * `GARDEN_ITEST_KEEP_TMP=1` keeps a failed case's temp folder, and its test
+ * file's bundle folder, for debugging. Every other temp folder is removed.
+ */
+const keepFailedTemp = process.env.GARDEN_ITEST_KEEP_TMP === '1'
+let keptFailedCase = false
+
+async function removeCaseDirectory(directory: string, failed: boolean) {
+  if (failed && keepFailedTemp) {
+    keptFailedCase = true
+    console.info('G06 kept failed case folder', directory)
+    return
+  }
+  await rm(directory, { recursive: true, force: true })
+}
+
 // The run lifecycle (executeWorkflowTurn, completeWorkflowTurn,
 // onSubmissionStatus) lives in run-sub-agent-base.ts and is inherited by
 // IssueRunSubAgent, so the base must be instrumented before the issue facet.
@@ -142,7 +160,7 @@ export async function startInstrumentedHarness(
         harness.fetch(path, init),
       getLogs: () => harness.getLogs(),
       debug: () => console.info(JSON.stringify(harness.getLogs())),
-      close: async () => {
+      close: async (_options: { failed?: boolean } = {}) => {
         await harness.close()
         console.info(
           'G06 uninstrumented native parity run: no native coverage claimed',
@@ -327,9 +345,14 @@ export async function startInstrumentedHarness(
             .filter((log) => !JSON.stringify(log).includes('__G06_COV__:')),
         ),
       ),
-    close: async () => {
+    /**
+     * Stops the worker, checks the coverage contract, then removes the case
+     * folder. Pass `failed` when the case itself failed.
+     */
+    close: async ({ failed = false }: { failed?: boolean } = {}) => {
       if (!listening) {
         await harness.close()
+        await removeCaseDirectory(directory, failed)
         return
       }
       const collected = await Promise.allSettled([
@@ -543,8 +566,11 @@ export async function startInstrumentedHarness(
         })(),
       ])
       await harness.close()
+      await removeCaseDirectory(
+        directory,
+        failed || collected[0]?.status === 'rejected',
+      )
       if (collected[0]?.status === 'rejected') throw collected[0].reason
-      console.info('G06 native instrumentation receipt', directory)
     },
   }
 }
@@ -558,6 +584,28 @@ export async function startInstrumentedHarness(
  */
 let instrumentedBundle: Promise<InstrumentedBundle> | undefined
 type InstrumentedBundle = Awaited<ReturnType<typeof buildInstrumentedBundle>>
+/** Recorded at creation, so a build that fails partway is still removed. */
+const bundleDirectories: string[] = []
+
+/**
+ * Removes this test file's bundle folders. Call it from the file's
+ * `afterAll`. A failed case kept for debugging runs from the bundle, so the
+ * bundle is kept with it.
+ */
+export async function removeInstrumentedBundle() {
+  instrumentedBundle = undefined
+  const directories = bundleDirectories.splice(0)
+  if (keptFailedCase) {
+    for (const directory of directories)
+      console.info('G06 kept bundle folder', directory)
+    return
+  }
+  await Promise.all(
+    directories.map((directory) =>
+      rm(directory, { recursive: true, force: true }),
+    ),
+  )
+}
 
 /**
  * Instruments owned modules in a source overlay, lets Wrangler bundle it, and
@@ -586,6 +634,7 @@ async function buildInstrumentedBundle(config: Unstable_RawConfig) {
       (!isG08Baseline || file !== 'brain-run-authority.ts'),
   )
   const directory = await mkdtemp(join(tmpdir(), 'garden-g06-instrumented-'))
+  bundleDirectories.push(directory)
   await cp(
     join(root, 'packages/agent-runtime/src'),
     join(directory, 'packages/agent-runtime/src'),
