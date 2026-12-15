@@ -45,7 +45,7 @@ Package rules:
   - `apps/web/AGENTS.md`: TanStack docs and UI terminology.
   - `packages/agent-runtime/AGENTS.md`: Cloudflare Agents SDK and MCP storage.
   - `packages/db/AGENTS.md`: schema migrations.
-- Codex reads every `AGENTS.md` from the repository root down to its working directory. Claude Code reads a nested `CLAUDE.md` when it reads files in that directory. Start Codex in the package directory, or read the package file yourself, when you work in one package from the root. Sources: https://code.claude.com/docs/en/memory and https://developers.openai.com/codex/guides/agents-md.
+- Codex reads one instruction file per directory (`AGENTS.override.md` if present, else `AGENTS.md`) from the repository root down to its working directory. Claude Code reads a nested `CLAUDE.md` when it reads files in that directory. Start Codex in the package directory, or read the package file yourself, when you work in one package from the root. Sources: https://code.claude.com/docs/en/memory and https://developers.openai.com/codex/guides/agents-md.
 
 Cloudflare run orchestration:
 
