@@ -192,14 +192,13 @@ async function requestReview(
   // writer can extend a review to a new parent without another text export.
   if (attachment && latest?.modifiedTime !== modifiedTime) return
   if (latest && latest.modifiedTime > modifiedTime) return
-  if (latest?.modifiedTime === modifiedTime) {
-    if (latest.status === 'rejected') return
-    if (
-      latest.status !== 'superseded' &&
-      meetingKeys.every((key) => latest.meetingKeys.includes(key))
-    )
-      return
-  }
+  // A decision on this version covers only the Meetings it listed.
+  if (
+    latest?.modifiedTime === modifiedTime &&
+    latest.status !== 'superseded' &&
+    meetingKeys.every((key) => latest.meetingKeys.includes(key))
+  )
+    return
 
   await tx
     .update(approval)

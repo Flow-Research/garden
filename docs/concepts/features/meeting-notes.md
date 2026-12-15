@@ -15,7 +15,7 @@ Garden reads Gemini notes attached to the confirmed lead copy of a [Meeting](./m
 Every workspace owner and admin gets **Meeting notes ready to share** when Garden saves a new version. Open it to check the notes and the titles and times of all affected Meetings. You can review a pending version even if you did not attend. That includes one-on-ones.
 
 - **Approve** shares the reviewed version and all listed Meetings that still have the attachment. Members can find them in the Brain.
-- **Reject** leaves existing access unchanged. Repeated syncs of the same version do not ask for another decision.
+- **Reject** leaves existing access unchanged. Repeated syncs of the same version do not ask for another decision. Attaching that version to another Meeting asks for a new decision covering every attached Meeting.
 - If someone else decides first or the notes change, reload **Inbox**. A reviewer cannot approve a newer edit from an older request.
 
 After approval, edits update the live Document. The workspace keeps the last approved version until a reviewer approves a replacement. Attendees can see both Documents. If sharing fails after approval, Garden retries publication without asking for another decision.

@@ -422,6 +422,32 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ])
     })
 
+    it('asks again when a rejected version gains a Meeting', async () => {
+      const f = await ready(database.db)
+      await database.db
+        .update(meetingApproval)
+        .set({
+          status: 'rejected',
+          decidedBy: f.third.id,
+          decidedAt: new Date(),
+        })
+        .where(eq(meetingApproval.workspaceId, f.workspaceId))
+      await f.save()
+      expect((await f.requests()).map((row) => row.status)).toEqual([
+        'rejected',
+      ])
+      const uid = randomUUID()
+      await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: uid }))
+      const [rejected, pending] = await f.requests()
+      expect(rejected).toMatchObject({
+        status: 'rejected',
+        meetingKeys: [f.key],
+      })
+      expect(pending?.status).toBe('pending')
+      expect(pending?.meetingKeys.sort()).toEqual([`gcal:${uid}`, f.key].sort())
+      expect((await f.meeting(`gcal:${uid}`))?.scope?.kind).toBe('members')
+    })
+
     it('retires an unpublished decision after its last parent goes away', async () => {
       const f = await ready(database.db)
       await f.claim()
