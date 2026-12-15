@@ -1080,9 +1080,9 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         expectedRoles,
         context.task.name,
       )
-      lap('instrument overlay')
+      lap('overlay + bundle (once per job)')
       await harness.listen()
-      lap('bundle + workerd start')
+      lap('workerd start')
       // Setup checks throw instead of asserting: expect() is reserved for test bodies.
       const readiness = await (await harness.fetch('/')).text()
       if (readiness !== 'ready')
