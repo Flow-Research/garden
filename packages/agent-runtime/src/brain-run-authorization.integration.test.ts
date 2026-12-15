@@ -193,8 +193,9 @@ const staleCases = new Set([
   'uses the real issue guard durable-history reader when hydration is empty or storage fails',
 ])
 
-// Vitest's --shard splits by file, and every case here starts its own
-// containers and Worker, so CI splits this one file by case instead.
+// Vitest's --shard splits by file, and every case here starts its own workerd
+// and Postgres database (Helix and the built bundle are shared per job), so CI
+// splits this one file by case instead.
 // GARDEN_ITEST_CASE_SHARD=k/n runs the cases whose name hashes to k.
 const caseShard = process.env.GARDEN_ITEST_CASE_SHARD?.match(/^(\d+)\/(\d+)$/)
 function inCaseShard(name: string) {
