@@ -58,6 +58,9 @@ jobs:
       - name: Verify diagrams
         run: pnpm verify:diagrams
 
+      - name: Gated test suites run in CI
+        run: pnpm verify:gated-suites
+
       - name: Lint
         run: pnpm lint
 
