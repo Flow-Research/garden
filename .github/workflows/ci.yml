@@ -147,8 +147,9 @@ jobs:
 
   # Runs the Brain run authorization suite on real workerd, Workflows, Postgres
   # and Helix. Each case starts its own workerd and Postgres database (Helix and
-  # the built bundle are shared per job), so the file is split by case across
-  # three jobs; Vitest's --shard splits by file.
+  # the built bundle are shared per file), so the suite is split by case across
+  # three jobs; Vitest's --shard splits by file. --maxWorkers=1 runs the files
+  # one at a time, as one file ran before the split.
   brain-run-authorization:
     name: Brain run authorization (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
@@ -182,7 +183,7 @@ jobs:
           GARDEN_ITEST_HELIX: '1'
           GARDEN_SHARE_TEST_POSTGRES: '1'
           GARDEN_ITEST_CASE_SHARD: ${{ matrix.shard }}/3
-        run: pnpm --filter @garden/agent-runtime exec vitest run src/brain-run-authorization.integration.test.ts
+        run: pnpm --filter @garden/agent-runtime exec vitest run --maxWorkers=1 src/brain-run-authorization.run-guards.integration.test.ts src/brain-run-authorization.write-back.integration.test.ts src/brain-run-authorization.entry-boundaries.integration.test.ts src/brain-run-authorization.memory-and-context.integration.test.ts
 
   # GitHub treats a skipped required check as passing, so Verify uses always().
   # https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks

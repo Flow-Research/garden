@@ -551,9 +551,10 @@ export async function startInstrumentedHarness(
 
 
 /**
- * The proven instrumented bundle, built once per Vitest worker. Cases share
- * only these read-only files: each starts its own workerd from them, so
- * isolate state and coverage counters begin at zero for every case.
+ * The proven instrumented bundle, built once per test file (Vitest isolates
+ * module state per file). Cases share only these read-only files: each starts
+ * its own workerd from them, so isolate state and coverage counters begin at
+ * zero for every case.
  */
 let instrumentedBundle: Promise<InstrumentedBundle> | undefined
 type InstrumentedBundle = Awaited<ReturnType<typeof buildInstrumentedBundle>>
