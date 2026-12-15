@@ -1162,13 +1162,6 @@ export function registerBrainRunHooks() {
       lap('brain seed')
     }, 120_000)
 
-    afterEach((context) => {
-      if (context.task.result?.state === 'fail') {
-        harness?.debug()
-        console.info('G08 scenario failure', context.task.result.errors)
-      }
-    })
-
     afterEach(async (context) => {
       if (context.task.result?.state === 'fail') {
         harness?.debug()
