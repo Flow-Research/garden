@@ -65,7 +65,9 @@ jobs:
         run: pnpm lint
 
       - name: Verify code policy
-        run: pnpm verify:code-policy
+        run: |
+          pnpm verify:code-policy
+          pnpm test:code-policy
 
       - name: Typecheck
         run: pnpm typecheck
