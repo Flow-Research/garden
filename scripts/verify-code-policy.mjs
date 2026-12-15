@@ -1,12 +1,14 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseSync } from 'oxc-parser'
 
 /**
  * Ratchet for Garden code rules that oxlint cannot express.
  *
- * Counts `try/catch`, `useEffect`, and type-escape casts (`as any`,
- * `as unknown as T`) per file and compares the counts to
+ * Counts `try/catch`, `useEffect`, type-escape casts (`as any`,
+ * `as unknown as T`), assignments to a `prototype`, and `packages/*` imports
+ * of `apps/*` per file, and compares the counts to
  * `scripts/code-policy-baseline.json`. CI fails when a file gains a
  * violation, and also when a file drops below its baseline, so the
  * baseline only ever shrinks. Run `pnpm verify:code-policy --update`
@@ -26,13 +28,17 @@ const skipDirs = new Set([
 ])
 const baselinePath = path.resolve('scripts/code-policy-baseline.json')
 
-const rules = {
+export const rules = {
   'try-catch':
     'Use Result.try / Result.tryPromise from better-result instead of try/catch.',
   'use-effect':
     'useEffect is banned. Use a loader, server function, event handler, subscription, or derived state.',
   'type-escape':
     'Do not escape the type system with `as any` or `as unknown as T`. Validate with Zod at the boundary or fix the type.',
+  'prototype-assign':
+    'Do not assign to a prototype (monkey-patching SDK or built-in methods). Use the SDK hook or wrap the call site.',
+  'package-imports-app':
+    'Packages must not import from apps/*. Move the shared code into a package.',
 }
 
 function listSources(dir) {
@@ -88,10 +94,57 @@ function isEffectCall(callee, { effectNames, moduleNames }) {
   )
 }
 
-function countViolations(file) {
-  const { program } = parseSync(file, readFileSync(file, 'utf8'))
+function isPrototypeMember(node) {
+  return (
+    node?.type === 'MemberExpression' &&
+    ((node.object.type === 'MemberExpression' &&
+      node.object.property.name === 'prototype') ||
+      node.property.name === 'prototype')
+  )
+}
+
+function isPrototypeAssignment(node) {
+  if (node.type === 'AssignmentExpression') return isPrototypeMember(node.left)
+  return (
+    node.type === 'CallExpression' &&
+    node.callee.type === 'MemberExpression' &&
+    node.callee.object.name === 'Object' &&
+    ['defineProperty', 'defineProperties', 'assign'].includes(
+      node.callee.property.name,
+    ) &&
+    isPrototypeMember(node.arguments[0])
+  )
+}
+
+function importsApp(file, node) {
+  const source =
+    node.type === 'ImportExpression' ? node.source : (node.source ?? undefined)
+  if (source?.type !== 'Literal' || typeof source.value !== 'string')
+    return false
+  if (!source.value.startsWith('.')) return false
+  const target = path.posix.normalize(
+    path.posix.join(path.posix.dirname(file), source.value),
+  )
+  return target.startsWith('apps/')
+}
+
+const importTypes = new Set([
+  'ImportDeclaration',
+  'ExportNamedDeclaration',
+  'ExportAllDeclaration',
+  'ImportExpression',
+])
+
+/**
+ * Counts each rule's violations in one source file. `file` is the
+ * repo-relative path with `/` separators; it picks the parser dialect and
+ * decides whether the package-import rule applies.
+ */
+export function countViolations(file, source) {
+  const { program } = parseSync(file, source)
   const bindings = reactBindings(program)
-  const counts = { 'try-catch': 0, 'use-effect': 0, 'type-escape': 0 }
+  const counts = Object.fromEntries(Object.keys(rules).map((rule) => [rule, 0]))
+  const inPackage = file.startsWith('packages/')
   const visit = (node) => {
     if (Array.isArray(node)) return node.forEach(visit)
     if (!node || typeof node.type !== 'string') return
@@ -107,6 +160,9 @@ function countViolations(file) {
       if (node.typeAnnotation.type === 'TSAnyKeyword' || doubleCast)
         counts['type-escape'] += 1
     }
+    if (isPrototypeAssignment(node)) counts['prototype-assign'] += 1
+    if (inPackage && importTypes.has(node.type) && importsApp(file, node))
+      counts['package-imports-app'] += 1
     for (const [key, value] of Object.entries(node)) {
       if (key !== 'parent' && value && typeof value === 'object') visit(value)
     }
@@ -121,59 +177,64 @@ function measure() {
   )
   for (const file of roots.flatMap(listSources).sort()) {
     const relative = file.split(path.sep).join('/')
-    for (const [rule, count] of Object.entries(countViolations(file))) {
+    const counts = countViolations(relative, readFileSync(file, 'utf8'))
+    for (const [rule, count] of Object.entries(counts)) {
       if (count > 0) current[rule][relative] = count
     }
   }
   return current
 }
 
-const current = measure()
-const updating = process.argv.includes('--update')
-if (!existsSync(baselinePath) && !updating) {
-  console.error('Missing baseline. Run `pnpm verify:code-policy --update`.')
-  process.exit(1)
-}
-const baseline = existsSync(baselinePath)
-  ? JSON.parse(readFileSync(baselinePath, 'utf8'))
-  : current
-const added = []
-const stale = []
-for (const [rule, message] of Object.entries(rules)) {
-  const files = new Set([
-    ...Object.keys(current[rule]),
-    ...Object.keys(baseline[rule] ?? {}),
-  ])
-  for (const file of files) {
-    const now = current[rule][file] ?? 0
-    const allowed = baseline[rule]?.[file] ?? 0
-    if (now > allowed) {
-      added.push(`${file}: ${rule} ${allowed} -> ${now}. ${message}`)
+function main() {
+  const current = measure()
+  const updating = process.argv.includes('--update')
+  if (!existsSync(baselinePath) && !updating) {
+    console.error('Missing baseline. Run `pnpm verify:code-policy --update`.')
+    return process.exit(1)
+  }
+  const baseline = existsSync(baselinePath)
+    ? JSON.parse(readFileSync(baselinePath, 'utf8'))
+    : current
+  const added = []
+  const stale = []
+  for (const [rule, message] of Object.entries(rules)) {
+    const files = new Set([
+      ...Object.keys(current[rule]),
+      ...Object.keys(baseline[rule] ?? {}),
+    ])
+    for (const file of files) {
+      const now = current[rule][file] ?? 0
+      const allowed = baseline[rule]?.[file] ?? 0
+      if (now > allowed) {
+        added.push(`${file}: ${rule} ${allowed} -> ${now}. ${message}`)
+      }
+      if (now < allowed) stale.push(`${file}: ${rule} ${allowed} -> ${now}`)
     }
-    if (now < allowed) stale.push(`${file}: ${rule} ${allowed} -> ${now}`)
   }
-}
 
-if (added.length > 0) {
-  console.error(
-    `New code-policy violations:\n${added.map((line) => `  ${line}`).join('\n')}`,
-  )
-  process.exit(1)
-}
-
-if (updating) {
-  writeFileSync(baselinePath, `${JSON.stringify(current, null, 2)}\n`)
-  for (const rule of Object.keys(rules)) {
-    const total = Object.values(current[rule]).reduce((sum, n) => sum + n, 0)
-    process.stdout.write(`${rule}: ${total}\n`)
+  if (added.length > 0) {
+    console.error(
+      `New code-policy violations:\n${added.map((line) => `  ${line}`).join('\n')}`,
+    )
+    return process.exit(1)
   }
-  process.exit(0)
+
+  if (updating) {
+    writeFileSync(baselinePath, `${JSON.stringify(current, null, 2)}\n`)
+    for (const rule of Object.keys(rules)) {
+      const total = Object.values(current[rule]).reduce((sum, n) => sum + n, 0)
+      process.stdout.write(`${rule}: ${total}\n`)
+    }
+    return process.exit(0)
+  }
+
+  if (stale.length > 0) {
+    console.error(
+      `Violations removed; lock in the lower baseline with \`pnpm verify:code-policy --update\`:\n${stale.map((line) => `  ${line}`).join('\n')}`,
+    )
+    return process.exit(1)
+  }
+  process.stdout.write('Code policy baseline holds.\n')
 }
 
-if (stale.length > 0) {
-  console.error(
-    `Violations removed; lock in the lower baseline with \`pnpm verify:code-policy --update\`:\n${stale.map((line) => `  ${line}`).join('\n')}`,
-  )
-  process.exit(1)
-}
-process.stdout.write('Code policy baseline holds.\n')
+if (process.argv[1] === fileURLToPath(import.meta.url)) main()
