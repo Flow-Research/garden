@@ -38,6 +38,20 @@ export async function lockNotesFile(
   )
 }
 
+/**
+ * Locks several files in code-unit order. Two transactions that take the same
+ * locks in different orders deadlock, and a SQL `ORDER BY` follows the
+ * database collation, which can order mixed-case Drive IDs differently.
+ */
+export async function lockNotesFiles(
+  tx: Transaction,
+  workspaceId: string,
+  fileIds: Iterable<string>,
+) {
+  for (const fileId of [...new Set(fileIds)].sort())
+    await lockNotesFile(tx, workspaceId, fileId)
+}
+
 /** The attached parents of a file, in a stable order for comparing request audiences. */
 export async function attachedMeetingKeys(
   db: Db,

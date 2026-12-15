@@ -35,7 +35,7 @@ import {
 import {
   detachedApprovalFiles,
   leavePendingReview,
-  lockNotesFile,
+  lockNotesFiles,
   notifyRemovedAttachment,
   publishedAttachment,
   reviewNewAttachment,
@@ -50,6 +50,16 @@ import {
 export class BrainMeetingDatabaseError extends Schema.TaggedError<BrainMeetingDatabaseError>()(
   'BrainMeetingDatabaseError',
   { message: Schema.String, cause: Schema.Defect() },
+) {}
+
+/**
+ * A save that had already restricted a Meeting removed it while publication
+ * held its locks. Publication rolls back for the next Calendar sync to retry,
+ * so conflict retries would only hold those locks longer.
+ */
+class PublishedMeetingGone extends Schema.TaggedError<PublishedMeetingGone>()(
+  'PublishedMeetingGone',
+  { message: Schema.String },
 ) {}
 
 type MeetingWrite = {
@@ -407,7 +417,8 @@ const guardMeeting = Effect.fn('BrainMeeting.guard')(function* (
 
 /**
  * Changes a Meeting without holding a transaction open during Helix and Google
- * calls. If another save gets in the way, this one starts over from fresh reads.
+ * calls, unless the caller passes one: publication does, to keep its locks.
+ * If another save gets in the way, this one starts over from fresh reads.
  *
  * Helix rejects a save over a Meeting that changed since it was read. That
  * misses a Meeting that was deleted since, and a member's calendar copy that
@@ -462,15 +473,29 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
 
     if (change.refreshVisibility) {
       if (!stored || !meetingAudience(stored).length)
-        return yield* Effect.fail(meetingConflict())
+        return yield* Effect.fail(
+          new PublishedMeetingGone({
+            message: 'a save removed the Meeting during publication',
+          }),
+        )
       yield* brain.addItem(meetingVisibility(stored, row.approved), {
         ifRevision: stored.revision ?? '',
       })
       return processed
     }
 
+    // A save that reattaches a file must not inherit its earlier decision, so
+    // that cleanup runs first. Other cleanup waits for this save to land, so a
+    // Helix failure there cannot hold back a decline or expiry.
+    const reattaches = new Set(change.notes?.fileIds ?? [])
     for (const fileId of row.detachedFiles)
-      yield* detachSnapshot(store, fileId, key)
+      if (reattaches.has(fileId)) yield* detachSnapshot(store, fileId, key)
+    const cleanUp = (fileIds: readonly string[]) =>
+      Effect.forEach(
+        [...new Set(fileIds)].filter((fileId) => !reattaches.has(fileId)),
+        (fileId) => detachSnapshot(store, fileId, key),
+        { discard: true },
+      )
 
     const deletes = change.item === null && stored !== null
     // A save that committed a detach can fail before its Meeting write, which
@@ -619,13 +644,11 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
                       eq(meetingNotes.detaching, false),
                     ),
                   )
-                  .orderBy(meetingNotes.fileId)
               )
                 .map((row) => row.fileId)
                 .filter((fileId) => gone || !keeps?.includes(fileId))
             : []
-        for (const fileId of detaching)
-          await lockNotesFile(tx, workspaceId, fileId)
+        await lockNotesFiles(tx, workspaceId, detaching)
         // Reservations are visible before any Brain write can narrow shared
         // notes, and a detach commits before reconciliation widens them.
         if (change.notes !== undefined && reservesNotes) {
@@ -752,8 +775,10 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       !retires &&
       !fenced &&
       !clears
-    )
+    ) {
+      yield* cleanUp(row.detachedFiles)
       return processed
+    }
     const detached: string[] = []
     const guarded = yield* guardMeeting(store, key, version, async (tx) => {
       if (restricts || clears)
@@ -777,10 +802,10 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
             eq(meetingNotes.detaching, true),
           ),
         )
-      for (const fileId of [
-        ...new Set([...reviews, ...removals.map((row) => row.fileId)]),
-      ].sort())
-        await lockNotesFile(tx, workspaceId, fileId)
+      await lockNotesFiles(tx, workspaceId, [
+        ...reviews,
+        ...removals.map((row) => row.fileId),
+      ])
       for (const fileId of reviews) {
         const version = versions.get(fileId)
         if (version) await reviewNewAttachment(tx, workspaceId, fileId, version)
@@ -815,7 +840,6 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       return 'saved'
     })
     if (guarded === 'superseded') return superseded
-    for (const fileId of detached) yield* detachSnapshot(store, fileId, key)
     // Notes above still read the pending audience this guard cleared. Members
     // it held back regain access only from fresh reads, retried on their own
     // so a conflict here does not repeat the restriction.
@@ -823,6 +847,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       yield* retryConflicts(
         reconcileMeetingNotes(store, key, { restricts: false }),
       )
+    yield* cleanUp([...row.detachedFiles, ...detached])
     return processed
   })
   return yield* retryConflicts(attempt)
