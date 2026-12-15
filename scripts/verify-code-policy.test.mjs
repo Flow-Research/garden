@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { countViolations } from './verify-code-policy.mjs'
+import { countViolations, isPolicySource } from './verify-code-policy.mjs'
 
 const count = (file, source, rule) => countViolations(file, source)[rule]
 
@@ -85,5 +85,19 @@ test('package-imports-app ignores package imports and app files', () => {
   assert.equal(
     count('apps/web/src/a.ts', "import { b } from '../../web/src/b'", rule),
     0,
+  )
+})
+
+test('scans TypeScript and JavaScript sources but not declarations or generated files', () => {
+  for (const name of ['a.ts', 'a.tsx', 'a.mts', 'a.cts', 'a.js', 'a.mjs'])
+    assert.equal(isPolicySource(name), true, name)
+  for (const name of ['a.d.ts', 'routeTree.gen.ts', 'a.json', 'a.md'])
+    assert.equal(isPolicySource(name), false, name)
+})
+
+test('counts violations in a .mjs file', () => {
+  assert.equal(
+    count('packages/x/scripts/a.mjs', 'try { f() } catch {}', 'try-catch'),
+    1,
   )
 })
