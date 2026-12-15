@@ -51,7 +51,7 @@ Live Gemini notes use Note storage, `canonical.type = gdrive` and `canonical.val
 
 Their `members` scope is limited to the Meeting’s attendees, or to the intersection of attendee lists when several Meetings use one file. It can stay narrower, for example while a Meeting update is pending or when a wider audience would exceed the Helix request limit. See [saving and access](./meeting-notes.md#saving-and-access). New Documents start as empty, single-member placeholders before revision-guarded content saves. Live notes reconciliation and source deletion match canonical type `gdrive`.
 
-Each approved Meeting has a second `HAS_NOTES` link to the file’s workspace snapshot. This Document uses Note storage, canonical type `gdrive_approved`, key `gdrive:<fileId>#approved` and `org` scope. The distinct key keeps `addItem` from overwriting the live Document. The distinct canonical type excludes the snapshot from live notes reconciliation. Its label, body and `occurredAt` come from the approved Drive version. Its Human origin records the approver and decision time.
+An approved decision can exist before its snapshot. Publication adds a second `HAS_NOTES` link from each covered Meeting still attached to the file to the file’s workspace snapshot. This Document uses Note storage, canonical type `gdrive_approved`, key `gdrive:<fileId>#approved` and `org` scope. The distinct key keeps `addItem` from overwriting the live Document. The distinct canonical type excludes the snapshot from live notes reconciliation. Its label, body and `occurredAt` come from the approved Drive version. Its Human origin records the approver and decision time.
 
 ## Core relationships
 
