@@ -473,6 +473,13 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       yield* detachSnapshot(store, fileId, key)
 
     const deletes = change.item === null && stored !== null
+    // A save that committed a detach can fail before its Meeting write, which
+    // leaves the Meeting `org` scoped with no published attachment. Any later
+    // save restores attendee-only visibility, even one that changes nothing.
+    const repairs =
+      change.item === undefined &&
+      stored?.scope?.kind === 'org' &&
+      !row.approved
     const { attendeesIncomplete = row.attendeesIncomplete } = change
     const nextAudience = change.item ? meetingAudience(change.item) : undefined
     const narrows =
@@ -557,7 +564,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     const clears = writes && carried !== null
 
     let approved = row.approved
-    if (change.item || deletes || restricts) {
+    if (change.item || deletes || restricts || repairs) {
       const guarded = yield* guardMeeting(store, key, version, async (tx) => {
         fenced = narrows
         const fileIds = reservesNotes ? (change.notes?.fileIds ?? []) : []
@@ -697,6 +704,10 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
         ifRevision: stored.revision ?? '',
       })
       item = null
+    } else if (repairs && stored !== null) {
+      item = yield* brain.addItem(meetingVisibility(stored, approved), {
+        ifRevision,
+      })
     }
 
     if (item !== null && (change.people !== undefined || relinked.size > 0)) {

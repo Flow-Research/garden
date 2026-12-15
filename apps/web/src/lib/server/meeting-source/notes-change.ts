@@ -174,6 +174,9 @@ const reviewChange: Handler = async (tx, event) => {
   const fileId = event.fileKey.slice('gdrive:'.length)
   if (event.change !== 'saved') {
     // `leavePendingReview` already moved the request off a detached Meeting.
+    // A later import can recreate the Document with other text at the same
+    // Drive time, because Drive lets an editor set `modifiedTime`. So no
+    // unpublished decision outlives the Document it reviewed.
     if (event.change === 'deleted')
       await tx
         .update(approval)
@@ -181,7 +184,13 @@ const reviewChange: Handler = async (tx, event) => {
         .where(
           and(
             approvalFile(workspaceId, fileId),
-            eq(approval.status, 'pending'),
+            or(
+              eq(approval.status, 'pending'),
+              and(
+                eq(approval.status, 'approved'),
+                isNull(approval.publishedAt),
+              ),
+            ),
           ),
         )
     return

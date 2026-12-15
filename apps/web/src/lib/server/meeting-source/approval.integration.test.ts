@@ -513,6 +513,34 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ])
     })
 
+    it('restores attendee-only visibility when a guest save finishes a failed detach', async () => {
+      const f = await ready(database.db)
+      const { ada, tunde, brain } = f
+      await f.publish((await f.claim()).id)
+      await f.write(tunde.id)
+      const failing: BrainShape = {
+        ...brain,
+        addItem: (item, options) =>
+          item.type === 'meeting'
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected Meeting write failure',
+                  status: 503,
+                }),
+              )
+            : brain.addItem(item, options),
+      }
+      await expect(
+        f.write(ada.id, f.event(ada.id, { attachments: [] }), failing),
+      ).rejects.toThrow()
+      expect((await f.meeting())?.scope).toEqual(orgScope())
+      await f.write(tunde.id)
+      expect(await f.snapshot()).toBeNull()
+      expect((await f.meeting())?.scope).toEqual(
+        membersScope([ada.id, tunde.id].sort()),
+      )
+    })
+
     it('asks again when a rejected version gains a Meeting', async () => {
       const f = await ready(database.db)
       await database.db
@@ -548,6 +576,32 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ])
       await Effect.runPromise(publishPendingMeetingApprovals(f))
       expect(await f.snapshot()).toBeNull()
+    })
+
+    it('retires an unpublished decision when its live notes are deleted', async () => {
+      const f = await ready(database.db)
+      const { tunde, third } = f
+      const row = await f.claim()
+      const unrelated = randomUUID()
+      const stranger = (attachments?: []) =>
+        f.event(third.id, {
+          iCalUID: unrelated,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'declined' }],
+          ...(attachments && { attachments }),
+        })
+      await f.write(third.id, stranger())
+      expect(await f.document()).toBeNull()
+      await f.write(third.id, stranger([]))
+      // Drive lets an editor set modifiedTime, so other text can return at
+      // the reviewed version.
+      await f.save({ text: 'Text nobody reviewed' })
+      expect(await f.publish(row.id)).toBe('stale')
+      expect(await f.snapshot()).toBeNull()
+      expect((await f.requests()).map((request) => request.status)).toEqual([
+        'superseded',
+        'pending',
+      ])
     })
 
     it('does not let an older retry overwrite the reviewer of a later attachment', async () => {
