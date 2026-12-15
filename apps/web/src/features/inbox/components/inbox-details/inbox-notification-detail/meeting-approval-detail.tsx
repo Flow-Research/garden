@@ -71,7 +71,9 @@ export function MeetingApprovalDetail({
           variant="outline"
           onClick={() => {
             void refreshInbox()
-            // A re-export of the same version can make this request readable again.
+            // A re-export of the same version can make this request readable
+            // again. Clearing a failed decision lets the review query run.
+            decision.reset()
             void client.invalidateQueries({ queryKey: options.queryKey })
           }}
         >

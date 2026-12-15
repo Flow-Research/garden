@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { toast } from 'sonner'
 import type { InboxItem } from '@garden/core/types'
 import { WorkspaceIdProvider } from '@garden/app-state/hooks'
@@ -368,6 +368,56 @@ describe('Inbox meeting approvals', () => {
     ).toBeUndefined()
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
     expect(api.resolveMeetingApproval).toHaveBeenCalledTimes(1)
+  })
+
+  it('reviews again after Reload when a decision found the request unavailable', async () => {
+    vi.mocked(api.resolveMeetingApproval).mockRejectedValueOnce(stale)
+    vi.mocked(api.listInbox).mockResolvedValue([item])
+    onTestFinished(() => {
+      vi.mocked(api.listInbox).mockImplementation(async () => [])
+    })
+    nav.setSearch(`item=${item.id}`)
+    renderInbox([item])
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'no longer available',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Inbox' }))
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeEnabled()
+    expect(api.getMeetingApproval).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a decided card closed when an earlier read update fails late', async () => {
+    let failRead = (_error: Error) => {}
+    vi.mocked(api.markInboxRead).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failRead = reject
+        }),
+    )
+    vi.mocked(api.resolveMeetingApproval).mockResolvedValueOnce({
+      status: 'approved',
+    })
+    const { queryClient } = renderInbox([{ ...item, read: false }])
+    fireEvent.click(
+      screen.getByRole('button', { name: /Garden\s*Meeting notes/ }),
+    )
+    await waitFor(() => expect(api.markInboxRead).toHaveBeenCalled())
+    vi.mocked(api.listInbox).mockRejectedValueOnce(new Error('offline'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
+    act(() => failRead(new Error('offline')))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Failed to mark as read'),
+    )
+    expect(
+      queryClient
+        .getQueryData<InboxItem[]>(inboxKeys.list(WS_ID))
+        ?.some((entry) => entry.id === item.id),
+    ).toBe(false)
+    expect(
+      screen.queryByRole('button', { name: /Garden\s*Meeting notes/ }),
+    ).toBeNull()
   })
 
   it('discards the review and refreshes the list when another reviewer wins', async () => {
