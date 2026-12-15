@@ -42,7 +42,11 @@ export function tempFolderPlan(failed: boolean, keepFailed: boolean) {
 const keepFailedTemp = process.env.GARDEN_ITEST_KEEP_TMP === '1'
 let keepBundleFolders = false
 
-async function finishCaseDirectory(directory: string, failed: boolean) {
+/** Applies the temp folder plan to one finished case folder. */
+export async function finishCaseDirectory(
+  directory: string,
+  failed: boolean,
+) {
   const plan = tempFolderPlan(failed, keepFailedTemp)
   if (plan.bundleFolder === 'keep') keepBundleFolders = true
   if (plan.caseFolder === 'remove')
