@@ -214,11 +214,11 @@ const reviewChange: Handler = async (tx, event) => {
 
 /**
  * Takes a departing Meeting off the pending request in the transaction that
- * marks its attachment `detaching`, under the file lock. Approval claims take
- * no file lock, so a request still listing the Meeting could be approved
- * before cleanup and then cover it again if Calendar restores the attachment.
- * The Meetings still attached keep the same live version, and no later Drive
- * save would ask for them, so they get their own request.
+ * marks its attachment `detaching`, under the file lock. Otherwise a request
+ * still listing the Meeting could be approved before cleanup and then cover it
+ * again if Calendar restores the attachment. The Meetings still attached keep
+ * the same live version, and no later Drive save would ask for them, so they
+ * get their own request.
  */
 export async function leavePendingReview(
   tx: Transaction,

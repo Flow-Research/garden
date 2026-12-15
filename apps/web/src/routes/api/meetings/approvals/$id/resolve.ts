@@ -46,7 +46,10 @@ export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
         }
 
         const decision = await Result.tryPromise(() =>
-          claimMeetingApproval(input, body.value),
+          claimMeetingApproval(
+            { ...input, fileId: input.row.fileId },
+            body.value,
+          ),
         )
         if (decision.isErr()) return serviceUnavailable()
         // Another reviewer's decision won, so this reviewer's action was not
@@ -68,8 +71,6 @@ export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
           // decision, and its checkpoint requests a new review.
           case 'stale':
             return staleReview()
-          case 'deferred':
-            return deferredShare()
           case 'published':
             return json({ status: 'approved' })
         }

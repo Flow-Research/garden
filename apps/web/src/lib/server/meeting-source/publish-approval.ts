@@ -58,33 +58,36 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
         const live = await Effect.runPromise(
           readNotesVersion(brain, workspaceId, row),
         )
-        const keys = (
+        const attached = (
           await attachedMeetingKeys(tx, workspaceId, fileId)
         ).filter((key) => row.meetingKeys.includes(key))
-        // The Brain body never returns to an older version, and a reattached
-        // Meeting needs a fresh review, so this decision can never publish.
-        // Retire it so the hourly retry stops selecting it.
+        const keys: string[] = []
+        const missing: string[] = []
+        const meetings = []
+        if (live !== null)
+          for (const key of attached) {
+            const meeting = await Effect.runPromise(
+              brain.readNoteByCanonicalKey({
+                tenantId: workspaceId,
+                key,
+                type: 'meeting',
+              }),
+            )
+            if (meeting) {
+              keys.push(key)
+              meetings.push(meeting)
+            } else missing.push(key)
+          }
+        // The Brain body never returns to an older version. A Meeting deleted
+        // since the review, or a reattached one, needs a fresh review: the
+        // Calendar save that writes it again asks for one once this decision
+        // no longer lists it. Retire the rest so the hourly retry stops.
         if (live === null || !keys.length) {
           await tx
             .update(approval)
             .set({ status: 'superseded' })
             .where(and(match, unpublished(workspaceId)))
           return 'stale' as const
-        }
-
-        const meetings = []
-        for (const key of keys) {
-          const meeting = await Effect.runPromise(
-            brain.readNoteByCanonicalKey({
-              tenantId: workspaceId,
-              key,
-              type: 'meeting',
-            }),
-          )
-          // The Meeting write for this attachment has not landed yet. Write
-          // nothing and leave the decision for the next Calendar sync.
-          if (!meeting) return 'deferred' as const
-          meetings.push(meeting)
         }
 
         const actor = { _tag: 'Human' as const, userId: row.decidedBy }
@@ -133,7 +136,13 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
         }
         await tx
           .update(approval)
-          .set({ publishedAt: new Date() })
+          .set({
+            publishedAt: new Date(),
+            // Detached keys stay until snapshot cleanup retires them.
+            meetingKeys: row.meetingKeys.filter(
+              (key) => !missing.includes(key),
+            ),
+          })
           .where(and(match, unpublished(workspaceId)))
         // A later review can cover another attachment of this same version.
         // An older retry must not replace the new approver and decision time.

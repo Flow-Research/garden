@@ -28,28 +28,26 @@ export const readMeetingApproval = Effect.fn('MeetingApproval.review')(
         type: 'meeting',
         canonicalType: 'gcal',
       })
-      // A checkpoint lists reserved attachments whose Meeting write may still
-      // be in flight. Only a request that is no longer pending is stale.
-      if (meeting === null) {
-        const current = yield* notesQuery(() => findMeetingApproval(input))
-        if (current === undefined) return { kind: 'forbidden' } as const
-        return current.status === 'pending'
-          ? ({ kind: 'unavailable' } as const)
-          : ({ kind: 'stale' } as const)
-      }
-      meetings.push({
-        title: meeting.label,
-        occurredAt: meeting.occurredAt
-          ? DateTime.formatIso(meeting.occurredAt)
-          : null,
-      })
+      // A checkpoint lists reserved attachments whose Meeting write may never
+      // land. The reviewer decides on the Meetings that exist; Calendar asks
+      // again for each other one once it writes that Meeting.
+      if (meeting !== null)
+        meetings.push({
+          key,
+          title: meeting.label,
+          occurredAt: meeting.occurredAt
+            ? DateTime.formatIso(meeting.occurredAt)
+            : null,
+        })
     }
     const current = yield* notesQuery(() => findMeetingApproval(input))
     if (current === undefined) return { kind: 'forbidden' } as const
     if (current.status !== 'pending') return { kind: 'stale' } as const
+    if (!meetings.length) return { kind: 'unavailable' } as const
 
     const review: MeetingApprovalReview = {
       meetings,
+      syncing: row.meetingKeys.length - meetings.length,
       body: document.body ?? '',
       modifiedTime: row.modifiedTime,
     }

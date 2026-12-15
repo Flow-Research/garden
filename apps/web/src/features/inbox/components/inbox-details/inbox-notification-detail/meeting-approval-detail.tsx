@@ -98,12 +98,18 @@ export function MeetingApprovalDetail({
       </p>
     )
   }
-  const { meetings, body, modifiedTime } = review.data
+  const { meetings, syncing, body, modifiedTime } = review.data
+  const decide = (action: MeetingApprovalDecision['action']) =>
+    decision.mutate({
+      action,
+      modifiedTime,
+      meetingKeys: meetings.map((meeting) => meeting.key),
+    })
   return (
     <article className="ph-no-capture space-y-4 rounded-lg border bg-card p-4 text-sm sm:p-5">
       <ul className="space-y-3">
-        {meetings.map((meeting, index) => (
-          <li key={index}>
+        {meetings.map((meeting) => (
+          <li key={meeting.key}>
             <h3 className="break-words font-semibold">{meeting.title}</h3>
             {meeting.occurredAt && (
               <time
@@ -124,15 +130,24 @@ export function MeetingApprovalDetail({
       </div>
       <p className="text-muted-foreground">
         Approving shares{' '}
-        {meetings.length === 1 ? 'this meeting' : 'all listed meetings'} and
-        this version of the notes with everyone in the workspace. Later edits to
-        the notes need a new approval.
+        {meetings.length === 1 ? 'this meeting' : 'the meetings listed above'}{' '}
+        and this version of the notes with everyone in the workspace. Later
+        edits to the notes need a new approval.
       </p>
+      {syncing > 0 && (
+        <p className="text-muted-foreground">
+          {syncing === 1
+            ? '1 more meeting with these notes is'
+            : `${syncing} more meetings with these notes are`}{' '}
+          still syncing from Calendar. This decision does not cover{' '}
+          {syncing === 1 ? 'it' : 'them'}. You will get a separate request.
+        </p>
+      )}
       <div className="flex gap-2">
         <Button
           size="sm"
           disabled={decision.isPending}
-          onClick={() => decision.mutate({ action: 'approve', modifiedTime })}
+          onClick={() => decide('approve')}
         >
           Approve
         </Button>
@@ -140,7 +155,7 @@ export function MeetingApprovalDetail({
           size="sm"
           variant="outline"
           disabled={decision.isPending}
-          onClick={() => decision.mutate({ action: 'reject', modifiedTime })}
+          onClick={() => decide('reject')}
         >
           Reject
         </Button>

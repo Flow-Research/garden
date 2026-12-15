@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { HelixError } from '@garden/brain/errors'
+import type { BrainShape } from '@garden/brain/services/brain'
 import { inboxItem, meetingApproval, member } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq } from 'drizzle-orm'
@@ -13,6 +15,7 @@ import {
   helixUrl,
   setup,
 } from '@/test/meeting-notes'
+import type { MeetingApprovalReview } from '@/lib/server/validation/meeting-approval'
 import { invokeRouteHandler } from '@/test/route-handler'
 import {
   authTestOrigin,
@@ -24,8 +27,6 @@ import { Route as ResolveRoute } from './$id/resolve'
 
 type Actor = Awaited<ReturnType<typeof seedWorkspaceActor>>
 const modifiedTime = new Date(firstModifiedTime).toISOString()
-const approve = { action: 'approve', modifiedTime }
-const reject = { action: 'reject', modifiedTime }
 
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
   'Meeting review endpoints with signed sessions, Postgres and Helix',
@@ -46,7 +47,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
     afterAll(async () => db?.cleanup())
 
-    async function fixture({ sharedFile = false } = {}) {
+    async function fixture({ sharedFile = false, syncing = false } = {}) {
       const source = await setup(db.db)
       const { workspaceId, ada, fileId } = source
       await db.db.insert(member).values([
@@ -63,6 +64,29 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             summary: 'Second meeting',
           }),
         )
+      }
+      // Calendar reserves an attachment before its Meeting write, so a
+      // checkpoint can list a Meeting that does not exist yet.
+      const syncingEvent = source.event(ada.id, {
+        iCalUID: randomUUID(),
+        summary: 'Syncing meeting',
+      })
+      if (syncing) {
+        const failing: BrainShape = {
+          ...source.brain,
+          addItem: (item, options) =>
+            item.type === 'meeting'
+              ? Effect.fail(
+                  new HelixError({
+                    message: 'Injected Meeting write failure',
+                    status: 503,
+                  }),
+                )
+              : source.brain.addItem(item, options),
+        }
+        await expect(
+          source.write(ada.id, syncingEvent, failing),
+        ).rejects.toThrow()
       }
       await source.save()
       const rows = () =>
@@ -110,11 +134,25 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         ).finally(() => context.close())
       }
       const snapshots = () => documentCount(workspaceId, `${fileId}#approved`)
-      return { source, row, rows, invoke, snapshots }
+      const { meetingKeys } = row
+      const approve = { action: 'approve', modifiedTime, meetingKeys }
+      const reject = { action: 'reject', modifiedTime, meetingKeys }
+      return {
+        source,
+        row,
+        rows,
+        invoke,
+        snapshots,
+        approve,
+        reject,
+        syncingEvent,
+      }
     }
 
     it('exposes Brain content only for a pending request in a workspace the reviewer administers', async () => {
-      const { source, invoke } = await fixture({ sharedFile: true })
+      const { source, invoke, row, approve } = await fixture({
+        sharedFile: true,
+      })
       const live = await source.document()
       if (!live) throw new Error('Expected live notes')
       for (const reviewer of [owner, admin]) {
@@ -122,17 +160,22 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         const response = await invoke(reviewer)
         expect(response.status).toBe(200)
         expect(response.headers.get('cache-control')).toContain('no-store')
-        const review = await response.json()
+        const review: MeetingApprovalReview = await response.json()
         expect(review).toEqual({
           body: live.body,
           modifiedTime,
+          syncing: 0,
           meetings: expect.arrayContaining(
             ['Notes integration meeting', 'Second meeting'].map((title) => ({
+              key: expect.any(String),
               title,
               occurredAt: '2026-12-01T14:00:00.000Z',
             })),
           ),
         })
+        expect(review.meetings.map((meeting) => meeting.key).sort()).toEqual(
+          [...row.meetingKeys].sort(),
+        )
       }
       for (const request of [undefined, approve]) {
         expect((await invoke(null, request)).status).toBe(401)
@@ -141,7 +184,13 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           404,
         )
       }
-      expect((await invoke(admin, { action: 'approve' })).status).toBe(400)
+      expect(
+        (await invoke(admin, { action: 'approve', modifiedTime })).status,
+      ).toBe(400)
+      expect(
+        (await invoke(admin, { ...approve, meetingKeys: ['gcal:other'] }))
+          .status,
+      ).toBe(409)
       expect(
         (await invoke(admin, { ...approve, modifiedTime: editedModifiedTime }))
           .status,
@@ -152,7 +201,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
 
     it('rejects access when the live Document moved ahead of its pending checkpoint', async () => {
-      const { invoke, source, rows, snapshots } = await fixture()
+      const { invoke, source, rows, snapshots, approve, reject } =
+        await fixture()
       const live = await source.document()
       if (!live) throw new Error('Expected live notes')
       await Effect.runPromise(
@@ -179,7 +229,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
 
     it('rejects once, archives all recipients, and leaves unchanged notes private', async () => {
-      const { row, source, invoke, rows, snapshots } = await fixture()
+      const { row, source, invoke, rows, snapshots, approve, reject } =
+        await fixture()
       const itemKey = `meeting_approval:${row.id}`
       await db.db.insert(inboxItem).values(
         [owner, admin].map(({ userId }) => ({
@@ -215,7 +266,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
 
     it('claims one decision and publishes exactly one snapshot for concurrent approvals', async () => {
-      const { invoke, rows, snapshots, source } = await fixture()
+      const { invoke, rows, snapshots, source, approve } = await fixture()
       const responses = await Promise.all([
         invoke(owner, approve),
         invoke(admin, approve),
@@ -238,8 +289,63 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect((await invoke(admin)).status).toBe(409)
     })
 
+    it('shares only the Meetings a review showed while another is still syncing', async () => {
+      const { source, invoke, row, rows, approve, syncingEvent } =
+        await fixture({ syncing: true })
+      const syncingKey = `gcal:${syncingEvent.iCalUID}`
+      expect([...row.meetingKeys].sort()).toEqual(
+        [source.key, syncingKey].sort(),
+      )
+      const review = await invoke(admin)
+      expect(review.status).toBe(200)
+      expect(await review.json()).toMatchObject({
+        syncing: 1,
+        meetings: [{ key: source.key, title: 'Notes integration meeting' }],
+      })
+      const response = await invoke(admin, {
+        ...approve,
+        meetingKeys: [source.key],
+      })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ status: 'approved' })
+      expect(await rows()).toMatchObject([
+        {
+          status: 'approved',
+          meetingKeys: [source.key],
+          publishedAt: expect.any(Date),
+        },
+      ])
+      expect((await source.meeting())?.scope?.kind).toBe('org')
+
+      await source.write(source.ada.id, syncingEvent)
+      expect((await source.meeting(syncingKey))?.scope?.kind).toBe('members')
+      const pending = (await rows()).filter(
+        (request) => request.status === 'pending',
+      )
+      expect(pending.map((request) => [...request.meetingKeys].sort())).toEqual(
+        [[source.key, syncingKey].sort()],
+      )
+    })
+
+    it('refuses a decision that leaves out a Meeting which landed after the review', async () => {
+      const { source, invoke, rows, approve, syncingEvent } = await fixture({
+        syncing: true,
+      })
+      expect(await (await invoke(admin)).json()).toMatchObject({ syncing: 1 })
+      await source.write(source.ada.id, syncingEvent)
+      const response = await invoke(admin, {
+        ...approve,
+        meetingKeys: [source.key],
+      })
+      expect(response.status).toBe(409)
+      expect(await rows()).toMatchObject([
+        { status: 'pending', decidedBy: null },
+      ])
+      expect(await (await invoke(admin)).json()).toMatchObject({ syncing: 0 })
+    })
+
     it('reports an accepted decision as retryable when Brain is unavailable', async () => {
-      const { source, invoke, rows, snapshots } = await fixture()
+      const { source, invoke, rows, snapshots, approve } = await fixture()
       const response = await invoke(owner, approve, source.workspaceId, {
         ...env,
         HELIX_URL: undefined,

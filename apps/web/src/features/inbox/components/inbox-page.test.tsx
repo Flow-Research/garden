@@ -279,9 +279,14 @@ describe('Inbox meeting approvals', () => {
   })
   const review = {
     meetings: [
-      { title: 'First meeting', occurredAt: '2026-12-10T09:00:00.000Z' },
-      { title: 'Second meeting', occurredAt: null },
+      {
+        key: 'gcal:first',
+        title: 'First meeting',
+        occurredAt: '2026-12-10T09:00:00.000Z',
+      },
+      { key: 'gcal:second', title: 'Second meeting', occurredAt: null },
     ],
+    syncing: 0,
     body: 'Notes for review',
     modifiedTime: '2026-12-11T10:01:00.000Z',
   }
@@ -316,6 +321,7 @@ describe('Inbox meeting approvals', () => {
       expect(screen.getByText('First meeting')).toBeInTheDocument()
       expect(screen.getByText('Second meeting')).toBeInTheDocument()
       expect(screen.getByText(/everyone in the workspace/)).toBeInTheDocument()
+      expect(screen.queryByText(/still syncing/)).toBeNull()
       expect(api.getMeetingApproval).toHaveBeenCalledTimes(1)
       fireEvent.click(
         screen.getByRole('button', {
@@ -326,12 +332,40 @@ describe('Inbox meeting approvals', () => {
         expect(api.resolveMeetingApproval).toHaveBeenCalledWith('review-id', {
           action,
           modifiedTime: review.modifiedTime,
+          meetingKeys: ['gcal:first', 'gcal:second'],
         }),
       )
       await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
       expect(queryClient.getQueryData(key)).toBeUndefined()
     },
   )
+
+  it('decides only on the listed Meetings while others still sync', async () => {
+    vi.mocked(api.getMeetingApproval).mockResolvedValue({
+      ...review,
+      meetings: review.meetings.slice(0, 1),
+      syncing: 1,
+    })
+    vi.mocked(api.resolveMeetingApproval).mockResolvedValueOnce({
+      status: 'approved',
+    })
+    nav.setSearch(`item=${item.id}`)
+    renderInbox([item])
+    expect(
+      await screen.findByText(
+        /1 more meeting with these notes is still syncing/,
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/shares this meeting/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() =>
+      expect(api.resolveMeetingApproval).toHaveBeenCalledWith('review-id', {
+        action: 'approve',
+        modifiedTime: review.modifiedTime,
+        meetingKeys: ['gcal:first'],
+      }),
+    )
+  })
 
   it('refuses a stale review and never enables a decision', async () => {
     vi.mocked(api.getMeetingApproval).mockRejectedValueOnce(stale)
