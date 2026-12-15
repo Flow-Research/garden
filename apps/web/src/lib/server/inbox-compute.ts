@@ -1066,7 +1066,8 @@ async function persistInboxSourceItems(args: {
     .set({ archived: true, read: true, updatedAt: now })
     .where(staleFilter)
   // Losing the reviewer role only hides a card, so promotion restores it. A
-  // request that is no longer pending retires the card for every recipient.
+  // request that is no longer pending retires this recipient's card; claiming
+  // a decision archives every recipient's card at once.
   await db
     .update(schema.inboxItem)
     .set({ archived: true, read: true, updatedAt: now })
