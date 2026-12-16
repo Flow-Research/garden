@@ -69,6 +69,13 @@ export const resolveBrainProposal = async ({
   }
 
   if (
+    row.assignedReviewerId !== null &&
+    row.assignedReviewerId !== workspaceContext.session.user.id
+  ) {
+    return json({ error: 'Proposal not found' }, 404)
+  }
+
+  if (
     row.scope.kind === 'user' &&
     row.scope.userId !== workspaceContext.session.user.id
   ) {

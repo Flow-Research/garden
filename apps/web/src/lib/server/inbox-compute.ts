@@ -814,7 +814,8 @@ async function computeInboxSourceItems(args: {
     const ref = parseBrainWriteBackRunId(proposal.runId)
     const run = ref === null ? undefined : runOwnerById.get(ref.id)
     const reviewerUserId =
-      proposal.scope.kind === 'user' ? proposal.scope.userId : run?.ownerUserId
+      proposal.assignedReviewerId ??
+      (proposal.scope.kind === 'user' ? proposal.scope.userId : run?.ownerUserId)
     if (reviewerUserId !== userId) continue
     sources.push({
       key: `brain_proposal:${proposal.id}`,

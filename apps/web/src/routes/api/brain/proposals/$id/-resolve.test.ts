@@ -77,6 +77,7 @@ const proposalRow = () => ({
   kind: 'preference',
   confidence: 0.9,
   scope: { kind: 'user', userId: ownerId },
+  assignedReviewerId: ownerId,
   status: 'pending',
 })
 
@@ -197,6 +198,20 @@ describe('resolveBrainProposal user scope', () => {
     expect(mockAddText).not.toHaveBeenCalled()
     expect(updates).toHaveLength(0)
     expect(mockArchiveInboxItemsByKey).not.toHaveBeenCalled()
+  })
+
+  it('enforces the stored reviewer assignment independently of proposal scope', async () => {
+    const { db, updates } = fakeDb({
+      ...proposalRow(),
+      scope: { kind: 'org' },
+      assignedReviewerId: ownerId,
+    })
+
+    const response = await postResolve({ db, userId: otherId })
+
+    expect(response.status).toBe(404)
+    expect(updates).toHaveLength(0)
+    expect(mockAddText).not.toHaveBeenCalled()
   })
 
   it('does not write to the brain when a concurrent approve already claimed the row', async () => {
