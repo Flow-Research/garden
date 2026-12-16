@@ -606,8 +606,8 @@ Considered, not chosen:
 **17. How reset failures are reported. Decided: safe causes.**
 Report the stage and a classified reason such as timeout, authentication failure or foreign-key rejection. Do not print raw error messages, addresses or credentials.
 
-**18. When to retry the Neon safety check. Decided: two retries for connection failures.**
-Only the read-only Neon safety check retries transient connection failures. Each retry waits 500 ms, based on [Neon’s documented cold-start latency](https://neon.com/faster#cold-starts). A safety refusal or authentication failure stops at once. Once deletion begins there is no Neon retry loop.
+**18. When to retry the store safety checks. Decided: two retries for transient failures.**
+The read-only Neon safety check retries transient connection failures. The read-only Helix marker check retries network failures and HTTP 429 or 5xx responses. Each check makes up to two retries, 500 ms apart. The Neon delay follows [Neon’s documented cold-start latency](https://neon.com/faster#cold-starts). A safety refusal or authentication failure stops at once. Once deletion begins there is no retry loop.
 
 ## Handover to the evals team
 
