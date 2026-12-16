@@ -15,13 +15,17 @@ export type CalendarSyncParams = {
 }
 
 /**
- * Workflow payload. Only connects and top-of-hour deliveries refresh notes,
- * because every notes row costs Calendar and Drive reads even when unchanged.
- * A payload without `refreshNotes` refreshes them.
+ * Which notes rows a sync checks for new text. Every row costs a Calendar and a
+ * Drive read even when unchanged, and notes are rarely edited once written.
+ * - `fresh`: rows whose Meeting started in the last day and that have no saved
+ *   text or started in the last four hours, while Gemini may still be writing.
+ * - `week`: rows whose Meeting started in the last seven days.
+ * - `all`: every row in the Calendar sync window.
  */
-export type CalendarSyncPayload = CalendarSyncParams & {
-  refreshNotes?: boolean
-}
+export type NotesScope = 'fresh' | 'week' | 'all'
+
+/** Workflow payload. A payload without `notes` checks every row. */
+export type CalendarSyncPayload = CalendarSyncParams & { notes?: NotesScope }
 
 const logger = createGardenLogger({
   service: 'garden-staging',
@@ -48,6 +52,12 @@ function isDuplicateInstance({ cause }: CalendarSyncStartError) {
  */
 function isHourlyDelivery(scheduledTime: number) {
   return new Date(scheduledTime).getUTCMinutes() === 0
+}
+
+/** The daily delivery is the hourly one at 00:00 UTC. */
+function notesScopeFor(scheduledTime: number): NotesScope {
+  if (!isHourlyDelivery(scheduledTime)) return 'fresh'
+  return new Date(scheduledTime).getUTCHours() === 0 ? 'all' : 'week'
 }
 
 /** Whether a Calendar sync Workflow instance has not finished yet. */
@@ -101,8 +111,8 @@ export async function startCalendarSync(
   const payload: CalendarSyncPayload = {
     workspaceId,
     userId,
-    refreshNotes:
-      trigger.kind === 'connect' || isHourlyDelivery(trigger.scheduledTime),
+    notes:
+      trigger.kind === 'connect' ? 'all' : notesScopeFor(trigger.scheduledTime),
   }
   const started = await Result.tryPromise({
     try: async () => {

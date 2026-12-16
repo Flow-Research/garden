@@ -37,6 +37,7 @@ import type {
 import {
   scheduleCalendarSyncs,
   startCalendarSync,
+  type NotesScope,
 } from '@/lib/server/meeting-source/schedule'
 import type { writeMeeting as writeMeetingEffect } from '@/lib/server/meeting-source/write-meeting'
 import {
@@ -185,7 +186,7 @@ function state() {
 
 async function runWorkflow(
   observe?: (name: string, result: unknown) => void,
-  delivery: { refreshNotes?: boolean } = {},
+  delivery: { notes?: NotesScope } = {},
 ) {
   const workflow = Object.create(CalendarSyncWorkflow.prototype) as {
     env: Pick<AppEnv, 'HELIX_URL'> & {
@@ -195,7 +196,7 @@ async function runWorkflow(
     run: (
       event: {
         instanceId: string
-        payload: { workspaceId: string; userId: string; refreshNotes?: boolean }
+        payload: { workspaceId: string; userId: string; notes?: NotesScope }
       },
       step: {
         do: <T>(name: string, run: () => Promise<T>) => Promise<T>
@@ -429,21 +430,51 @@ describe('Calendar sync', () => {
     expect(JSON.stringify([...steps])).not.toMatch(/Private|@example/)
   })
 
-  it('saves the Calendar token without reading notes when the delivery skips them', async () => {
+  it.each([
+    ['fresh', ['live', 'unsaved-today']],
+    [
+      'week',
+      ['live', 'saved-today', 'unsaved-today', 'unsaved-yesterday', 'upcoming'],
+    ],
+    [
+      'all',
+      [
+        'live',
+        'saved-old',
+        'saved-today',
+        'unsaved-today',
+        'unsaved-yesterday',
+        'upcoming',
+      ],
+    ],
+  ] as const)('checks %s notes rows', async (scope, checked) => {
     await seedCursor('previous')
     reader.mockReturnValueOnce(
       page({ items: [], nextSyncToken: 'saved-token' }),
     )
-    await database.db.insert(meetingNotes).values(notesRows(['notes']))
+    const hoursAgo = (hours: number) =>
+      new Date(Date.now() - hours * 60 * 60 * 1000)
+    const rows = (
+      [
+        ['live', hoursAgo(2), savedModifiedTime],
+        ['saved-today', hoursAgo(10), savedModifiedTime],
+        ['unsaved-today', hoursAgo(10), null],
+        ['unsaved-yesterday', hoursAgo(30), null],
+        ['saved-old', hoursAgo(10 * 24), savedModifiedTime],
+        ['upcoming', hoursAgo(-2), null],
+      ] as const
+    ).flatMap(([fileId, occurredAt, modifiedTime]) =>
+      notesRows([fileId], occurredAt).map((row) => ({ ...row, modifiedTime })),
+    )
+    await database.db.insert(meetingNotes).values(rows)
     mockNotesSources()
-    const steps: string[] = []
+    readDocument.mockReturnValue(Effect.succeed(null))
+    notesReader.mockReturnValue(Effect.succeed({ kind: 'unchanged' }))
 
-    await expect(
-      runWorkflow((name) => steps.push(name), { refreshNotes: false }),
-    ).resolves.toEqual({ status: 'idle' })
-    expect(steps.filter((name) => name.startsWith('notes-'))).toEqual([])
-    expect(getEvent).not.toHaveBeenCalled()
-    expect(notesReader).not.toHaveBeenCalled()
+    await expect(runWorkflow(undefined, { notes: scope })).resolves.toEqual({
+      status: 'idle',
+    })
+    expect(getEvent.mock.calls.map(([, id]) => id).sort()).toEqual(checked)
     expect(await state()).toMatchObject({
       status: 'idle',
       syncToken: 'saved-token',
@@ -1310,15 +1341,14 @@ describe('Calendar sync delivery', () => {
     }
     expect(expireMeetingAccess).toHaveBeenCalledOnce()
 
-    const start = (refreshNotes: boolean) => ({
+    const start = (notes: NotesScope) => ({
       id: expect.stringMatching(/^calendar-sync-[a-f0-9]{64}$/),
-      params: { workspaceId, userId, refreshNotes },
+      params: { workspaceId, userId, notes },
     })
     expect(create).toHaveBeenCalledTimes(12)
-    // Only the hourly delivery refreshes notes.
-    expect(create.mock.calls[0]?.[0]).toEqual(start(true))
+    expect(create.mock.calls[0]?.[0]).toEqual(start('week'))
     for (const [delivery] of create.mock.calls.slice(1))
-      expect(delivery).toEqual(start(false))
+      expect(delivery).toEqual(start('fresh'))
     expect(
       new Set(create.mock.calls.map(([delivery]) => delivery.id)).size,
     ).toBe(12)
@@ -1327,6 +1357,15 @@ describe('Calendar sync delivery', () => {
     await scheduleCalendarSyncs(env, hour + fiveMinutes)
     expect(create.mock.calls.at(-1)).toEqual(create.mock.calls[1])
     expect(expireMeetingAccess).toHaveBeenCalledOnce()
+
+    await scheduleCalendarSyncs(env, Date.UTC(2026, 11, 7))
+    expect(create.mock.calls.at(-1)?.[0]).toEqual(start('all'))
+    await startCalendarSync(
+      env,
+      { workspaceId, userId },
+      { kind: 'connect', mirroredAt: 1 },
+    )
+    expect(create.mock.calls.at(-1)?.[0]).toEqual(start('all'))
     expect(error).not.toHaveBeenCalled()
     error.mockRestore()
   })

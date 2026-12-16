@@ -5,7 +5,7 @@ import {
 } from 'cloudflare:workers'
 import { Result } from 'better-result'
 import { DateTime, Effect } from 'effect'
-import { and, eq, gt, gte, inArray, or } from 'drizzle-orm'
+import { and, eq, gt, gte, inArray, isNull, lte, or } from 'drizzle-orm'
 import { Brain } from '@garden/brain/services/brain'
 import { WorkspaceId } from '@garden/brain/domain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
@@ -41,6 +41,7 @@ import {
   isWorkflowRunning,
   type CalendarSyncParams,
   type CalendarSyncPayload,
+  type NotesScope,
 } from '@/lib/server/meeting-source/schedule'
 
 const logger = createGardenLogger({
@@ -105,10 +106,27 @@ const workspaceMembers = (db: Db, workspaceId: string) =>
     .innerJoin(schema.user, eq(schema.member.userId, schema.user.id))
     .where(eq(schema.member.organizationId, workspaceId))
 
-/** Reads the next page of a lead's notes rows inside the Calendar window. */
+const hour = 60 * 60 * 1000
+
+/** Limits notes rows to the Meetings a scope checks. */
+function notesScopeFilter(scope: NotesScope, now: Date) {
+  const notes = schema.meetingNotes
+  const startedSince = (ms: number) =>
+    gte(notes.occurredAt, new Date(now.getTime() - ms))
+  if (scope === 'all') return gte(notes.occurredAt, calendarWindowStart(now))
+  if (scope === 'week') return startedSince(7 * 24 * hour)
+  return and(
+    startedSince(24 * hour),
+    lte(notes.occurredAt, now),
+    or(isNull(notes.modifiedTime), startedSince(4 * hour)),
+  )
+}
+
+/** Reads the next page of a lead's notes rows that the scope checks. */
 const readNotesPage = (
   db: Db,
   owner: CalendarSyncParams,
+  scope: NotesScope,
   from: NotesCursor | null,
 ) => {
   const notes = schema.meetingNotes
@@ -120,7 +138,7 @@ const readNotesPage = (
         eq(notes.workspaceId, owner.workspaceId),
         eq(notes.leadUserId, owner.userId),
         eq(notes.detaching, false),
-        gte(notes.occurredAt, calendarWindowStart(new Date())),
+        notesScopeFilter(scope, new Date()),
         from === null
           ? undefined
           : or(
@@ -157,7 +175,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     event: WorkflowEvent<CalendarSyncPayload>,
     step: WorkflowStep,
   ) {
-    const { refreshNotes = true, ...owner } = event.payload
+    const { notes = 'all', ...owner } = event.payload
     let cursor: CalendarCursor | undefined
     const execution = await Result.tryPromise(async () => {
       const begun = await step.do('begin', () =>
@@ -314,8 +332,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       return { status: applied ? status : ('superseded' as const) }
     })
     if (execution.isOk()) {
-      if (execution.value.status === 'idle' && refreshNotes)
-        await this.syncNotes(owner, step)
+      if (execution.value.status === 'idle')
+        await this.syncNotes(owner, notes, step)
       return execution.value
     }
 
@@ -340,10 +358,14 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
   /**
    * Notes steps run after the durable Calendar token has been committed. Each
    * step reads its own page of rows, so a step result stays small and a retry
-   * starts from the stored export times. Only Meetings inside the Calendar
-   * sync window are refreshed.
+   * starts from the stored export times. The scope picks which rows inside
+   * the Calendar sync window are refreshed.
    */
-  private async syncNotes(owner: CalendarSyncParams, step: WorkflowStep) {
+  private async syncNotes(
+    owner: CalendarSyncParams,
+    scope: NotesScope,
+    step: WorkflowStep,
+  ) {
     let after: NotesCursor | null = null
     for (let page = 0; ; page += 1) {
       const from: NotesCursor | null = after
@@ -353,7 +375,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             this.env,
             owner,
             async (db): Promise<NotesCursor | null> => {
-              const rows = await readNotesPage(db, owner, from)
+              const rows = await readNotesPage(db, owner, scope, from)
               const members = await workspaceMembers(db, owner.workspaceId)
               const results = []
               for (const row of rows)
@@ -385,7 +407,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                 this.env,
                 owner,
                 async (db): Promise<NotesCursor | null> =>
-                  notesPageEnd(await readNotesPage(db, owner, from)),
+                  notesPageEnd(await readNotesPage(db, owner, scope, from)),
                 'notes',
               ),
             ),

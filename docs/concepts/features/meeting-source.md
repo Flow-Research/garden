@@ -34,7 +34,7 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 6. If Google requires new authorization, reconnect Google Calendar in **Connections**.
 7. With several Google Calendar connections, Garden syncs one calendar and stays on it. **Disconnect** removes all of them, so to sync another calendar, disconnect and then connect only that one.
 8. With Calendar connected and no personal Drive connection, the Calendar card shows **Connect Google Drive to bring in meeting notes**. The action starts the existing personal Drive connection flow. Garden waits for connection data before showing it. A Workspace Drive connection, or a personal connection on another Drive integration, does not replace a personal `google_drive` one.
-9. After a sync started by connecting Calendar or by the top-of-hour schedule saves its token and returns to idle, separate Workflow steps check the lead’s attached notes for Meetings in the sync window for edits. A failed notes read leaves Calendar idle with that token. Other notes can still refresh. See [Meeting notes](./meeting-notes.md).
+9. After a sync saves its token and returns to idle, separate Workflow steps check the lead’s attached notes for edits. New notes arrive within about five minutes, edits to notes from the last seven days within an hour, and edits to older notes within a day. A failed notes read leaves Calendar idle with that token. Other notes can still refresh. See [Meeting notes](./meeting-notes.md).
 
 ## Where it lives
 
