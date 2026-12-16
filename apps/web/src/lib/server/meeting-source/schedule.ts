@@ -55,21 +55,23 @@ function isHourlyDelivery(scheduledTime: number) {
 }
 
 /**
- * Each member's daily check runs at an hour derived from their ID, so the
- * workspace's full notes checks spread across the day instead of one burst
- * against the shared Google project quota.
+ * Each member's hourly check runs at a five-minute slot, and their daily check
+ * at an hour, both derived from their ID. Members' notes checks then spread
+ * across the hour and the day instead of bursting against the shared Google
+ * project quota. The slot uses different bits of the hash from the hour, so
+ * members who share a daily hour do not also share a slot.
  */
-function dailyNotesHour(userId: string) {
+function notesSchedule(userId: string) {
   let hash = 0
   for (const char of userId) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
-  return hash % 24
+  return { hour: hash % 24, minute: (Math.floor(hash / 24) % 12) * 5 }
 }
 
 function notesScopeFor(scheduledTime: number, userId: string): NotesScope {
-  if (!isHourlyDelivery(scheduledTime)) return 'fresh'
-  return new Date(scheduledTime).getUTCHours() === dailyNotesHour(userId)
-    ? 'all'
-    : 'week'
+  const scheduled = new Date(scheduledTime)
+  const { hour, minute } = notesSchedule(userId)
+  if (scheduled.getUTCMinutes() !== minute) return 'fresh'
+  return scheduled.getUTCHours() === hour ? 'all' : 'week'
 }
 
 /** Whether a Calendar sync Workflow instance has not finished yet. */

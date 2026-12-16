@@ -1348,6 +1348,53 @@ describe('Calendar sync delivery', () => {
     error.mockRestore()
   })
 
+  it('spreads members’ week and full notes checks across the hour and the day', async () => {
+    const create = vi.fn().mockResolvedValue({})
+    const env = deliveryEnv({ create })
+    const scopeAt = async (member: string, scheduledTime: number) => {
+      await startCalendarSync(
+        env,
+        { workspaceId, userId: member },
+        { kind: 'cron', scheduledTime },
+      )
+      return create.mock.calls.at(-1)?.[0].params.notes as NotesScope
+    }
+    const slots: number[] = []
+    const fullHours: number[] = []
+    for (let member = 0; member < 120; member++) {
+      const memberId = randomUUID()
+      const hourly: NotesScope[] = []
+      for (let tick = 0; tick < 12; tick++)
+        hourly.push(await scopeAt(memberId, hour + tick * fiveMinutes))
+      expect(hourly.filter((notes) => notes !== 'fresh')).toHaveLength(1)
+      const slot = hourly.findIndex((notes) => notes !== 'fresh')
+      const daily: NotesScope[] = []
+      for (let hourOfDay = 0; hourOfDay < 24; hourOfDay++)
+        daily.push(
+          await scopeAt(
+            memberId,
+            Date.UTC(2026, 11, 7, hourOfDay) + slot * fiveMinutes,
+          ),
+        )
+      expect(daily.filter((notes) => notes === 'all')).toHaveLength(1)
+      expect(daily.filter((notes) => notes === 'week')).toHaveLength(23)
+      slots.push(slot)
+      fullHours.push(daily.indexOf('all'))
+    }
+    expect(new Set(slots).size).toBe(12)
+    // Members who share a daily hour do not all share a slot.
+    const sharedHours = new Map<number, Set<number>>()
+    fullHours.forEach((fullHour, member) =>
+      sharedHours.set(
+        fullHour,
+        (sharedHours.get(fullHour) ?? new Set()).add(slots[member] ?? -1),
+      ),
+    )
+    expect(
+      [...sharedHours.values()].some((memberSlots) => memberSlots.size > 1),
+    ).toBe(true)
+  })
+
   it('syncs connected members every five minutes and checks access only on the hour', async () => {
     const formerMemberId = randomUUID()
     await database.db.insert(user).values({
@@ -1395,10 +1442,12 @@ describe('Calendar sync delivery', () => {
       params: { workspaceId, userId, notes },
     })
     expect(create).toHaveBeenCalledTimes(12)
-    // The hourly delivery checks a week, or everything at the member's daily hour.
-    expect(['week', 'all']).toContain(create.mock.calls[0]?.[0].params.notes)
-    for (const [delivery] of create.mock.calls.slice(1))
-      expect(delivery).toEqual(start('fresh'))
+    // One delivery an hour, at the member's slot, checks a week or everything.
+    const scopes = create.mock.calls.map(([delivery]) => delivery.params.notes)
+    expect(scopes.filter((notes) => notes !== 'fresh')).toHaveLength(1)
+    for (const [delivery] of create.mock.calls)
+      if (delivery.params.notes === 'fresh')
+        expect(delivery).toEqual(start('fresh'))
     expect(
       new Set(create.mock.calls.map(([delivery]) => delivery.id)).size,
     ).toBe(12)
@@ -1408,13 +1457,6 @@ describe('Calendar sync delivery', () => {
     expect(create.mock.calls.at(-1)).toEqual(create.mock.calls[1])
     expect(expireMeetingAccess).toHaveBeenCalledOnce()
 
-    const daily: NotesScope[] = []
-    for (let hourOfDay = 0; hourOfDay < 24; hourOfDay++) {
-      await scheduleCalendarSyncs(env, Date.UTC(2026, 11, 7, hourOfDay))
-      daily.push(create.mock.calls.at(-1)?.[0].params.notes)
-    }
-    expect(daily.filter((notes) => notes === 'all')).toHaveLength(1)
-    expect(daily.filter((notes) => notes === 'week')).toHaveLength(23)
     await startCalendarSync(
       env,
       { workspaceId, userId },
