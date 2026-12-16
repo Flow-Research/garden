@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { evalConfigurationSchema, evalTargetUrlSchema } from '../index.ts'
 
-const milliseconds = z
+export const millisecondsSchema = z
   .string()
   .regex(/^[1-9]\d*$/)
   .transform(Number)
@@ -13,11 +13,11 @@ export const STEP_MARGIN_MS = 300_000
 
 export const nightlyBudgetSchema = z
   .object({
-    GARDEN_EVAL_DEADLINE_MS: milliseconds,
-    GARDEN_EVAL_POLL_INTERVAL_MS: milliseconds,
-    EVAL_RESET_DEADLINE_MS: milliseconds,
-    EVAL_SIGN_IN_DEADLINE_MS: milliseconds,
-    EVAL_SIGN_OUT_DEADLINE_MS: milliseconds,
+    GARDEN_EVAL_DEADLINE_MS: millisecondsSchema,
+    GARDEN_EVAL_POLL_INTERVAL_MS: millisecondsSchema,
+    EVAL_RESET_DEADLINE_MS: millisecondsSchema,
+    EVAL_SIGN_IN_DEADLINE_MS: millisecondsSchema,
+    EVAL_SIGN_OUT_DEADLINE_MS: millisecondsSchema,
   })
   .refine(
     (v) =>

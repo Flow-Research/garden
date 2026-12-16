@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { HelixError } from '@helix-db/helix-db'
 import { schema } from '@garden/db'
 import { Result } from 'better-result'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -145,6 +146,34 @@ describe('checkResetTarget', () => {
     }
   })
 
+  it('retries the Helix marker read twice, then refuses before any wipe', async () => {
+    const readers = makeReaders()
+    readers.readHelixMarkers
+      .mockRejectedValueOnce(HelixError.network('offline', '<private-url>'))
+      .mockRejectedValueOnce(HelixError.network('offline', '<private-url>'))
+      .mockRejectedValueOnce(HelixError.network('offline', '<private-url>'))
+
+    vi.useFakeTimers()
+    try {
+      const result = checkResetTarget(env, readers)
+      await vi.advanceTimersByTimeAsync(499)
+      expect(readers.readHelixMarkers).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(readers.readHelixMarkers).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(500)
+
+      expect(await result).toMatchObject({
+        error: {
+          check: 'helix_reachable',
+          message: 'Could not read the eval Helix marker: Helix unreachable.',
+        },
+      })
+      expect(readers.readHelixMarkers).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([
     { code: 'ETIMEDOUT', calls: 3, cause: 'connection timed out' },
     { code: '28P01', calls: 1, cause: 'database authentication failed' },
@@ -176,7 +205,10 @@ describe('checkResetTarget', () => {
       'database protocol',
       'EVAL_DATABASE_URL must use postgres:// or postgresql://.',
     ],
-    ['Helix', 'Could not read the eval Helix marker: connection timed out.'],
+    [
+      'Helix',
+      'Could not read the eval Helix marker: Helix authentication refused.',
+    ],
     [
       'workspace',
       'The database holds 2 workspace(s) outside the reserved eval slug namespace.',
@@ -202,9 +234,7 @@ describe('checkResetTarget', () => {
             break
           case 'Helix':
             readers.readHelixMarkers.mockRejectedValueOnce(
-              Object.assign(new Error('secret@example.test'), {
-                code: 'ETIMEDOUT',
-              }),
+              HelixError.remote(401, '<private-url>', 'Unauthorized'),
             )
             break
           case 'workspace': {
