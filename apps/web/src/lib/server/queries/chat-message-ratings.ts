@@ -55,7 +55,13 @@ export async function saveChatMessageRating(
         .values({ threadId, userId, messageId, rating, modelId, traceId })
         .onConflictDoUpdate({
           target: [ratings.threadId, ratings.userId, ratings.messageId],
-          set: { rating, modelId, traceId, updatedAt: sql`now()` },
+          set: {
+            rating,
+            modelId,
+            traceId,
+            // An older transaction can write after a newer one commits.
+            updatedAt: sql`greatest(${ratings.updatedAt}, clock_timestamp())`,
+          },
         })
     }
     return 'saved'
