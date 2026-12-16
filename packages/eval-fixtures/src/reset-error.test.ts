@@ -29,15 +29,14 @@ describe('describeResetError Helix errors', () => {
       reason: 'Helix returned HTTP 404',
       retryable: false,
     },
-  ])('classifies $reason without exposing the error message', ({
-    error,
-    reason,
-    retryable,
-  }) => {
-    const classified = describeResetError(error)
+  ])(
+    'classifies $reason without exposing the error message',
+    ({ error, reason, retryable }) => {
+      const classified = describeResetError(error)
 
-    expect(classified).toEqual({ reason, retryable })
-    expect(classified.reason).not.toContain('<private-url>')
-    expect(error.message).toContain('<private-url>')
-  })
+      expect(classified).toEqual({ reason, retryable })
+      expect(classified.reason).not.toContain('<private-url>')
+      expect(error.message).toContain('<private-url>')
+    },
+  )
 })

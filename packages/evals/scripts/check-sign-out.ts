@@ -9,8 +9,7 @@ let signOutStatus: number | undefined
 
 const trackedFetch: typeof fetch = async (input, init) => {
   const response = await fetch(input, init)
-  const requestUrl =
-    input instanceof Request ? input.url : String(input)
+  const requestUrl = input instanceof Request ? input.url : String(input)
   const pathname = new URL(requestUrl).pathname
   if (pathname === '/api/auth/sign-in/email') signInStatus = response.status
   if (pathname === '/api/auth/sign-out') signOutStatus = response.status
