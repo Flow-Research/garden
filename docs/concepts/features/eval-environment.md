@@ -62,7 +62,7 @@ Out of scope here, and specified in the spec:
 
 Run `GARDEN_DEPLOY_TARGET=eval node scripts/run-with-root-env.mjs pnpm eval:reset --dry-run --task <task-id> --repeat 1` to check the eval stores and count records without deleting them. The Helix stack must be marked first with `pnpm --filter @garden/eval-fixtures mark-helix`. The marker command accepts an empty eval graph, or the existing valid marker. Remove `--dry-run` to perform the reset with the same guards. The successful reset prints one JSON line with the workspace and agent IDs and reset timing.
 
-The runner signs in with `GARDEN_EVAL_BASE_URL`, `GARDEN_EVAL_EMAIL` and `GARDEN_EVAL_PASSWORD`. It signs out after the eval and checks that the original session no longer exists. To check the live path without printing credentials or cookies, run `node --env-file=.env --experimental-strip-types packages/evals/scripts/check-sign-out.ts`. The script prints only the sign-in status, sign-out status and whether the session is gone. Live sign-out proof remains inconclusive until a maintainer runs this command against the eval Worker.
+The runner requires `GARDEN_EVAL_BASE_URL`, `GARDEN_EVAL_EMAIL` and `GARDEN_EVAL_PASSWORD`. It signs out after the eval and checks that the original session no longer exists. The sign-in and sign-out timeouts default to 15 s. To check the live path without printing credentials or cookies, run `GARDEN_EVAL_BASE_URL="$(gh variable get GARDEN_EVAL_BASE_URL --env eval)" node --env-file=.env --experimental-strip-types packages/evals/scripts/check-sign-out.ts`. The script prints only the sign-in status, sign-out status and whether the session is gone.
 
 ## Data and permissions
 
