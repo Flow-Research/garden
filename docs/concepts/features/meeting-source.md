@@ -34,7 +34,7 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 6. If Google requires new authorization, reconnect Google Calendar in **Connections**.
 7. With several Google Calendar connections, Garden syncs one calendar and stays on it. **Disconnect** removes all of them, so to sync another calendar, disconnect and then connect only that one.
 8. With Calendar connected and no personal Drive connection, the Calendar card shows **Connect Google Drive to bring in meeting notes**. The action starts the existing personal Drive connection flow. Garden waits for connection data before showing it. A Workspace Drive connection, or a personal connection on another Drive integration, does not replace a personal `google_drive` one.
-9. After a sync saves its token and returns to idle, separate Workflow steps check the lead’s attached notes for edits. New notes arrive within about five minutes, edits to notes from the last seven days within an hour, and edits to older notes within a day. A failed notes read leaves Calendar idle with that token. Other notes can still refresh. See [Meeting notes](./meeting-notes.md).
+9. After a sync saves its token and returns to idle, separate Workflow steps check the lead’s attached notes for edits. Notes on a Meeting that started in the last day arrive within about five minutes. Other notes on a Meeting that started in the last seven days or has not started yet arrive within an hour, and notes on older Meetings within a day. A failed notes read leaves Calendar idle with that token. Other notes can still refresh. See [Meeting notes](./meeting-notes.md).
 
 ## Where it lives
 
@@ -42,7 +42,7 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 
 Calendar sync is off on the preview target, which shares staging's Postgres but has its own Executor credentials. A sync that cannot start logs `calendar_sync.start_failed` with the error. Each failed attempt logs `calendar_sync.attempt_failed`, and a sync that runs out of retries logs `calendar_sync.failed`. These last two logs include error types and codes without Calendar content.
 
-If the hourly query for stale calendar copies fails, the Worker logs `scheduled.job_failed` and the scan stops. If access expiry fails for one Meeting, Garden logs `calendar_access.expire_failed` with error types and codes but no Calendar content, then continues with the other Meetings. In both cases, the next hourly scan retries any access changes still needed. The scan runs even when starting that delivery's syncs fails.
+If the hourly query for stale calendar copies fails, the Worker logs `scheduled.job_failed` and the scan stops. If access expiry fails for one Meeting, Garden logs `calendar_access.expire_failed` with error types and codes but no Calendar content, then continues with the other Meetings. In both cases, the next hourly scan retries any access changes still needed. The scan runs alongside that delivery's sync starts, so it neither waits for them nor stops when they fail.
 
 ## Data and permissions
 
