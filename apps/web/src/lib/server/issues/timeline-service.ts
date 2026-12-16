@@ -1,5 +1,6 @@
 import { Result, type Result as ResultValue } from 'better-result'
 import type { Attachment } from '@garden/core/types'
+import type { Reaction } from '@garden/core/types/comment'
 import {
   parseRunFailure,
   runFailure,
@@ -8,10 +9,12 @@ import {
 import {
   IssueServiceError,
   connectorCommentActorLabel,
+  groupCommentReactions,
   toIssueAttachment,
 } from '@garden/server/issues/server'
 import type { Db } from '@/lib/server/db'
 import {
+  listCommentReactionRows,
   listIssueCommentRowsWithAttachments,
   listIssueRunEventsWithAgent,
 } from '@/lib/server/queries/issues'
@@ -38,6 +41,7 @@ function toTimelineComment(
     createdAt: Date | null
   },
   attachments: Attachment[] = [],
+  reactions: Reaction[] = [],
 ) {
   const createdAt = (row.createdAt ?? new Date()).toISOString()
   const actorType =
@@ -59,7 +63,7 @@ function toTimelineComment(
     content: row.body,
     parent_id: null,
     comment_type: 'comment',
-    reactions: [],
+    reactions,
     attachments,
     created_at: createdAt,
     updated_at: createdAt,
@@ -147,6 +151,12 @@ export async function getIssueTimeline(
           ),
         ]),
       )
+      const reactionsByCommentId = groupCommentReactions(
+        await listCommentReactionRows(
+          db,
+          comments.map((comment) => comment.id),
+        ),
+      )
       const runEvents = await listIssueRunEventsWithAgent(db, issue.id)
 
       return [
@@ -163,6 +173,7 @@ export async function getIssueTimeline(
           toTimelineComment(
             comment,
             attachmentsByCommentId.get(comment.id) ?? [],
+            reactionsByCommentId.get(comment.id) ?? [],
           ),
         ),
         ...runEvents.map(toTimelineRunEvent),

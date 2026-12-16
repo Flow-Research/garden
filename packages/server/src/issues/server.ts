@@ -15,10 +15,11 @@ import {
 import { decideWakeups } from '@garden/core/issues/triggers'
 import { createLogger } from '@garden/observability/console'
 import type { Attachment } from '@garden/core/types/attachment'
-import type { Comment } from '@garden/core/types/comment'
+import type { Comment, Reaction } from '@garden/core/types/comment'
 import type {
   Issue,
   IssueAssigneeType,
+  IssueReaction,
   IssueStatus,
 } from '@garden/core/types/issue'
 
@@ -230,9 +231,55 @@ function dateToIso(value: Date | null | undefined) {
   return value ? value.toISOString() : null
 }
 
+type IssueReactionRecord = typeof schema.issueReaction.$inferSelect
+
+/** Maps a stored reaction on an issue to the API shape. */
+export function toIssueReaction(
+  row: IssueReactionRecord & { issueId: string },
+): IssueReaction {
+  return {
+    id: row.id,
+    issue_id: row.issueId,
+    actor_type: row.actorType,
+    actor_id: row.actorId,
+    emoji: row.emoji,
+    created_at: row.createdAt.toISOString(),
+  }
+}
+
+/** Maps a stored reaction on a comment to the API shape. */
+export function toCommentReaction(
+  row: IssueReactionRecord & { commentId: string },
+): Reaction {
+  return {
+    id: row.id,
+    comment_id: row.commentId,
+    actor_type: row.actorType,
+    actor_id: row.actorId,
+    emoji: row.emoji,
+    created_at: row.createdAt.toISOString(),
+  }
+}
+
+/**
+ * Groups stored comment reactions by comment id, in API shape. Rows without a
+ * comment id are issue reactions and are skipped.
+ */
+export function groupCommentReactions(rows: IssueReactionRecord[]) {
+  const byCommentId = new Map<string, Reaction[]>()
+  for (const row of rows) {
+    const commentId = row.commentId
+    if (!commentId) continue
+    const reactions = byCommentId.get(commentId) ?? []
+    reactions.push(toCommentReaction({ ...row, commentId }))
+    byCommentId.set(commentId, reactions)
+  }
+  return byCommentId
+}
+
 export function toIssue(
   record: typeof schema.issue.$inferSelect,
-  options: { issuePrefix: string },
+  options: { issuePrefix: string; reactions?: IssueReaction[] },
 ): Issue {
   const sourceSummary = record.sourceSummary
     ? {
@@ -264,7 +311,7 @@ export function toIssue(
     due_date: dateToIso(record.dueDate),
     active_run_id: record.activeRunId ?? null,
     source_summary: sourceSummary,
-    reactions: [],
+    reactions: options.reactions ?? [],
     created_at: record.createdAt.toISOString(),
     updated_at: record.updatedAt.toISOString(),
   }
@@ -315,6 +362,7 @@ export function connectorCommentActorLabel(metadata: unknown): string {
 export function toIssueComment(
   row: typeof schema.issueComment.$inferSelect,
   attachments: Attachment[] = [],
+  reactions: Reaction[] = [],
 ): Comment {
   const createdAt = (row.createdAt ?? new Date()).toISOString()
   const authorType: Comment['author_type'] =
@@ -336,7 +384,7 @@ export function toIssueComment(
     content: row.body,
     type: 'comment',
     parent_id: null,
-    reactions: [],
+    reactions,
     attachments,
     created_at: createdAt,
     updated_at: createdAt,

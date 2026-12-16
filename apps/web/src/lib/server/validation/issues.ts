@@ -35,9 +35,16 @@ export const commentBodySchema = z
   })
   .strict()
 
+/**
+ * A reaction is one emoji. The longest standard emoji sequences (families,
+ * tagged flags, skin-tone variants) fit well inside 32 UTF-16 units, so the
+ * cap only rejects text that is not a single emoji.
+ */
+export const REACTION_EMOJI_MAX_LENGTH = 32
+
 export const reactionBodySchema = z
   .object({
-    emoji: z.string().trim().min(1),
+    emoji: z.string().trim().min(1).max(REACTION_EMOJI_MAX_LENGTH),
   })
   .strict()
 

@@ -302,7 +302,12 @@ export function toInvitation(record: InvitationRecord) {
 export { getWorkspaceIssuePrefix } from '@/lib/server/queries/issues/issue-prefix'
 
 /** The issue DTO mapper lives with the issue services; re-exported for routes. */
-export { toIssue } from '@garden/server/issues/server'
+export {
+  groupCommentReactions,
+  toCommentReaction,
+  toIssue,
+  toIssueReaction,
+} from '@garden/server/issues/server'
 
 export function toAgent(record: typeof schema.agent.$inferSelect) {
   const created = record.createdAt
