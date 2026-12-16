@@ -329,6 +329,9 @@ export function createBrainWriteBackTools(
             kind: input.kind,
             confidence: input.confidence,
             scope: resolvedScope,
+            ...(context.userId === undefined
+              ? {}
+              : { assignedReviewerId: context.userId }),
             status: 'pending',
           })
           .onConflictDoNothing()
