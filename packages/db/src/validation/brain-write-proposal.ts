@@ -1,0 +1,39 @@
+import { z } from 'zod'
+
+const brainItemIdSchema = z.string().trim().min(1)
+
+const decisionLinksSchema = z
+  .object({
+    decidedByItemId: brainItemIdSchema.nullable(),
+    aboutProjectItemId: brainItemIdSchema.nullable(),
+  })
+  .strict()
+
+/** Shared payload for Brain write-back proposals across runtime, database, and Inbox. */
+export const brainWriteProposalPayloadSchema = z.discriminatedUnion(
+  'proposalType',
+  [
+    z
+      .object({
+        proposalType: z.literal('decision'),
+        claim: z.string().trim().min(1).max(2000),
+        kind: z.literal('decision'),
+        sourceMeetingItemId: brainItemIdSchema,
+        supportingPassage: z.string().trim().min(1).max(10000),
+        links: decisionLinksSchema,
+      })
+      .strict(),
+    z
+      .object({
+        proposalType: z.literal('knowledge'),
+        claim: z.string().trim().min(1).max(2000),
+        kind: z.string().trim().min(1).max(60),
+      })
+      .strict(),
+  ],
+)
+
+export type BrainWriteProposalPayload = z.infer<
+  typeof brainWriteProposalPayloadSchema
+>
+

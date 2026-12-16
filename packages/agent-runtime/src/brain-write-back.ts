@@ -8,6 +8,7 @@ import { Brain } from '@garden/brain/services/brain'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import {
   decideWriteBack,
+  RECOGNIZED_BRAIN_WRITE_BACK_KINDS,
   type WriteCandidate,
 } from '@garden/brain/services/write-back'
 import type { WorkersAiBinding } from '@garden/brain/services/embeddings'
@@ -53,7 +54,7 @@ export const BRAIN_WRITE_BACK_SYSTEM_PROMPT = [
   '4. Is it a decision, fact, rule, owner, definition, or gotcha?',
   'Never propose task status, task mechanics, intermediate tool output, or a restatement of what the run was asked to do.',
   'Search the brain first with brain_search. If the knowledge already exists, do not propose a duplicate.',
-  'Propose each durable item once with propose_brain_item, giving the claim in one or two sentences, a short free-text kind, a confidence between 0 and 1, and whether the claim is sensitive or private.',
+  `Propose each durable item once with propose_brain_item, giving the claim in one or two sentences, a kind such as ${RECOGNIZED_BRAIN_WRITE_BACK_KINDS.join(', ')}, a confidence between 0 and 1, and whether the claim is sensitive or private. Decisions always go to human review; unknown kinds also go to review.`,
   'Suggest scope per proposal: org unless the knowledge is about a person or their preferences, which is user scope.',
   'After at most three proposals, finish with one line saying what you proposed, or that you proposed nothing.',
 ].join('\n')

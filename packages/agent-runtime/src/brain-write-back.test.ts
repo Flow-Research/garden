@@ -92,7 +92,7 @@ describe('createBrainWriteBackTools user scope without user context', () => {
 
     const result = await execute(tools.propose_brain_item, {
       claim: 'The org chose D1 as the primary datastore.',
-      kind: 'decision',
+      kind: 'fact',
       confidence: 0.9,
       sensitive: false,
       scope: 'org',
@@ -190,7 +190,7 @@ describe('createBrainWriteBackTools user scope without user context', () => {
       })
       const result = await execute(tools.propose_brain_item, {
         claim: 'Retention is 90 days.',
-        kind: 'policy',
+        kind: 'fact',
         confidence: 0.9,
         sensitive: false,
         scope: 'org',
@@ -241,7 +241,7 @@ describe('createBrainWriteBackTools user scope without user context', () => {
         for (const claim of [first, second]) {
           const result = await execute(tools.propose_brain_item, {
             claim,
-            kind: 'policy',
+            kind: 'fact',
             confidence,
             sensitive: false,
             scope: 'org',
@@ -402,7 +402,7 @@ describe('writeback originating grant boundaries', () => {
   }
   const candidate = {
     claim: 'Durable org policy.',
-    kind: 'policy',
+    kind: 'fact',
     confidence: 0.9,
     sensitive: false,
     scope: 'org',

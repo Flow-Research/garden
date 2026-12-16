@@ -1,0 +1,18 @@
+# C11 human approval for Brain write-back
+
+## Setup
+
+Use the local Garden stack with local Postgres and Brain services. Create one workspace with a run owner, a second workspace member, a Meeting with notes, and Brain items for a project and any known decision-maker. Keep the Meeting scope narrower than the workspace when testing visibility.
+
+## User path
+
+1. Run an agent write-back that proposes a high-confidence Decision from the Meeting. Confirm it creates a pending proposal rather than writing directly to the Brain. Confirm the Meeting and supporting passage are present, while project and decision-maker links may be blank.
+2. Confirm the eligible run owner receives the Inbox card and another member cannot approve or reject it. Remove the owner's source access and confirm the proposal is unpublished and not actionable.
+3. Restore access. Edit the decision text and links in the existing Inbox card. Confirm the edited version is retained and that invalid links are rejected before approval.
+4. Approve as the assigned reviewer. Confirm Postgres commits the approved version and one publish job together. Confirm the card shows `Saving` and is not archived yet.
+5. Drain the local publish job. Confirm the Brain contains one item with type `decision`, human approver attribution, and the expected `DECIDED_IN`, `DECIDED_BY`, and `ABOUT` links. Confirm its visibility is no wider than the Meeting.
+6. Force publication to fail after item creation and before all links succeed. Confirm the partial decision is not searchable. Retry the same job and confirm the same decision completes without another approval.
+7. Reject another pending proposal. Confirm no Brain decision or publish job is created and the Inbox card is archived.
+8. Propose an unknown kind and confirm it goes to review. Propose a recognized non-decision kind and confirm its current direct-write or review behavior remains unchanged.
+
+Record `PASS`, `FAIL`, or `INCONCLUSIVE` for each path. A mocked Brain cannot prove the no-partial-search guarantee; use the local Brain integration path for that case.
