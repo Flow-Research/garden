@@ -386,17 +386,25 @@ describe('Calendar sync', () => {
     },
   )
 
-  it('continues to later notes pages after a page exhausts its retries', async () => {
+  it('continues after a failed notes page with rows that saves moved out of scope', async () => {
     await seedCursor('previous')
     reader.mockReturnValueOnce(
       page({ items: [], nextSyncToken: 'saved-token' }),
     )
     // `bad` sorts first, so it fails the first full page and one row is left.
+    // Unsaved rows from ten hours ago leave the `fresh` scope once saved.
     const good = Array.from(
       { length: 50 },
       (_, index) => `good-${String(index).padStart(2, '0')}`,
     )
-    await database.db.insert(meetingNotes).values(notesRows(['bad', ...good]))
+    await database.db
+      .insert(meetingNotes)
+      .values(
+        notesRows(
+          ['bad', ...good],
+          new Date(Date.now() - 10 * 60 * 60 * 1000),
+        ).map((row) => ({ ...row, modifiedTime: null })),
+      )
     mockNotesSources()
     readDocument.mockReturnValue(Effect.succeed(null))
     notesReader.mockImplementation((_env, input) =>
@@ -406,13 +414,23 @@ describe('Calendar sync', () => {
           )
         : Effect.succeed({ ...exportedNotes, memberId: userId }),
     )
-    notesWriter.mockReturnValue(Effect.succeed({ kind: 'saved' }))
+    notesWriter.mockImplementation((_env, input) =>
+      Effect.promise(() =>
+        database.db
+          .update(meetingNotes)
+          .set({ modifiedTime: savedModifiedTime })
+          .where(eq(meetingNotes.fileId, input.row.fileId)),
+      ).pipe(Effect.as({ kind: 'saved' as const })),
+    )
     const steps = new Map<string, unknown>()
 
     await expect(
-      runWorkflow((name, result) => {
-        if (name.startsWith('notes-')) steps.set(name, result)
-      }),
+      runWorkflow(
+        (name, result) => {
+          if (name.startsWith('notes-')) steps.set(name, result)
+        },
+        { notes: 'fresh' },
+      ),
     ).resolves.toEqual({ status: 'idle' })
     expect(notesWriter).toHaveBeenCalledTimes(50)
     expect(notesWriter).toHaveBeenLastCalledWith(
@@ -423,8 +441,21 @@ describe('Calendar sync', () => {
     )
     expect(steps).toEqual(
       new Map([
-        ['notes-page-0-end', { meetingKey: 'gcal:good-48', fileId: 'good-48' }],
-        ['notes-page-1', null],
+        [
+          'notes-page-0-bounds',
+          {
+            through: { meetingKey: 'gcal:good-48', fileId: 'good-48' },
+            more: true,
+          },
+        ],
+        [
+          'notes-page-1-bounds',
+          {
+            through: { meetingKey: 'gcal:good-49', fileId: 'good-49' },
+            more: false,
+          },
+        ],
+        ['notes-page-1', undefined],
       ]),
     )
     expect(JSON.stringify([...steps])).not.toMatch(/Private|@example/)

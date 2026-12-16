@@ -5,7 +5,7 @@ import {
 } from 'cloudflare:workers'
 import { Result } from 'better-result'
 import { DateTime, Effect } from 'effect'
-import { and, eq, gt, gte, inArray, isNull, lte, or } from 'drizzle-orm'
+import { and, eq, gt, gte, inArray, isNull, lt, lte, or } from 'drizzle-orm'
 import { Brain } from '@garden/brain/services/brain'
 import { WorkspaceId } from '@garden/brain/domain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
@@ -122,12 +122,16 @@ function notesScopeFilter(scope: NotesScope, now: Date) {
   )
 }
 
-/** Reads the next page of a lead's notes rows that the scope checks. */
+/**
+ * Reads the next page of a lead's notes rows that the scope checks, after
+ * `after` and up to `through` when given.
+ */
 const readNotesPage = (
   db: Db,
   owner: CalendarSyncParams,
   scope: NotesScope,
-  from: NotesCursor | null,
+  after: NotesCursor | null,
+  through?: NotesCursor,
 ) => {
   const notes = schema.meetingNotes
   return db
@@ -139,13 +143,22 @@ const readNotesPage = (
         eq(notes.leadUserId, owner.userId),
         eq(notes.detaching, false),
         notesScopeFilter(scope, new Date()),
-        from === null
+        after === null
           ? undefined
           : or(
-              gt(notes.meetingKey, from.meetingKey),
+              gt(notes.meetingKey, after.meetingKey),
               and(
-                eq(notes.meetingKey, from.meetingKey),
-                gt(notes.fileId, from.fileId),
+                eq(notes.meetingKey, after.meetingKey),
+                gt(notes.fileId, after.fileId),
+              ),
+            ),
+        through === undefined
+          ? undefined
+          : or(
+              lt(notes.meetingKey, through.meetingKey),
+              and(
+                eq(notes.meetingKey, through.meetingKey),
+                lte(notes.fileId, through.fileId),
               ),
             ),
       ),
@@ -154,11 +167,17 @@ const readNotesPage = (
     .limit(missingEventsPerStep)
 }
 
-const notesPageEnd = (rows: readonly NotesRow[]): NotesCursor | null => {
+/** A notes page's last row, and whether rows may follow it. */
+type NotesPage = { through: NotesCursor; more: boolean }
+
+const notesPage = (rows: readonly NotesRow[]): NotesPage | null => {
   const last = rows.at(-1)
-  return rows.length < missingEventsPerStep || last === undefined
+  return last === undefined
     ? null
-    : { meetingKey: last.meetingKey, fileId: last.fileId }
+    : {
+        through: { meetingKey: last.meetingKey, fileId: last.fileId },
+        more: rows.length === missingEventsPerStep,
+      }
 }
 
 function startsBeforeWindow(event: GoogleCalendarEvent, windowStart: Date) {
@@ -359,23 +378,52 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
    * Notes steps run after the durable Calendar token has been committed. Each
    * step reads its own page of rows, so a step result stays small and a retry
    * starts from the stored export times. The scope picks which rows inside
-   * the Calendar sync window are refreshed.
+   * the Calendar sync window are refreshed. A page's last row is saved in its
+   * own step first: a save can move a row out of the `fresh` scope, so rereading
+   * the page after it failed could pass over rows it never read.
    */
   private async syncNotes(
     owner: CalendarSyncParams,
     scope: NotesScope,
     step: WorkflowStep,
   ) {
+    const logFailure = (error: { cause: unknown }) =>
+      logger.error('meeting_notes.failed', {
+        ...owner,
+        ...failureFields(error.cause),
+      })
     let after: NotesCursor | null = null
     for (let page = 0; ; page += 1) {
       const from: NotesCursor | null = after
-      const result = await Result.tryPromise(() =>
+      const bounds = (
+        await Result.tryPromise(() =>
+          step.do(`notes-page-${page}-bounds`, () =>
+            withDb(
+              this.env,
+              owner,
+              async (db) =>
+                notesPage(await readNotesPage(db, owner, scope, from)),
+              'notes',
+            ),
+          ),
+        )
+      )
+        .tapError(logFailure)
+        .unwrapOr(null)
+      if (bounds === null) return
+      const synced = await Result.tryPromise(() =>
         step.do(`notes-page-${page}`, () =>
           withDb(
             this.env,
             owner,
-            async (db): Promise<NotesCursor | null> => {
-              const rows = await readNotesPage(db, owner, scope, from)
+            async (db) => {
+              const rows = await readNotesPage(
+                db,
+                owner,
+                scope,
+                from,
+                bounds.through,
+              )
               const members = await workspaceMembers(db, owner.workspaceId)
               const results = []
               for (const row of rows)
@@ -387,42 +435,15 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
               // Process every document before retrying a page containing failures.
               const [, errors] = Result.partition(results)
               if (errors[0] !== undefined) throw errors[0].cause
-              return notesPageEnd(rows)
             },
             'notes',
           ),
         ),
       )
-      after = await result.match({
-        ok: async (next) => next,
-        err: async (error): Promise<NotesCursor | null> => {
-          logger.error('meeting_notes.failed', {
-            ...owner,
-            ...failureFields(error.cause),
-          })
-          // A page whose rows keep failing must not hide the pages after it.
-          const end = await Result.tryPromise(() =>
-            step.do(`notes-page-${page}-end`, () =>
-              withDb(
-                this.env,
-                owner,
-                async (db): Promise<NotesCursor | null> =>
-                  notesPageEnd(await readNotesPage(db, owner, scope, from)),
-                'notes',
-              ),
-            ),
-          )
-          return end
-            .tapError((cause) =>
-              logger.error('meeting_notes.failed', {
-                ...owner,
-                ...failureFields(cause.cause),
-              }),
-            )
-            .unwrapOr(null)
-        },
-      })
-      if (after === null) return
+      // A page whose rows keep failing must not hide the pages after it.
+      synced.tapError(logFailure)
+      if (!bounds.more) return
+      after = bounds.through
     }
   }
 
@@ -433,7 +454,10 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     row: NotesRow,
   ) {
     if (!members.some(({ id }) => id === row.leadUserId)) {
-      logger.info('meeting_notes.skipped', { ...owner, reason: 'lead_missing' })
+      logger.info('meeting_notes.skipped', {
+        ...owner,
+        reason: 'lead_missing',
+      })
       return
     }
     const copy = await runExecutorForEnv(
