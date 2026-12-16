@@ -158,18 +158,10 @@ export async function startCalendarSync(
     )
 }
 
-/**
- * Starts a sync for each connected member whose last sync is not still
- * running. Members whose last sync failed or needs reconnecting retry only on
- * the hour; reconnecting starts its own sync.
- */
-async function startScheduledSyncs(
-  env: Pick<AppEnv, 'CALENDAR_SYNC_WORKFLOW'>,
-  db: Db,
-  scheduledTime: number,
-) {
+/** Current workspace members with a connected Calendar, and their sync state. */
+function connectedOwners(db: Db) {
   const { account, member, calendarSyncState: state } = schema
-  const owners = await db
+  return db
     .selectDistinct({
       workspaceId: member.organizationId,
       userId: member.userId,
@@ -192,6 +184,18 @@ async function startScheduledSyncs(
       ),
     )
     .where(connectedCalendar)
+}
+
+/**
+ * Starts a sync for each connected member whose last sync is not still
+ * running. Members whose last sync failed or needs reconnecting retry only on
+ * the hour; reconnecting starts its own sync.
+ */
+async function startScheduledSyncs(
+  env: Pick<AppEnv, 'CALENDAR_SYNC_WORKFLOW'>,
+  owners: Awaited<ReturnType<typeof connectedOwners>>,
+  scheduledTime: number,
+) {
   const hourly = isHourlyDelivery(scheduledTime)
   for (const { workspaceId, userId, status, runId } of owners) {
     if (!hourly && (status === 'failed' || status === 'needs_reconnect'))
@@ -231,22 +235,27 @@ export async function scheduleCalendarSyncs(
   scheduledTime: number,
 ) {
   const client = await createRuntimeDbClient(env.HYPERDRIVE)
-  const started = await Result.tryPromise(() =>
-    startScheduledSyncs(env, client.db, scheduledTime),
-  )
-  // Runs even when syncs could not start, since the next scan is an hour away.
-  const expired = await Result.tryPromise(async () => {
-    if (!isHourlyDelivery(scheduledTime) || env.HELIX_URL === undefined) return
-    const brainLive = makeWebBrainLive({
-      baseUrl: env.HELIX_URL,
-      apiKey: env.HELIX_API_KEY,
-      ai: env.AI,
-      files: env.BRAIN_FILES,
-    })
-    await Effect.runPromise(
-      expireMeetingAccess(client.db).pipe(Effect.provide(brainLive)),
-    )
-  })
+  const owners = await Result.tryPromise(() => connectedOwners(client.db))
+  // Expiry runs alongside the Workflow calls, so a slow one cannot hold it
+  // until the next scan an hour away. Expiry alone uses the connection then.
+  const [started, expired] = await Promise.all([
+    owners.andThenAsync((list) =>
+      Result.tryPromise(() => startScheduledSyncs(env, list, scheduledTime)),
+    ),
+    Result.tryPromise(async () => {
+      if (!isHourlyDelivery(scheduledTime) || env.HELIX_URL === undefined)
+        return
+      const brainLive = makeWebBrainLive({
+        baseUrl: env.HELIX_URL,
+        apiKey: env.HELIX_API_KEY,
+        ai: env.AI,
+        files: env.BRAIN_FILES,
+      })
+      await Effect.runPromise(
+        expireMeetingAccess(client.db).pipe(Effect.provide(brainLive)),
+      )
+    }),
+  ])
   await Result.tryPromise(() => client.close())
   const [, errors] = Result.partition([started, expired])
   const [first, second] = errors

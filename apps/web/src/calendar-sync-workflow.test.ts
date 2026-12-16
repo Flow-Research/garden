@@ -1444,6 +1444,21 @@ describe('Calendar sync delivery', () => {
     expect(starts()).toBe(2)
   })
 
+  it('checks access on the hour without waiting for Workflow calls', async () => {
+    await connectCalendar()
+    let release = () => {}
+    const gate = new Promise<object>((resolve) => {
+      release = () => resolve({})
+    })
+    const create = vi.fn(() => gate)
+
+    const delivery = scheduleCalendarSyncs(deliveryEnv({ create }), hour)
+    await vi.waitFor(() => expect(expireMeetingAccess).toHaveBeenCalledOnce())
+    expect(create).toHaveBeenCalled()
+    release()
+    await delivery
+  })
+
   it('checks access on the hour even when syncs cannot start', async () => {
     await connectCalendar()
     const failure = new Error('Workflow binding unavailable.')
