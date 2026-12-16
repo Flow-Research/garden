@@ -758,10 +758,13 @@ describe('Calendar sync', () => {
     await database.db.delete(account).where(eq(account.userId, userId))
   })
 
-  it('records a completed scan with an isolated Doc failure but leaves an interrupted scan due', async () => {
+  it('keeps a full scan due after interruption or total failure, then advances on mixed results', async () => {
     const scheduledTime = Date.UTC(2026, 11, 8, 14, 5)
     reader.mockReturnValue(page({ items: [], nextSyncToken: 'saved' }))
-    await database.db.insert(meetingNotes).values(notesRows(['notes']))
+    const tenDaysAgo = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000)
+    await database.db
+      .insert(meetingNotes)
+      .values(notesRows(['first'], tenDaysAgo))
     mockNotesSources()
     readDocument.mockReturnValue(Effect.succeed(null))
     notesReader.mockReturnValue(
@@ -786,7 +789,43 @@ describe('Calendar sync', () => {
     expect(notesReader).toHaveBeenCalledOnce()
     expect(await state()).toMatchObject({
       notesRunId: null,
-      fullNotesThrough: new Date(scheduledTime),
+      fullNotesThrough: new Date(0),
+    })
+
+    await database.db
+      .insert(meetingNotes)
+      .values(notesRows(['second'], tenDaysAgo))
+    notesReader.mockReturnValueOnce(Effect.succeed({ kind: 'unchanged' }))
+    const next = scheduledTime + 5 * 60_000
+    await runWorkflow(undefined, { scheduledTime: next }, 'mixed')
+    expect(notesReader).toHaveBeenCalledTimes(3)
+    expect(await state()).toMatchObject({
+      notesRunId: null,
+      fullNotesThrough: new Date(next),
+    })
+  })
+
+  it('continues after a wholly failed page without completing the full scan', async () => {
+    reader.mockReturnValueOnce(page({ items: [], nextSyncToken: 'saved' }))
+    const failed = Array.from({ length: 50 }, (_, index) => `bad-${index}`)
+    await database.db
+      .insert(meetingNotes)
+      .values(notesRows([...failed, 'good']))
+    mockNotesSources()
+    readDocument.mockReturnValue(Effect.succeed(null))
+    notesReader.mockImplementation((_env, input) =>
+      input.fileId === 'good'
+        ? Effect.succeed({ kind: 'unchanged' })
+        : Effect.fail(new GoogleDriveReadError({ message: 'Doc failed' })),
+    )
+    await runWorkflow(undefined, { notes: 'all' })
+    expect(notesReader).toHaveBeenCalledTimes(51)
+    expect(notesReader.mock.calls.at(-1)?.[1].fileId).toBe('good')
+    expect(await state()).toMatchObject({
+      status: 'idle',
+      syncToken: 'saved',
+      notesRunId: null,
+      fullNotesThrough: new Date(0),
     })
   })
 

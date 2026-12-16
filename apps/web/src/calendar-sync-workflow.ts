@@ -411,7 +411,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           withDb(
             this.env,
             owner,
-            async (db) => {
+            async (db): Promise<'complete' | 'incomplete'> => {
               const notes = schema.meetingNotes
               const rows = await db
                 .select()
@@ -439,24 +439,27 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                   ),
                 )
               // Process every document before retrying a page containing failures.
-              const [, errors] = Result.partition(results)
+              const [checked, errors] = Result.partition(results)
               const first = errors[0]
-              if (first === undefined) return
-              // Once every row has been attempted, one broken Doc must not
-              // force another full scan at the next five-minute delivery.
+              if (first === undefined) return 'complete'
               if (
                 context.config.retries &&
                 context.attempt <= context.config.retries.limit
               )
                 throw first.cause
               logFailure(first)
+              // A page-wide outage must not hide older edits until tomorrow.
+              return scope === 'all' && checked.length === 0
+                ? 'incomplete'
+                : 'complete'
             },
             'notes',
           ),
         ),
       )
       // A page whose rows keep failing must not hide the pages after it.
-      if (synced.tapError(logFailure).isErr()) complete = false
+      if (synced.tapError(logFailure).unwrapOr('incomplete') === 'incomplete')
+        complete = false
       if (keys.length < missingEventsPerStep) break
       after = keys.at(-1)
     }

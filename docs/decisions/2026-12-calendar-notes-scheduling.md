@@ -20,6 +20,6 @@ Migration 0079 starts existing calendars at rollout time to spread the initial c
 
 ## Trade-offs
 
-A page that cannot load leaves the scan due. After every selected row has had its chance, an individual Doc failure is logged and waits for its next eligible scan. This bounds repeated work on the wider scopes. The five-minute checks still share a delivery across members.
+A page that cannot load leaves the scan due. A full scan also stays due if every Doc on a nonempty page fails after retries. Mixed results count as progress, and individual failures wait for the next eligible scan. This bounds repeated work on the wider scopes. The five-minute checks still share a delivery across members.
 
 The [notes access rules](./2026-12-meeting-notes-access.md) still apply. A complete lead invite that shows a removal before the Meeting has changed also stops that refresh from exporting text under the old audience.
