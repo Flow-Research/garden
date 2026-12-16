@@ -94,6 +94,10 @@
         "name": "WORKSPACE_REALTIME",
         "class_name": "WorkspaceRealtimeDO",
       },
+      {
+        "name": "BRAIN_SYNC_TICKER",
+        "class_name": "BrainSyncTicker",
+      },
     ],
   },
   "workflows": [
@@ -242,6 +246,10 @@
     {
       "tag": "v11",
       "new_sqlite_classes": ["WorkspaceRealtimeDO"],
+    },
+    {
+      "tag": "v12",
+      "new_sqlite_classes": ["BrainSyncTicker"],
     },
   ],
 }

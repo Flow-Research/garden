@@ -38,6 +38,16 @@ import {
   runModelHealthCheck,
 } from '@/lib/server/model-health-check'
 import {
+  logBrainSyncDrainFailure,
+  runBrainSyncDrain,
+} from '@/lib/server/brain-sync/run'
+import {
+  BrainSyncTicker,
+  ensureBrainSyncTicker,
+  logBrainSyncTickerFailure,
+} from '@/lib/server/brain-sync/ticker'
+import { brainSyncCrons } from '../../../deploy-targets.mjs'
+import {
   createGardenLogger,
   errorFields,
   requestFields,
@@ -65,6 +75,7 @@ export { AgentDO }
 export { AutomationRunSubAgent }
 export { AutomationTriggerDO }
 export { BrainAuditSubAgent }
+export { BrainSyncTicker }
 export { BrainWriteBackSubAgent }
 export { ChatSubAgent }
 export { IssueRunSubAgent }
@@ -361,8 +372,9 @@ async function logReturnedErrorResponse(input: {
 /**
  * One job per Cron Trigger pattern. Cloudflare dispatches a separate
  * `scheduled` event for each pattern in `triggers.crons`, so jobs fail
- * independently. Keep these keys equal to the crons in `wrangler.jsonc` and
- * `alchemy.run.ts`; `server.test.ts` checks both.
+ * independently. The shared keys equal the crons in `wrangler.jsonc` and
+ * `alchemy.run.ts`; the Brain sync job arms the ticker and drains under every
+ * target's `brainSyncCron`. `server.test.ts` checks both.
  */
 const scheduledJobs: Record<
   string,
@@ -380,6 +392,20 @@ const scheduledJobs: Record<
   [MODEL_HEALTH_CHECK_CRON]: async (env) => {
     await runModelHealthCheck(env)
   },
+  ...Object.fromEntries(
+    brainSyncCrons.map((cron) => [
+      cron,
+      async (env: ServerEnv) => {
+        // Arm first, so a slow drain never delays restoring the ticker.
+        const armed = await ensureBrainSyncTicker(env)
+        if (armed.isErr()) logBrainSyncTickerFailure(armed.error)
+        const result = await runBrainSyncDrain(env)
+        if (result.isErr()) {
+          logBrainSyncDrainFailure(result.error)
+        }
+      },
+    ]),
+  ),
 }
 
 export default {

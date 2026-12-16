@@ -60,6 +60,8 @@ const MEMBER_LEVEL_ROUTES: Record<string, string> = {
   'chat/threads/$id/documents.ts': 'chat threads are private to their owner',
   'chat/threads/$id/primary-issue.ts':
     'chat threads are private to their owner',
+  'chat/threads/$id/ratings.ts':
+    'getThreadAccess limits ratings to the chat owner with workspace access',
   'debug-stream.ts': "refreshes debug data for the caller's own session",
   'executor/preview.ts': 'read-only preview of a catalog integration',
   'executor/decide/diagnose.ts':

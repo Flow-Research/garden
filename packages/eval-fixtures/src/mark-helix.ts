@@ -4,6 +4,7 @@ import { helixUrlRefusal } from '../../../deploy-targets.mjs'
 import { EvalTargetRefused } from './database-identity.ts'
 import { evalTarget } from './eval-target.ts'
 import { addHelixMarker, countHelix, readHelixMarkers } from './helix-wipe.ts'
+import { describeResetError } from './reset-error.ts'
 import { checkHelixMarker } from './reset-guards.ts'
 
 const result = await Result.tryPromise({
@@ -50,7 +51,7 @@ result
       const reason =
         error instanceof EvalTargetRefused
           ? error.message
-          : 'Could not verify the marker on the pinned eval Helix.'
+          : describeResetError(error).reason
       process.stderr.write('eval Helix marker refused: ' + reason + '\n')
       process.exitCode = 2
     },

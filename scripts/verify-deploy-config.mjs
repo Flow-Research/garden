@@ -10,6 +10,7 @@ import {
 } from '../deploy-targets.mjs'
 import * as deployTargetsModule from '../deploy-targets.mjs'
 import { optionalCredentialPairIsConfigured } from '../deploy-env.mjs'
+import { brainSyncCronProblems } from './brain-sync-cron.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const alchemySource = readFileSync(resolve(root, 'alchemy.run.ts'), 'utf8')
@@ -546,10 +547,29 @@ const evalWorkflowSource = readFileSync(
 assert.doesNotMatch(evalWorkflowSource, /\bpull_request(_target)?\s*:/)
 assert.doesNotMatch(evalWorkflowSource, /^\s*-?\s*pull_request(_target)?\s*$/m)
 assert.match(evalWorkflowSource, /environment:\s*eval\b/)
+assert.match(evalWorkflowSource, /group:\s*eval\b/)
+assert.match(evalWorkflowSource, /cron:\s*'0 2 \* \* \*'/)
+assert.match(evalWorkflowSource, /run:\s*pnpm eval:nightly\b/)
+assert.match(evalWorkflowSource, /actions\/upload-artifact@/)
+assert.doesNotMatch(evalWorkflowSource, /VITE_PUBLIC_POSTHOG_/)
 assert.match(
   evalWorkflowSource,
   /github\.repository == 'Flow-Research\/garden'/,
 )
+
+assert.deepEqual(
+  brainSyncCronProblems({
+    targets: deploymentTargets,
+    alchemySource,
+    serverSource: readFileSync(resolve(root, 'apps/web/src/server.ts'), 'utf8'),
+    registeredCrons: deployTargetsModule.brainSyncCrons,
+  }),
+  [],
+)
+assert.equal(deploymentTargets.staging.brainSyncCron, '* * * * *')
+assert.equal(deploymentTargets.dev.brainSyncCron, '* * * * *')
+assert.equal(deploymentTargets.staging.brainSyncTickSeconds, 2)
+assert.equal(deploymentTargets.dev.brainSyncTickSeconds, 2)
 
 console.log(
   'deploy config passed: garden-staging, garden-dev, garden-preview, and garden-eval are isolated Alchemy targets',

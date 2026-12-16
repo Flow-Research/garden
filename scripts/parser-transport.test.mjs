@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { createServer as createSecureServer } from 'node:https'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -24,6 +24,7 @@ const openApiRequire = createRequire(
   import.meta.resolve('@executor-js/plugin-openapi/core'),
 )
 const wranglerRequire = createRequire(import.meta.resolve('wrangler'))
+const promptfooRequire = createRequire(import.meta.resolve('promptfoo'))
 const undiciOwners = [
   ['miniflare', createRequire(import.meta.resolve('miniflare'))],
   [
@@ -48,6 +49,88 @@ async function listen(context, handler, tlsOptions) {
   assert.ok(address && typeof address !== 'string')
   return `${tlsOptions ? 'https' : 'http'}://127.0.0.1:${address.port}`
 }
+
+test('the Promptfoo Hono adapter rejects raw path backslashes before routing', async (context) => {
+  const hono = promptfooRequire('@hono/node-server')
+  const received = []
+  const origin = await listen(
+    context,
+    hono.getRequestListener(
+      (incoming) => {
+        received.push(new URL(incoming.url).pathname)
+        return new Response('expected')
+      },
+      { overrideGlobalObjects: false },
+    ),
+  )
+  for (const [path, status] of [
+    ['/admin/secret', 200],
+    ['/admin\\secret', 400],
+    ['/public\\..\\admin/secret', 400],
+    ['/admin%5Csecret', 200],
+    ['/public?q=back\\slash', 200],
+  ]) {
+    // fetch normalizes backslashes before sending; preserve the raw target.
+    const actual = await new Promise((resolve, reject) => {
+      const outgoing = request(origin, { path, agent: false }, (response) => {
+        response.resume()
+        response.on('end', () => resolve(response.statusCode))
+        response.on('error', reject)
+      })
+      outgoing.on('error', reject)
+      outgoing.end()
+    })
+    assert.equal(actual, status, path)
+  }
+  assert.deepEqual(received, ['/admin/secret', '/admin%5Csecret', '/public'])
+})
+
+test(
+  'the Promptfoo Hono adapter survives a socket reset during an awaited WebSocket upgrade',
+  { timeout: fixtureTimeoutMs },
+  async (context) => {
+    const hono = promptfooRequire('@hono/node-server')
+    const { WebSocket, WebSocketServer } = promptfooRequire('ws')
+    const entered = Promise.withResolvers()
+    const proceed = Promise.withResolvers()
+    const server = hono.createAdaptorServer({
+      overrideGlobalObjects: false,
+      websocket: { server: new WebSocketServer({ noServer: true }) },
+      fetch: async (incoming, bindings) => {
+        if (incoming.headers.get('upgrade') !== 'websocket') {
+          return new Response('healthy')
+        }
+        entered.resolve(bindings.incoming.socket)
+        await proceed.promise
+        return new Response(null, { status: 403 })
+      },
+    })
+    context.after(() => {
+      proceed.resolve()
+      server.closeAllConnections()
+      server.close()
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    const client = new WebSocket(`ws://127.0.0.1:${address.port}/fixture`)
+    client.on('error', () => {})
+    context.after(() => client.terminate())
+    const socket = await entered.promise
+    context.after(() => socket.destroy())
+    const closed = new Promise((resolve) => socket.once('close', resolve))
+    socket.destroy(
+      Object.assign(new Error('fixture reset'), { code: 'ECONNRESET' }),
+    )
+    await closed
+    proceed.resolve()
+    const response = await fetch(`http://127.0.0.1:${address.port}/healthy`, {
+      signal: AbortSignal.timeout(fixtureTimeoutMs),
+    })
+    assert.equal(await response.text(), 'healthy')
+  },
+)
 
 test('AJV retains relative URI references through its installed URI parser', () => {
   const Ajv = codemodeRequire('ajv')
@@ -428,6 +511,101 @@ extendedKeyUsage = serverAuth
       (error) =>
         error instanceof Error &&
         /Invalid TOML|unfinished array/i.test(error.message),
+    )
+  })
+}
+
+{
+  // Every Garden DOCX read loads Mammoth, and Mammoth loads its own xmldom.
+  // These checks exercise the patched copies that `patches/` installs (#449).
+  const mammothRequire = createRequire(
+    new URL('../packages/agent-runtime/package.json', import.meta.url),
+  )
+  const xmldomRequire = createRequire(mammothRequire.resolve('mammoth'))
+  const mammothXml = xmldomRequire('./xml/xmldom.js')
+  const { DOMImplementation, DOMParser } = xmldomRequire('@xmldom/xmldom')
+  const { ParseError } = xmldomRequire('@xmldom/xmldom/lib/sax')
+
+  const diagnostics = (xml) => {
+    const reported = []
+    new DOMParser({
+      errorHandler: (level, message) => reported.push(`${level}: ${message}`),
+    }).parseFromString(xml)
+    return reported
+  }
+
+  test('the Mammoth XML reader parses valid markup with every node kind', () => {
+    const document = mammothXml.parseFromString(
+      '<?xml version="1.0"?><a b="1 &amp; 2"><?pi data?><!-- note --><![CDATA[<raw>]]>text &lt;x&gt;</a>',
+    )
+    assert.equal(document.documentElement.getAttribute('b'), '1 & 2')
+    assert.equal(document.documentElement.textContent, '<raw>text <x>')
+    assert.equal(document.documentElement.childNodes.length, 4)
+  })
+
+  test('the Mammoth XML reader stops at the first parser diagnostic', () => {
+    // A recovering parse reports one diagnostic per malformed tag.
+    const xml = `<a>${'<b c="'.repeat(4_000)}</a>`
+    const [first, ...rest] = diagnostics(xml)
+    assert.ok(rest.length > 4_000)
+    assert.throws(
+      () => mammothXml.parseFromString(xml),
+      (error) => error instanceof ParseError && error.message === first,
+    )
+  })
+
+  test('the Mammoth xmldom reports an unclosed processing instruction', () => {
+    assert.match(
+      diagnostics('<a><?pi data</a>')[0],
+      /^error: .*Unclosed processing instruction/,
+    )
+    assert.deepEqual(diagnostics('<a><?pi data?></a>'), [])
+  })
+
+  test('the Mammoth xmldom reports an unclosed CDATA section', () => {
+    assert.match(
+      diagnostics('<a><![CDATA[data</a>')[0],
+      /^error: .*Unclosed CDATA section/,
+    )
+    assert.deepEqual(diagnostics('<a><![CDATA[data]]></a>'), [])
+  })
+
+  test('the Mammoth xmldom merges text runs in normalize() in linear time', () => {
+    const document = new DOMImplementation().createDocument(null, 'root', null)
+    const parentWithRuns = (runs) => {
+      const parent = document.createElement('p')
+      for (let index = 0; index < runs; index += 1) {
+        parent.appendChild(document.createTextNode('a'))
+        parent.appendChild(document.createTextNode('b'))
+        parent.appendChild(document.createElement('x'))
+      }
+      return parent
+    }
+    // The fastest of three runs filters scheduler noise from each size.
+    const normalizeMs = (runs) =>
+      Math.min(
+        ...[0, 1, 2].map(() => {
+          const parent = parentWithRuns(runs)
+          const started = performance.now()
+          parent.normalize()
+          return performance.now() - started
+        }),
+      )
+
+    const merged = parentWithRuns(3)
+    merged.normalize()
+    assert.equal(merged.childNodes.length, 6)
+    assert.equal(merged.childNodes[4].data, 'ab')
+    assert.equal(merged.childNodes[5].tagName, 'x')
+    assert.equal(merged.lastChild, merged.childNodes[5])
+
+    // Eight times the runs costs about eight times the work when linear and
+    // about 64 times when quadratic. Unpatched 0.8.15 measured over 100 times.
+    normalizeMs(2_000)
+    const ratio = normalizeMs(16_000) / Math.max(normalizeMs(2_000), 0.5)
+    assert.ok(
+      ratio < 32,
+      `normalize() scaled ${ratio.toFixed(1)}x for 8x input`,
     )
   })
 }

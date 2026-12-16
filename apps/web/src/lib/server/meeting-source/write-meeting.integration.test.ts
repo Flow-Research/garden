@@ -335,7 +335,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           {
             ...brain,
             addItem,
-            readMeetingByCanonicalKey: (...args) =>
+            readNoteByCanonicalKey: (...args) =>
               Effect.promise(() =>
                 beginCalendarSync(
                   db,
@@ -345,7 +345,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
                   'new-run',
                 ),
               ).pipe(
-                Effect.andThen(() => brain.readMeetingByCanonicalKey(...args)),
+                Effect.andThen(() => brain.readNoteByCanonicalKey(...args)),
               ),
           },
           { ...cursor, runId: 'new-run' },
@@ -761,15 +761,20 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
       await expect(
         Effect.runPromise(
-          brain.readMeetingByCanonicalKey(
-            WorkspaceId.make(randomUUID()),
-            link.meetingKey,
-          ),
+          brain.readNoteByCanonicalKey({
+            tenantId: WorkspaceId.make(randomUUID()),
+            key: link.meetingKey,
+            type: 'meeting',
+          }),
         ),
       ).resolves.toBeNull()
       await expect(
         Effect.runPromise(
-          brain.readMeetingByCanonicalKey(workspaceId, personSourceKey(ada.id)),
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: personSourceKey(ada.id),
+            type: 'meeting',
+          }),
         ),
       ).resolves.toBeNull()
       await write(tunde.id, declinedCopy)
@@ -855,7 +860,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await write(ada.id, accepted)
       await expect(
         Effect.runPromise(
-          brain.readMeetingByCanonicalKey(workspaceId, link.meetingKey),
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: link.meetingKey,
+            type: 'meeting',
+          }),
         ),
       ).resolves.toMatchObject({ scope: membersScope([ada.id]) })
     })
@@ -886,7 +895,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             await write(ada.id)
             await expect(
               Effect.runPromise(
-                brain.readMeetingByCanonicalKey(workspaceId, `gcal:${uid}`),
+                brain.readNoteByCanonicalKey({
+                  tenantId: workspaceId,
+                  key: `gcal:${uid}`,
+                  type: 'meeting',
+                }),
               ),
             ).resolves.not.toBeNull()
             currentAdaCopy = {
@@ -909,7 +922,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(links()).resolves.toHaveLength(2)
       await expect(
         Effect.runPromise(
-          brain.readMeetingByCanonicalKey(workspaceId, `gcal:${uid}`),
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: `gcal:${uid}`,
+            type: 'meeting',
+          }),
         ),
       ).resolves.toBeNull()
     })
@@ -981,8 +998,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             args[0].type === 'meeting'
               ? recorded('addItem', () => brain.addItem(...args))
               : brain.addItem(...args),
-          readMeetingByCanonicalKey: (...args) =>
-            recorded('read', () => brain.readMeetingByCanonicalKey(...args)),
+          readNoteByCanonicalKey: (...args) =>
+            recorded('read', () => brain.readNoteByCanonicalKey(...args)),
           deleteMeeting: (...args) =>
             recorded('delete', () => brain.deleteMeeting(...args)),
           neighborhood: (...args) =>
@@ -1009,7 +1026,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         )
         await expect(
           Effect.runPromise(
-            brain.readMeetingByCanonicalKey(workspaceId, `gcal:${uid}`),
+            brain.readNoteByCanonicalKey({
+              tenantId: workspaceId,
+              key: `gcal:${uid}`,
+              type: 'meeting',
+            }),
           ),
         ).resolves.toBeNull()
         expect(open).toEqual({
@@ -1091,7 +1112,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         readCopy.mockImplementation(async (id) => planCopy(current(id), id))
         const meeting = () =>
           Effect.runPromise(
-            brain.readMeetingByCanonicalKey(workspaceId, `gcal:${uid}`),
+            brain.readNoteByCanonicalKey({
+              tenantId: workspaceId,
+              key: `gcal:${uid}`,
+              type: 'meeting',
+            }),
           )
         const { writer, ran } = beforeFirst(brain, 'addItem', async () => {
           await write(tunde.id, current(tunde.id))
@@ -1139,8 +1164,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           })
         await write(ada.id, hidden(ada.id), {
           ...brain,
-          readMeetingByCanonicalKey: (...args) =>
-            Effect.tap(brain.readMeetingByCanonicalKey(...args), () =>
+          readNoteByCanonicalKey: (...args) =>
+            Effect.tap(brain.readNoteByCanonicalKey(...args), () =>
               Effect.sync(() => {
                 decided = true
               }),
@@ -1599,7 +1624,9 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             lastSyncedAt: new Date(dayAgo().getTime() + 60_000),
           })
           await expire()
-          await expect(read(itemId)).resolves.toMatchObject({ scope: audience })
+          await expect(read(itemId)).resolves.toMatchObject({
+            scope: audience,
+          })
 
           await setSync(tunde.id, { lastSyncedAt: dayAgo() })
           await expire()
@@ -1639,7 +1666,9 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             lastSyncedAt: new Date(hoursAgo(48).getTime() + 60_000),
           })
           await expire()
-          await expect(read(itemId)).resolves.toMatchObject({ scope: audience })
+          await expect(read(itemId)).resolves.toMatchObject({
+            scope: audience,
+          })
 
           await setSync(tunde.id, { lastSyncedAt: hoursAgo(48) })
           await expire()
@@ -2147,13 +2176,18 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         planCopy,
         readCopy,
       } = await setup(testDb.db, 0, 'ada')
-      const organizerCopy = { ...event(ada.id), guestsCanSeeOtherGuests: false }
+      const organizerCopy = {
+        ...event(ada.id),
+        guestsCanSeeOtherGuests: false,
+      }
       readCopy.mockResolvedValue(planCopy(organizerCopy, ada.id))
       await write(ada.id, organizerCopy)
       const [link] = await links()
       if (link?.meetingItemId == null) throw new Error('Missing calendar link')
       const meeting = await read(link.meetingItemId, tunde.id)
-      expect(meeting).toMatchObject({ scope: membersScope([ada.id, tunde.id]) })
+      expect(meeting).toMatchObject({
+        scope: membersScope([ada.id, tunde.id]),
+      })
       expect(meeting?.body).not.toContain('Attendees')
       await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual(
         [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
@@ -2629,7 +2663,13 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ])
       await write(ada.id, { id: copy.id, status: 'cancelled' })
       await expect(
-        Effect.runPromise(brain.readMeetingByCanonicalKey(workspaceId, key)),
+        Effect.runPromise(
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: key,
+            type: 'meeting',
+          }),
+        ),
       ).resolves.toMatchObject({ summary: 'Cancelled' })
       await expect(links()).resolves.toMatchObject([{ cancelled: true }])
     })

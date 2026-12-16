@@ -165,12 +165,14 @@ import { Route as ApiBrainProposalsIdResolveRouteImport } from './routes/api/bra
 import { Route as ApiChatThreadsIdDocumentsRouteImport } from './routes/api/chat/threads/$id/documents'
 import { Route as ApiChatThreadsIdPermissionRequestsRouteImport } from './routes/api/chat/threads/$id/permission-requests'
 import { Route as ApiChatThreadsIdPrimaryIssueRouteImport } from './routes/api/chat/threads/$id/primary-issue'
+import { Route as ApiChatThreadsIdRatingsRouteImport } from './routes/api/chat/threads/$id/ratings'
 import { Route as ApiChatThreadsIdToolApprovalRouteImport } from './routes/api/chat/threads/$id/tool-approval'
 import { Route as ApiChatThreadsThreadIdDecideAnalysesRouteImport } from './routes/api/chat/threads/$threadId/decide-analyses'
 import { Route as ApiIssuesIdSourceBindingsBindingIdRouteImport } from './routes/api/issues/$id/source-bindings/$bindingId'
 import { Route as ApiTeamsTeamIdMembersMembershipIdRouteImport } from './routes/api/teams/$teamId/members/$membershipId'
 import { Route as ApiTeamsTeamIdRepositoriesRepositoryIdRouteImport } from './routes/api/teams/$teamId/repositories/$repositoryId'
 import { Route as ApiTeamsTeamIdRepositoriesAvailableRouteImport } from './routes/api/teams/$teamId/repositories/available'
+import { Route as ApiWorkspacesIdBrainSyncDrainRouteImport } from './routes/api/workspaces/$id/brain-sync/drain'
 import { Route as ApiWorkspacesIdInvitationsInvitationIdRouteImport } from './routes/api/workspaces/$id/invitations/$invitationId'
 import { Route as ApiWorkspacesIdMembersMemberIdRouteImport } from './routes/api/workspaces/$id/members/$memberId'
 import { Route as AuthenticatedAppSettingsUserManagementTeamsIndexRouteImport } from './routes/_authenticated/_app/settings/user-management/teams/index'
@@ -1003,6 +1005,11 @@ const ApiChatThreadsIdPrimaryIssueRoute =
     path: '/primary-issue',
     getParentRoute: () => ApiChatThreadsIdRoute,
   } as any)
+const ApiChatThreadsIdRatingsRoute = ApiChatThreadsIdRatingsRouteImport.update({
+  id: '/ratings',
+  path: '/ratings',
+  getParentRoute: () => ApiChatThreadsIdRoute,
+} as any)
 const ApiChatThreadsIdToolApprovalRoute =
   ApiChatThreadsIdToolApprovalRouteImport.update({
     id: '/tool-approval',
@@ -1038,6 +1045,12 @@ const ApiTeamsTeamIdRepositoriesAvailableRoute =
     id: '/available',
     path: '/available',
     getParentRoute: () => ApiTeamsTeamIdRepositoriesRoute,
+  } as any)
+const ApiWorkspacesIdBrainSyncDrainRoute =
+  ApiWorkspacesIdBrainSyncDrainRouteImport.update({
+    id: '/brain-sync/drain',
+    path: '/brain-sync/drain',
+    getParentRoute: () => ApiWorkspacesIdRoute,
   } as any)
 const ApiWorkspacesIdInvitationsInvitationIdRoute =
   ApiWorkspacesIdInvitationsInvitationIdRouteImport.update({
@@ -1230,12 +1243,14 @@ export interface FileRoutesByFullPath {
   '/api/chat/threads/$id/documents': typeof ApiChatThreadsIdDocumentsRoute
   '/api/chat/threads/$id/permission-requests': typeof ApiChatThreadsIdPermissionRequestsRoute
   '/api/chat/threads/$id/primary-issue': typeof ApiChatThreadsIdPrimaryIssueRoute
+  '/api/chat/threads/$id/ratings': typeof ApiChatThreadsIdRatingsRoute
   '/api/chat/threads/$id/tool-approval': typeof ApiChatThreadsIdToolApprovalRoute
   '/api/chat/threads/$threadId/decide-analyses': typeof ApiChatThreadsThreadIdDecideAnalysesRoute
   '/api/issues/$id/source-bindings/$bindingId': typeof ApiIssuesIdSourceBindingsBindingIdRoute
   '/api/teams/$teamId/members/$membershipId': typeof ApiTeamsTeamIdMembersMembershipIdRoute
   '/api/teams/$teamId/repositories/$repositoryId': typeof ApiTeamsTeamIdRepositoriesRepositoryIdRouteWithChildren
   '/api/teams/$teamId/repositories/available': typeof ApiTeamsTeamIdRepositoriesAvailableRoute
+  '/api/workspaces/$id/brain-sync/drain': typeof ApiWorkspacesIdBrainSyncDrainRoute
   '/api/workspaces/$id/invitations/$invitationId': typeof ApiWorkspacesIdInvitationsInvitationIdRoute
   '/api/workspaces/$id/members/$memberId': typeof ApiWorkspacesIdMembersMemberIdRoute
   '/settings/user-management/': typeof AuthenticatedAppSettingsUserManagementIndexRoute
@@ -1392,12 +1407,14 @@ export interface FileRoutesByTo {
   '/api/chat/threads/$id/documents': typeof ApiChatThreadsIdDocumentsRoute
   '/api/chat/threads/$id/permission-requests': typeof ApiChatThreadsIdPermissionRequestsRoute
   '/api/chat/threads/$id/primary-issue': typeof ApiChatThreadsIdPrimaryIssueRoute
+  '/api/chat/threads/$id/ratings': typeof ApiChatThreadsIdRatingsRoute
   '/api/chat/threads/$id/tool-approval': typeof ApiChatThreadsIdToolApprovalRoute
   '/api/chat/threads/$threadId/decide-analyses': typeof ApiChatThreadsThreadIdDecideAnalysesRoute
   '/api/issues/$id/source-bindings/$bindingId': typeof ApiIssuesIdSourceBindingsBindingIdRoute
   '/api/teams/$teamId/members/$membershipId': typeof ApiTeamsTeamIdMembersMembershipIdRoute
   '/api/teams/$teamId/repositories/$repositoryId': typeof ApiTeamsTeamIdRepositoriesRepositoryIdRouteWithChildren
   '/api/teams/$teamId/repositories/available': typeof ApiTeamsTeamIdRepositoriesAvailableRoute
+  '/api/workspaces/$id/brain-sync/drain': typeof ApiWorkspacesIdBrainSyncDrainRoute
   '/api/workspaces/$id/invitations/$invitationId': typeof ApiWorkspacesIdInvitationsInvitationIdRoute
   '/api/workspaces/$id/members/$memberId': typeof ApiWorkspacesIdMembersMemberIdRoute
   '/settings/user-management': typeof AuthenticatedAppSettingsUserManagementIndexRoute
@@ -1563,12 +1580,14 @@ export interface FileRoutesById {
   '/api/chat/threads/$id/documents': typeof ApiChatThreadsIdDocumentsRoute
   '/api/chat/threads/$id/permission-requests': typeof ApiChatThreadsIdPermissionRequestsRoute
   '/api/chat/threads/$id/primary-issue': typeof ApiChatThreadsIdPrimaryIssueRoute
+  '/api/chat/threads/$id/ratings': typeof ApiChatThreadsIdRatingsRoute
   '/api/chat/threads/$id/tool-approval': typeof ApiChatThreadsIdToolApprovalRoute
   '/api/chat/threads/$threadId/decide-analyses': typeof ApiChatThreadsThreadIdDecideAnalysesRoute
   '/api/issues/$id/source-bindings/$bindingId': typeof ApiIssuesIdSourceBindingsBindingIdRoute
   '/api/teams/$teamId/members/$membershipId': typeof ApiTeamsTeamIdMembersMembershipIdRoute
   '/api/teams/$teamId/repositories/$repositoryId': typeof ApiTeamsTeamIdRepositoriesRepositoryIdRouteWithChildren
   '/api/teams/$teamId/repositories/available': typeof ApiTeamsTeamIdRepositoriesAvailableRoute
+  '/api/workspaces/$id/brain-sync/drain': typeof ApiWorkspacesIdBrainSyncDrainRoute
   '/api/workspaces/$id/invitations/$invitationId': typeof ApiWorkspacesIdInvitationsInvitationIdRoute
   '/api/workspaces/$id/members/$memberId': typeof ApiWorkspacesIdMembersMemberIdRoute
   '/_authenticated/_app/settings/user-management/': typeof AuthenticatedAppSettingsUserManagementIndexRoute
@@ -1733,12 +1752,14 @@ export interface FileRouteTypes {
     | '/api/chat/threads/$id/documents'
     | '/api/chat/threads/$id/permission-requests'
     | '/api/chat/threads/$id/primary-issue'
+    | '/api/chat/threads/$id/ratings'
     | '/api/chat/threads/$id/tool-approval'
     | '/api/chat/threads/$threadId/decide-analyses'
     | '/api/issues/$id/source-bindings/$bindingId'
     | '/api/teams/$teamId/members/$membershipId'
     | '/api/teams/$teamId/repositories/$repositoryId'
     | '/api/teams/$teamId/repositories/available'
+    | '/api/workspaces/$id/brain-sync/drain'
     | '/api/workspaces/$id/invitations/$invitationId'
     | '/api/workspaces/$id/members/$memberId'
     | '/settings/user-management/'
@@ -1895,12 +1916,14 @@ export interface FileRouteTypes {
     | '/api/chat/threads/$id/documents'
     | '/api/chat/threads/$id/permission-requests'
     | '/api/chat/threads/$id/primary-issue'
+    | '/api/chat/threads/$id/ratings'
     | '/api/chat/threads/$id/tool-approval'
     | '/api/chat/threads/$threadId/decide-analyses'
     | '/api/issues/$id/source-bindings/$bindingId'
     | '/api/teams/$teamId/members/$membershipId'
     | '/api/teams/$teamId/repositories/$repositoryId'
     | '/api/teams/$teamId/repositories/available'
+    | '/api/workspaces/$id/brain-sync/drain'
     | '/api/workspaces/$id/invitations/$invitationId'
     | '/api/workspaces/$id/members/$memberId'
     | '/settings/user-management'
@@ -2065,12 +2088,14 @@ export interface FileRouteTypes {
     | '/api/chat/threads/$id/documents'
     | '/api/chat/threads/$id/permission-requests'
     | '/api/chat/threads/$id/primary-issue'
+    | '/api/chat/threads/$id/ratings'
     | '/api/chat/threads/$id/tool-approval'
     | '/api/chat/threads/$threadId/decide-analyses'
     | '/api/issues/$id/source-bindings/$bindingId'
     | '/api/teams/$teamId/members/$membershipId'
     | '/api/teams/$teamId/repositories/$repositoryId'
     | '/api/teams/$teamId/repositories/available'
+    | '/api/workspaces/$id/brain-sync/drain'
     | '/api/workspaces/$id/invitations/$invitationId'
     | '/api/workspaces/$id/members/$memberId'
     | '/_authenticated/_app/settings/user-management/'
@@ -3238,6 +3263,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiChatThreadsIdPrimaryIssueRouteImport
       parentRoute: typeof ApiChatThreadsIdRoute
     }
+    '/api/chat/threads/$id/ratings': {
+      id: '/api/chat/threads/$id/ratings'
+      path: '/ratings'
+      fullPath: '/api/chat/threads/$id/ratings'
+      preLoaderRoute: typeof ApiChatThreadsIdRatingsRouteImport
+      parentRoute: typeof ApiChatThreadsIdRoute
+    }
     '/api/chat/threads/$id/tool-approval': {
       id: '/api/chat/threads/$id/tool-approval'
       path: '/tool-approval'
@@ -3279,6 +3311,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/api/teams/$teamId/repositories/available'
       preLoaderRoute: typeof ApiTeamsTeamIdRepositoriesAvailableRouteImport
       parentRoute: typeof ApiTeamsTeamIdRepositoriesRoute
+    }
+    '/api/workspaces/$id/brain-sync/drain': {
+      id: '/api/workspaces/$id/brain-sync/drain'
+      path: '/brain-sync/drain'
+      fullPath: '/api/workspaces/$id/brain-sync/drain'
+      preLoaderRoute: typeof ApiWorkspacesIdBrainSyncDrainRouteImport
+      parentRoute: typeof ApiWorkspacesIdRoute
     }
     '/api/workspaces/$id/invitations/$invitationId': {
       id: '/api/workspaces/$id/invitations/$invitationId'
@@ -3825,12 +3864,14 @@ interface ApiWorkspacesIdRouteChildren {
   ApiWorkspacesIdInvitationsRoute: typeof ApiWorkspacesIdInvitationsRouteWithChildren
   ApiWorkspacesIdMembersRoute: typeof ApiWorkspacesIdMembersRouteWithChildren
   ApiWorkspacesIdTeamSettingsRoute: typeof ApiWorkspacesIdTeamSettingsRoute
+  ApiWorkspacesIdBrainSyncDrainRoute: typeof ApiWorkspacesIdBrainSyncDrainRoute
 }
 
 const ApiWorkspacesIdRouteChildren: ApiWorkspacesIdRouteChildren = {
   ApiWorkspacesIdInvitationsRoute: ApiWorkspacesIdInvitationsRouteWithChildren,
   ApiWorkspacesIdMembersRoute: ApiWorkspacesIdMembersRouteWithChildren,
   ApiWorkspacesIdTeamSettingsRoute: ApiWorkspacesIdTeamSettingsRoute,
+  ApiWorkspacesIdBrainSyncDrainRoute: ApiWorkspacesIdBrainSyncDrainRoute,
 }
 
 const ApiWorkspacesIdRouteWithChildren = ApiWorkspacesIdRoute._addFileChildren(
@@ -3904,6 +3945,7 @@ interface ApiChatThreadsIdRouteChildren {
   ApiChatThreadsIdDocumentsRoute: typeof ApiChatThreadsIdDocumentsRoute
   ApiChatThreadsIdPermissionRequestsRoute: typeof ApiChatThreadsIdPermissionRequestsRoute
   ApiChatThreadsIdPrimaryIssueRoute: typeof ApiChatThreadsIdPrimaryIssueRoute
+  ApiChatThreadsIdRatingsRoute: typeof ApiChatThreadsIdRatingsRoute
   ApiChatThreadsIdToolApprovalRoute: typeof ApiChatThreadsIdToolApprovalRoute
 }
 
@@ -3912,6 +3954,7 @@ const ApiChatThreadsIdRouteChildren: ApiChatThreadsIdRouteChildren = {
   ApiChatThreadsIdPermissionRequestsRoute:
     ApiChatThreadsIdPermissionRequestsRoute,
   ApiChatThreadsIdPrimaryIssueRoute: ApiChatThreadsIdPrimaryIssueRoute,
+  ApiChatThreadsIdRatingsRoute: ApiChatThreadsIdRatingsRoute,
   ApiChatThreadsIdToolApprovalRoute: ApiChatThreadsIdToolApprovalRoute,
 }
 

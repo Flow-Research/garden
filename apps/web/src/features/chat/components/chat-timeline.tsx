@@ -12,6 +12,20 @@
  */
 
 import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
+import {
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
+import { useLoaderData } from '@tanstack/react-router'
+import { toast } from 'sonner'
+import {
+  listChatMessageRatings,
+  saveChatMessageRating,
+  type ChatMessageRating,
+  type ChatMessageRatingEntry,
+} from '@/lib/api/chat-threads'
 import { Check, Copy, RefreshCw, ThumbsDown, ThumbsUp, X } from 'lucide-react'
 import { Button } from '@garden/ui/components/ui/button'
 import { Spinner } from '@garden/ui/components/ui/spinner'
@@ -26,13 +40,15 @@ import {
   Conversation,
   ConversationScrollButton,
 } from '@/components/ai-elements/conversation'
-import type { ChatUiMessage } from '../chat-runtime-provider'
+import type { ChatUiMessage, RealtimeStatus } from '../chat-runtime-provider'
 import type { GardenArtifactData } from '@/features/artifacts/artifact-renderer'
 import type { DocumentCitationAnnotation } from './chat-document-panel'
 import {
+  isInternalChatMessage,
   MessageCitations,
   MessageOrderedParts,
   MessageSources,
+  stripGardenInternalDocumentContext,
   type ApprovalGroup,
 } from './chat-message-parts'
 import {
@@ -43,11 +59,6 @@ import { MessageFiles } from './chat-message-files'
 import { isToolUIPart } from 'ai'
 import { isToolPartActive } from './chat-tool-state'
 import { useDevSettingsStore } from '@/features/settings/dev-settings-store'
-import type { RealtimeStatus } from '../chat-runtime-provider'
-import {
-  isInternalChatMessage,
-  stripGardenInternalDocumentContext,
-} from './chat-message-parts'
 import { normalizeStatus } from './composer'
 
 // Local helpers (formerly in agent-interaction-screen.tsx)
@@ -79,21 +90,24 @@ function MessageActionButton({
   label,
   onClick,
   pressed,
+  disabled,
 }: {
   children: ReactNode
   label: string
   onClick: () => void
   pressed?: boolean
+  disabled?: boolean
 }) {
   return (
     <button
       type="button"
       aria-label={label}
       aria-pressed={pressed}
+      disabled={disabled}
       onClick={onClick}
       title={label}
       className={cn(
-        'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded',
+        'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded disabled:cursor-default disabled:opacity-50',
         'text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
         pressed && 'text-foreground',
       )}
@@ -121,25 +135,24 @@ export function CopyButton({ text }: { text: string }) {
   )
 }
 
-/**
- * Thumbs up / down on an assistant reply.
- *
- * The design pairs a rating with the copy action in the footer. There is no
- * feedback endpoint or table behind it yet, so the choice is held in component
- * state: the control shows what the reader picked and lets them take it back,
- * and it deliberately claims nothing more than that. When a feedback mutation
- * lands, replace the `setRating` calls with it — the markup does not change.
- */
-function MessageFeedback() {
-  const [rating, setRating] = useState<'up' | 'down' | null>(null)
-  const toggle = (next: 'up' | 'down') =>
-    setRating((current) => (current === next ? null : next))
+function MessageFeedback({
+  rating,
+  disabled,
+  onRate,
+}: {
+  rating: ChatMessageRating | null
+  disabled: boolean
+  onRate: (rating: ChatMessageRating | null) => void
+}) {
+  const toggle = (next: ChatMessageRating) =>
+    onRate(rating === next ? null : next)
 
   return (
     <>
       <MessageActionButton
         label="Good response"
         onClick={() => toggle('up')}
+        disabled={disabled}
         pressed={rating === 'up'}
       >
         <ThumbsUp className="size-4" />
@@ -147,12 +160,94 @@ function MessageFeedback() {
       <MessageActionButton
         label="Bad response"
         onClick={() => toggle('down')}
+        disabled={disabled}
         pressed={rating === 'down'}
       >
         <ThumbsDown className="size-4" />
       </MessageActionButton>
     </>
   )
+}
+
+const chatRatingsKey = (sessionId: string, userId: string) =>
+  ['chat', 'reply-ratings', sessionId, userId] as const
+const saveChatRatingKey = (sessionId: string, userId: string) =>
+  ['save-chat-reply-rating', sessionId, userId] as const
+
+type ChatRatingChange = {
+  messageId: string
+  rating: ChatMessageRating | null
+}
+
+function useChatRatings(sessionId: string, enabled: boolean) {
+  const { user } = useLoaderData({ from: '/_authenticated' })
+  const userId = user.id
+  const queryClient = useQueryClient()
+  const queryKey = chatRatingsKey(sessionId, userId)
+  const mutationKey = saveChatRatingKey(sessionId, userId)
+  const query = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => listChatMessageRatings(sessionId, signal),
+    enabled,
+    staleTime: 0,
+  })
+  const { mutate } = useMutation({
+    mutationKey,
+    mutationFn: ({ messageId, rating }: ChatRatingChange) =>
+      saveChatMessageRating(sessionId, messageId, rating),
+    onSuccess: async ({ messageId, rating }) => {
+      // Discard any GET started while the write was in flight.
+      await queryClient.cancelQueries({ queryKey, exact: true })
+      queryClient.setQueryData<{ ratings: ChatMessageRatingEntry[] }>(
+        queryKey,
+        (previous) => {
+          const ratings = (previous?.ratings ?? []).filter(
+            (entry) => entry.messageId !== messageId,
+          )
+          if (rating !== null) ratings.push({ messageId, rating })
+          return { ratings }
+        },
+      )
+      void queryClient.invalidateQueries({ queryKey, exact: true })
+    },
+    onError: () => toast.error('Could not save your response rating.'),
+  })
+  // A different chat can start its own mutation while this chat is still saving.
+  const [pending] = useMutationState({
+    filters: { mutationKey, exact: true, status: 'pending' },
+    select: (entry) => entry.state.variables as ChatRatingChange | undefined,
+  })
+  const ratings = useMemo(
+    () =>
+      new Map(
+        query.data?.ratings.map(({ messageId, rating }) => [messageId, rating]),
+      ),
+    [query.data],
+  )
+  const rate = useCallback(
+    (messageId: string, rating: ChatMessageRating | null) => {
+      if (!query.data) return
+      if (
+        queryClient.isMutating({
+          mutationKey: saveChatRatingKey(sessionId, userId),
+          exact: true,
+        })
+      )
+        return
+      mutate({ messageId, rating })
+    },
+    [mutate, query.data, queryClient, sessionId, userId],
+  )
+
+  return {
+    ratings,
+    pending,
+    rate,
+    ready: query.data !== undefined,
+    failed: query.isError && !query.data,
+    retrying: query.isFetching,
+    retry: query.refetch,
+  }
 }
 
 export function ChatError({
@@ -238,6 +333,7 @@ export function ChatError({
 const ChatTimelineComponent = ({
   debugMode,
   sessionId,
+  canRateReplies,
   messages,
   error,
   status,
@@ -255,6 +351,7 @@ const ChatTimelineComponent = ({
 }: {
   debugMode: boolean
   sessionId: string
+  canRateReplies: boolean
   messages: ChatUiMessage[]
   error: Error | null
   status: RealtimeStatus
@@ -287,6 +384,12 @@ const ChatTimelineComponent = ({
   isRetrying?: boolean
   forcePendingActivity?: boolean
 }) => {
+  const { ratings, pending, rate, ready, failed, retrying, retry } =
+    useChatRatings(
+      sessionId,
+      canRateReplies &&
+        messages.some((message) => message.role === 'assistant'),
+    )
   const normalizedStatus = normalizeStatus(status)
   const latestMessage = messages[messages.length - 1]
   const latestParts = latestMessage?.parts ?? []
@@ -368,6 +471,8 @@ const ChatTimelineComponent = ({
       const text = getDisplayText(item.message)
       const isLatestStreaming =
         isStreaming && item.message.id === latestMessage?.id
+      const isRecoveringReply =
+        isRecovering && item.message.id === latestMessage?.id
       // `MessageContent` is now the user bubble itself, so attachments have to
       // sit outside it — the design shows the file card above the bubble, and
       // leaving it inside painted the card on brand green. It becomes a direct
@@ -407,22 +512,40 @@ const ChatTimelineComponent = ({
           {text ? (
             <MessageFooter>
               <CopyButton text={text} />
-              {item.message.role === 'assistant' ? <MessageFeedback /> : null}
+              {canRateReplies &&
+              item.message.role === 'assistant' &&
+              !isLatestStreaming &&
+              !isRecoveringReply ? (
+                <MessageFeedback
+                  rating={
+                    pending?.messageId === item.message.id
+                      ? pending.rating
+                      : (ratings.get(item.message.id) ?? null)
+                  }
+                  disabled={!ready || Boolean(pending)}
+                  onRate={(rating) => rate(item.message.id, rating)}
+                />
+              ) : null}
             </MessageFooter>
           ) : null}
         </Message>
       )
     },
     [
+      canRateReplies,
       debugMode,
+      isRecovering,
       isRetrying,
       isStreaming,
       latestMessage?.id,
-      normalizedStatus,
       onOpenCitation,
       onOpenDocument,
       onResolveToolApproval,
       onRetry,
+      pending,
+      rate,
+      ratings,
+      ready,
       resolvedApprovalIds,
       resolvedPermissionRequestIds,
       resolvingToolCallIds,
@@ -430,18 +553,31 @@ const ChatTimelineComponent = ({
   )
 
   return (
-    <Conversation
-      key={sessionId}
-      className="min-h-0 flex-1"
-      data={rows}
-      drawDistance={600}
-      estimateItemSize={90}
-      getItemKey={getChatTimelineRowKey}
-      initialContainerPoolRatio={3}
-      renderItem={renderTimelineRow}
-    >
-      <ConversationScrollButton className="rounded-full text-xs" />
-    </Conversation>
+    <>
+      <Conversation
+        key={sessionId}
+        className="min-h-0 flex-1"
+        data={rows}
+        drawDistance={600}
+        estimateItemSize={90}
+        getItemKey={getChatTimelineRowKey}
+        initialContainerPoolRatio={3}
+        renderItem={renderTimelineRow}
+      >
+        <ConversationScrollButton className="rounded-full text-xs" />
+      </Conversation>
+      {canRateReplies && failed ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="my-1 shrink-0 self-center"
+          disabled={retrying}
+          onClick={() => void retry()}
+        >
+          Reload response ratings
+        </Button>
+      ) : null}
+    </>
   )
 }
 
