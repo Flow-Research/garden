@@ -16,6 +16,8 @@ import type { R2BucketLike } from '@garden/brain/services/raw-file-store'
 import { getPooledDb } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
 import { createBrainTools, type BrainToolContext } from './agent-tools/brain'
+import { brainToolViewer } from './agent-tools/brain'
+import { brainWriteProposalPayloadSchema } from '@garden/db/validation'
 
 export const BRAIN_WRITE_BACK_TOOL_NAMES = [
   'brain_search',
@@ -128,6 +130,19 @@ const proposeInputSchema = z
     sensitive: z
       .boolean()
       .describe('True when the claim is private or sensitive.'),
+    proposalType: z
+      .enum(['knowledge', 'decision'])
+      .optional()
+      .describe('Use decision for a meeting decision; otherwise use knowledge.'),
+    sourceMeetingItemId: z.string().trim().min(1).optional(),
+    supportingPassage: z.string().trim().min(1).max(10000).optional(),
+    links: z
+      .object({
+        decidedByItemId: z.string().trim().min(1).nullable(),
+        aboutProjectItemId: z.string().trim().min(1).nullable(),
+      })
+      .strict()
+      .optional(),
     scope: z
       .enum(['org', 'user'])
       .optional()
@@ -198,6 +213,22 @@ export function createBrainWriteBackTools(
         return { ok: false, error: 'No active run context.' }
       }
       const scope = input.scope ?? 'org'
+      let decisionSourceMeetingItemId: string | undefined
+      if (input.proposalType === 'decision') {
+        const payload = brainWriteProposalPayloadSchema.safeParse({
+          proposalType: input.proposalType,
+          claim: input.claim,
+          kind: input.kind,
+          sourceMeetingItemId: input.sourceMeetingItemId,
+          supportingPassage: input.supportingPassage,
+          links: input.links,
+        })
+        if (!payload.success)
+          return { ok: false, error: 'Invalid decision proposal.' }
+        if (payload.data.proposalType !== 'decision')
+          return { ok: false, error: 'Invalid decision proposal.' }
+        decisionSourceMeetingItemId = payload.data.sourceMeetingItemId
+      }
       if (scope === 'user' && context.userId === undefined) {
         return { ok: true, action: 'skipped' }
       }
@@ -229,6 +260,37 @@ export function createBrainWriteBackTools(
         const searchContext = await dependencies.getContext('brain_search')
         if (searchContext === null)
           return { ok: false, error: 'Brain read is not permitted.' }
+        if (input.proposalType === 'decision') {
+          const sourceMeetingItemId = decisionSourceMeetingItemId
+          if (sourceMeetingItemId === undefined)
+            return { ok: false, error: 'Invalid decision proposal.' }
+          const sourceHits = await Effect.runPromise(
+            Effect.flatMap(Brain, (brain) =>
+              brain.search({
+                tenantId: WorkspaceId.make(context.workspaceId),
+                query: sourceMeetingItemId,
+                k: 20,
+                viewer: brainToolViewer(searchContext),
+              }),
+            ).pipe(
+              Effect.provide(layer),
+              Effect.match({
+                onFailure: () => null,
+                onSuccess: (hits) => hits,
+              }),
+            ),
+          )
+          const sourceMeeting =
+            sourceHits === null
+              ? undefined
+              : sourceHits.find(
+                  (hit) =>
+                    hit.item.id === sourceMeetingItemId &&
+                    hit.item.type === 'meeting',
+                )
+          if (sourceMeeting === undefined)
+            return { ok: false, error: 'Decision source meeting is not readable.' }
+        }
         const duplicateCheck = await Effect.runPromise(
           Effect.flatMap(Brain, (brain) =>
             brain.search({
@@ -327,8 +389,16 @@ export function createBrainWriteBackTools(
             claimHash: candidate.claimHash,
             claim: input.claim,
             kind: input.kind,
+            proposalType: input.proposalType ?? 'knowledge',
             confidence: input.confidence,
             scope: resolvedScope,
+            ...(input.proposalType === 'decision'
+              ? {
+                  sourceMeetingItemId: input.sourceMeetingItemId,
+                  supportingPassage: input.supportingPassage,
+                  links: input.links,
+                }
+              : {}),
             ...(context.userId === undefined
               ? {}
               : { assignedReviewerId: context.userId }),
