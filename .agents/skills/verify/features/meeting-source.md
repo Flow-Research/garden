@@ -20,7 +20,18 @@ Cloudflare local development runs Cron Triggers on demand. Invoke the configured
 curl -fsS 'http://localhost:3000/cdn-cgi/handler/scheduled?cron=%2A%2F5%20%2A%20%2A%20%2A%20%2A&format=json'
 ```
 
-Without `time`, the delivery uses the current time. A top-of-hour delivery retries failed calendars. Replaying a delivery reuses its Workflow ID. To check catch-up on a disposable test calendar, set `week_notes_through` to two hours ago and `full_notes_through` to now. Invoke the five-minute schedule. Confirm the seven-day scan advances only the hourly checkpoint. Set `full_notes_through` to two days ago and invoke again with a distinct time. Both checkpoints should advance. Reconnecting also requests a full scan.
+Without `time`, the delivery uses the current time. A top-of-hour delivery retries failed calendars. Replaying a delivery reuses its Workflow ID.
+
+For catch-up, use a disposable local calendar with no other scheduler or manual deliveries. Wait for all queued and active runs to finish. Confirm `status = 'idle'` and `notes_run_id IS NULL`. Keep the connection unchanged throughout the test.
+
+1. Capture an unused delivery time with `T=$(node -p 'Date.now()')` after the last connection. Set `full_notes_through` to `to_timestamp(T / 1000.0)` and `week_notes_through` to two hours earlier, substituting the numeric value of `T` in SQL. Use that same millisecond timestamp below. It covers the latest daily slot and precedes the next one, even if the wall clock crosses a slot during setup.
+2. Run the command and wait for notes to finish. Only `week_notes_through` should advance to `T`.
+
+   ```sh
+   curl -fsS "http://localhost:3000/cdn-cgi/handler/scheduled?cron=%2A%2F5%20%2A%20%2A%20%2A%20%2A&time=$T&format=json"
+   ```
+
+3. Set `full_notes_through` to two days before `T`. Capture a new, later `T` and repeat the command. Both checkpoints should advance to the new time. Reconnecting also requests a full scan.
 
 Run access expiry separately. Verify that it starts no syncs and that the five-minute handler never runs expiry.
 
