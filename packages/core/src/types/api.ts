@@ -73,6 +73,8 @@ export interface SearchIssuesResponse {
 export interface UpdateMeRequest {
   name?: string
   avatar_url?: string
+  /** Records that the product tour ended; the server stamps the time. */
+  product_tour_completed?: true
 }
 
 export interface CreateMemberRequest {

@@ -3,7 +3,7 @@ title: Brain keeps HelixDB private behind a gateway and Garden's server
 description: How Garden's Brain reaches HelixDB through an authenticated Caddy gateway, and why workspace isolation lives in Garden's server code rather than the gateway.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-11-10
+last_reviewed: 2026-12-10
 ---
 
 Brain is Garden's graph and vector memory. It stores workspace knowledge in HelixDB. HelixDB accepts query payloads that the caller builds, so whoever can reach it can read or write any record. The whole design follows from that fact: HelixDB is never public, and only Garden's server builds queries.
@@ -46,7 +46,11 @@ The secret is server-only. It never reaches browsers, client bundles, logs, or A
 
 Because the gateway only checks the secret, Garden's server must enforce workspace isolation itself. The gateway deliberately does not parse or change queries.
 
-That job belongs to `packages/brain`. The `Brain` service in `packages/brain/src/services/Brain.ts` builds the queries and stamps each record with its `workspace_id`. `packages/brain/src/domain/scope.ts` adds a finer scope inside a workspace: `org`, `team`, or `user`. `canViewScope` decides whether a viewer may see a record.
+That job belongs to `packages/brain`. The `Brain` service in `packages/brain/src/services/Brain.ts` builds the queries and stamps each record with its `workspace_id`. `packages/brain/src/domain/scope.ts` defines four scopes inside a workspace (`org`, `team`, `user`, and `members`). `canViewScope` decides whether a viewer may see a record.
+
+Helix stores the `members` scope as `scope_kind = 'members'` with a `scope_user_ids` string array of 1–50 non-empty user IDs, generous for a meeting invite ([C7](https://github.com/Flow-Research/garden/issues/512)). The `membersScope` constructor deduplicates and sorts the IDs before write validation. Only viewers whose user ID appears in the array can see the item.
+
+Helix ranks search candidates before Garden checks visibility, so restricted items can occupy ranked result slots for viewers who cannot see them.
 
 The rules this layer follows:
 
@@ -54,6 +58,38 @@ The rules this layer follows:
 - Every read and write carries the workspace id.
 - One workspace cannot read or change another workspace's records.
 - Agents and automations use typed Brain operations, not raw queries.
+
+## Semantic item types
+
+Brain stores a semantic `type` beside the free-text `kind`. The core values are `person`, `team`, `project`, `task`, `meeting`, `document`, and `decision`. The `file`, `section`, and `note` labels still identify Helix storage classes. They are separate from both fields.
+
+Garden validates `type` when it writes an item. A missing or unknown value on a read becomes no type, so old or malformed values do not make item reads fail. Agent notes stay untyped. Agent tools, write-back approval, and metadata updates cannot set the field.
+
+Uploaded file parents carry `type=document`. Their section children stay untyped and remain attached with `HAS_SECTION`. The manual backfill changes only `type` for every item under the File storage label, whatever its `kind`. It has dry-run and apply modes. Run it on garden-dev before production.
+
+The C2 field mapping and open implementation choices are in [Brain item types](../features/brain-item-types.md). A type-filtered search is not enabled yet. Helix search must filter its candidate set before ranking text results.
+
+![Brain flow](../../diagrams/brain-flow.drawio.svg)
+
+Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) stores Meeting titles, times and attendee names as keyword-searchable metadata with an attendee-only scope. [Attached Gemini notes](../features/meeting-notes.md) become Note storage Documents keyed `gdrive:<fileId>`, linked through `HAS_NOTES`. Revision-guarded writes and deletes keep notes within the Meeting audience, intersecting audiences for shared files. Agents read back what their workspace and scope allow.
+
+## When a run is written back
+
+A finished issue or automation run adds what it learned to the Brain before its `RunWorkflow` reports the run complete. Only a run whose last turn ends `succeeded` or `blocked` (issues) or `completed` (automations) is written back. That turn's completion carries the issue context generation that produced the run's summary.
+
+The write-back has the same submit-and-wait shape as a run turn:
+
+1. `brain-write-back-submit` calls `AgentDO.submitBrainWriteBack`. It reads the run's status, workspace, owner and summary from the issue facet of that context generation, so a later context reset cannot move the check to another context. It skips runs with no workspace or an empty summary. Otherwise it submits one write-back turn to the run's write-back facet, with the submission id `brain-write-back:<kind>:<runId>:<attempt>`.
+2. The Workflow waits for the write-back facet's `onSubmissionStatus` event, bounded the way a run turn's wait is, reading Think's submission status after each timeout.
+3. `brain-write-back-finish` calls `AgentDO.finishBrainWriteBack`, which reads how the turn ended and deletes the facet.
+
+A run gets up to three write-back attempts, the same bound `TURN_RETRIES` gives a run turn's step. Attempt 1 uses the step names above, so instances started before attempts existed replay onto them. Each later attempt adds `-<attempt>` to every name (`brain-write-back-submit-2`, `brain-write-back-2`, `brain-write-back-finish-2`) and submits under its own submission id, so a late event from a failed turn cannot settle the next one. A turn that ends in error starts the next attempt. When the third attempt fails, the Workflow logs `run_workflow.brain_write_back_failed` with the attempt count, and the run keeps its status.
+
+A turn that is still not terminal after the wait ends the write-back with the same log and no new attempt. Deleting its facet calls `ctx.facets.delete`, which the Agents SDK documents as aborting a running facet, but the SDK discards an error from that call and the runner only logs a failed release. Nothing proves the old turn stopped, so a second turn could otherwise run beside it.
+
+The same claim is filed at most once per run. Within an attempt, a retried submit reattaches to the same submission, and Think's submission recovery resumes a turn cut off by an eviction. Across attempts, the tool context keeps the per-run id `brain-write-back:<kind>:<runId>`. A proposal's operation key is that id plus the claim hash, and the unique `(workspace_id, claim_hash)` index stops a second proposal of the claim from any run. A direct write upserts on the claim hash as its canonical key. Both checks compare exact claim text, so an attempt that words a claim differently files it as a new claim. A completed write-back is not run again because the Workflow instance id is the run id, no Garden code restarts run Workflows, and replay returns each attempt's cached steps. A summary read that fails on the database throws, so the submit step retries it. A refused Brain grant skips the run.
+
+The run's ledger row is final before this step starts. The facet writes `succeeded` or `completed` during the run's last turn, so the board shows a run as finished while its write-back may still be running. Read the Brain after the Workflow instance completes, not after the run row changes. [Known gaps](../../reference/known-gaps.md) tracks the visible half of this.
 
 ## Storage is local for now
 

@@ -160,9 +160,11 @@ export const viewStoreSlice = (
       if (state.statusFilters.length === 0) {
         return { statusFilters: ALL_STATUSES.filter((s) => s !== status) }
       }
-      return {
-        statusFilters: state.statusFilters.filter((s) => s !== status),
-      }
+      const remaining = state.statusFilters.filter((s) => s !== status)
+      // An empty filter means "every status", so hiding the last selected
+      // status would bring every column back. Keep it instead.
+      if (remaining.length === 0) return state
+      return { statusFilters: remaining }
     }),
   showStatus: (status) =>
     set((state) => {

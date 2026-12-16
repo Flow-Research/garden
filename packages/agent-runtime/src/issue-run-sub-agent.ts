@@ -4,6 +4,7 @@ import {
   ensureBrainRunHistory,
   loadBrainRunAuthority,
   type BrainRunOrigin,
+  isTransientBrainAuthorityFailure,
 } from './brain-run-authority'
 import { ensureIssueBrainAudience } from './issue-brain-audience'
 import { issueIdFromFacetName } from './issue-agent-context'
@@ -227,7 +228,9 @@ export class IssueRunSubAgent extends RunSubAgentBase<
         )
         if (binding.isErr())
           throw this.runError({
-            code: 'runtime_failed',
+            code: isTransientBrainAuthorityFailure(binding.error)
+              ? 'database_failed'
+              : 'runtime_failed',
             message: binding.error.message,
           })
         const access = await this.ensureBrainGrantHistory({
@@ -241,7 +244,9 @@ export class IssueRunSubAgent extends RunSubAgentBase<
         })
         if (access.isErr())
           throw this.runError({
-            code: 'runtime_failed',
+            code: isTransientBrainAuthorityFailure(access.error)
+              ? 'database_failed'
+              : 'runtime_failed',
             message: access.error.message,
           })
       },
@@ -340,6 +345,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
     return {
       workspaceId: loaded.runState.workspaceId,
       userId: undefined,
+      teamIds: [],
     }
   }
 
@@ -415,6 +421,12 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       catch: (cause) => cause,
     })
     if (grant.isErr()) {
+      // A failed query is retried by the Workflow step; a refusal is final.
+      if (
+        IssueRunSubAgentError.is(grant.error) &&
+        grant.error.code === 'database_failed'
+      )
+        throw grant.error
       console.info('agent_runtime.brain_summary_denied', {
         runId,
         reason: 'brain_summary_authority_unavailable',
@@ -472,9 +484,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       },
       catch: (cause) => this.dbError('read issue run summary', cause),
     })
-    if (result.isErr()) {
-      return { workspaceId: null, ownerUserId: null, summary: '' }
-    }
+    if (result.isErr()) throw result.error
     return result.value
   }
 
@@ -1120,6 +1130,8 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       await ensureBrainRunHistory({
         identity: `${origin.runKind}:${origin.workspaceId}:${origin.agentId}:${origin.ownerUserId}`,
         permissions: authority.value.permissions,
+        // Issue runs read with the org audience, so their history has no Teams.
+        teamIds: [],
         exposeTool,
         marker: this.getConfig<{ brainGrantHistory?: unknown }>()
           ?.brainGrantHistory,

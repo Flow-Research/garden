@@ -24,6 +24,8 @@ import {
   workspacePermissions,
 } from '@/lib/server/workspace-permissions'
 import {
+  isProjectReferenceError,
+  isWorkspaceProject,
   isWorkspaceIssue,
   isWorkspaceParticipant,
 } from '@/lib/server/workspace-refs'
@@ -186,6 +188,13 @@ export const Route = createFileRoute('/api/issues')({
           return badRequest('Parent issue is not in this workspace')
         }
 
+        if (
+          body.project_id &&
+          !(await isWorkspaceProject(db, workspaceId, body.project_id))
+        ) {
+          return badRequest('Project not found in this workspace')
+        }
+
         const issueResult = await createIssue({
           databaseUrl: appEnv.HYPERDRIVE.connectionString,
           workspaceId,
@@ -208,8 +217,11 @@ export const Route = createFileRoute('/api/issues')({
           dueDate: body.due_date ? new Date(body.due_date) : null,
           attachmentIds: body.attachment_ids,
         })
-        if (issueResult.isErr())
+        if (issueResult.isErr()) {
+          if (isProjectReferenceError(issueResult.error))
+            return badRequest('Project not found in this workspace')
           return teamCreateErrorResponse(issueResult.error)
+        }
         const issue = issueResult.value
         appContext.waitUntil(
           publishWorkspaceEvent(appContext.env, workspaceId, {

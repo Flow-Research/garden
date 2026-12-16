@@ -151,6 +151,7 @@ export const makeBrainFileIngestionLayer = (
             {
               tenantId: WorkspaceId.make(input.workspaceId),
               kind: Kind.make('file'),
+              type: 'document',
               label: normalizeDownloadFilename(input.file.name),
               r2Key: input.r2Key,
               sizeBytes: input.file.size,

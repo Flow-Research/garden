@@ -3,7 +3,7 @@ title: Write a database migration
 description: Change the Garden Postgres schema by editing the Drizzle schema, generating a migration, and applying it.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-03
+last_reviewed: 2026-12-08
 ---
 
 The Drizzle schema in `packages/db/src/schema/` is the source of truth. Migrations in `packages/db/drizzle/` are generated from it. Do not write schema SQL by hand.
@@ -35,7 +35,8 @@ The `@garden/db` scripts load the root `.env` through `scripts/run-with-root-env
    pnpm --filter @garden/db db:check
    ```
 
-7. Commit the schema change, the `.sql` file, and the `meta/` changes together.
+7. If the migration adds a foreign key to a busy table such as `user`, or otherwise locks one, add `SET LOCAL lock_timeout = '5s';` as its first statement. The deploy then fails quickly instead of blocking writes while it waits, and you can run it again. `0073_calendar_sync.sql` is an example. Add the line again if you regenerate the migration.
+8. Commit the schema change, the `.sql` file, and the `meta/` changes together.
 
 ## Write a data migration
 

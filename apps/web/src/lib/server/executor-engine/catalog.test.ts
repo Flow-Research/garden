@@ -279,6 +279,30 @@ describe('Executor server-owned preset catalog', () => {
     )
   })
 
+  it('leads Featured with the priority apps, then the rest by name', async () => {
+    const response = await Effect.runPromise(getFeaturedExecutorCatalog())
+    const priority = [
+      'executor:google_gmail',
+      'executor:google_calendar',
+      'executor:slack',
+      'executor:google_drive',
+      'discord.com',
+      'executor:figma_api',
+      'github.com',
+      'executor:gitlab',
+    ]
+
+    expect(
+      response.entries
+        .slice(0, priority.length)
+        .map((entry) => String(entry.providerId)),
+    ).toEqual(priority)
+    const rest = response.entries
+      .slice(priority.length)
+      .map((entry) => entry.name)
+    expect(rest).toEqual([...rest].sort())
+  })
+
   it('keeps GitHub on native/hosted paths and Executor GitHub presets disabled', () => {
     const presetIds = providers.flatMap((provider) =>
       provider.candidates.flatMap((candidate: CatalogCandidate) =>

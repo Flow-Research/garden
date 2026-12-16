@@ -2,9 +2,14 @@ import { and, desc, eq, ne } from 'drizzle-orm'
 import { Result } from 'better-result'
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
+import {
+  isProjectReferenceError,
+  isWorkspaceProject,
+} from '@/lib/server/workspace-refs'
 import { requireReturnedRow, schema } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import {
+  AutomationApiError,
   automationErr,
   automationOk,
   ensureAgentInWorkspace,
@@ -22,12 +27,18 @@ import {
 } from '@/lib/server/workspace-permissions'
 import { GARDEN_ANALYTICS_EVENTS } from '@garden/observability/analytics/events'
 import { capturePostHogEvent } from '@/lib/posthog-server'
+import { createGardenLogger } from '@garden/observability/logger'
 import {
   automationsListSearchSchema,
   createAutomationBodySchema,
   parseJsonBody,
   parseSearchParams,
 } from '@/lib/server/validation/automations'
+
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'automations-api',
+})
 
 export const Route = createFileRoute('/api/automations')({
   server: {
@@ -130,71 +141,104 @@ export const Route = createFileRoute('/api/automations')({
         const automationId = crypto.randomUUID()
         const triggerId = triggerInput ? crypto.randomUUID() : null
         const db = await appContext.db()
-        const writeResult = await writeWithScheduleSync(
-          db,
-          async (tx) => {
-            const automationRow = requireReturnedRow(
-              await tx
-                .insert(schema.automation)
-                .values({
-                  id: automationId,
-                  workspaceId: workspaceContext.workspaceId,
-                  projectId: body.project_id ?? null,
-                  title: body.title,
-                  description: body.description ?? null,
-                  assigneeAgentId: body.assignee_agent_id,
-                  priority: body.priority ?? 'medium',
-                  status: automationStatus,
-                  concurrencyPolicy: body.concurrency_policy ?? 'skip',
-                  createdBy: workspaceContext.session.user.id,
+        if (
+          body.project_id &&
+          !(await isWorkspaceProject(
+            db,
+            workspaceContext.workspaceId,
+            body.project_id,
+          ))
+        ) {
+          return automationErr('Project not found in this workspace')
+        }
+        const writeAttempt = await Result.tryPromise({
+          try: () =>
+            writeWithScheduleSync(
+              db,
+              async (tx) => {
+                const automationRow = requireReturnedRow(
+                  await tx
+                    .insert(schema.automation)
+                    .values({
+                      id: automationId,
+                      workspaceId: workspaceContext.workspaceId,
+                      projectId: body.project_id ?? null,
+                      title: body.title,
+                      description: body.description ?? null,
+                      assigneeAgentId: body.assignee_agent_id,
+                      priority: body.priority ?? 'medium',
+                      status: automationStatus,
+                      concurrencyPolicy: body.concurrency_policy ?? 'skip',
+                      createdBy: workspaceContext.session.user.id,
 
-                  systemPrompt: body.system_prompt ?? null,
-                  inputSchema: body.input_schema ?? null,
-                  contextSources: body.context_sources ?? null,
-                  outputConfig: body.output_config ?? null,
-                  executionConfig: body.execution_config ?? null,
-                  notificationConfig: body.notification_config ?? null,
-                  schedulingConfig: body.scheduling_config ?? null,
-                  tags: body.tags ?? [],
-                  category: body.category ?? null,
-                  templateSource: body.template_source ?? null,
-                  metadata: body.metadata ?? null,
-                })
-                .returning(),
-              'automation',
-            )
-            if (!triggerInput || !triggerId)
-              return [automationRow, null] as const
+                      systemPrompt: body.system_prompt ?? null,
+                      inputSchema: body.input_schema ?? null,
+                      contextSources: body.context_sources ?? null,
+                      outputConfig: body.output_config ?? null,
+                      executionConfig: body.execution_config ?? null,
+                      notificationConfig: body.notification_config ?? null,
+                      schedulingConfig: body.scheduling_config ?? null,
+                      tags: body.tags ?? [],
+                      category: body.category ?? null,
+                      templateSource: body.template_source ?? null,
+                      metadata: body.metadata ?? null,
+                    })
+                    .returning(),
+                  'automation',
+                )
+                if (!triggerInput || !triggerId)
+                  return [automationRow, null] as const
 
-            const triggerRow = requireReturnedRow(
-              await tx
-                .insert(schema.automationTrigger)
-                .values({
-                  id: triggerId,
-                  automationId,
-                  kind: 'schedule',
-                  label: triggerInput.label ?? null,
-                  enabled: triggerEnabled,
-                  cronExpression: triggerInput.cron_expression,
-                  timezone: triggerInput.timezone,
-                })
-                .returning(),
-              'automation trigger',
-            )
-            return [automationRow, triggerRow] as const
-          },
-          async ([automation, trigger]) =>
-            trigger
-              ? await installScheduleTrigger({
-                  env: appEnv,
-                  automation,
-                  trigger,
-                  nextRunAt: nextRunResult?.isOk()
-                    ? nextRunResult.value
-                    : undefined,
-                })
-              : Result.ok(),
-        )
+                const triggerRow = requireReturnedRow(
+                  await tx
+                    .insert(schema.automationTrigger)
+                    .values({
+                      id: triggerId,
+                      automationId,
+                      kind: 'schedule',
+                      label: triggerInput.label ?? null,
+                      enabled: triggerEnabled,
+                      cronExpression: triggerInput.cron_expression,
+                      timezone: triggerInput.timezone,
+                    })
+                    .returning(),
+                  'automation trigger',
+                )
+                return [automationRow, triggerRow] as const
+              },
+              async ([automation, trigger]) =>
+                trigger
+                  ? await installScheduleTrigger({
+                      env: appEnv,
+                      automation,
+                      trigger,
+                      nextRunAt: nextRunResult?.isOk()
+                        ? nextRunResult.value
+                        : undefined,
+                    })
+                  : Result.ok(),
+            ),
+          catch: (cause) => cause,
+        })
+        if (writeAttempt.isErr()) {
+          if (isProjectReferenceError(writeAttempt.error))
+            return automationErr('Project not found in this workspace')
+          logger.error('automation.create.write_failed', {
+            errorType:
+              writeAttempt.error instanceof Error
+                ? writeAttempt.error.name
+                : typeof writeAttempt.error,
+          })
+          return automationErr(
+            new AutomationApiError({
+              code: 'db_error',
+              message: 'Automation write failed',
+              cause: writeAttempt.error,
+            }),
+            500,
+          )
+        }
+        const writeResult = writeAttempt.value
         if (writeResult.isErr()) return automationErr(writeResult.error)
         const [automation, trigger] = writeResult.value
 

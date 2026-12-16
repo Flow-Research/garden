@@ -1,14 +1,15 @@
 ---
-title: Authentication and server-function dependency security
+title: Dependency security baseline
 description: Patched dependency families, callback preservation, and required compatibility evidence.
 status: proposal
 owner: "@Umoren"
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-16
 ---
 
 ## Scope
 
-The security change updates TanStack Start and its declared Router family, Better Auth, Seroval, proxy-addr, and shell-quote.
+The security baseline covers authentication, server functions, document parsers, transports, build tools and eval tooling.
+It includes TanStack Start and its declared Router family, Better Auth, Seroval, proxy-addr, and shell-quote.
 The selected Start release declares the Router and server-core versions. These versions must remain coherent.
 An audit result does not establish application compatibility or deployment acceptance.
 
@@ -21,18 +22,19 @@ Local checks use Node `22.22.2`.
 
 | Dependency        | Selected version |
 | ----------------- | ---------------- |
-| `@fastify/busboy` | `3.2.1`          |
+| `@fastify/busboy` | `3.2.7`          |
 | `@xmldom/xmldom`  | `0.8.15`         |
 | `body-parser`     | `2.4.0`          |
-| `fast-uri`        | `3.1.7`          |
+| `fast-uri`        | `3.1.9`          |
 | `js-yaml`         | `4.3.2`          |
-| `smol-toml`       | `1.7.1`          |
+| `qs`              | `6.16.2`         |
+| `smol-toml`       | `1.9.1`          |
 | `undici` major 7  | `7.30.1`         |
 | `undici` major 8  | `8.12.2`         |
 
-`body-parser@2.4.0` declares `qs@^6.16.1`, so a scoped override gives that branch `qs@6.16.1`.
-A test checks that the installed query parser is in the declared range.
-Other query-parser branches retain their separate versions and audit findings.
+`body-parser@2.4.0` declares `qs@^6.16.1` and Express declares `qs@^6.14.0`.
+One override gives both owners `qs@6.16.2`.
+A test checks that the installed query parser is in the range that body-parser declares.
 The package manager generates the dependency lock with lifecycle scripts disabled.
 
 The compatibility tests use the actual Executor OpenAPI importer, wrangler's `smol-toml` owner, AJV, Express body parser, multipart parser, and both Node transports.
@@ -78,10 +80,9 @@ An override is a root `package.json` rule that makes pnpm install an exact versi
 
 | Dependency                 | Selected version | Parent that installs it                         |
 | -------------------------- | ---------------- | ----------------------------------------------- |
-| `brace-expansion` major 1  | `1.1.22`         | ExcelJS archive tooling through `minimatch@3`   |
-| `brace-expansion` major 2  | `2.1.8`          | TypeORM and archive tooling through `minimatch` |
-| `brace-expansion` major 5  | `5.0.13`         | just-bash through `minimatch@10`                |
-| `isomorphic-git`           | `1.38.6`         | `@cloudflare/shell`                             |
+| `brace-expansion` major 2  | `2.1.8`          | Archive directory reader through `minimatch@5` |
+| `brace-expansion` major 5  | `5.0.13`         | TypeORM and the archive utilities through `minimatch@11` |
+| `isomorphic-git`           | `1.38.10`        | `@cloudflare/shell`                             |
 | `browserslist`             | `4.28.7`         | Babel                                           |
 | `nanoid` major 3           | `3.3.18`         | PostCSS                                         |
 | `source-map-js`            | `1.2.2`          | PostCSS                                         |
@@ -109,9 +110,88 @@ The PostCSS identifier generator ends when the size is zero. That check runs in 
 PostCSS retains a previous source map and refuses an indexed source map with an extreme section offset.
 `scripts/screenshot-webp.mjs` converts generated PNG and SVG inputs in a temporary directory and refuses a truncated PNG.
 
-GraphQL Tools, protobufjs, Tiptap and ProseMirror View retain their high audit findings.
-The patched GraphQL Tools and protobufjs releases are in a later major version than their parents declare.
-Tiptap and ProseMirror View need a separate rich-text unit with editor tests.
+## Advisory refresh
+
+Later advisories reached several versions that the earlier units selected.
+An exact override also stops Dependabot from proposing a newer release, so each such advisory stays open until the override changes.
+This unit raises those overrides and adds overrides where a parent declares an exact vulnerable version.
+Each selected version stays in the major version that its parent declares.
+The December advisory fixes below later raise DOMPurify and move the Prisma dev server to `@hono/node-server` major 2.
+
+| Dependency                     | Before    | Selected version | Parent that installs it                                    |
+| ------------------------------ | --------- | ---------------- | ---------------------------------------------------------- |
+| `hono`                         | `4.12.34` | `4.13.23`        | Cloudflare Sandbox, the MCP SDK, the Prisma dev server     |
+| `@hono/node-server` major 2    | `2.0.10`  | `2.1.11`         | The MCP SDK                                                |
+| `dompurify`                    | `3.4.13`  | `3.4.18`         | Mermaid and PostHog                                        |
+| `ip-address`                   | `10.3.1`  | `10.7.7`         | `express-rate-limit`                                       |
+| `@ai-sdk/provider-utils` 4.0   | `4.0.27`  | `4.0.40`         | The AI SDK 3 providers in `ai-gateway-provider`            |
+| `cross-spawn`                  | `7.0.6`   | `7.1.2`          | The AI SDK and MCP SDK clients, PostHog plugin utilities   |
+| `fast-xml-parser`              | `5.10.1`  | `5.12.1`         | Alchemy's AWS client and just-bash                         |
+| `fflate`                       | `0.4.8`   | `0.4.9`          | PostHog                                                    |
+| `@grpc/grpc-js`                | `1.14.4`  | `1.14.7`         | Dockerode in Testcontainers                                |
+| `lodash`                       | `4.17.21` | `4.18.1`         | Chevrotain in the Prisma dev server                        |
+| `postcss-selector-parser`      | `6.0.10`  | `6.1.6`          | `@tailwindcss/typography`                                  |
+| `tinypool`                     | `2.1.0`   | `2.1.2`          | `oxfmt`                                                    |
+| `terser`                       | `5.46.1`  | Not installed    | Vite, as an optional peer                                  |
+| `vitest` and `@vitest/*`       | `4.1.4`   | `4.1.12`         | Workspace test packages                                    |
+
+The parser and build-tool tables above list the new `@fastify/busboy`, `fast-uri`, `qs`, `smol-toml` and `isomorphic-git` versions.
+
+Each selected version is the newest release of its branch, except `@ai-sdk/provider-utils`.
+Version `4.0.41` adds `undici@5` as a runtime dependency, and later releases add `undici@6`.
+Version `4.0.40` is the newest fixed release without that dependency.
+The override applies only to the exact `4.0.27` that the AI SDK 3 providers declare.
+At runtime, `ai-gateway-provider` loads the hoisted 4.0 release, as it did before.
+
+Vite declares Terser as an optional peer. The Garden build uses Vite's default minifier, so Terser is no longer installed.
+The override applies if a later change selects Terser.
+The workspace catalog and the web package declare `vitest@^4.1.12`.
+The agent-runtime and brain coverage packages move to `4.1.12`, because each declares an exact Vitest version.
+
+### Filesystem matching
+
+TypeORM `0.3.31` and Testcontainers' `archiver-utils@5.0.2` resolve `glob@14.0.7` through scoped overrides. Both call `glob.sync`. This release resolves `minimatch@11.0.10` and addresses the `glob` cancellation and `minimatch` matching advisories.
+
+Think imports the Agents SDK skill runner, which imports `just-bash` even though the SDK declares it as an optional peer. The web app and agent runtime provide `just-bash@3.6.2` from the workspace catalog. The call-budget Worker test package supplies the same peer as a dev dependency. This release uses its own matcher in place of the `minimatch@10` dependency.
+
+The dependency checks exercise file discovery through TypeORM and both archive owners, and shell glob expansion through the Bash peer resolved from Think. The Worker build and call-budget suite check that the peer can be loaded in the Worker bundle.
+
+### December advisory fixes
+
+DOMPurify moves from `3.4.18` to `3.5.1` for Mermaid and PostHog. The npm audit also found `ws@8.21.0` and `valibot@1.2.0`. Both stay on their current major versions and resolve to `ws@8.23.1` and `valibot@1.4.2`.
+
+The Executor GraphQL plugin declares GraphQL Yoga `^5.17.0`. Yoga moves from `5.17.0` to `5.24.6` inside that range, which installs `@graphql-tools/executor@2.1.0` and `@graphql-tools/utils@12.1.0` without an override. The utils `12` release reads directive variables in a shape that executor `1.x` does not pass. With executor `1.x`, a directive such as `@include(if: $flag)` fails because the variable has no runtime value. A dependency check runs that query through the installed Yoga.
+
+The remaining Dependabot alerts required versions outside their parents' declared ranges. Each override covers an affected dependency or parent.
+
+| Dependency | Selected version | Parent |
+| --- | --- | --- |
+| `@hono/node-server` | `2.1.11` | Alchemy's Prisma development server and the MCP SDK |
+| `katex` | `0.18.2` | Streamdown Math, Mermaid, rehype-katex and micromark-extension-math |
+| `protobufjs` | `7.6.6` | `onnx-proto` in `onnxruntime-web` |
+| `uuid` | `11.1.1` | ExcelJS |
+
+The `@hono/node-server` override applies to every parent that declares major 1, so a later Prisma dev server release still installs `2.1.11`.
+
+The npm audit also flags `glob@7.2.3` in ExcelJS. Both archive utilities call `glob.sync` and now use `glob@14.0.7`. No package installs `minimatch@3` after this change, so the `brace-expansion` major 1 override is removed. The ExcelJS ZIP reader uses `unzipper@0.12.5`, which also drops the separate path to glob through `fstream` and `rimraf`. Its optional S3 adapter is unused by Garden. The Worker build and spreadsheet read/write checks must pass when updating this reader.
+
+The vendored `better-result` reference has its own Bun lockfile and test toolchain. It uses Vitest `4.1.12` and resolves the remaining Bun audit findings within their existing majors.
+
+Package audits cover the versions that pnpm and Bun install. The ONNX Runtime Web and ExcelJS upstream browser bundles contain their own Protobuf and UUID code. Updating the dependency graph leaves those embedded copies in the published bundles.
+
+### December 11 alert refresh
+
+Ten open Dependabot alerts affected six package families. The eval suite reintroduced vulnerable versions through Promptfoo `0.125.1` and its optional filesystem MCP server. Scoped overrides retain that Promptfoo release while selecting the already-tested `glob@14.0.7`, `minimatch@11.0.10` and `@hono/node-server@2.1.11`. The filesystem server receives the same glob and minimatch overrides, including when optional dependencies are installed later.
+
+The eval manifest now declares `ws@8.23.1`, matching the existing workspace override. Updating only the lockfile leaves Dependabot's manifest alert open.
+
+All parents declaring Protobuf major 7 now resolve `7.6.6`. The separate ONNX schema override also moves from `7.6.5` to `7.6.6`, because `onnx-proto` declares major 6. Reflected decoding refuses a nested field that crosses its message boundary, and recursive `Any.fromObject` conversion stops at the runtime recursion limit.
+
+ExcelJS uses `unzipper@0.12.5` for the sibling-prefix traversal fix. The [advisory](https://github.com/advisories/GHSA-2756-j7rr-9464) lists `0.12.4` as patched, but that published tarball still has the vulnerable string-prefix check. The `0.12.5` tarball contains the [upstream containment fix](https://github.com/ZJONSSON/node-unzipper/commit/dd164d828787396d3b657ec08291dac885c11c87). Both streaming and directory extraction are tested with raw ZIP entries that try to escape into a sibling directory, including backslash paths. Ordinary extraction and the ExcelJS streaming round trip must still work.
+
+The glob checks verify absolute ignores under a directory whose name contains braces and bound amplification in ignore patterns. Promptfoo's matcher also preserves literal names beginning with `!` or `#`, braces and escaped wildcard characters. The transport checks resolve Hono through Promptfoo and exercise request-path refusal and a failed asynchronous WebSocket upgrade.
+
+The published ONNX schema contains static generated decoders; the Protobuf runtime update does not regenerate them or rewrite the browser bundles mentioned above. Those decoders still lack nested-message boundary enforcement. Garden's local embedding path selects the fixed model identifier `Xenova/all-MiniLM-L6-v2`; callers supply text, not model bytes. Loading remote or cached model assets remains an upstream trust boundary. A clean package audit does not prove those embedded decoders have been repaired.
 
 ## Server functions
 

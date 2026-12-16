@@ -49,7 +49,8 @@
   "triggers": {
     // Kept in sync with alchemy.run.ts. The reconciler has no durable deadline,
     // so a 12-hour cadence avoids unnecessary database wakeups.
-    "crons": ["0 */12 * * *"],
+    // Hourly: sync connected personal Google Calendars.
+    "crons": ["0 */12 * * *", "0 * * * *"],
   },
   "dev": {
     "enable_containers": true,
@@ -87,6 +88,11 @@
     ],
   },
   "workflows": [
+    {
+      "name": "garden-calendar-sync-workflow-local",
+      "binding": "CALENDAR_SYNC_WORKFLOW",
+      "class_name": "CalendarSyncWorkflow",
+    },
     {
       "name": "garden-run-workflow-local",
       "binding": "RUN_WORKFLOW",

@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { readFile } from 'node:fs/promises'
 import { transform } from 'esbuild'
 import { parseSync } from 'oxc-parser'
