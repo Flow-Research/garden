@@ -832,6 +832,20 @@ async function computeInboxSourceItems(args: {
         run_id: proposal.runId,
         kind: proposal.kind,
         confidence: String(proposal.confidence),
+        proposal_type: proposal.proposalType,
+        review_version: String(proposal.reviewVersion),
+        ...(proposal.sourceMeetingItemId === null
+          ? {}
+          : { source_meeting_item_id: proposal.sourceMeetingItemId }),
+        ...(proposal.supportingPassage === null
+          ? {}
+          : { supporting_passage: proposal.supportingPassage }),
+        ...(proposal.links === null
+          ? {}
+          : {
+              decided_by_item_id: proposal.links.decidedByItemId ?? '',
+              about_project_item_id: proposal.links.aboutProjectItemId ?? '',
+            }),
       },
     })
   }

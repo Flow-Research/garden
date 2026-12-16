@@ -67,6 +67,24 @@ export function resolveBrainProposal(args: {
   )
 }
 
+export function editBrainProposal(args: {
+  id: string
+  claim: string
+  reviewVersion: number
+  links?: {
+    decidedByItemId: string | null
+    aboutProjectItemId: string | null
+  }
+}): Promise<{ ok: true; proposal: Record<string, unknown> }> {
+  return getApiTransport().request(
+    `/api/brain/proposals/${encodeURIComponent(args.id)}/edit`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(args),
+    },
+  )
+}
+
 export function resolvePermissionRequest(args: {
   id: string
   approved: boolean
