@@ -20,7 +20,7 @@ Cloudflare local development runs Cron Triggers on demand. Invoke the configured
 curl -fsS 'http://localhost:3000/cdn-cgi/handler/scheduled?cron=%2A%2F5%20%2A%20%2A%20%2A%20%2A&format=json'
 ```
 
-Without `time`, the delivery uses the current time. It refreshes only notes for Meetings that started in the last four hours, or that started in the last day and have no saved text, and it runs no access expiry. To run the hourly delivery, pass a top-of-hour `time` in milliseconds. It refreshes notes from the last seven days. A `time` at 00:00 UTC refreshes all notes. Every run reuses the Workflow IDs of its scheduled time, so subtract `3600` from `hour` before each further hourly run.
+Without `time`, the delivery uses the current time. It refreshes only notes for Meetings that started in the last four hours, or that started in the last day and have no saved text, and it runs no access expiry. To run the hourly delivery, pass a top-of-hour `time` in milliseconds. It refreshes notes from the last seven days, or all notes at the member's daily hour, which comes from their user ID. To refresh all notes at any time, reconnect Google Calendar. Every run reuses the Workflow IDs of its scheduled time, so subtract `3600` from `hour` before each further hourly run.
 
 ```sh
 hour=$(( $(date +%s) / 3600 * 3600 ))

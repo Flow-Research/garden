@@ -54,10 +54,22 @@ function isHourlyDelivery(scheduledTime: number) {
   return new Date(scheduledTime).getUTCMinutes() === 0
 }
 
-/** The daily delivery is the hourly one at 00:00 UTC. */
-function notesScopeFor(scheduledTime: number): NotesScope {
+/**
+ * Each member's daily check runs at an hour derived from their ID, so the
+ * workspace's full notes checks spread across the day instead of one burst
+ * against the shared Google project quota.
+ */
+function dailyNotesHour(userId: string) {
+  let hash = 0
+  for (const char of userId) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
+  return hash % 24
+}
+
+function notesScopeFor(scheduledTime: number, userId: string): NotesScope {
   if (!isHourlyDelivery(scheduledTime)) return 'fresh'
-  return new Date(scheduledTime).getUTCHours() === 0 ? 'all' : 'week'
+  return new Date(scheduledTime).getUTCHours() === dailyNotesHour(userId)
+    ? 'all'
+    : 'week'
 }
 
 /** Whether a Calendar sync Workflow instance has not finished yet. */
@@ -112,7 +124,9 @@ export async function startCalendarSync(
     workspaceId,
     userId,
     notes:
-      trigger.kind === 'connect' ? 'all' : notesScopeFor(trigger.scheduledTime),
+      trigger.kind === 'connect'
+        ? 'all'
+        : notesScopeFor(trigger.scheduledTime, userId),
   }
   const started = await Result.tryPromise({
     try: async () => {

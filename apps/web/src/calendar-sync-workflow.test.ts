@@ -1346,7 +1346,8 @@ describe('Calendar sync delivery', () => {
       params: { workspaceId, userId, notes },
     })
     expect(create).toHaveBeenCalledTimes(12)
-    expect(create.mock.calls[0]?.[0]).toEqual(start('week'))
+    // The hourly delivery checks a week, or everything at the member's daily hour.
+    expect(['week', 'all']).toContain(create.mock.calls[0]?.[0].params.notes)
     for (const [delivery] of create.mock.calls.slice(1))
       expect(delivery).toEqual(start('fresh'))
     expect(
@@ -1358,8 +1359,13 @@ describe('Calendar sync delivery', () => {
     expect(create.mock.calls.at(-1)).toEqual(create.mock.calls[1])
     expect(expireMeetingAccess).toHaveBeenCalledOnce()
 
-    await scheduleCalendarSyncs(env, Date.UTC(2026, 11, 7))
-    expect(create.mock.calls.at(-1)?.[0]).toEqual(start('all'))
+    const daily: NotesScope[] = []
+    for (let hourOfDay = 0; hourOfDay < 24; hourOfDay++) {
+      await scheduleCalendarSyncs(env, Date.UTC(2026, 11, 7, hourOfDay))
+      daily.push(create.mock.calls.at(-1)?.[0].params.notes)
+    }
+    expect(daily.filter((notes) => notes === 'all')).toHaveLength(1)
+    expect(daily.filter((notes) => notes === 'week')).toHaveLength(23)
     await startCalendarSync(
       env,
       { workspaceId, userId },
