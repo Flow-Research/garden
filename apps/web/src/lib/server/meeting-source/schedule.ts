@@ -1,5 +1,5 @@
 import { Result, TaggedError } from 'better-result'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, exists, gt, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { createRuntimeDbClient, schema, type Db } from '@garden/db/runtime'
@@ -24,8 +24,11 @@ export type CalendarSyncParams = {
  */
 export type NotesScope = 'fresh' | 'week' | 'all'
 
-/** Workflow payload. A payload without `notes` checks every row. */
-export type CalendarSyncPayload = CalendarSyncParams & { notes?: NotesScope }
+/** Scheduled deliveries resolve the due scope only after claiming notes. */
+export type CalendarSyncPayload = CalendarSyncParams & {
+  scheduledTime?: number
+  notes?: NotesScope
+}
 
 const logger = createGardenLogger({
   service: 'garden-staging',
@@ -56,9 +59,8 @@ function isHourlyDelivery(scheduledTime: number) {
 
 /**
  * Each member's hourly check runs at a five-minute slot, and their daily check
- * at an hour, both derived from their ID. Members' notes checks then spread
- * across the hour and the day instead of bursting against the shared Google
- * project quota. The slot uses different bits of the hash from the hour, so
+ * at an hour, both derived from their ID. Only wider scans are staggered.
+ * The slot uses different bits of the hash from the hour, so
  * members who share a daily hour do not also share a slot.
  */
 function notesSchedule(userId: string) {
@@ -67,11 +69,30 @@ function notesSchedule(userId: string) {
   return { hour: hash % 24, minute: (Math.floor(hash / 24) % 12) * 5 }
 }
 
-function notesScopeFor(scheduledTime: number, userId: string): NotesScope {
-  const scheduled = new Date(scheduledTime)
+/** Compare with the most recent slot so missing a delivery never loses a scan. */
+export function notesScopeFor(
+  scheduledTime: number,
+  userId: string,
+  progress: {
+    weekNotesThrough: Date
+    fullNotesThrough: Date
+    reconnected: boolean
+  },
+): NotesScope {
   const { hour, minute } = notesSchedule(userId)
-  if (scheduled.getUTCMinutes() !== minute) return 'fresh'
-  return scheduled.getUTCHours() === hour ? 'all' : 'week'
+  const hourMs = 60 * 60 * 1000
+  const latestSlot = (period: number, offset: number) =>
+    Math.floor((scheduledTime - offset) / period) * period + offset
+  const slot = minute * 60_000
+  if (
+    progress.reconnected ||
+    progress.fullNotesThrough.getTime() <
+      latestSlot(24 * hourMs, hour * hourMs + slot)
+  )
+    return 'all'
+  return progress.weekNotesThrough.getTime() < latestSlot(hourMs, slot)
+    ? 'week'
+    : 'fresh'
 }
 
 /** Whether a Calendar sync Workflow instance has not finished yet. */
@@ -104,6 +125,95 @@ export async function isWorkflowRunning(
   })
 }
 
+/** Claim notes separately so retries cannot block a newer event sync. */
+export async function beginNotesRefresh(
+  db: Db,
+  env: Pick<AppEnv, 'CALENDAR_SYNC_WORKFLOW'>,
+  delivery: CalendarSyncPayload,
+  runId: string,
+) {
+  const { account, calendarSyncState: state } = schema
+  const current = and(
+    eq(state.workspaceId, delivery.workspaceId),
+    eq(state.userId, delivery.userId),
+    eq(state.runId, runId),
+    eq(state.status, 'idle'),
+  )
+  // OAuth updates the mirror before starting a Workflow. A skipped or failed
+  // start therefore leaves the full scan due until a later delivery covers it.
+  const [progress] = await db
+    .select({
+      notesRunId: state.notesRunId,
+      weekNotesThrough: state.weekNotesThrough,
+      fullNotesThrough: state.fullNotesThrough,
+      reconnected: exists(
+        db
+          .select({ id: account.id })
+          .from(account)
+          .where(
+            and(
+              connectedCalendar,
+              eq(account.workspaceId, state.workspaceId),
+              eq(account.userId, state.userId),
+              gt(account.updatedAt, state.fullNotesThrough),
+            ),
+          ),
+      ).mapWith(Boolean),
+    })
+    .from(state)
+    .where(current)
+  if (!progress) return null
+  const previous = progress.notesRunId
+  if (
+    previous !== null &&
+    previous !== runId &&
+    (await isWorkflowRunning(env, previous))
+  )
+    return null
+  const [claimed] = await db
+    .update(state)
+    .set({ notesRunId: runId })
+    .where(
+      and(current, sql`${state.notesRunId} is not distinct from ${previous}`),
+    )
+    .returning({ notesRunId: state.notesRunId })
+  if (!claimed) return null
+  return delivery.scheduledTime === undefined
+    ? (delivery.notes ?? 'all')
+    : notesScopeFor(delivery.scheduledTime, delivery.userId, progress)
+}
+
+/** Release only this notes claim. Late deliveries cannot move progress backwards. */
+export async function finishNotesRefresh(
+  db: Db,
+  owner: CalendarSyncParams,
+  runId: string,
+  scope: NotesScope | 'incomplete',
+  through: Date,
+) {
+  const state = schema.calendarSyncState
+  await db
+    .update(state)
+    .set({
+      notesRunId: null,
+      weekNotesThrough:
+        scope === 'fresh' || scope === 'incomplete'
+          ? undefined
+          : sql`greatest(${state.weekNotesThrough}, ${through.toISOString()}::timestamptz)`,
+      fullNotesThrough:
+        scope !== 'all'
+          ? undefined
+          : sql`greatest(${state.fullNotesThrough}, ${through.toISOString()}::timestamptz)`,
+    })
+    .where(
+      and(
+        eq(state.workspaceId, owner.workspaceId),
+        eq(state.userId, owner.userId),
+        eq(state.notesRunId, runId),
+      ),
+    )
+}
+
 type CalendarSyncTrigger =
   | { kind: 'connect'; mirroredAt: number }
   | { kind: 'cron'; scheduledTime: number }
@@ -125,10 +235,9 @@ export async function startCalendarSync(
   const payload: CalendarSyncPayload = {
     workspaceId,
     userId,
-    notes:
-      trigger.kind === 'connect'
-        ? 'all'
-        : notesScopeFor(trigger.scheduledTime, userId),
+    ...(trigger.kind === 'connect'
+      ? { notes: 'all' }
+      : { scheduledTime: trigger.scheduledTime }),
   }
   const started = await Result.tryPromise({
     try: async () => {
@@ -202,10 +311,8 @@ async function startScheduledSyncs(
   for (const { workspaceId, userId, status, runId } of owners) {
     if (!hourly && (status === 'failed' || status === 'needs_reconnect'))
       continue
-    // A run marks the row idle before its notes steps, so the Workflow's
-    // status decides. A status that cannot be read leaves the check to the
-    // Workflow itself.
     if (
+      status === 'syncing' &&
       runId !== null &&
       (await Result.tryPromise(() => isWorkflowRunning(env, runId))).unwrapOr(
         false,

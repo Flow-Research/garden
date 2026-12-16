@@ -38,6 +38,8 @@ import {
   type CalendarSourceCursor,
 } from '@/lib/server/meeting-source/sync-state'
 import {
+  beginNotesRefresh,
+  finishNotesRefresh,
   isWorkflowRunning,
   type CalendarSyncParams,
   type CalendarSyncPayload,
@@ -173,7 +175,10 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     event: WorkflowEvent<CalendarSyncPayload>,
     step: WorkflowStep,
   ) {
-    const { notes = 'all', ...owner } = event.payload
+    const owner = {
+      workspaceId: event.payload.workspaceId,
+      userId: event.payload.userId,
+    }
     let cursor: CalendarCursor | undefined
     const execution = await Result.tryPromise(async () => {
       const begun = await step.do('begin', () =>
@@ -190,8 +195,10 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             .limit(1)
           if (membership === undefined) return 'not_member' as const
           // Taking over a live run would restart a long sync at every cron tick.
-          const runId = await lastCalendarRun(db, owner)
+          const observed = await lastCalendarRun(db, owner)
+          const runId = observed?.runId ?? null
           if (
+            observed?.status === 'syncing' &&
             runId !== null &&
             runId !== event.instanceId &&
             (await isWorkflowRunning(this.env, runId))
@@ -330,8 +337,17 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       return { status: applied ? status : ('superseded' as const) }
     })
     if (execution.isOk()) {
-      if (execution.value.status === 'idle')
-        await this.syncNotes(owner, notes, step)
+      if (execution.value.status === 'idle') {
+        const notes = await Result.tryPromise(() =>
+          this.syncNotes(owner, event, step),
+        )
+        notes.tapError((error) =>
+          logger.error('meeting_notes.failed', {
+            ...owner,
+            ...failureFields(error.cause),
+          }),
+        )
+      }
       return execution.value
     }
 
@@ -359,34 +375,39 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
    */
   private async syncNotes(
     owner: CalendarSyncParams,
-    scope: NotesScope,
+    event: WorkflowEvent<CalendarSyncPayload>,
     step: WorkflowStep,
   ) {
+    const scope = await step.do('notes-claim', () =>
+      withDb(
+        this.env,
+        owner,
+        (db) =>
+          beginNotesRefresh(db, this.env, event.payload, event.instanceId),
+        'notes',
+      ),
+    )
+    if (!scope) return
     const logFailure = (error: { cause: unknown }) =>
       logger.error('meeting_notes.failed', {
         ...owner,
         ...failureFields(error.cause),
       })
     let after: NotesCursor | undefined
+    let complete = true
     for (let page = 0; ; page += 1) {
-      const from = after
-      const keys: NotesCursor[] = (
-        await Result.tryPromise(() =>
-          step.do(`notes-page-${page}-keys`, () =>
-            withDb(
-              this.env,
-              owner,
-              (db) => notesPageKeys(db, owner, scope, from),
-              'notes',
-            ),
-          ),
-        )
+      const from: NotesCursor | undefined = after
+      const keys: NotesCursor[] = await step.do(`notes-page-${page}-keys`, () =>
+        withDb(
+          this.env,
+          owner,
+          (db) => notesPageKeys(db, owner, scope, from),
+          'notes',
+        ),
       )
-        .tapError(logFailure)
-        .unwrapOr([])
-      if (keys.length === 0) return
+      if (keys.length === 0) break
       const synced = await Result.tryPromise(() =>
-        step.do(`notes-page-${page}`, () =>
+        step.do(`notes-page-${page}`, (context) =>
           withDb(
             this.env,
             owner,
@@ -419,17 +440,44 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                 )
               // Process every document before retrying a page containing failures.
               const [, errors] = Result.partition(results)
-              if (errors[0] !== undefined) throw errors[0].cause
+              const first = errors[0]
+              if (first === undefined) return
+              // Once every row has been attempted, one broken Doc must not
+              // force another full scan at the next five-minute delivery.
+              if (
+                context.config.retries &&
+                context.attempt <= context.config.retries.limit
+              )
+                throw first.cause
+              logFailure(first)
             },
             'notes',
           ),
         ),
       )
       // A page whose rows keep failing must not hide the pages after it.
-      synced.tapError(logFailure)
-      if (keys.length < missingEventsPerStep) return
+      if (synced.tapError(logFailure).isErr()) complete = false
+      if (keys.length < missingEventsPerStep) break
       after = keys.at(-1)
     }
+    const through = new Date(
+      event.payload.scheduledTime ?? event.timestamp.getTime(),
+    )
+    await step.do('notes-finish', () =>
+      withDb(
+        this.env,
+        owner,
+        (db) =>
+          finishNotesRefresh(
+            db,
+            owner,
+            event.instanceId,
+            complete ? scope : 'incomplete',
+            through,
+          ),
+        'notes',
+      ),
+    )
   }
 
   private async syncNote(
@@ -504,6 +552,18 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           logger.info('meeting_notes.skipped', {
             ...owner,
             reason: 'meeting_missing',
+          })
+          return
+        }
+        // A complete lead copy can reveal a removal before event sync has
+        // narrowed the stored audience. Do not export under that stale scope.
+        if (
+          !plan.attendeesIncomplete &&
+          meeting.scope.userIds.some((id) => !plan.memberUserIds.includes(id))
+        ) {
+          logger.info('meeting_notes.skipped', {
+            ...owner,
+            reason: 'audience_changed',
           })
           return
         }

@@ -15,7 +15,7 @@ import { Brain } from '@garden/brain/services/brain'
 import { BrainItem, ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { GoogleDriveReadError } from '@/lib/server/google-drive-reader'
 import type { readMeetingNotes as readMeetingNotesEffect } from '@/lib/server/meeting-source/read-notes'
-import type { saveMeetingNotes as saveMeetingNotesEffect } from '@/lib/server/meeting-source/notes'
+import type * as Notes from '@/lib/server/meeting-source/notes'
 import {
   afterAll,
   beforeAll,
@@ -35,6 +35,8 @@ import type {
   GoogleCalendarPage,
 } from '@/lib/server/google-calendar-reader'
 import {
+  finishNotesRefresh,
+  notesScopeFor,
   scheduleCalendarSyncs,
   startCalendarSync,
   type NotesScope,
@@ -64,7 +66,7 @@ const writeMeeting = vi.hoisted(() =>
 )
 const expireMeetingAccess = vi.hoisted(() => vi.fn(() => Effect.void))
 const notesReader = vi.hoisted(() => vi.fn<typeof readMeetingNotesEffect>())
-const notesWriter = vi.hoisted(() => vi.fn<typeof saveMeetingNotesEffect>())
+const notesWriter = vi.hoisted(() => vi.fn<typeof Notes.saveMeetingNotes>())
 const readMeeting = vi.hoisted(() =>
   vi.fn<typeof Brain.Service.readNoteByCanonicalKey>(),
 )
@@ -110,9 +112,7 @@ vi.mock('@/lib/server/meeting-source/read-notes', () => ({
   readMeetingNotes: notesReader,
 }))
 vi.mock('@/lib/server/meeting-source/notes', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('@/lib/server/meeting-source/notes')
-  >()),
+  ...(await importOriginal<typeof Notes>()),
   saveMeetingNotes: notesWriter,
 }))
 vi.mock(
@@ -150,6 +150,8 @@ beforeEach(async () => {
   vi.clearAllMocks()
   // clearAllMocks keeps implementations a test installed.
   for (const mock of [
+    reader,
+    getInstance,
     getEvent,
     readMeeting,
     readDocument,
@@ -186,7 +188,8 @@ function state() {
 
 async function runWorkflow(
   observe?: (name: string, result: unknown) => void | Promise<void>,
-  delivery: { notes?: NotesScope } = {},
+  delivery: { notes?: NotesScope; scheduledTime?: number } = {},
+  instanceId = 'calendar-run',
 ) {
   const workflow = Object.create(CalendarSyncWorkflow.prototype) as {
     env: Pick<AppEnv, 'HELIX_URL'> & {
@@ -196,10 +199,17 @@ async function runWorkflow(
     run: (
       event: {
         instanceId: string
+        timestamp: Date
         payload: { workspaceId: string; userId: string; notes?: NotesScope }
       },
       step: {
-        do: <T>(name: string, run: () => Promise<T>) => Promise<T>
+        do: <T>(
+          name: string,
+          run: (ctx: {
+            attempt: number
+            config: { retries: { limit: number } }
+          }) => Promise<T>,
+        ) => Promise<T>
       },
     ) => Promise<{ status: string }>
   }
@@ -210,12 +220,15 @@ async function runWorkflow(
   }
   return workflow.run(
     {
-      instanceId: 'calendar-run',
+      instanceId,
+      timestamp: new Date(),
       payload: { workspaceId, userId, ...delivery },
     },
     {
       do: async (name, run) => {
-        const result = structuredClone(await run())
+        const result = structuredClone(
+          await run({ attempt: 1, config: { retries: { limit: 0 } } }),
+        )
         await observe?.(name, result)
         return result
       },
@@ -252,7 +265,7 @@ const notesRows = (fileIds: readonly string[], occurredAt = new Date()) =>
   }))
 
 /** Serves each notes row a lead copy that attaches its file, and its Meeting. */
-function mockNotesSources() {
+function mockNotesSources(audience = [userId]) {
   getEvent.mockImplementation((_calendar, id) =>
     Effect.succeed({
       kind: 'ok',
@@ -280,7 +293,7 @@ function mockNotesSources() {
         type: 'meeting',
         label: 'Test',
         indexed: false,
-        scope: { kind: 'members', userIds: [userId] },
+        scope: { kind: 'members', userIds: audience },
         origin: {
           actor: { _tag: 'Human', userId },
           at: DateTime.makeUnsafe('2026-12-10'),
@@ -323,7 +336,7 @@ async function claim(runId: string, now: Date, endedRunId?: string) {
     { workspaceId, userId },
     runId,
     now,
-    endedRunId,
+    endedRunId ?? null,
   )
   if (cursor === null) throw new Error(`${runId} could not claim the calendar`)
   return cursor
@@ -633,6 +646,7 @@ describe('Calendar sync', () => {
         { workspaceId, userId },
         'long-run',
         new Date(),
+        null,
       )
       getInstance.mockResolvedValueOnce({ status: async () => ({ status }) })
       await expect(runWorkflow()).resolves.toEqual({
@@ -647,20 +661,150 @@ describe('Calendar sync', () => {
     },
   )
 
-  it('waits for a run that is still refreshing notes', async () => {
+  it('syncs events while another run owns notes and leaves its claim intact', async () => {
     await seedCursor('existing')
     await claim('notes-run', new Date())
     await database.db
       .update(calendarSyncState)
-      .set({ status: 'idle' })
+      .set({ status: 'idle', notesRunId: 'notes-run' })
       .where(eq(calendarSyncState.runId, 'notes-run'))
     getInstance.mockResolvedValueOnce({
       status: async () => ({ status: 'running' }),
     })
-    await expect(runWorkflow()).resolves.toEqual({ status: 'already_running' })
+    reader.mockReturnValueOnce(page({ items: [], nextSyncToken: 'newer' }))
+    await database.db.insert(meetingNotes).values(notesRows(['notes']))
+    await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
     expect(getInstance).toHaveBeenCalledExactlyOnceWith('notes-run')
-    expect(await state()).toMatchObject({ runId: 'notes-run', status: 'idle' })
-    expect(reader).not.toHaveBeenCalled()
+    expect(await state()).toMatchObject({
+      runId: 'calendar-run',
+      status: 'idle',
+      syncToken: 'newer',
+      notesRunId: 'notes-run',
+    })
+    expect(getEvent).not.toHaveBeenCalled()
+    const through = new Date()
+    await finishNotesRefresh(
+      database.db,
+      { workspaceId, userId },
+      'notes-run',
+      'all',
+      through,
+    )
+    expect(await state()).toMatchObject({
+      notesRunId: null,
+      runId: 'calendar-run',
+      syncToken: 'newer',
+      fullNotesThrough: through,
+    })
+  })
+
+  it('defers a notes export when the complete lead invite no longer includes a stored reader', async () => {
+    await seedCursor('existing')
+    reader.mockReturnValueOnce(page({ items: [], nextSyncToken: 'newer' }))
+    await database.db.insert(meetingNotes).values(notesRows(['notes']))
+    mockNotesSources([userId, randomUUID()])
+    readDocument.mockReturnValue(Effect.succeed(null))
+    notesReader.mockReturnValue(
+      Effect.succeed({ ...exportedNotes, memberId: userId }),
+    )
+    await runWorkflow()
+    expect(readMeeting).toHaveBeenCalledOnce()
+    expect(notesReader).not.toHaveBeenCalled()
+    expect(notesWriter).not.toHaveBeenCalled()
+  })
+
+  it('keeps a reconnect due across a live notes run and reclaims a stopped owner', async () => {
+    await seedCursor('existing')
+    const scheduledTime = Date.UTC(2026, 11, 8, 14, 6)
+    const before = new Date(scheduledTime - 60_000)
+    await database.db
+      .update(calendarSyncState)
+      .set({
+        notesRunId: 'prior',
+        fullNotesThrough: before,
+        weekNotesThrough: before,
+      })
+      .where(eq(calendarSyncState.userId, userId))
+    await database.db.insert(account).values({
+      workspaceId,
+      userId,
+      accountId: 'calendar',
+      providerId: 'executor:google_calendar:primary',
+      status: 'connected',
+      updatedAt: new Date(scheduledTime - 1000),
+    })
+    reader.mockReturnValue(page({ items: [], nextSyncToken: 'saved' }))
+    getInstance
+      .mockResolvedValueOnce({ status: async () => ({ status: 'waiting' }) })
+      .mockResolvedValueOnce({ status: async () => ({ status: 'errored' }) })
+    const scopes: unknown[] = []
+    const observe = (name: string, value: unknown) => {
+      if (name === 'notes-claim') scopes.push(value)
+    }
+    await runWorkflow(observe, { notes: 'all' }, 'connect')
+    expect(await state()).toMatchObject({
+      notesRunId: 'prior',
+      fullNotesThrough: before,
+    })
+    await runWorkflow(observe, { scheduledTime }, 'catch-up')
+    expect(await state()).toMatchObject({
+      notesRunId: null,
+      fullNotesThrough: new Date(scheduledTime),
+      weekNotesThrough: new Date(scheduledTime),
+    })
+    await runWorkflow(observe, { scheduledTime }, 'after')
+    expect(scopes).toEqual([null, 'all', 'fresh'])
+    await database.db.delete(account).where(eq(account.userId, userId))
+  })
+
+  it('records a completed scan with an isolated Doc failure but leaves an interrupted scan due', async () => {
+    const scheduledTime = Date.UTC(2026, 11, 8, 14, 5)
+    reader.mockReturnValue(page({ items: [], nextSyncToken: 'saved' }))
+    await database.db.insert(meetingNotes).values(notesRows(['notes']))
+    mockNotesSources()
+    readDocument.mockReturnValue(Effect.succeed(null))
+    notesReader.mockReturnValue(
+      Effect.fail(new GoogleDriveReadError({ message: 'Doc failed' })),
+    )
+    await runWorkflow(
+      (name) => {
+        if (name === 'notes-page-0-keys')
+          throw new Error('Interrupted page selection')
+      },
+      { scheduledTime },
+      'interrupted',
+    )
+    expect(await state()).toMatchObject({
+      status: 'idle',
+      fullNotesThrough: new Date(0),
+    })
+    getInstance.mockResolvedValueOnce({
+      status: async () => ({ status: 'complete' }),
+    })
+    await runWorkflow(undefined, { scheduledTime }, 'retry')
+    expect(notesReader).toHaveBeenCalledOnce()
+    expect(await state()).toMatchObject({
+      notesRunId: null,
+      fullNotesThrough: new Date(scheduledTime),
+    })
+  })
+
+  it('rejects a stale claim even if the newer owner already finished events', async () => {
+    const owner = { workspaceId, userId }
+    await claim('newer', new Date())
+    await database.db
+      .update(calendarSyncState)
+      .set({ status: 'idle', notesRunId: 'newer' })
+      .where(eq(calendarSyncState.userId, userId))
+    await expect(
+      beginCalendarSync(database.db, owner, 'stale', new Date(), null),
+    ).resolves.toBeNull()
+    await finishNotesRefresh(database.db, owner, 'stale', 'all', new Date())
+    expect(await state()).toMatchObject({
+      runId: 'newer',
+      notesRunId: 'newer',
+      fullNotesThrough: new Date(0),
+    })
   })
 
   it.each(['errored', 'terminated', 'complete', 'missing'])(
@@ -672,6 +816,7 @@ describe('Calendar sync', () => {
         { workspaceId, userId },
         'dead-run',
         new Date(),
+        null,
       )
       if (status === 'missing')
         getInstance.mockRejectedValueOnce(
@@ -714,6 +859,7 @@ describe('Calendar sync', () => {
           { workspaceId, userId },
           runId,
           savedWindow,
+          null,
         ),
       ),
     )
@@ -1355,30 +1501,55 @@ describe('Calendar sync delivery', () => {
     error.mockRestore()
   })
 
-  it('spreads members’ week and full notes checks across the hour and the day', async () => {
-    const create = vi.fn().mockResolvedValue({})
-    const env = deliveryEnv({ create })
-    const scopeAt = async (member: string, scheduledTime: number) => {
-      await startCalendarSync(
-        env,
-        { workspaceId, userId: member },
-        { kind: 'cron', scheduledTime },
-      )
-      return create.mock.calls.at(-1)?.[0].params.notes as NotesScope
+  it('catches up every missed hourly and daily slot when only alternate ticks run', () => {
+    const start = Date.UTC(2026, 11, 7)
+    const memberId = '00000000-0000-4000-8000-000000000001'
+    const progress = {
+      weekNotesThrough: new Date(start - fiveMinutes),
+      fullNotesThrough: new Date(start - fiveMinutes),
+      reconnected: false,
     }
+    const slots = Array.from(
+      { length: 12 },
+      (_, tick) => start + tick * fiveMinutes,
+    )
+    const slot = slots.findIndex(
+      (time) => notesScopeFor(time, memberId, progress) !== 'fresh',
+    )
+    expect(slot).toBeGreaterThanOrEqual(0)
+    const scans: NotesScope[] = []
+    for (let tick = slot + 1; tick <= slot + 24 * 12; tick += 2) {
+      const time = start + tick * fiveMinutes
+      const scope = notesScopeFor(time, memberId, progress)
+      if (scope === 'fresh') continue
+      scans.push(scope)
+      progress.weekNotesThrough = new Date(time)
+      if (scope === 'all') progress.fullNotesThrough = new Date(time)
+    }
+    expect(scans).toHaveLength(24)
+    expect(scans.filter((scope) => scope === 'all')).toHaveLength(1)
+  })
+
+  it('spreads members’ week and full notes checks across the hour and the day', () => {
+    const scopeAt = (member: string, scheduledTime: number) =>
+      notesScopeFor(scheduledTime, member, {
+        weekNotesThrough: new Date(scheduledTime - fiveMinutes),
+        fullNotesThrough: new Date(scheduledTime - fiveMinutes),
+        reconnected: false,
+      })
     const slots: number[] = []
     const fullHours: number[] = []
     for (let member = 0; member < 120; member++) {
       const memberId = `00000000-0000-4000-8000-${String(member).padStart(12, '0')}`
       const hourly: NotesScope[] = []
       for (let tick = 0; tick < 12; tick++)
-        hourly.push(await scopeAt(memberId, hour + tick * fiveMinutes))
+        hourly.push(scopeAt(memberId, hour + tick * fiveMinutes))
       expect(hourly.filter((notes) => notes !== 'fresh')).toHaveLength(1)
       const slot = hourly.findIndex((notes) => notes !== 'fresh')
       const daily: NotesScope[] = []
       for (let hourOfDay = 0; hourOfDay < 24; hourOfDay++)
         daily.push(
-          await scopeAt(
+          scopeAt(
             memberId,
             Date.UTC(2026, 11, 7, hourOfDay) + slot * fiveMinutes,
           ),
@@ -1444,17 +1615,18 @@ describe('Calendar sync delivery', () => {
     }
     expect(expireMeetingAccess).toHaveBeenCalledOnce()
 
-    const start = (notes: NotesScope) => ({
-      id: expect.stringMatching(/^calendar-sync-[a-f0-9]{64}$/),
-      params: { workspaceId, userId, notes },
-    })
+    const id = expect.stringMatching(/^calendar-sync-[a-f0-9]{64}$/)
     expect(create).toHaveBeenCalledTimes(12)
-    // One delivery an hour, at the member's slot, checks a week or everything.
-    const scopes = create.mock.calls.map(([delivery]) => delivery.params.notes)
-    expect(scopes.filter((notes) => notes !== 'fresh')).toHaveLength(1)
-    for (const [delivery] of create.mock.calls)
-      if (delivery.params.notes === 'fresh')
-        expect(delivery).toEqual(start('fresh'))
+    create.mock.calls.forEach(([delivery], tick) => {
+      expect(delivery).toEqual({
+        id,
+        params: {
+          workspaceId,
+          userId,
+          scheduledTime: hour + tick * fiveMinutes,
+        },
+      })
+    })
     expect(
       new Set(create.mock.calls.map(([delivery]) => delivery.id)).size,
     ).toBe(12)
@@ -1469,7 +1641,10 @@ describe('Calendar sync delivery', () => {
       { workspaceId, userId },
       { kind: 'connect', mirroredAt: 1 },
     )
-    expect(create.mock.calls.at(-1)?.[0]).toEqual(start('all'))
+    expect(create.mock.calls.at(-1)?.[0]).toEqual({
+      id,
+      params: { workspaceId, userId, notes: 'all' },
+    })
     expect(error).not.toHaveBeenCalled()
     error.mockRestore()
   })
@@ -1493,7 +1668,9 @@ describe('Calendar sync delivery', () => {
     // A run marks the row idle before its notes steps.
     await setStatus('idle')
     await scheduleCalendarSyncs(env, hour + fiveMinutes)
-    expect(starts()).toBe(0)
+    expect(starts()).toBe(1)
+    expect(get).toHaveBeenCalledTimes(1)
+    create.mockClear()
 
     status.mockResolvedValue({ status: 'complete' })
     for (const stopped of ['failed', 'needs_reconnect'] as const) {
