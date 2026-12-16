@@ -22,6 +22,15 @@ it('sends only the eval session cookie when signing out', async () => {
       )
       return new Response(null, { headers })
     }
+    if (urls.length === 2) {
+      assert.equal(options?.method, 'POST')
+      assert.equal(
+        new Headers(options.headers).get('content-type'),
+        'application/json',
+      )
+      assert.equal(options.body, '{}')
+      return Response.json({ success: true })
+    }
     assert.equal(
       new Headers(options?.headers).get('cookie'),
       '__Secure-better-auth.session_token=synthetic',
