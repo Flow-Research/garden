@@ -50,6 +50,7 @@ import {
   connectionOwnershipLayer,
 } from '@/lib/server/executor-engine/connection-ownership'
 import { runExecutor, type GardenExecutor } from '@/lib/server/executor-runtime'
+import { clearDriveSyncSelection } from '@/lib/server/drive-sync/clear-selection-service'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 
 const logger = createGardenLogger({
@@ -698,6 +699,22 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
         }
         if (outcome.kind === 'credentials-required') {
           return badRequest('This integration requires credentials')
+        }
+        if (
+          params.connectorId === 'google_drive' &&
+          (bodyResult.value.action === 'disconnect' ||
+            bodyResult.value.action === 'delete')
+        ) {
+          const cleared = await clearDriveSyncSelection(await appContext.db(), {
+            workspaceId: workspaceContext.workspaceId,
+            userId: workspaceContext.session.user.id,
+          })
+          if (cleared.isErr()) {
+            logger.warn('drive_sync.choice_clear_failed', {
+              workspaceId: workspaceContext.workspaceId,
+              ...errorFields(cleared.error),
+            })
+          }
         }
         capturePostHogEvent(appContext, {
           distinctId: workspaceContext.session.user.id,

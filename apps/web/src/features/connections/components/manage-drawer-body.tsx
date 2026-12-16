@@ -48,6 +48,7 @@ import {
 } from './connection-helpers'
 import { ProviderIcon } from './provider-icon'
 import { PreviewToolList, PreviewToolSkeleton, ToolList } from './tool-list'
+import { DriveFolderPicker } from './drive-folder-picker'
 
 export function ManageDrawerBody({
   entry,
@@ -382,6 +383,12 @@ export function ManageDrawerBody({
                       </p>
                     )}
                   </section>
+
+                  {selectedIntegration.slug === 'google_drive' &&
+                  owner === 'user' &&
+                  connectedInScope ? (
+                    <DriveFolderPicker />
+                  ) : null}
 
                   {selectedIntegration.slug === integration.slug &&
                   !connectedInScope ? (

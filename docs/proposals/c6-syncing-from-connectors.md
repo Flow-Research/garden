@@ -6,7 +6,11 @@ owner: Tunji
 last_reviewed: 2026-12-16
 ---
 
-This page records the C6 design. Nothing in it is built yet. Calendar events
+This page records the C6 design. Drive folder choice is built and
+documented in [Drive folder choice](../concepts/features/drive-sync.md).
+The Brain copy is not built yet. A reusable runtime for Drive and later
+apps is drafted in
+[Reusable connector sync](./c6-connector-sync-architecture.md). Calendar events
 and attached Gemini notes already reach the Brain through
 [C7](../concepts/features/meeting-source.md). People, teams, tasks and
 projects reach it through [Brain sync](../concepts/features/brain-sync.md).
@@ -62,13 +66,13 @@ does this for Gemini notes. C6 uses the same rule for chosen files.
 **One source key, two writers.** Meeting notes already store Documents at
 `gdrive:<fileId>` with the Meeting audience. A C6 copy of the same Drive
 file must not overwrite that Document or widen its audience. C6 keys a
-member's private copy as `gdrive-sync:<userId>:<fileId>`. C7 keeps
+member's private copy as `c6:google_drive:<userId>:<fileId>`. C7 keeps
 `gdrive:<fileId>`. A later share can add members to the C6 copy. It does
 not merge the two keys.
 
 **Reserved keys.** `packages/brain/src/domain/keys.ts` reserves `user:`,
 `team:`, `task:` and `project:` because `addItem` matches a Note by
-canonical value alone. C6 adds `gdrive-sync:` to that list, and treats
+canonical value alone. C6 adds `c6:` to that list, and treats
 `gdrive:` as owned by C7. Agent tools cannot write those prefixes.
 
 ## Scope
@@ -77,9 +81,10 @@ In scope for the Drive slice:
 
 - Personal `google_drive` connection. A workspace Drive connection does
   not start this sync, matching the notes reader.
-- Folder picker on the Drive connector page. The person can add or remove
-  folders later. Removing a folder deletes that member's C6 copies of
-  files that no remaining chosen folder still contains.
+- Folder picker in the Drive Manage drawer. The person can choose My Drive
+  or specific folders, including nested folders. Removing a folder later
+  deletes that member's C6 copies of files that no remaining chosen folder
+  still contains.
 - Read-only copies of files Garden can turn into text. Google Docs export
   to plain text, the same path notes already use. Other text files follow
   once that export path is proven. Binary files, images and shortcuts are
@@ -139,15 +144,15 @@ Garden pulls. A Workflow owns the durable run, matching Calendar.
    file changed during export, the step retries. The saved version only
    moves forward.
 5. The writer calls `addItem` with type `document`, Note storage,
-   canonical type `gdrive-sync`, and value `gdrive-sync:<userId>:<fileId>`.
+   canonical type `c6`, and value `c6:google_drive:<userId>:<fileId>`.
    The Drive name is the label. The exported text is the body, with the
    same email stripping notes already apply. Scope is `user` for the
    connecting member. No C3 link is written in this slice. `AUTHORED_BY`
    waits until Garden can match a Drive owner to a workspace Person
    without guessing.
-6. Postgres holds the folder choice, the change token, the active run id,
-   and per-file versions. It holds no file text, titles or emails. The
-   Brain holds the copy.
+6. Postgres holds the shared C6 choice, cursor, run id, and per-item
+   versions. It holds no file text, titles or emails. The Brain holds the
+   copy.
 
 The notes reader today allows only `drive.files.get` and
 `drive.files.export`. Drive sync also needs list and change reads through
@@ -193,10 +198,14 @@ inside Garden. They do not invent a second write path.
 ## Delivery order
 
 1. This proposal.
-2. Drive folder choice, ledger, Workflow, private Document copies, skip
-   unchanged, updates and deletes.
-3. Gmail, then GitHub content that is not already a Brain Task.
-4. Open-path contract and one outside app.
+2. Drive folder choice. Built: Manage drawer, `drive_sync_folder`, list
+   and save APIs. See [Drive folder choice](../concepts/features/drive-sync.md).
+3. Shared connector sync core plus the Drive adapter: ledger, Workflow,
+   private Document copies, skip unchanged, updates and deletes. See
+   [Reusable connector sync](./c6-connector-sync-architecture.md).
+4. Gmail, then GitHub content that is not already a Brain Task, as
+   adapters on that core.
+5. Open-path contract and one outside app, on the same core.
 
 ## How to verify it
 
@@ -213,7 +222,8 @@ Drive slice proof, once built:
 
 Reader and ledger tests cover skip, export retry, key isolation from
 `gdrive:<fileId>`, and scope. Live Google proof needs a personal Drive
-connection.
+connection. The runtime those tests cover is the shared core in
+[Reusable connector sync](./c6-connector-sync-architecture.md).
 
 ## Gaps and follow-up
 

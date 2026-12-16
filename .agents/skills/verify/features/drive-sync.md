@@ -1,0 +1,34 @@
+# Drive folder choice
+
+## Sub-features
+
+- A member with personal Google Drive connected opens Manage and sees **What Garden knows from it**.
+- They can choose My Drive or nested folders, then save. The choice survives reload.
+- Saving with nothing selected stores an empty choice.
+- Disconnecting Drive clears the saved rows.
+- Workspace Drive does not show the picker.
+
+## How to get to it (user POV)
+
+1. Connect personal Google Drive under Connections.
+2. Open **Manage** on that personal Drive connection.
+3. Under **What Garden knows from it**, pick folders and press **Save folder choice**.
+4. Reload Manage and confirm the same folders stay selected.
+5. Disconnect Drive, reconnect, and confirm the previous choice is gone.
+
+## Driving it with the Garden verification workflow
+
+Run the unit tests first:
+
+- `pnpm --filter @garden/web exec vitest run src/lib/server/google-drive-folder-reader.test.ts src/lib/server/drive-sync/save-selection-service.test.ts src/features/connections/components/drive-folder-picker.test.tsx`
+
+Then drive steps 1 to 5 in a browser against `pnpm dev`. Live folder listing needs a personal Google Drive OAuth connection.
+
+## Gotchas
+
+- Listing folders uses the member's personal Drive tools. A workspace Drive connection cannot set this choice.
+- Choosing My Drive stores only `root`. Nested checks no longer apply.
+- Phase 1 stores the choice only. Garden does not copy files into the Brain yet.
+- Preview stays off later, matching Calendar sync. This slice has no Workflow.
+
+Report `PASS`, `FAIL`, or `INCONCLUSIVE` for the scenario. A missing OAuth connection or unavailable local stack prevents a complete user-flow check.
