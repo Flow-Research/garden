@@ -1,3 +1,5 @@
+import { HelixError } from '@helix-db/helix-db'
+
 const connectionFailures = new Map([
   ['ECONNREFUSED', 'connection refused'],
   ['ECONNRESET', 'connection reset'],
@@ -32,18 +34,43 @@ const otherFailures = new Map([
 /** Classifies reset causes without returning any raw message, URL or identifier. */
 export function describeResetError(error: unknown): {
   reason: string
-  retryableConnection: boolean
+  retryable: boolean
 } {
   let cursor = error
   for (let depth = 0; depth < 6; depth += 1) {
     if (typeof cursor !== 'object' || cursor === null) break
+    if (cursor instanceof HelixError) {
+      if (cursor.kind === 'Network') {
+        return { reason: 'Helix unreachable', retryable: true }
+      }
+      if (cursor.kind === 'Remote') {
+        if (cursor.statusCode === 401 || cursor.statusCode === 403) {
+          return { reason: 'Helix authentication refused', retryable: false }
+        }
+        if (
+          cursor.statusCode === 429 ||
+          (cursor.statusCode !== undefined &&
+            cursor.statusCode >= 500 &&
+            cursor.statusCode < 600)
+        ) {
+          return { reason: 'Helix busy or failing', retryable: true }
+        }
+        if (cursor.statusCode !== undefined) {
+          return {
+            reason: 'Helix returned HTTP ' + cursor.statusCode,
+            retryable: false,
+          }
+        }
+      }
+      return { reason: 'unclassified store error', retryable: false }
+    }
     for (const key of ['code', 'name'] as const) {
       const value = Reflect.get(cursor, key)
       if (typeof value !== 'string') continue
       const connection = connectionFailures.get(value)
-      if (connection) return { reason: connection, retryableConnection: true }
+      if (connection) return { reason: connection, retryable: true }
       const other = otherFailures.get(value)
-      if (other) return { reason: other, retryableConnection: false }
+      if (other) return { reason: other, retryable: false }
     }
     if (
       cursor instanceof Error &&
@@ -51,10 +78,10 @@ export function describeResetError(error: unknown): {
     ) {
       return {
         reason: 'database connection terminated',
-        retryableConnection: true,
+        retryable: true,
       }
     }
     cursor = Reflect.get(cursor, 'cause')
   }
-  return { reason: 'unclassified store error', retryableConnection: false }
+  return { reason: 'unclassified store error', retryable: false }
 }

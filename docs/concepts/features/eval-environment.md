@@ -14,6 +14,8 @@ Garden's evals give Garden real tasks through its public APIs and score the resu
 
 The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The nightly workflow calls this command before each trial.
 
+Reset refusals report the failed check and a classified cause. The classifier does not include raw Helix errors because their messages and details can include the Helix URL. The database check retries connection failures up to two times. The Helix marker read retries network failures and HTTP 429 or 5xx responses up to two times. Each retry waits 500 ms. Authentication failures and other safety refusals stop without a retry.
+
 ## Why it works this way
 
 - **Nothing is shared with dev or staging.** An eval writes issues, chats, documents and Brain notes. A shared database or Helix stack would mix test data with the team's real data. Each eval resource has its own name in `deploy-targets.mjs`, and `scripts/verify-deploy-config.mjs` fails CI if two targets share one.
@@ -59,6 +61,8 @@ Out of scope here, and specified in the spec:
 ## Reset a trial
 
 Run `GARDEN_DEPLOY_TARGET=eval node scripts/run-with-root-env.mjs pnpm eval:reset --dry-run --task <task-id> --repeat 1` to check the eval stores and count records without deleting them. The Helix stack must be marked first with `pnpm --filter @garden/eval-fixtures mark-helix`. The marker command accepts an empty eval graph, or the existing valid marker. Remove `--dry-run` to perform the reset with the same guards. The successful reset prints one JSON line with the workspace and agent IDs and reset timing.
+
+The nightly runner requires `GARDEN_EVAL_BASE_URL`, `GARDEN_EVAL_EMAIL`, `GARDEN_EVAL_PASSWORD`, `EVAL_SIGN_IN_DEADLINE_MS` and `EVAL_SIGN_OUT_DEADLINE_MS`; the workflow sets the deadlines. It signs out after the eval and checks that the original session no longer exists. To check the live path without printing credentials or cookies, run `GARDEN_EVAL_BASE_URL="$(gh variable get GARDEN_EVAL_BASE_URL --env eval)" node --env-file=.env --experimental-strip-types packages/evals/scripts/check-sign-out.ts`. The check needs only the base URL, email and password; its two deadlines default to 15 s. It prints only the sign-in status, sign-out status and whether the session is gone.
 
 ## Data and permissions
 
