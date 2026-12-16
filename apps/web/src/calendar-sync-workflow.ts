@@ -395,13 +395,13 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     let after: NotesCursor | null = null
     for (let page = 0; ; page += 1) {
       const from: NotesCursor | null = after
-      const bounds = (
+      const bounds: NotesPage | null = (
         await Result.tryPromise(() =>
           step.do(`notes-page-${page}-bounds`, () =>
             withDb(
               this.env,
               owner,
-              async (db) =>
+              async (db): Promise<NotesPage | null> =>
                 notesPage(await readNotesPage(db, owner, scope, from)),
               'notes',
             ),

@@ -1472,7 +1472,7 @@ describe('Calendar sync delivery', () => {
     const gate = new Promise<object>((resolve) => {
       release = () => resolve({})
     })
-    const create = vi.fn(() => gate)
+    const create = vi.fn().mockReturnValue(gate)
 
     const delivery = scheduleCalendarSyncs(deliveryEnv({ create }), hour)
     await vi.waitFor(() => expect(expireMeetingAccess).toHaveBeenCalledOnce())
