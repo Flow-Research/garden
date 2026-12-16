@@ -3,7 +3,7 @@ title: Environment variables and Worker bindings
 description: Every binding and environment variable the Garden web Worker uses, with its type, purpose, and where the code reads it.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 ---
 
 The Garden web Worker is declared twice. `apps/web/wrangler.jsonc` configures local development. `alchemy.run.ts` provisions the deployed Worker for each target in `deploy-targets.mjs`. The runtime type for both is `AppEnv` in `apps/web/src/lib/server/env.ts`. Node tooling validates a subset through `parseServerEnv` and `getServerEnv` in `packages/env/src/index.ts`.
@@ -60,9 +60,10 @@ Deployed resource names come from `deploy-targets.mjs`. See [Deploy targets](./d
 | --------------- | ------------------------------------------ | ------------------------------------------------------------- |
 | `0 */12 * * *`  | `scheduledJobs` in `apps/web/src/server.ts` | Calls `reconcile(env)` to repair stale issue-run ledger state. |
 | `0 8 * * *`     | `scheduledJobs` in `apps/web/src/server.ts` | Calls `runModelHealthCheck(env)`. See [Model health check](../concepts/features/model-health-check.md). |
-| `*/5 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Starts Calendar sync for connected members every five minutes. Every delivery refreshes new meeting notes. Once an hour, at a five-minute slot derived from each member's ID, it also refreshes that member's notes from the last seven days, or once a day, at an hour derived from the same ID, all of their notes in the sync window. The top-of-hour delivery retries failed calendars and checks for expired Meeting access. See [Google Calendar meeting source](../concepts/features/meeting-source.md). |
+| `*/5 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Starts [Calendar sync](../concepts/features/meeting-source.md) for connected members. At minute 00 UTC it also retries failed calendars. Notes refresh picks up overdue hourly and daily checks after a busy run. |
+| `0 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Checks expired Meeting access in an independent hourly invocation. |
 
-The base schedules in `apps/web/wrangler.jsonc` and `alchemy.run.ts` match `scheduledJobs`, as checked by `apps/web/src/server.test.ts`. Alchemy omits the Calendar schedule and `CALENDAR_SYNC_WORKFLOW` on preview because preview shares staging's Postgres but has its own Executor credentials. A Cron pattern with no job logs `scheduled.unknown_cron` and runs nothing.
+The base schedules in `apps/web/wrangler.jsonc` and `alchemy.run.ts` match `scheduledJobs`, as checked by `apps/web/src/server.test.ts`. Alchemy omits both Calendar schedules and `CALENDAR_SYNC_WORKFLOW` on preview because preview shares staging's Postgres but has its own Executor credentials. A Cron pattern with no job logs `scheduled.unknown_cron` and runs nothing.
 
 ## Runtime variables and secrets
 

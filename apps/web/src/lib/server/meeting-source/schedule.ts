@@ -8,6 +8,7 @@ import type { AppEnv } from '@/lib/server/env'
 import { connectedCalendar, expireMeetingAccess } from './expire-access'
 
 export const CALENDAR_SYNC_CRON = '*/5 * * * *'
+export const MEETING_ACCESS_EXPIRY_CRON = '0 * * * *'
 
 export type CalendarSyncParams = {
   workspaceId: string
@@ -328,51 +329,45 @@ async function startScheduledSyncs(
   }
 }
 
-/**
- * Starts Calendar syncs on every delivery and checks for expired Meeting
- * access on the hourly one.
- */
+/** Start event syncs after releasing the scheduler’s database connection. */
 export async function scheduleCalendarSyncs(
-  env: Pick<
-    AppEnv,
-    | 'HYPERDRIVE'
-    | 'CALENDAR_SYNC_WORKFLOW'
-    | 'HELIX_URL'
-    | 'HELIX_API_KEY'
-    | 'AI'
-    | 'BRAIN_FILES'
-  >,
+  env: Pick<AppEnv, 'HYPERDRIVE' | 'CALENDAR_SYNC_WORKFLOW'>,
   scheduledTime: number,
 ) {
   const client = await createRuntimeDbClient(env.HYPERDRIVE)
   const owners = await Result.tryPromise(() => connectedOwners(client.db))
-  // Expiry runs alongside the Workflow calls, so a slow one cannot hold it
-  // until the next scan an hour away. Expiry alone uses the connection then.
-  const [started, expired] = await Promise.all([
-    owners.andThenAsync((list) =>
-      Result.tryPromise(() => startScheduledSyncs(env, list, scheduledTime)),
-    ),
-    Result.tryPromise(async () => {
-      if (!isHourlyDelivery(scheduledTime) || env.HELIX_URL === undefined)
-        return
-      const brainLive = makeWebBrainLive({
-        baseUrl: env.HELIX_URL,
-        apiKey: env.HELIX_API_KEY,
-        ai: env.AI,
-        files: env.BRAIN_FILES,
-      })
-      await Effect.runPromise(
-        expireMeetingAccess(client.db).pipe(Effect.provide(brainLive)),
-      )
-    }),
-  ])
   await Result.tryPromise(() => client.close())
-  const [, errors] = Result.partition([started, expired])
-  const [first, second] = errors
-  if (second !== undefined)
-    throw new AggregateError(
-      [first?.cause, second.cause],
-      'Calendar syncs and access expiry failed.',
-    )
-  if (first !== undefined) throw first.cause
+  return owners.match({
+    ok: (list) => startScheduledSyncs(env, list, scheduledTime),
+    err: (error) => {
+      throw error.cause
+    },
+  })
+}
+
+/**
+ * Keep the full hourly CPU budget for revocation backlogs.
+ * https://developers.cloudflare.com/workers/platform/limits/#cpu-time
+ */
+export async function scheduleMeetingAccessExpiry(
+  env: Pick<
+    AppEnv,
+    'HYPERDRIVE' | 'HELIX_URL' | 'HELIX_API_KEY' | 'AI' | 'BRAIN_FILES'
+  >,
+) {
+  if (env.HELIX_URL === undefined) return
+  const brainLive = makeWebBrainLive({
+    baseUrl: env.HELIX_URL,
+    apiKey: env.HELIX_API_KEY,
+    ai: env.AI,
+    files: env.BRAIN_FILES,
+  })
+  const client = await createRuntimeDbClient(env.HYPERDRIVE)
+  const expired = await Result.tryPromise(() =>
+    Effect.runPromise(
+      expireMeetingAccess(client.db).pipe(Effect.provide(brainLive)),
+    ),
+  )
+  await Result.tryPromise(() => client.close())
+  if (expired.isErr()) throw expired.error.cause
 }

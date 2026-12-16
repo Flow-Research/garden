@@ -55,7 +55,7 @@
     // - "0 */12 * * *": issue-run reconciler (stale ledger cleanup).
     // - "0 8 * * *": daily model health check (docs/concepts/features/model-health-check.md).
     // Sync personal Google Calendars every five minutes and check access hourly.
-    "crons": ["0 */12 * * *", "0 8 * * *", "*/5 * * * *"],
+    "crons": ["0 */12 * * *", "0 8 * * *", "*/5 * * * *", "0 * * * *"],
   },
   "dev": {
     "enable_containers": false,

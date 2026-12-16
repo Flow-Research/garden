@@ -50,7 +50,7 @@
     // Kept in sync with alchemy.run.ts. The reconciler has no durable deadline,
     // so a 12-hour cadence avoids unnecessary database wakeups.
     // Sync personal Google Calendars every five minutes and check access hourly.
-    "crons": ["0 */12 * * *", "*/5 * * * *"],
+    "crons": ["0 */12 * * *", "*/5 * * * *", "0 * * * *"],
   },
   "dev": {
     "enable_containers": true,

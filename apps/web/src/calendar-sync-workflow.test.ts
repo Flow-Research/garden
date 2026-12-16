@@ -38,6 +38,7 @@ import {
   finishNotesRefresh,
   notesScopeFor,
   scheduleCalendarSyncs,
+  scheduleMeetingAccessExpiry,
   startCalendarSync,
   type NotesScope,
 } from '@/lib/server/meeting-source/schedule'
@@ -1573,7 +1574,7 @@ describe('Calendar sync delivery', () => {
     ).toBe(true)
   })
 
-  it('syncs connected members every five minutes and checks access only on the hour', async () => {
+  it('syncs connected members every five minutes without running expiry', async () => {
     const formerMemberId = randomUUID()
     await database.db.insert(user).values({
       id: formerMemberId,
@@ -1609,11 +1610,11 @@ describe('Calendar sync delivery', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
 
     await scheduleCalendarSyncs(env, hour)
-    expect(expireMeetingAccess).toHaveBeenCalledOnce()
+    expect(expireMeetingAccess).not.toHaveBeenCalled()
     for (let tick = 1; tick < 12; tick++) {
       await scheduleCalendarSyncs(env, hour + tick * fiveMinutes)
     }
-    expect(expireMeetingAccess).toHaveBeenCalledOnce()
+    expect(expireMeetingAccess).not.toHaveBeenCalled()
 
     const id = expect.stringMatching(/^calendar-sync-[a-f0-9]{64}$/)
     expect(create).toHaveBeenCalledTimes(12)
@@ -1634,7 +1635,7 @@ describe('Calendar sync delivery', () => {
     create.mockRejectedValueOnce(new Error('instance.already_exists'))
     await scheduleCalendarSyncs(env, hour + fiveMinutes)
     expect(create.mock.calls.at(-1)).toEqual(create.mock.calls[1])
-    expect(expireMeetingAccess).toHaveBeenCalledOnce()
+    expect(expireMeetingAccess).not.toHaveBeenCalled()
 
     await startCalendarSync(
       env,
@@ -1692,41 +1693,17 @@ describe('Calendar sync delivery', () => {
     expect(starts()).toBe(2)
   })
 
-  it('checks access on the hour without waiting for Workflow calls', async () => {
-    await connectCalendar()
-    let release = () => {}
-    const gate = new Promise<object>((resolve) => {
-      release = () => resolve({})
-    })
-    const create = vi.fn().mockReturnValue(gate)
-
-    const delivery = scheduleCalendarSyncs(deliveryEnv({ create }), hour)
-    await vi.waitFor(() => expect(expireMeetingAccess).toHaveBeenCalledOnce())
-    expect(create).toHaveBeenCalled()
-    release()
-    await delivery
-  })
-
-  it('checks access on the hour even when syncs cannot start', async () => {
-    await connectCalendar()
-    const failure = new Error('Workflow binding unavailable.')
-    const env = {
-      ...deliveryEnv(),
-      get CALENDAR_SYNC_WORKFLOW(): never {
-        throw failure
-      },
-    }
-
-    await expect(scheduleCalendarSyncs(env, hour)).rejects.toBe(failure)
+  it('runs expiry independently and reports scan failures to the hourly handler', async () => {
+    const create = vi.fn()
+    const env = deliveryEnv({ create })
+    await scheduleMeetingAccessExpiry(env)
     expect(expireMeetingAccess).toHaveBeenCalledOnce()
-
-    const expiryFailure = new Error('Expiry scan failed.')
-    expireMeetingAccess.mockReturnValueOnce(Effect.die(expiryFailure))
-    const rejected = await scheduleCalendarSyncs(env, hour).then(
-      () => undefined,
-      (cause: unknown) => cause,
+    expect(create).not.toHaveBeenCalled()
+    expireMeetingAccess.mockReturnValueOnce(
+      Effect.die(new Error('Expiry scan failed.')),
     )
-    expect(rejected).toBeInstanceOf(AggregateError)
-    expect(rejected).toMatchObject({ errors: [failure, expect.anything()] })
+    await expect(scheduleMeetingAccessExpiry(env)).rejects.toThrow(
+      'Expiry scan failed.',
+    )
   })
 })
