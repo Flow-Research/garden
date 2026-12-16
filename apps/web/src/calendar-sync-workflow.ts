@@ -33,7 +33,7 @@ import {
   calendarCursorMatches,
   calendarWindowStart,
   compareAndSetCalendarSync,
-  unfinishedCalendarRun,
+  lastCalendarRun,
   type CalendarCursor,
   type CalendarSourceCursor,
 } from '@/lib/server/meeting-source/sync-state'
@@ -211,7 +211,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             .limit(1)
           if (membership === undefined) return 'not_member' as const
           // Taking over a live run would restart a long sync at every cron tick.
-          const runId = await unfinishedCalendarRun(db, owner)
+          const runId = await lastCalendarRun(db, owner)
           if (
             runId !== null &&
             runId !== event.instanceId &&

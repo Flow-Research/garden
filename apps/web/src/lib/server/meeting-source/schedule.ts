@@ -200,9 +200,10 @@ async function startScheduledSyncs(
   for (const { workspaceId, userId, status, runId } of owners) {
     if (!hourly && (status === 'failed' || status === 'needs_reconnect'))
       continue
-    // A status that cannot be read leaves the check to the Workflow itself.
+    // A run marks the row idle before its notes steps, so the Workflow's
+    // status decides. A status that cannot be read leaves the check to the
+    // Workflow itself.
     if (
-      status === 'syncing' &&
       runId !== null &&
       (await Result.tryPromise(() => isWorkflowRunning(env, runId))).unwrapOr(
         false,

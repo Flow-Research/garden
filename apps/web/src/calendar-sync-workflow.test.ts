@@ -640,6 +640,22 @@ describe('Calendar sync', () => {
     },
   )
 
+  it('waits for a run that is still refreshing notes', async () => {
+    await seedCursor('existing')
+    await claim('notes-run', new Date())
+    await database.db
+      .update(calendarSyncState)
+      .set({ status: 'idle' })
+      .where(eq(calendarSyncState.runId, 'notes-run'))
+    getInstance.mockResolvedValueOnce({
+      status: async () => ({ status: 'running' }),
+    })
+    await expect(runWorkflow()).resolves.toEqual({ status: 'already_running' })
+    expect(getInstance).toHaveBeenCalledExactlyOnceWith('notes-run')
+    expect(await state()).toMatchObject({ runId: 'notes-run', status: 'idle' })
+    expect(reader).not.toHaveBeenCalled()
+  })
+
   it.each(['errored', 'terminated', 'complete', 'missing'])(
     'takes over from a %s sync',
     async (status) => {
@@ -1271,7 +1287,9 @@ describe('Calendar sync delivery', () => {
       status: 'connected',
     })
 
-  const setStatus = (status: 'failed' | 'needs_reconnect' | 'syncing') =>
+  const setStatus = (
+    status: 'failed' | 'idle' | 'needs_reconnect' | 'syncing',
+  ) =>
     database.db
       .update(calendarSyncState)
       .set({ status })
@@ -1407,7 +1425,7 @@ describe('Calendar sync delivery', () => {
     error.mockRestore()
   })
 
-  it('skips a running sync and retries failed calendars only on the hour', async () => {
+  it('skips a sync whose Workflow still runs and retries failed calendars only on the hour', async () => {
     await connectCalendar()
     const create = vi.fn().mockResolvedValue({})
     const status = vi.fn().mockResolvedValue({ status: 'running' })
@@ -1423,7 +1441,12 @@ describe('Calendar sync delivery', () => {
     await scheduleCalendarSyncs(env, hour)
     expect(get).toHaveBeenCalledWith('live-run')
     expect(starts()).toBe(0)
+    // A run marks the row idle before its notes steps.
+    await setStatus('idle')
+    await scheduleCalendarSyncs(env, hour + fiveMinutes)
+    expect(starts()).toBe(0)
 
+    status.mockResolvedValue({ status: 'complete' })
     for (const stopped of ['failed', 'needs_reconnect'] as const) {
       await setStatus(stopped)
       await scheduleCalendarSyncs(env, hour + fiveMinutes)
@@ -1434,7 +1457,6 @@ describe('Calendar sync delivery', () => {
     }
 
     await setStatus('syncing')
-    status.mockResolvedValueOnce({ status: 'complete' })
     await scheduleCalendarSyncs(env, hour + fiveMinutes)
     expect(starts()).toBe(1)
 

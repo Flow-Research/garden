@@ -81,12 +81,16 @@ function cursorFilter(owner: CalendarOwner, expected: CalendarCursor) {
   )
 }
 
-/** Returns the Workflow that last claimed this member's sync and has not finished it. */
-export async function unfinishedCalendarRun(db: Db, owner: CalendarOwner) {
+/**
+ * Returns the Workflow that last claimed this member's sync, whatever the
+ * status. A run marks the row idle before its notes steps, so only the
+ * Workflow's own status says whether it has finished.
+ */
+export async function lastCalendarRun(db: Db, owner: CalendarOwner) {
   const [row] = await db
     .select({ runId: state.runId })
     .from(state)
-    .where(and(ownerFilter(owner), eq(state.status, 'syncing')))
+    .where(ownerFilter(owner))
   return row?.runId ?? null
 }
 
