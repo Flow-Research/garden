@@ -5,7 +5,7 @@ import {
 } from 'cloudflare:workers'
 import { Result } from 'better-result'
 import { DateTime, Effect } from 'effect'
-import { and, eq, gt, gte, inArray, isNull, lt, lte, or } from 'drizzle-orm'
+import { and, eq, gt, gte, inArray, isNull, lte, or } from 'drizzle-orm'
 import { Brain } from '@garden/brain/services/brain'
 import { WorkspaceId } from '@garden/brain/domain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
@@ -122,62 +122,41 @@ function notesScopeFilter(scope: NotesScope, now: Date) {
   )
 }
 
-/**
- * Reads the next page of a lead's notes rows that the scope checks, after
- * `after` and up to `through` when given.
- */
-const readNotesPage = (
+function eligibleNotes(owner: CalendarSyncParams, scope: NotesScope) {
+  const notes = schema.meetingNotes
+  return and(
+    eq(notes.workspaceId, owner.workspaceId),
+    eq(notes.leadUserId, owner.userId),
+    eq(notes.detaching, false),
+    notesScopeFilter(scope, new Date()),
+  )
+}
+
+function notesPageKeys(
   db: Db,
   owner: CalendarSyncParams,
   scope: NotesScope,
-  after: NotesCursor | null,
-  through?: NotesCursor,
-) => {
+  after: NotesCursor | undefined,
+) {
   const notes = schema.meetingNotes
   return db
-    .select()
+    .select({ meetingKey: notes.meetingKey, fileId: notes.fileId })
     .from(notes)
     .where(
       and(
-        eq(notes.workspaceId, owner.workspaceId),
-        eq(notes.leadUserId, owner.userId),
-        eq(notes.detaching, false),
-        notesScopeFilter(scope, new Date()),
-        after === null
-          ? undefined
-          : or(
-              gt(notes.meetingKey, after.meetingKey),
-              and(
-                eq(notes.meetingKey, after.meetingKey),
-                gt(notes.fileId, after.fileId),
-              ),
+        eligibleNotes(owner, scope),
+        after &&
+          or(
+            gt(notes.meetingKey, after.meetingKey),
+            and(
+              eq(notes.meetingKey, after.meetingKey),
+              gt(notes.fileId, after.fileId),
             ),
-        through === undefined
-          ? undefined
-          : or(
-              lt(notes.meetingKey, through.meetingKey),
-              and(
-                eq(notes.meetingKey, through.meetingKey),
-                lte(notes.fileId, through.fileId),
-              ),
-            ),
+          ),
       ),
     )
     .orderBy(notes.meetingKey, notes.fileId)
     .limit(missingEventsPerStep)
-}
-
-/** A notes page's last row, and whether rows may follow it. */
-type NotesPage = { through: NotesCursor; more: boolean }
-
-const notesPage = (rows: readonly NotesRow[]): NotesPage | null => {
-  const last = rows.at(-1)
-  return last === undefined
-    ? null
-    : {
-        through: { meetingKey: last.meetingKey, fileId: last.fileId },
-        more: rows.length === missingEventsPerStep,
-      }
 }
 
 function startsBeforeWindow(event: GoogleCalendarEvent, windowStart: Date) {
@@ -375,12 +354,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
   }
 
   /**
-   * Notes steps run after the durable Calendar token has been committed. Each
-   * step reads its own page of rows, so a step result stays small and a retry
-   * starts from the stored export times. The scope picks which rows inside
-   * the Calendar sync window are refreshed. A page's last row is saved in its
-   * own step first: a save can move a row out of the `fresh` scope, so rereading
-   * the page after it failed could pass over rows it never read.
+   * Membership in a page can grow or shrink between steps. Persist only keys
+   * and reread eligibility and export times on every processing attempt.
    */
   private async syncNotes(
     owner: CalendarSyncParams,
@@ -392,38 +367,48 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
         ...owner,
         ...failureFields(error.cause),
       })
-    let after: NotesCursor | null = null
+    let after: NotesCursor | undefined
     for (let page = 0; ; page += 1) {
-      const from: NotesCursor | null = after
-      const bounds: NotesPage | null = (
+      const from = after
+      const keys: NotesCursor[] = (
         await Result.tryPromise(() =>
-          step.do(`notes-page-${page}-bounds`, () =>
+          step.do(`notes-page-${page}-keys`, () =>
             withDb(
               this.env,
               owner,
-              async (db): Promise<NotesPage | null> =>
-                notesPage(await readNotesPage(db, owner, scope, from)),
+              (db) => notesPageKeys(db, owner, scope, from),
               'notes',
             ),
           ),
         )
       )
         .tapError(logFailure)
-        .unwrapOr(null)
-      if (bounds === null) return
+        .unwrapOr([])
+      if (keys.length === 0) return
       const synced = await Result.tryPromise(() =>
         step.do(`notes-page-${page}`, () =>
           withDb(
             this.env,
             owner,
             async (db) => {
-              const rows = await readNotesPage(
-                db,
-                owner,
-                scope,
-                from,
-                bounds.through,
-              )
+              const notes = schema.meetingNotes
+              const rows = await db
+                .select()
+                .from(notes)
+                .where(
+                  and(
+                    eligibleNotes(owner, scope),
+                    or(
+                      ...keys.map(({ meetingKey, fileId }) =>
+                        and(
+                          eq(notes.meetingKey, meetingKey),
+                          eq(notes.fileId, fileId),
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+                .orderBy(notes.meetingKey, notes.fileId)
               const members = await workspaceMembers(db, owner.workspaceId)
               const results = []
               for (const row of rows)
@@ -442,8 +427,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       )
       // A page whose rows keep failing must not hide the pages after it.
       synced.tapError(logFailure)
-      if (!bounds.more) return
-      after = bounds.through
+      if (keys.length < missingEventsPerStep) return
+      after = keys.at(-1)
     }
   }
 

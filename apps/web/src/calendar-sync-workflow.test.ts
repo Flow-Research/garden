@@ -185,7 +185,7 @@ function state() {
 }
 
 async function runWorkflow(
-  observe?: (name: string, result: unknown) => void,
+  observe?: (name: string, result: unknown) => void | Promise<void>,
   delivery: { notes?: NotesScope } = {},
 ) {
   const workflow = Object.create(CalendarSyncWorkflow.prototype) as {
@@ -216,7 +216,7 @@ async function runWorkflow(
     {
       do: async (name, run) => {
         const result = structuredClone(await run())
-        observe?.(name, result)
+        await observe?.(name, result)
         return result
       },
     },
@@ -439,26 +439,33 @@ describe('Calendar sync', () => {
         row: expect.objectContaining({ fileId: 'good-49' }),
       }),
     )
-    expect(steps).toEqual(
-      new Map([
-        [
-          'notes-page-0-bounds',
-          {
-            through: { meetingKey: 'gcal:good-48', fileId: 'good-48' },
-            more: true,
-          },
-        ],
-        [
-          'notes-page-1-bounds',
-          {
-            through: { meetingKey: 'gcal:good-49', fileId: 'good-49' },
-            more: false,
-          },
-        ],
-        ['notes-page-1', undefined],
-      ]),
-    )
+    expect(steps.get('notes-page-0-keys')).toHaveLength(50)
+    expect(steps.get('notes-page-1-keys')).toEqual([
+      { meetingKey: 'gcal:good-49', fileId: 'good-49' },
+    ])
     expect(JSON.stringify([...steps])).not.toMatch(/Private|@example/)
+  })
+
+  it('keeps every selected key when an earlier row enters scope between reads', async () => {
+    await seedCursor('previous')
+    reader.mockReturnValueOnce(page({ items: [], nextSyncToken: 'next' }))
+    const keys = Array.from(
+      { length: 51 },
+      (_, i) => `note-${String(i).padStart(2, '0')}`,
+    )
+    await database.db.insert(meetingNotes).values(notesRows(keys))
+    mockNotesSources()
+    readDocument.mockReturnValue(Effect.succeed(null))
+    notesReader.mockReturnValue(Effect.succeed({ kind: 'unchanged' }))
+    await runWorkflow(
+      async (name) => {
+        if (name === 'notes-page-0-keys') {
+          await database.db.insert(meetingNotes).values(notesRows(['earlier']))
+        }
+      },
+      { notes: 'fresh' },
+    )
+    expect(getEvent.mock.calls.map(([, id]) => id)).toEqual(keys)
   })
 
   it.each([
@@ -1362,7 +1369,7 @@ describe('Calendar sync delivery', () => {
     const slots: number[] = []
     const fullHours: number[] = []
     for (let member = 0; member < 120; member++) {
-      const memberId = randomUUID()
+      const memberId = `00000000-0000-4000-8000-${String(member).padStart(12, '0')}`
       const hourly: NotesScope[] = []
       for (let tick = 0; tick < 12; tick++)
         hourly.push(await scopeAt(memberId, hour + tick * fiveMinutes))
