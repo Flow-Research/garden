@@ -359,6 +359,7 @@ function finishedIssueRun(input: {
   completion?: Record<string, unknown>
   submit?: ReturnType<typeof vi.fn>
   finish?: ReturnType<typeof vi.fn>
+  recordFailure?: ReturnType<typeof vi.fn>
 }) {
   const workflow = Object.create(RunWorkflow.prototype) as {
     agent: Record<string, ReturnType<typeof vi.fn>> & {
@@ -392,7 +393,8 @@ function finishedIssueRun(input: {
     readBrainWriteBackStatus: vi.fn(async () => ({ status: 'completed' })),
     finishBrainWriteBack:
       input.finish ?? vi.fn(async () => ({ status: 'completed' })),
-    recordBrainWriteBackFailure: vi.fn(async () => undefined),
+    recordBrainWriteBackFailure:
+      input.recordFailure ?? vi.fn(async () => undefined),
   }
   const cache = new Map<string, unknown>()
   const step = {
@@ -432,6 +434,17 @@ const writeBackSteps = (step: { do: ReturnType<typeof vi.fn> }) =>
 
 const firstCallOrder = (fn: ReturnType<typeof vi.fn>) =>
   fn.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+
+/** A promise whose settlement the test controls. */
+function deferred() {
+  let resolve: () => void = () => {}
+  let reject: (reason?: unknown) => void = () => {}
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
 
 describe('RunWorkflow Brain write-back', () => {
   afterEach(() => {
@@ -507,11 +520,21 @@ describe('RunWorkflow Brain write-back', () => {
   it('records exhausted write-back retries on the run before reporting complete', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const recording = deferred()
     const { workflow, step } = finishedIssueRun({
       finish: finishing('failed'),
+      recordFailure: vi.fn(() => recording.promise),
     })
 
-    const result = await workflow.run(issueEvent, step)
+    const running = workflow.run(issueEvent, step)
+    await vi.waitFor(() =>
+      expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledTimes(
+        1,
+      ),
+    )
+    expect(step.reportComplete).not.toHaveBeenCalled()
+    recording.resolve()
+    const result = await running
 
     expect(result).toEqual({ runId: 'run-1', status: 'succeeded' })
     expect(step.reportComplete).toHaveBeenCalledWith({
@@ -602,13 +625,23 @@ describe('RunWorkflow Brain write-back', () => {
 
   it('records a write-back error result on the run before reporting complete', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const recording = deferred()
     const { workflow, step } = finishedIssueRun({
       submit: vi.fn(async () => {
         throw new Error('Brain unavailable')
       }),
+      recordFailure: vi.fn(() => recording.promise),
     })
 
-    const result = await workflow.run(issueEvent, step)
+    const running = workflow.run(issueEvent, step)
+    await vi.waitFor(() =>
+      expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledTimes(
+        1,
+      ),
+    )
+    expect(step.reportComplete).not.toHaveBeenCalled()
+    recording.resolve()
+    const result = await running
 
     expect(result).toEqual({ runId: 'run-1', status: 'succeeded' })
     expect(step.reportComplete).toHaveBeenCalledWith({
@@ -630,9 +663,31 @@ describe('RunWorkflow Brain write-back', () => {
     )
   })
 
+  it('does not report complete when recording the write-back failure rejects', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const recording = deferred()
+    const { workflow, step } = finishedIssueRun({
+      submit: vi.fn(async () => {
+        throw new Error('Brain unavailable')
+      }),
+      recordFailure: vi.fn(() => recording.promise),
+    })
+
+    const running = workflow.run(issueEvent, step)
+    await vi.waitFor(() =>
+      expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledTimes(
+        1,
+      ),
+    )
+    recording.reject(new Error('Run ledger unavailable'))
+    await expect(running).rejects.toThrow('Run ledger unavailable')
+    expect(step.reportComplete).not.toHaveBeenCalled()
+  })
+
   it('records an automation write-back failure before reporting complete', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
+    const recording = deferred()
     const workflow = Object.create(RunWorkflow.prototype) as {
       agent: Record<string, ReturnType<typeof vi.fn>> & {
         recordBrainWriteBackFailure: ReturnType<typeof vi.fn>
@@ -659,7 +714,7 @@ describe('RunWorkflow Brain write-back', () => {
       })),
       readBrainWriteBackStatus: vi.fn(async () => ({ status: 'completed' })),
       finishBrainWriteBack: finishing('failed'),
-      recordBrainWriteBackFailure: vi.fn(async () => undefined),
+      recordBrainWriteBackFailure: vi.fn(() => recording.promise),
     }
     const step = {
       do: vi.fn(
@@ -676,7 +731,15 @@ describe('RunWorkflow Brain write-back', () => {
       reportComplete: vi.fn(async () => undefined),
     }
 
-    const result = await workflow.run(automationEvent, step)
+    const running = workflow.run(automationEvent, step)
+    await vi.waitFor(() =>
+      expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledTimes(
+        1,
+      ),
+    )
+    expect(step.reportComplete).not.toHaveBeenCalled()
+    recording.resolve()
+    const result = await running
 
     expect(result).toEqual({ runId: 'automation-run-1', status: 'completed' })
     expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledWith({
