@@ -1137,6 +1137,7 @@ describe('Calendar sync', () => {
   )
 
   it('paginates a full sync with one window and saves the last token only after writing', async () => {
+    const earliestWindowStart = Date.now() - 90 * 86_400_000
     reader
       .mockReturnValueOnce(
         page({
@@ -1165,6 +1166,7 @@ describe('Calendar sync', () => {
       )
 
     await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+    const latestWindowStart = Date.now() - 90 * 86_400_000
     const row = await state()
     expect(row).toMatchObject({
       status: 'idle',
@@ -1172,10 +1174,10 @@ describe('Calendar sync', () => {
       lastSyncedAt: expect.any(Date),
     })
     const timeMin = row?.windowStart.toISOString()
-    expect(Date.now() - Date.parse(timeMin ?? '')).toBeCloseTo(
-      90 * 86_400_000,
-      -4,
+    expect(row?.windowStart.getTime()).toBeGreaterThanOrEqual(
+      earliestWindowStart,
     )
+    expect(row?.windowStart.getTime()).toBeLessThanOrEqual(latestWindowStart)
     expect(reader).toHaveBeenNthCalledWith(1, primary.id, { timeMin })
     expect(reader).toHaveBeenNthCalledWith(2, primary.id, {
       timeMin,
