@@ -1036,14 +1036,17 @@ async function releaseWorkProductApply(args: {
 }
 
 /** Tracks whether an apply attempt reached the connector, for claim release. */
-type WorkProductApplyAttempt = { externalWrite: boolean }
+type WorkProductApplyAttempt = {
+  externalWrite: boolean
+  ambiguousWrite: boolean
+}
 
 /**
- * Whether a connector error leaves the write's outcome unknown. Auth,
- * permission, rate-limit, and missing-target failures are rejections: the
- * connector refused before writing, so a retry cannot duplicate anything. A
- * timeout or an unclassified failure may have landed at GitHub after the
- * request was accepted, so the claim has to stay for a person to check.
+ * Whether a connector error leaves a write's outcome unknown. Auth, permission,
+ * rate-limit, and missing-target failures are rejections: the connector
+ * refused before writing, so a retry cannot duplicate anything. A timeout or
+ * an unclassified failure may have landed at GitHub after the request was
+ * accepted, so the claim has to stay for a person to check.
  */
 function connectorFailureMayHaveWritten(error: ConnectorError): boolean {
   switch (error.kind) {
@@ -1058,31 +1061,21 @@ function connectorFailureMayHaveWritten(error: ConnectorError): boolean {
   }
 }
 
-/**
- * An attempt may have written when its connector write succeeded, or when the
- * connector call failed without proving it never reached GitHub.
- */
-function applyAttemptMayHaveWritten(
-  outcome: ResultValue<unknown, ConnectorError | WorkProductReviewError>,
-  attempt: WorkProductApplyAttempt,
+function connectorErrorIsAmbiguous(
+  error: ConnectorError | WorkProductReviewError,
 ): boolean {
-  if (attempt.externalWrite) return true
-  return (
-    outcome.isErr() &&
-    'kind' in outcome.error &&
-    connectorFailureMayHaveWritten(outcome.error)
-  )
+  return 'kind' in error && connectorFailureMayHaveWritten(error)
 }
 
 /**
  * Runs an apply under the row claim. A failed attempt releases the claim only
  * when it is known not to have written: a rejected connector call (auth,
- * permission, rate limit, missing target) releases, because a retry cannot
- * duplicate anything. Once a connector write has succeeded, or when a
- * connector call failed ambiguously (timeout, unclassified error), the row
- * stays `applying` even if recording the result failed, because the write may
- * have landed and a retry could repeat it. A crash leaves the row applying for
- * the same reason.
+ * permission, rate limit, missing target) releases, and so does a failed read
+ * before any write, because a retry cannot duplicate anything. Once a connector
+ * write has succeeded, or when a write call failed ambiguously (timeout,
+ * unclassified error), the row stays `applying` even if recording the result
+ * failed, because the write may have landed and a retry could repeat it. A
+ * crash leaves the row applying for the same reason.
  */
 async function withWorkProductApplyClaim<T>(
   args: { env: AppEnv; expected: WorkProductRow; workspaceId: string },
@@ -1093,9 +1086,12 @@ async function withWorkProductApplyClaim<T>(
 ): Promise<ResultValue<T, ConnectorError | WorkProductReviewError>> {
   const claimResult = await claimWorkProductApply(args)
   if (claimResult.isErr()) return Result.err(claimResult.error)
-  const attempt: WorkProductApplyAttempt = { externalWrite: false }
+  const attempt: WorkProductApplyAttempt = {
+    ambiguousWrite: false,
+    externalWrite: false,
+  }
   const outcome = await run(claimResult.value, attempt)
-  const mayHaveWritten = applyAttemptMayHaveWritten(outcome, attempt)
+  const mayHaveWritten = attempt.externalWrite || attempt.ambiguousWrite
   if (outcome.isErr() && !mayHaveWritten) {
     const releaseResult = await releaseWorkProductApply({
       env: args.env,
@@ -1261,7 +1257,14 @@ async function applyWorkProduct(args: {
         runId: claimed.runId,
         workspaceId: args.workspaceId,
       })
-      if (callResult.isErr()) return Result.err(callResult.error)
+      if (callResult.isErr()) {
+        // A timeout or unclassified error may have posted the comment; keep
+        // the claim rather than let a retry post it again.
+        if (connectorErrorIsAmbiguous(callResult.error)) {
+          attempt.ambiguousWrite = true
+        }
+        return Result.err(callResult.error)
+      }
       // The connector call succeeded: from here a failed recording keeps the
       // claim so a retry cannot post the same comment again.
       attempt.externalWrite = true
@@ -1509,8 +1512,11 @@ async function applyWorkProductAsPr(args: {
         userId: args.actorUserId,
         workspaceId: args.workspaceId,
       }
-      const write = (toolName: string, toolArgs: Record<string, unknown>) =>
-        callWritebackWithApproval({
+      const write = async (
+        toolName: string,
+        toolArgs: Record<string, unknown>,
+      ) => {
+        const written = await callWritebackWithApproval({
           actorUserId: args.actorUserId,
           agentId,
           env: args.env,
@@ -1524,6 +1530,13 @@ async function applyWorkProductAsPr(args: {
           runId: claimed.runId,
           workspaceId: args.workspaceId,
         })
+        // Only a write call site can leave the outcome ambiguous; a failed
+        // read before any write returns the claim to approved.
+        if (written.isErr() && connectorErrorIsAmbiguous(written.error)) {
+          attempt.ambiguousWrite = true
+        }
+        return written
+      }
       const repoArgs = { owner: repository.owner, repo: repository.repo }
 
       const baseResult = await readGithub({

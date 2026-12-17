@@ -728,6 +728,21 @@ describe('reviewWorkProduct apply_pr', () => {
     )
   })
 
+  it('releases the claim when a read before the write fails ambiguously', async () => {
+    githubState.failKind = 'transient'
+    githubState.failTool = 'get_commit'
+    const { db, sets } = await makeApplyDb({
+      linkedRepos: [{ fullName: 'Flow-Research/garden' }],
+      workProduct: approvedWorkProduct({ pr_target: prTarget }),
+    })
+    state.db = db
+
+    const result = await applyPr()
+
+    expect(result.isErr()).toBe(true)
+    expect(sets).toContainEqual(expect.objectContaining({ status: 'approved' }))
+  })
+
   it('rejects a work product that is not approved', async () => {
     const { db } = await makeApplyDb({
       linkedRepos: [{ fullName: 'Flow-Research/garden' }],
