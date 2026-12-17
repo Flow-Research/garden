@@ -16,7 +16,11 @@ export const connectorOwnerLockKey = (owner: ConnectorSyncOwner) =>
     owner.connector,
   ])
 
-/** Holds one member/connector lock for the mutation that follows. */
+/**
+ * Holds one member/connector lock for the mutation that follows. Pending
+ * ledger writes must commit in their own call so a later Brain write cannot
+ * roll them back.
+ */
 export async function withConnectorOwnerLock<T>(
   db: Db,
   owner: ConnectorSyncOwner,

@@ -125,6 +125,58 @@ describe('runConnectorSync', () => {
       label: 'Notes',
       body: 'Hello',
     })
+    expect(
+      queries.upsertConnectorItem.mock.calls.map((call) => call[2]),
+    ).toEqual([
+      {
+        itemId: 'doc-2',
+        version: 'pending',
+        brainKey: 'c6:google_drive:member:doc-2',
+      },
+      {
+        itemId: 'doc-2',
+        version: 'v2',
+        brainKey: 'c6:google_drive:member:doc-2',
+      },
+    ])
+  })
+
+  it('records a pending copy before writing Brain', async () => {
+    queries.listConnectorChoices.mockResolvedValue([
+      { sourceId: 'folder-1', name: 'Plans' },
+    ])
+    queries.listConnectorItems.mockResolvedValue([])
+    const order: string[] = []
+    queries.upsertConnectorItem.mockImplementation(
+      async (_tx, _owner, item: { version: string }) => {
+        order.push(item.version)
+      },
+    )
+    writeDocument.mockImplementation(async () => {
+      order.push('brain')
+      return Result.ok('c6:google_drive:member:doc-1')
+    })
+
+    const result = await runConnectorSync({
+      db,
+      owner,
+      runId: 'run-1',
+      adapter: adapter([{ itemId: 'doc-1', version: 'v1' }], {
+        'doc-1': {
+          kind: 'document',
+          label: 'Notes',
+          body: 'Hello',
+          version: 'v1',
+        },
+      }),
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isOk() && result.value).toMatchObject({
+      kind: 'synced',
+      copied: 1,
+    })
+    expect(order).toEqual(['pending', 'brain', 'v1'])
   })
 
   it('deletes copies that left the chosen sources', async () => {

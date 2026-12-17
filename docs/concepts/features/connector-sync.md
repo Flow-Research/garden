@@ -37,7 +37,10 @@ Incremental Drive change tokens wait until those OpenAPI tools are on the
 personal connection. Until then each run lists the chosen folders and
 skips items whose Drive `version` matches the ledger. A missing or
 unreadable file is a per-file failure or skip; it does not mark the
-connection for reconnect.
+connection for reconnect. Garden records a pending ledger row before it
+writes the Brain copy, then stores the Drive version after that write
+succeeds. An older run cannot change copies after a newer run or
+disconnect has claimed the same member.
 
 ## Scope
 

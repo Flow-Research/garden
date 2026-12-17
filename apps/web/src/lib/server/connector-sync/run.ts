@@ -186,7 +186,7 @@ export async function runConnectorSync(input: {
         input.owner.userId,
         item.itemId,
       )
-      const written = yield* Result.await(
+      const prepared = yield* Result.await(
         Result.tryPromise({
           try: () =>
             withConnectorOwnerLock(input.db, input.owner, async (tx) => {
@@ -200,6 +200,24 @@ export async function runConnectorSync(input: {
                 version: CONNECTOR_SYNC_PENDING_VERSION,
                 brainKey,
               })
+              return 'ready' as const
+            }),
+          catch: () => persistence('Could not save the connector ledger row.'),
+        }),
+      )
+      if (prepared === 'superseded') {
+        return Result.ok({ kind: 'superseded' } as const)
+      }
+
+      const written = yield* Result.await(
+        Result.tryPromise({
+          try: () =>
+            withConnectorOwnerLock(input.db, input.owner, async (tx) => {
+              if (
+                !(await connectorRunIsCurrent(tx, input.owner, input.runId))
+              ) {
+                return 'superseded' as const
+              }
               const saved = await input.brain.writeDocument({
                 itemId: item.itemId,
                 label: read.label,

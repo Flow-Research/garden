@@ -6,6 +6,7 @@
 - An empty choice copies nothing.
 - An unchanged Doc is skipped on the next run.
 - Disconnect deletes that member's C6 copies. A failed cleanup can be retried after the Drive connection is gone.
+- A copy is recorded as pending before the Brain write, so cleanup can still find an interrupted first copy.
 
 ## How to get to it (user POV)
 

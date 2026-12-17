@@ -19,6 +19,7 @@ export function DriveFolderRow({
   nestedTopLevelIds,
   topLevelFolderId,
   disabled,
+  locked,
   onToggle,
   children,
 }: {
@@ -27,6 +28,7 @@ export function DriveFolderRow({
   nestedTopLevelIds: ReadonlySet<string>
   topLevelFolderId: string
   disabled: boolean
+  locked: boolean
   onToggle: FolderToggle
   children: ReactNode
 }) {
@@ -56,7 +58,7 @@ export function DriveFolderRow({
         <label className="flex min-w-0 flex-1 items-center gap-2 text-sm text-foreground">
           <Checkbox
             checked={checked}
-            disabled={disabled}
+            disabled={disabled || locked}
             onCheckedChange={(value) =>
               onToggle(folder, value === true, topLevelFolderId)
             }

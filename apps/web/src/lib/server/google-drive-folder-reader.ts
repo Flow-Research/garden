@@ -181,12 +181,19 @@ const firstReady = Effect.fn('GoogleDrive.firstReady')(function* <
   return failure ? yield* failure : googleDriveUnavailable
 })
 
+type DriveMetadataCache = Map<string, z.infer<typeof metadataSchema>>
+
 const readMetadata = Effect.fn('GoogleDrive.readMetadata')(function* (
   executor: GoogleDriveExecutor,
   tools: readonly Tool[],
   connection: ConnectionName,
   fileId: string,
+  cache?: DriveMetadataCache,
 ) {
+  const cached = cache?.get(fileId)
+  if (cached !== undefined) {
+    return { kind: 'metadata' as const, metadata: cached }
+  }
   const read = yield* callDriveTool(executor, tools, connection, metadataTool, {
     fileId,
     fields: 'id,mimeType,parents,trashed,driveId',
@@ -197,6 +204,8 @@ const readMetadata = Effect.fn('GoogleDrive.readMetadata')(function* (
   if (!parsed.success || (fileId !== 'root' && parsed.data.id !== fileId)) {
     return yield* unexpectedResponse()
   }
+  cache?.set(fileId, parsed.data)
+  cache?.set(parsed.data.id, parsed.data)
   return { kind: 'metadata' as const, metadata: parsed.data }
 })
 
@@ -207,6 +216,7 @@ const resolveTopLevelFolder = Effect.fn('GoogleDrive.resolveTopLevel')(
     connection: ConnectionName,
     folderId: string,
     myDriveId: string,
+    cache: DriveMetadataCache,
   ) {
     let currentId = folderId
     const seen = new Set<string>()
@@ -215,7 +225,13 @@ const resolveTopLevelFolder = Effect.fn('GoogleDrive.resolveTopLevel')(
         return yield* failed('Drive folder parent cycle.')
       }
       seen.add(currentId)
-      const read = yield* readMetadata(executor, tools, connection, currentId)
+      const read = yield* readMetadata(
+        executor,
+        tools,
+        connection,
+        currentId,
+        cache,
+      )
       if (read.kind !== 'metadata') return read
       if (read.metadata.driveId !== undefined) {
         return { kind: 'outside' as const }
@@ -345,7 +361,14 @@ export const resolveGoogleDriveTopLevelFolders = Effect.fn(
 
   return yield* firstReady(executor, metadataTool, (tools, connection) =>
     Effect.gen(function* () {
-      const myDrive = yield* readMetadata(executor, tools, connection, 'root')
+      const cache: DriveMetadataCache = new Map()
+      const myDrive = yield* readMetadata(
+        executor,
+        tools,
+        connection,
+        'root',
+        cache,
+      )
       if (myDrive.kind !== 'metadata') return myDrive
       const folders: DriveTopLevelFolder[] = []
       for (const folderId of uniqueIds) {
@@ -355,6 +378,7 @@ export const resolveGoogleDriveTopLevelFolders = Effect.fn(
           connection,
           folderId,
           myDrive.metadata.id,
+          cache,
         )
         if (topLevel.kind === 'unavailable') return topLevel
         if (topLevel.kind !== 'resolved') continue
@@ -385,7 +409,14 @@ export const confirmGoogleDriveMyDriveFolders = Effect.fn(
 
   return yield* firstReady(executor, metadataTool, (tools, connection) =>
     Effect.gen(function* () {
-      const myDrive = yield* readMetadata(executor, tools, connection, 'root')
+      const cache: DriveMetadataCache = new Map()
+      const myDrive = yield* readMetadata(
+        executor,
+        tools,
+        connection,
+        'root',
+        cache,
+      )
       if (myDrive.kind !== 'metadata') return myDrive
       const confirmed: string[] = []
       for (const folderId of uniqueIds) {
@@ -393,7 +424,13 @@ export const confirmGoogleDriveMyDriveFolders = Effect.fn(
           confirmed.push(folderId)
           continue
         }
-        const read = yield* readMetadata(executor, tools, connection, folderId)
+        const read = yield* readMetadata(
+          executor,
+          tools,
+          connection,
+          folderId,
+          cache,
+        )
         if (read.kind === 'unavailable') return read
         if (read.kind !== 'metadata') continue
         if (
@@ -409,6 +446,7 @@ export const confirmGoogleDriveMyDriveFolders = Effect.fn(
           connection,
           folderId,
           myDrive.metadata.id,
+          cache,
         )
         if (topLevel.kind === 'unavailable') return topLevel
         if (topLevel.kind === 'resolved') confirmed.push(folderId)

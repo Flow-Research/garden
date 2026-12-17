@@ -28,11 +28,30 @@ export function driveFolderContentsOptions(wsId: string, parentId: string) {
       }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextPageToken,
+    refetchOnMount: 'always',
   })
 }
 
 export function foldersById(folders: readonly DriveSyncFolder[]) {
   return new Map(folders.map((folder) => [folder.folderId, folder]))
+}
+
+/** Keeps unsaved checks and applies the latest saved ancestry for markers. */
+export function withSavedAncestry(
+  selected: ReadonlyMap<string, DriveSyncFolder>,
+  savedFolders: readonly DriveSyncFolder[],
+) {
+  const saved = foldersById(savedFolders)
+  const next = new Map(selected)
+  for (const [folderId, folder] of selected) {
+    const latest = saved.get(folderId)
+    if (latest?.topLevelFolderId === undefined) continue
+    next.set(folderId, {
+      ...folder,
+      topLevelFolderId: latest.topLevelFolderId,
+    })
+  }
+  return next
 }
 
 export function nestedTopLevelFolderIds(

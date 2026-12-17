@@ -9,6 +9,8 @@
 - A nested choice marks the matching top-level folder with a small circle.
 - Saving with nothing selected stores an empty choice.
 - A saved folder that Drive no longer lists can still be removed.
+- Reopening a folder lists its current Drive children.
+- Checks stay locked while Save folder choice is in flight.
 - Disconnecting Drive clears the saved rows.
 - Workspace Drive does not show the picker.
 

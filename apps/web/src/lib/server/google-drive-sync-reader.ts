@@ -434,13 +434,36 @@ const retainConnection = Effect.fn('GoogleDriveSync.retainConnection')(
     }
 
     const selected = new Set(sourceIds)
+    let myDriveId: string | undefined
+    if (selected.has('root')) {
+      const myDrive = yield* callDriveTool(
+        executor,
+        tools,
+        connection,
+        metadataTool,
+        {
+          fileId: 'root',
+          fields: 'id,mimeType,version,driveId,parents,trashed',
+        },
+      )
+      if (myDrive.kind !== 'ok') return myDrive
+      const myDriveParsed = metadataSchema
+        .pick({ id: true })
+        .safeParse(myDrive.value)
+      if (!myDriveParsed.success) return yield* unexpectedResponse()
+      myDriveId = myDriveParsed.data.id
+    }
     let parents = parsed.data.parents ?? []
     const seen = new Set<string>([fileId])
     for (let depth = 0; depth < maxParentWalk; depth += 1) {
       if (parents.some((parentId) => selected.has(parentId))) {
         return { kind: 'retention' as const, retention: 'keep' as const }
       }
-      if (selected.has('root') && parents.includes('root')) {
+      if (
+        selected.has('root') &&
+        (parents.includes('root') ||
+          (myDriveId !== undefined && parents.includes(myDriveId)))
+      ) {
         return { kind: 'retention' as const, retention: 'keep' as const }
       }
       const parentId = parents[0]

@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { DriveFolderPicker } from './drive-folder-picker'
+import { foldersById, withSavedAncestry } from './drive-folder-query'
 
 const getDriveSyncSelection = vi.hoisted(() => vi.fn())
 const listDriveFolders = vi.hoisted(() => vi.fn())
@@ -18,7 +19,14 @@ vi.mock('@/lib/api/drive-sync', () => ({
 
 function renderPicker() {
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    defaultOptions: {
+      queries: {
+        retry: false,
+        staleTime: Infinity,
+        refetchOnWindowFocus: false,
+      },
+      mutations: { retry: false },
+    },
   })
   return render(
     <QueryClientProvider client={client}>
@@ -131,5 +139,89 @@ describe('DriveFolderPicker', () => {
     await waitFor(() => {
       expect(saveDriveSyncSelection).toHaveBeenCalledWith([])
     })
+  })
+
+  it('locks folder checks while a save is in flight', async () => {
+    getDriveSyncSelection.mockResolvedValue({ folders: [] })
+    listDriveFolders.mockResolvedValue({
+      folders: [{ id: 'folder-1', name: 'Plans' }],
+      files: [],
+    })
+    let finishSave: ((value: { folders: [] }) => void) | undefined
+    saveDriveSyncSelection.mockImplementation(
+      () =>
+        new Promise<{ folders: [] }>((resolve) => {
+          finishSave = resolve
+        }),
+    )
+
+    renderPicker()
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Plans' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save folder choice' }))
+
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole('checkbox', { name: 'Plans' })
+          .getAttribute('aria-disabled'),
+      ).toBe('true')
+    })
+    expect(
+      screen
+        .getByRole('checkbox', { name: 'My Drive' })
+        .getAttribute('aria-disabled'),
+    ).toBe('true')
+    finishSave?.({ folders: [] })
+  })
+
+  it('refreshes a folder listing when the branch reopens', async () => {
+    getDriveSyncSelection.mockResolvedValue({ folders: [] })
+    let nestedReads = 0
+    listDriveFolders.mockImplementation(
+      async ({ parentId }: { parentId: string }) => {
+        if (parentId === 'root') {
+          return {
+            folders: [{ id: 'folder-1', name: 'Plans' }],
+            files: [],
+          }
+        }
+        nestedReads += 1
+        return nestedReads === 1
+          ? { folders: [], files: [] }
+          : {
+              folders: [{ id: 'folder-2', name: 'Later' }],
+              files: [],
+            }
+      },
+    )
+
+    renderPicker()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand Plans' }))
+    expect(await screen.findByText('This folder is empty.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse Plans' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Plans' }))
+    expect(await screen.findByText('Later')).toBeTruthy()
+  })
+
+  it('applies saved ancestry without dropping unsaved checks', () => {
+    const selected = foldersById([
+      {
+        folderId: 'nested-1',
+        name: '05-market',
+        topLevelFolderId: 'folder-a',
+      },
+      { folderId: 'unsaved', name: 'New', topLevelFolderId: 'folder-a' },
+    ])
+    const merged = withSavedAncestry(selected, [
+      {
+        folderId: 'nested-1',
+        name: '05-market',
+        topLevelFolderId: 'folder-b',
+      },
+    ])
+    expect(merged.get('nested-1')?.topLevelFolderId).toBe('folder-b')
+    expect(merged.get('unsaved')?.topLevelFolderId).toBe('folder-a')
   })
 })

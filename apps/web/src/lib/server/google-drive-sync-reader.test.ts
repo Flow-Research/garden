@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   listGoogleDriveSyncItems,
   readGoogleDriveSyncItem,
+  retainsGoogleDriveSyncItem,
 } from './google-drive-sync-reader'
 
 const integration = IntegrationSlug.make('google_drive')
@@ -371,6 +372,30 @@ describe('Google Drive sync reader', () => {
       Effect.runPromise(listGoogleDriveSyncItems(executor, ['folder-1'])),
     ).resolves.toEqual({ kind: 'unavailable' })
     expect(executor.execute).not.toHaveBeenCalled()
+  })
+
+  it('keeps a file that moved into another chosen folder', async () => {
+    const executor = driveExecutor({
+      folders: {
+        'folder-1': [],
+        'folder-2': [],
+      },
+      get: Effect.succeed(
+        ToolResult.ok({
+          ...metadata,
+          parents: ['folder-2'],
+        }),
+      ),
+    })
+
+    await expect(
+      Effect.runPromise(
+        retainsGoogleDriveSyncItem(executor, {
+          fileId,
+          sourceIds: ['folder-1', 'folder-2'],
+        }),
+      ),
+    ).resolves.toEqual({ kind: 'retention', retention: 'keep' })
   })
 
   it('skips a missing file instead of asking for reconnect', async () => {

@@ -15,6 +15,7 @@ import {
   driveSyncKeys,
   foldersById,
   nestedTopLevelFolderIds,
+  withSavedAncestry,
 } from './drive-folder-query'
 
 export function DriveFolderPickerHeading() {
@@ -42,14 +43,18 @@ export function DriveFolderPickerShell({ children }: { children: ReactNode }) {
 
 export function DriveFolderChoiceForm({
   initialFolders,
+  savedFolders,
 }: {
   initialFolders: readonly DriveSyncFolder[]
+  savedFolders: readonly DriveSyncFolder[]
 }) {
   const wsId = useWorkspaceId()
   const queryClient = useQueryClient()
   const [selected, setSelected] = useState(() => foldersById(initialFolders))
   const myDrive = selected.has('root')
-  const nestedTopLevelIds = nestedTopLevelFolderIds(selected)
+  const nestedTopLevelIds = nestedTopLevelFolderIds(
+    withSavedAncestry(selected, savedFolders),
+  )
 
   const saveMutation = useMutation({
     mutationFn: () => saveDriveSyncSelection([...selected.values()]),
@@ -97,6 +102,7 @@ export function DriveFolderChoiceForm({
         <Checkbox
           id="drive-my-drive"
           checked={myDrive}
+          disabled={saveMutation.isPending}
           onCheckedChange={(checked) => {
             setSelected(
               checked === true
@@ -114,6 +120,7 @@ export function DriveFolderChoiceForm({
           selected={selected}
           nestedTopLevelIds={nestedTopLevelIds}
           disabled={myDrive}
+          locked={saveMutation.isPending}
           onToggle={toggleFolder}
         />
       </div>
@@ -132,6 +139,7 @@ export function DriveFolderChoiceForm({
                   size="sm"
                   variant="ghost"
                   className="h-7 px-2 text-xs"
+                  disabled={saveMutation.isPending}
                   onClick={() =>
                     toggleFolder(
                       { id: folder.folderId, name: folder.name },

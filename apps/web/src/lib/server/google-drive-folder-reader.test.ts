@@ -141,6 +141,44 @@ describe('Google Drive folder reader', () => {
     })
   })
 
+  it('reuses shared parent metadata while resolving sibling folders', async () => {
+    const executor = driveExecutor({
+      metadata: {
+        root: { id: 'mydrive', mimeType: folderMimeType },
+        'nested-1': {
+          id: 'nested-1',
+          mimeType: folderMimeType,
+          parents: ['folder-1'],
+        },
+        'nested-2': {
+          id: 'nested-2',
+          mimeType: folderMimeType,
+          parents: ['folder-1'],
+        },
+        'folder-1': {
+          id: 'folder-1',
+          mimeType: folderMimeType,
+          parents: ['mydrive'],
+        },
+      },
+    })
+    await expect(
+      Effect.runPromise(
+        resolveGoogleDriveTopLevelFolders(executor, ['nested-1', 'nested-2']),
+      ),
+    ).resolves.toEqual({
+      kind: 'resolved',
+      folders: [
+        { folderId: 'nested-1', topLevelFolderId: 'folder-1' },
+        { folderId: 'nested-2', topLevelFolderId: 'folder-1' },
+      ],
+    })
+    const metadataReads = executor.execute.mock.calls.filter(
+      ([address]) => address === getTool.address,
+    )
+    expect(metadataReads).toHaveLength(4)
+  })
+
   it('resolves a nested folder to its My Drive child', async () => {
     const executor = driveExecutor({
       metadata: {

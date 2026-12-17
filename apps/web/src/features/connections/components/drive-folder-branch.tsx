@@ -15,6 +15,7 @@ export function DriveFolderBranch({
   selected,
   nestedTopLevelIds,
   disabled,
+  locked,
   onToggle,
 }: {
   parentId: string
@@ -22,6 +23,7 @@ export function DriveFolderBranch({
   selected: ReadonlyMap<string, DriveSyncFolder>
   nestedTopLevelIds: ReadonlySet<string>
   disabled: boolean
+  locked: boolean
   onToggle: FolderToggle
 }) {
   const wsId = useWorkspaceId()
@@ -70,6 +72,7 @@ export function DriveFolderBranch({
           nestedTopLevelIds={nestedTopLevelIds}
           topLevelFolderId={topLevelFolderId ?? folder.id}
           disabled={disabled}
+          locked={locked}
           onToggle={onToggle}
         >
           <DriveFolderBranch
@@ -78,6 +81,7 @@ export function DriveFolderBranch({
             selected={selected}
             nestedTopLevelIds={nestedTopLevelIds}
             disabled={disabled || selected.has(folder.id)}
+            locked={locked}
             onToggle={onToggle}
           />
         </DriveFolderRow>
