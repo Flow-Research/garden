@@ -19,7 +19,7 @@ Connecting Drive authorizes reads. Copying waits for an explicit folder choice, 
 
 Folder listing uses the member's personal OpenAPI Drive tools, the same connection class the [meeting notes reader](./meeting-notes.md) uses. Workspace Drive connections cannot set this choice.
 
-Choice rows live in `connector_sync_choice` with connector `google_drive`. The picker API still speaks folder ids. Files are display-only. A Google Doc or Word `.docx` file is marked copyable. PDFs, legacy `.doc` files, and other files are marked skipped. When a nested folder is chosen, the matching My Drive child shows a small circle so a collapsed parent still shows that something inside it is selected. Reopening a folder refreshes that listing. Saving locks the checks until the save finishes.
+Choice rows live in `connector_sync_choice` with connector `google_drive`. The picker API still speaks folder ids. Files are display-only. A Google Doc or Word `.docx` file is marked copyable. PDFs, legacy `.doc` files, and other files are marked skipped. When a nested folder is chosen, the matching My Drive child shows a small circle so a collapsed parent still shows that something inside it is selected. Reopening a folder refreshes that listing. Saving locks the checks until the save finishes. A save that confirmed folders before a disconnect cleared the choice is rejected so the member must save again.
 
 ## Scope
 

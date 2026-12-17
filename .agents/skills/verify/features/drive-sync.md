@@ -11,6 +11,7 @@
 - A saved folder that Drive no longer lists can still be removed.
 - Reopening a folder lists its current Drive children.
 - Checks stay locked while Save folder choice is in flight.
+- A save started before disconnect cannot restore the cleared choice.
 - Disconnecting Drive clears the saved rows.
 - Workspace Drive does not show the picker.
 

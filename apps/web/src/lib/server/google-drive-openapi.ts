@@ -71,14 +71,23 @@ export function isGoogleDriveNotFoundError(error: ToolError) {
   return error.status === 404
 }
 
-export function isGoogleDriveUnavailableError(error: ToolError) {
+/** Auth misses that need a new personal Drive login, not a per-file retry. */
+export function isGoogleDriveAuthError(error: ToolError) {
   return (
     error.status === 401 ||
-    error.status === 403 ||
     error.code === 'oauth_connection_missing' ||
     error.code === 'oauth_reauth_required' ||
     error.code === 'oauth_scope_insufficient'
   )
+}
+
+/**
+ * Connection-level failures for listing and folder walks. A bare 403 on one
+ * file export or download is not enough; callers that read a single file must
+ * treat non-quota 403 as a per-file failure instead.
+ */
+export function isGoogleDriveUnavailableError(error: ToolError) {
+  return isGoogleDriveAuthError(error) || error.status === 403
 }
 
 function isGoogleDriveExecuteUnavailable(error: unknown) {

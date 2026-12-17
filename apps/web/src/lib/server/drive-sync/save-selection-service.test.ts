@@ -1,24 +1,44 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Db } from '@/lib/server/db'
 
-const replaceDriveSyncFolders = vi.hoisted(() => vi.fn())
 const runExecutor = vi.hoisted(() => vi.fn())
+const withConnectorOwnerLock = vi.hoisted(() => vi.fn())
 
-vi.mock('@/lib/server/queries/drive-sync', () => ({
-  replaceDriveSyncFolders,
-}))
 vi.mock('@/lib/server/executor-runtime', () => ({
   runExecutor,
+}))
+vi.mock('@/lib/server/connector-sync/queries', () => ({
+  withConnectorOwnerLock,
 }))
 
 const { saveDriveSyncSelection } = await import('./save-selection-service')
 
-const db = {} as Db
+function selectDb(where: () => Promise<unknown[]>) {
+  return {
+    select: () => ({
+      from: () => ({
+        where,
+      }),
+    }),
+    delete: () => ({
+      where: async () => undefined,
+    }),
+    insert: () => ({
+      values: async () => undefined,
+    }),
+  }
+}
 
 describe('saveDriveSyncSelection', () => {
   beforeEach(() => {
-    replaceDriveSyncFolders.mockReset()
-    replaceDriveSyncFolders.mockResolvedValue(undefined)
+    withConnectorOwnerLock.mockReset()
+    withConnectorOwnerLock.mockImplementation(
+      async (
+        _db: unknown,
+        _owner: unknown,
+        run: (tx: unknown) => Promise<unknown>,
+      ) => run(selectDb(async () => [])),
+    )
     runExecutor.mockReset()
     runExecutor.mockImplementation(async (_identity, run) => run({}))
   })
@@ -28,33 +48,41 @@ describe('saveDriveSyncSelection', () => {
       kind: 'confirmed',
       folderIds: ['root'],
     })
-    const result = await saveDriveSyncSelection(db, {
-      workspaceId: 'ws',
-      userId: 'user',
-      folders: [
-        { folderId: 'folder-1', name: 'Plans' },
-        { folderId: 'root', name: 'My Drive' },
-      ],
-    })
+    const result = await saveDriveSyncSelection(
+      selectDb(async () => []) as Db,
+      {
+        workspaceId: 'ws',
+        userId: 'user',
+        folders: [
+          { folderId: 'folder-1', name: 'Plans' },
+          { folderId: 'root', name: 'My Drive' },
+        ],
+      },
+    )
 
     expect(result.isOk()).toBe(true)
-    expect(replaceDriveSyncFolders).toHaveBeenCalledWith(db, {
-      workspaceId: 'ws',
-      userId: 'user',
-      folders: [{ folderId: 'root', name: 'My Drive' }],
-    })
+    if (result.isOk()) {
+      expect(result.value.folders).toEqual([
+        { folderId: 'root', name: 'My Drive' },
+      ])
+    }
+    expect(withConnectorOwnerLock).toHaveBeenCalledOnce()
   })
 
   it('stores an empty choice so Garden copies nothing', async () => {
-    const result = await saveDriveSyncSelection(db, {
-      workspaceId: 'ws',
-      userId: 'user',
-      folders: [],
-    })
+    const result = await saveDriveSyncSelection(
+      selectDb(async () => []) as Db,
+      {
+        workspaceId: 'ws',
+        userId: 'user',
+        folders: [],
+      },
+    )
 
     expect(result.isOk()).toBe(true)
     if (result.isOk()) expect(result.value.folders).toEqual([])
     expect(runExecutor).not.toHaveBeenCalled()
+    expect(withConnectorOwnerLock).toHaveBeenCalledOnce()
   })
 
   it('rejects a folder that is not under My Drive', async () => {
@@ -62,13 +90,48 @@ describe('saveDriveSyncSelection', () => {
       kind: 'confirmed',
       folderIds: [],
     })
-    const result = await saveDriveSyncSelection(db, {
-      workspaceId: 'ws',
-      userId: 'user',
-      folders: [{ folderId: 'shared-1', name: 'Shared' }],
-    })
+    const result = await saveDriveSyncSelection(
+      selectDb(async () => []) as Db,
+      {
+        workspaceId: 'ws',
+        userId: 'user',
+        folders: [{ folderId: 'shared-1', name: 'Shared' }],
+      },
+    )
 
     expect(result.isErr() && result.error.status).toBe(400)
-    expect(replaceDriveSyncFolders).not.toHaveBeenCalled()
+    expect(withConnectorOwnerLock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a save when disconnect cleared the choice during confirm', async () => {
+    runExecutor.mockResolvedValue({
+      kind: 'confirmed',
+      folderIds: ['folder-1'],
+    })
+    let reads = 0
+    const where = async () => {
+      reads += 1
+      // Epoch before confirm: empty run row, then one saved folder.
+      if (reads === 1) return []
+      if (reads === 2) return [{ folderId: 'folder-1' }]
+      // Under the owner lock after disconnect: empty run and empty choice.
+      return []
+    }
+    withConnectorOwnerLock.mockImplementation(
+      async (
+        _db: unknown,
+        _owner: unknown,
+        run: (tx: unknown) => Promise<unknown>,
+      ) => run(selectDb(where)),
+    )
+
+    const result = await saveDriveSyncSelection(selectDb(where) as Db, {
+      workspaceId: 'ws',
+      userId: 'user',
+      folders: [{ folderId: 'folder-1', name: 'Plans' }],
+    })
+
+    expect(result.isErr() && result.error.status).toBe(409)
+    expect(result.isErr() && result.error.message).toContain('changed')
   })
 })

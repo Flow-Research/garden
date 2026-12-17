@@ -6,9 +6,9 @@ import {
   callPersonalGoogleDriveTool,
   googleDriveUnavailable,
   googleDriveErrorReasons,
+  isGoogleDriveAuthError,
   isGoogleDriveNotFoundError,
   isGoogleDriveQuotaError,
-  isGoogleDriveUnavailableError,
   listPersonalGoogleDriveTools,
   personalGoogleDriveConnections,
   type GoogleDriveExecutor,
@@ -119,8 +119,15 @@ const mapProviderError = (
   if (isGoogleDriveNotFoundError(error)) {
     return Effect.succeed({ kind: 'skip' } as const)
   }
-  if (isGoogleDriveUnavailableError(error)) {
+  if (isGoogleDriveAuthError(error)) {
     return Effect.succeed(googleDriveUnavailable)
+  }
+  // A non-quota 403 on one file is a per-file miss. Listing still treats 403
+  // as reconnect, because the whole folder walk cannot continue.
+  if (error.status === 403) {
+    return toolName === listTool
+      ? Effect.succeed(googleDriveUnavailable)
+      : Effect.succeed({ kind: 'failed' } as const)
   }
   return failed('Google Drive request failed.')
 }
@@ -429,7 +436,11 @@ const retainConnection = Effect.fn('GoogleDriveSync.retainConnection')(
     if (!parsed.success || parsed.data.id !== fileId) {
       return yield* unexpectedResponse()
     }
-    if (parsed.data.trashed || parsed.data.driveId !== undefined) {
+    if (
+      parsed.data.trashed ||
+      parsed.data.driveId !== undefined ||
+      !isCopyableDriveMimeType(parsed.data.mimeType)
+    ) {
       return { kind: 'retention' as const, retention: 'drop' as const }
     }
 

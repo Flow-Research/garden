@@ -374,6 +374,49 @@ describe('Google Drive sync reader', () => {
     expect(executor.execute).not.toHaveBeenCalled()
   })
 
+  it('fails one export 403 without asking for reconnect', async () => {
+    const executor = driveExecutor({
+      exportFile: Effect.succeed(
+        ToolResult.fail({
+          code: 'upstream_http_error',
+          status: 403,
+          message: 'forbidden',
+          details: {
+            error: { errors: [{ reason: 'cannotDownloadFile' }] },
+          },
+        }),
+      ),
+    })
+
+    await expect(
+      Effect.runPromise(readGoogleDriveSyncItem(executor, { fileId })),
+    ).resolves.toEqual({ kind: 'failed' })
+  })
+
+  it('drops a copy when the file MIME is no longer copyable', async () => {
+    const executor = driveExecutor({
+      folders: {
+        'folder-1': [],
+      },
+      get: Effect.succeed(
+        ToolResult.ok({
+          ...metadata,
+          mimeType: 'application/pdf',
+          parents: ['folder-1'],
+        }),
+      ),
+    })
+
+    await expect(
+      Effect.runPromise(
+        retainsGoogleDriveSyncItem(executor, {
+          fileId,
+          sourceIds: ['folder-1'],
+        }),
+      ),
+    ).resolves.toEqual({ kind: 'retention', retention: 'drop' })
+  })
+
   it('keeps a file that moved into another chosen folder', async () => {
     const executor = driveExecutor({
       folders: {

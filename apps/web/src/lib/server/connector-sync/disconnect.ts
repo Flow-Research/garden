@@ -8,6 +8,7 @@ import { ConnectorSyncError } from './errors'
 import {
   claimConnectorRun,
   clearConnectorSync,
+  deleteConnectorItem,
   listConnectorItems,
   withConnectorOwnerLock,
 } from './queries'
@@ -25,34 +26,58 @@ export async function disconnectConnectorSync(
       withConnectorOwnerLock(db, owner, async (tx) => {
         await claimConnectorRun(tx, owner, `disconnect:${crypto.randomUUID()}`)
         const items = await listConnectorItems(tx, owner)
-        if (items.length > 0) {
-          if (env.HELIX_URL === undefined) {
-            throw new ConnectorSyncError({
-              message: 'Brain is missing HELIX_URL.',
-              code: 'brain',
-            })
-          }
-          const brainLive = makeWebBrainLive({
-            baseUrl: env.HELIX_URL,
-            apiKey: env.HELIX_API_KEY,
-            ai: env.AI,
-            files: env.BRAIN_FILES,
+        if (items.length === 0) {
+          await clearConnectorSync(tx, owner)
+          return
+        }
+        if (env.HELIX_URL === undefined) {
+          throw new ConnectorSyncError({
+            message: 'Brain is missing HELIX_URL.',
+            code: 'brain',
           })
-          await Effect.runPromise(
-            Effect.gen(function* () {
-              const brain = yield* Brain
-              for (const item of items) {
-                yield* deleteConnectorDocument(brain, owner, item.brainKey)
-              }
-            }).pipe(Effect.provide(brainLive)),
-          )
+        }
+        const brainLive = makeWebBrainLive({
+          baseUrl: env.HELIX_URL,
+          apiKey: env.HELIX_API_KEY,
+          ai: env.AI,
+          files: env.BRAIN_FILES,
+        })
+        let failed = 0
+        for (const item of items) {
+          const deleted = await Result.tryPromise({
+            try: () =>
+              Effect.runPromise(
+                Effect.gen(function* () {
+                  const brain = yield* Brain
+                  yield* deleteConnectorDocument(brain, owner, item.brainKey)
+                }).pipe(Effect.provide(brainLive)),
+              ),
+            catch: () =>
+              new ConnectorSyncError({
+                message: 'Could not delete connector Brain copies.',
+                code: 'brain',
+              }),
+          })
+          if (deleted.isErr()) {
+            failed += 1
+            continue
+          }
+          await deleteConnectorItem(tx, owner, item.itemId)
+        }
+        if (failed > 0) {
+          throw new ConnectorSyncError({
+            message: 'Could not delete connector Brain copies.',
+            code: 'brain',
+          })
         }
         await clearConnectorSync(tx, owner)
       }),
-    catch: () =>
-      new ConnectorSyncError({
-        message: 'Could not delete connector Brain copies.',
-        code: 'brain',
-      }),
+    catch: (cause) =>
+      cause instanceof ConnectorSyncError
+        ? cause
+        : new ConnectorSyncError({
+            message: 'Could not delete connector Brain copies.',
+            code: 'brain',
+          }),
   })
 }

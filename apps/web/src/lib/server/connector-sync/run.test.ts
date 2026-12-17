@@ -1,6 +1,7 @@
 import { Result } from 'better-result'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Db } from '@/lib/server/db'
+import { ConnectorSyncError } from './errors'
 import type { ConnectorSyncAdapter } from './types'
 
 const queries = vi.hoisted(() => ({
@@ -229,6 +230,63 @@ describe('runConnectorSync', () => {
     expect(result.isOk() && result.value).toEqual({ kind: 'empty' })
     expect(deleteDocument).toHaveBeenCalledWith('c6:google_drive:member:doc-1')
     expect(writeDocument).not.toHaveBeenCalled()
+  })
+
+  it('keeps deleting other copies after one Brain delete fails', async () => {
+    queries.listConnectorChoices.mockResolvedValue([
+      { sourceId: 'folder-1', name: 'Plans' },
+    ])
+    queries.listConnectorItems.mockResolvedValue([
+      {
+        itemId: 'doc-bad',
+        version: 'v1',
+        brainKey: 'c6:google_drive:member:doc-bad',
+      },
+      {
+        itemId: 'doc-gone',
+        version: 'v1',
+        brainKey: 'c6:google_drive:member:doc-gone',
+      },
+    ])
+    deleteDocument.mockImplementation(async (brainKey: string) =>
+      brainKey.endsWith('doc-bad')
+        ? Result.err(
+            new ConnectorSyncError({
+              message: 'Brain delete failed.',
+              code: 'brain',
+            }),
+          )
+        : Result.ok(),
+    )
+
+    const result = await runConnectorSync({
+      db,
+      owner,
+      runId: 'run-1',
+      adapter: adapter([], {}),
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isOk() && result.value).toEqual({
+      kind: 'synced',
+      copied: 0,
+      skipped: 0,
+      deleted: 1,
+      failed: 1,
+    })
+    expect(deleteDocument).toHaveBeenCalledTimes(2)
+    expect(queries.deleteConnectorItem).toHaveBeenCalledWith(
+      db,
+      owner,
+      'doc-gone',
+    )
+    expect(queries.finishConnectorRun).toHaveBeenCalledWith(
+      db,
+      owner,
+      'run-1',
+      'failed',
+      'item_failed',
+    )
   })
 
   it('stops when Drive needs a new personal connection', async () => {

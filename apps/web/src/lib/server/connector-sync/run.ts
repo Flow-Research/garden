@@ -74,26 +74,27 @@ export async function runConnectorSync(input: {
             }
             const deleted = await input.brain.deleteDocument(row.brainKey)
             if (deleted.isErr()) {
-              return { status: 'error' as const, error: deleted.error }
+              return { status: 'error' as const }
             }
             await deleteConnectorItem(tx, input.owner, row.itemId)
             return { status: 'deleted' as const }
           }),
         catch: () => persistence('Could not delete a connector ledger row.'),
-      }).then((result) =>
-        result.andThen((outcome) =>
-          outcome.status === 'error'
-            ? Result.err(outcome.error)
-            : Result.ok(outcome.status),
-        ),
-      )
+      })
 
     if (sources.length === 0) {
+      let deleted = 0
+      let failedDeletes = 0
       for (const row of ledger) {
-        const deleted = yield* Result.await(deleteCopy(row))
-        if (deleted === 'superseded') {
+        const removed = yield* Result.await(deleteCopy(row))
+        if (removed.status === 'superseded') {
           return Result.ok({ kind: 'superseded' } as const)
         }
+        if (removed.status === 'error') {
+          failedDeletes += 1
+          continue
+        }
+        deleted += 1
       }
       yield* Result.await(
         Result.tryPromise({
@@ -102,13 +103,23 @@ export async function runConnectorSync(input: {
               input.db,
               input.owner,
               input.runId,
-              'idle',
-              null,
+              failedDeletes > 0 ? 'failed' : 'idle',
+              failedDeletes > 0 ? 'item_failed' : null,
             ),
           catch: () => persistence('Could not finish the connector sync run.'),
         }),
       )
-      return Result.ok({ kind: 'empty' } as const)
+      return Result.ok(
+        failedDeletes > 0
+          ? ({
+              kind: 'synced',
+              copied: 0,
+              skipped: 0,
+              deleted,
+              failed: failedDeletes,
+            } as const)
+          : ({ kind: 'empty' } as const),
+      )
     }
 
     const listed = yield* Result.await(
@@ -260,8 +271,12 @@ export async function runConnectorSync(input: {
         continue
       }
       const removed = yield* Result.await(deleteCopy(row))
-      if (removed === 'superseded') {
+      if (removed.status === 'superseded') {
         return Result.ok({ kind: 'superseded' } as const)
+      }
+      if (removed.status === 'error') {
+        failed += 1
+        continue
       }
       deleted += 1
     }

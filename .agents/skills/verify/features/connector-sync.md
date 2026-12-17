@@ -7,6 +7,8 @@
 - An unchanged Doc is skipped on the next run.
 - Disconnect deletes that member's C6 copies. A failed cleanup can be retried after the Drive connection is gone.
 - A copy is recorded as pending before the Brain write, so cleanup can still find an interrupted first copy.
+- A per-file export 403 fails that file and continues the run.
+- One Brain delete failure does not stop cleanup of the remaining copies.
 
 ## How to get to it (user POV)
 
