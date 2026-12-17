@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import type { AppRequestContext } from '@/lib/server/context'
+import { removeTeamMember, transferTeamOwner } from '@/lib/server/teams'
 import { Route as TeamsRoute } from '../teams'
 import { Route as TeamRoute } from './$teamId'
 import { Route as TeamMembersRoute } from './$teamId/members'
@@ -664,7 +665,7 @@ describe('teams API (integration)', () => {
       'Alpha',
       'Beta',
     ])
-    // Distinct members across both Teams: owner, member, and both agents —
+    // Distinct members across both Teams: owner, member, and both agents â€”
     // the owner and the active agent appear once despite two memberships each
     // (per-Team counts would sum to 6).
     expect(managerBody.unique_member_count).toBe(4)
@@ -1056,6 +1057,121 @@ describe('teams API (integration)', () => {
     expect(((await removeOwnerResponse.json()) as { code: string }).code).toBe(
       'TEAM_OWNER_REQUIRES_TRANSFER',
     )
+  })
+
+  it('blocks removing the new owner with a stale pre-transfer Team snapshot', async () => {
+    const fixture = await seedWorkspace(testDb)
+    const teamId = await seedTeamRow(testDb, {
+      workspaceId: fixture.workspaceId,
+      name: 'Transferred ownership',
+      ownerUserId: fixture.ownerId,
+      memberUserIds: [fixture.memberId, fixture.otherId],
+    })
+    const [staleTeam] = await testDb.db
+      .select()
+      .from(schema.team)
+      .where(eq(schema.team.id, teamId))
+    if (!staleTeam) throw new Error('Expected seeded Team')
+    const transferred = await transferTeamOwner({
+      db: testDb.db,
+      team: staleTeam,
+      actorUserId: fixture.ownerId,
+      ownerUserId: fixture.otherId,
+    })
+    expect(transferred.isOk()).toBe(true)
+
+    const [newOwnerMembership] = await testDb.db
+      .select()
+      .from(schema.teamMember)
+      .where(
+        and(
+          eq(schema.teamMember.teamId, teamId),
+          eq(schema.teamMember.userId, fixture.otherId),
+        ),
+      )
+    if (!newOwnerMembership) throw new Error('Expected owner membership')
+    const removed = await removeTeamMember({
+      db: testDb.db,
+      team: staleTeam,
+      actorUserId: fixture.ownerId,
+      membershipId: newOwnerMembership.id,
+    })
+    expect(removed.isErr()).toBe(true)
+    if (removed.isErr()) {
+      expect(removed.error.code).toBe('TEAM_OWNER_REQUIRES_TRANSFER')
+      expect(removed.error.status).toBe(409)
+    }
+
+    const [remainingOwner] = await testDb.db
+      .select({ id: schema.teamMember.id })
+      .from(schema.teamMember)
+      .where(
+        and(
+          eq(schema.teamMember.teamId, teamId),
+          eq(schema.teamMember.userId, fixture.otherId),
+        ),
+      )
+    expect(remainingOwner?.id).toBe(newOwnerMembership?.id)
+  })
+
+  it('reassigns open issues to the current owner when the Team snapshot is stale', async () => {
+    const fixture = await seedWorkspace(testDb)
+    const teamId = await seedTeamRow(testDb, {
+      workspaceId: fixture.workspaceId,
+      name: 'Stale reassignment',
+      ownerUserId: fixture.ownerId,
+      memberUserIds: [fixture.memberId, fixture.otherId],
+    })
+    const [staleTeam] = await testDb.db
+      .select()
+      .from(schema.team)
+      .where(eq(schema.team.id, teamId))
+    if (!staleTeam) throw new Error('Expected seeded Team')
+    const transferred = await transferTeamOwner({
+      db: testDb.db,
+      team: staleTeam,
+      actorUserId: fixture.ownerId,
+      ownerUserId: fixture.otherId,
+    })
+    expect(transferred.isOk()).toBe(true)
+
+    const issueId = await seedTeamIssue(testDb, {
+      workspaceId: fixture.workspaceId,
+      teamId,
+      number: 1,
+      createdBy: fixture.ownerId,
+      assigneeId: fixture.memberId,
+      status: 'in_progress',
+    })
+    const [membership] = await testDb.db
+      .select()
+      .from(schema.teamMember)
+      .where(
+        and(
+          eq(schema.teamMember.teamId, teamId),
+          eq(schema.teamMember.userId, fixture.memberId),
+        ),
+      )
+    if (!membership) throw new Error('Expected member membership')
+    const removed = await removeTeamMember({
+      db: testDb.db,
+      team: staleTeam,
+      actorUserId: fixture.ownerId,
+      membershipId: membership.id,
+    })
+    expect(removed.isOk()).toBe(true)
+
+    const [issue] = await testDb.db
+      .select({
+        assigneeType: schema.issue.assigneeType,
+        assigneeId: schema.issue.assigneeId,
+      })
+      .from(schema.issue)
+      .where(eq(schema.issue.id, issueId))
+    expect(issue).toEqual({
+      assigneeType: 'user',
+      assigneeId: fixture.otherId,
+    })
   })
 
   it('reassigns open Team issues to the owner when removing an assigned member', async () => {

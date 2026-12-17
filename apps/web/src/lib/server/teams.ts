@@ -864,6 +864,7 @@ type RemoveMemberOutcome =
       reassignedIssueCount: number
     }
   | { kind: 'not_found' }
+  | { kind: 'team_not_found' }
   | { kind: 'owner' }
 
 /**
@@ -891,27 +892,36 @@ export async function removeTeamMember(args: {
   const outcomeResult = await Result.tryPromise({
     try: async () =>
       args.db.transaction(async (tx): Promise<RemoveMemberOutcome> => {
+        // Lock and re-read the Team so a concurrent ownership transfer cannot
+        // leave the check and reassignment targeting a stale owner.
+        const [team] = await tx
+          .select()
+          .from(schema.team)
+          .where(eq(schema.team.id, args.team.id))
+          .for('update')
+        if (!team) return { kind: 'team_not_found' }
+
         const [membership] = await tx
           .select()
           .from(schema.teamMember)
           .where(
             and(
               eq(schema.teamMember.id, args.membershipId),
-              eq(schema.teamMember.teamId, args.team.id),
+              eq(schema.teamMember.teamId, team.id),
             ),
           )
         if (!membership) return { kind: 'not_found' }
 
-        if (membership.userId && membership.userId === args.team.ownerUserId) {
+        if (membership.userId && membership.userId === team.ownerUserId) {
           return { kind: 'owner' }
         }
 
         let reassignedIssueCount = 0
         if (membership.userId) {
           reassignedIssueCount = await reassignOpenTeamIssuesToOwner(tx, {
-            teamId: args.team.id,
+            teamId: team.id,
             fromUserId: membership.userId,
-            ownerUserId: args.team.ownerUserId,
+            ownerUserId: team.ownerUserId,
           })
         }
 
@@ -920,8 +930,8 @@ export async function removeTeamMember(args: {
           .where(eq(schema.teamMember.id, membership.id))
 
         await writeTeamActivity(tx, {
-          workspaceId: args.team.workspaceId,
-          teamId: args.team.id,
+          workspaceId: team.workspaceId,
+          teamId: team.id,
           actor: { type: 'user', id: args.actorUserId },
           eventType: 'team.member_removed',
           payload: {
@@ -943,6 +953,9 @@ export async function removeTeamMember(args: {
     return Result.err(
       serviceError('TEAM_MEMBER_NOT_FOUND', 404, 'Team member not found'),
     )
+  }
+  if (outcome.kind === 'team_not_found') {
+    return Result.err(serviceError('TEAM_NOT_FOUND', 404, 'Team not found'))
   }
   if (outcome.kind === 'owner') {
     return Result.err(
