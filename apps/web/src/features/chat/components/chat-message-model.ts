@@ -10,7 +10,10 @@ import { getToolName, isToolUIPart } from 'ai'
 import {
   canonicalizeJson,
   extractExecutorToolRefs,
+  extractExecutorToolRefsForCopy,
 } from '@garden/connectors/capabilities'
+import { executorFailureUserMessage } from '@garden/agent-runtime/src/executor-codemode'
+import { gardenToolDenialMessage } from '@garden/agent-runtime/src/tool-denial-reason'
 import { isToolStateActive } from './chat-tool-state'
 import {
   normalizeGardenArtifact,
@@ -282,14 +285,14 @@ export function getToolActivityItem(args: {
   const output = record.output ?? record.result
   const active = isToolStateActive(state)
   // A tool that ended in `output-error` is terminal (not active) but must not
-  // read as a quiet success: surface its `errorText` and an error tone so a
-  // failed connector call is visible instead of rendering as a neutral "info"
-  // row with its message dropped. [M5]
+  // read as a quiet success: use its `errorText` to pick the failed-action
+  // label and an error tone, without showing the raw text in normal mode. [M5]
   const errorText =
-    state === 'output-error' && typeof record.errorText === 'string'
+    (state === 'error' || state === 'output-error') &&
+    typeof record.errorText === 'string'
       ? record.errorText
       : undefined
-  const mcpFailure = extractMcpFailure(output)
+  const mcpFailure = extractMcpFailure(output, toolName)
   const mcpFailureDetail = mcpFailure
     ? [
         mcpFailure.stage ? `error — ${mcpFailure.stage}` : 'error',
@@ -302,9 +305,16 @@ export function getToolActivityItem(args: {
         .filter(Boolean)
         .join(' — ')
     : null
+  // A refusal Garden wrote itself explains a policy or a route, so the timeline
+  // shows it. A raw exception stays behind Debug mode.
+  const denialMessage = mcpFailure ? null : gardenToolDenialMessage(errorText)
+  const userMessage =
+    mcpFailure?.userMessage ??
+    denialMessage ??
+    (errorText || mcpFailure ? failedActivityLabel(toolName, input) : null)
   const label = args.debugMode
     ? toolName
-    : productToolLabel(toolName, input, output)
+    : (userMessage ?? productToolLabel(toolName, input, output))
   const inputPreview = formatApprovalInput(input)
   const outputPreview = formatApprovalInput(output)
   const detail = args.debugMode
@@ -313,11 +323,12 @@ export function getToolActivityItem(args: {
         `input\n${inputPreview || '{}'}`,
         outputPreview ? `output\n${outputPreview}` : null,
         errorText ? `error\n${errorText}` : null,
+        mcpFailureDetail ? `error\n${mcpFailureDetail}` : null,
       ]
         .filter(Boolean)
         .join('\n\n')
-    : errorText || mcpFailure
-      ? (mcpFailureDetail ?? `error — ${errorText}`)
+    : userMessage
+      ? null
       : toolStateLabel(state)
 
   return {
@@ -340,9 +351,10 @@ export function getToolActivityItem(args: {
  * use `errorText`. The UI must show both shapes instead of treating the MCP
  * envelope as a completed tool call. Only error text is read, never file data.
  */
-export function extractMcpFailure(output: unknown) {
+export function extractMcpFailure(output: unknown, toolName = '') {
   if (!output || typeof output !== 'object') return null
   const record = output as Record<string, unknown>
+  const isExecutorTool = toolName.includes('executor')
   const structured =
     record.structuredContent && typeof record.structuredContent === 'object'
       ? (record.structuredContent as Record<string, unknown>)
@@ -375,11 +387,21 @@ export function extractMcpFailure(output: unknown) {
     (structured?.details && typeof structured.details === 'object'
       ? (structured.details as Record<string, unknown>)
       : null)
+  const userMessage =
+    typeof structured?.userMessage === 'string' && structured.userMessage.trim()
+      ? structured.userMessage.trim()
+      : typeof record.userMessage === 'string' && record.userMessage.trim()
+        ? record.userMessage.trim()
+        : undefined
+  // A completed Executor run's return value is data, even when it looks like
+  // `{ ok: false, error }`. Native tools still report their own failures there.
+  // `userMessage` alone is not an error signal: a successful tool result may
+  // carry one, so require the same envelope flags the runtime sets.
   const failed =
     record.isError === true ||
-    record.ok === false ||
+    record.status === 'error' ||
     structured?.status === 'error' ||
-    executionResult?.ok === false
+    (!isExecutorTool && record.ok === false)
   if (!failed) return null
   const contentText = Array.isArray(record.content)
     ? record.content
@@ -430,6 +452,7 @@ export function extractMcpFailure(output: unknown) {
   return {
     message,
     stage,
+    ...(userMessage === undefined ? {} : { userMessage }),
     ...(status === undefined ? {} : { status }),
     ...(mcpCode === undefined ? {} : { mcpCode }),
   }
@@ -524,6 +547,41 @@ export function toolStateLabel(state: string) {
     default:
       return state.split('-').join(' ')
   }
+}
+
+/** Names a failed action when no MCP failure envelope supplied a user message. */
+function failedActivityLabel(toolName: string, input: unknown): string {
+  const record =
+    input && typeof input === 'object' && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : null
+  if (record && typeof record.code === 'string') {
+    const refs = extractExecutorToolRefsForCopy(record.code)
+    if (refs.length === 1) {
+      return executorFailureUserMessage({ refs, toolName })
+    }
+  }
+  if (toolName.includes('executor')) {
+    return "Couldn't use your connected tools."
+  }
+  switch (toolName) {
+    case 'readDocument':
+      return "Couldn't read the document."
+    case 'findInDocument':
+      return "Couldn't search the document."
+    case 'generateDocx':
+      return "Couldn't write the document."
+    case 'editDocument':
+      return "Couldn't edit the document."
+    case 'listDocuments':
+      return "Couldn't check available documents."
+    case 'askUserInput':
+      return "Couldn't ask for your input."
+  }
+  if (toolName.startsWith('brain_')) {
+    return "Couldn't complete that Brain action."
+  }
+  return "Couldn't complete that action."
 }
 
 /**

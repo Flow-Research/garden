@@ -57,7 +57,7 @@ export function checkResetTarget(
             times: 2,
             delayMs: 500,
             backoff: 'constant',
-            shouldRetry: (error) => error.retryableConnection,
+            shouldRetry: (error) => error.retryable,
           },
         },
       ).then((result) =>
@@ -74,17 +74,28 @@ export function checkResetTarget(
     )
 
     const markers = yield* Result.await(
-      Result.tryPromise({
-        try: () => readers.readHelixMarkers(helixUrl),
-        catch: (error) =>
-          new EvalTargetRefused({
-            check: 'helix_reachable',
-            message:
-              'Could not read the eval Helix marker: ' +
-              describeResetError(error).reason +
-              '.',
-          }),
-      }),
+      Result.tryPromise(
+        {
+          try: () => readers.readHelixMarkers(helixUrl),
+          catch: describeResetError,
+        },
+        {
+          retry: {
+            times: 2,
+            delayMs: 500,
+            backoff: 'constant',
+            shouldRetry: (error) => error.retryable,
+          },
+        },
+      ).then((result) =>
+        result.mapError(
+          ({ reason }) =>
+            new EvalTargetRefused({
+              check: 'helix_reachable',
+              message: 'Could not read the eval Helix marker: ' + reason + '.',
+            }),
+        ),
+      ),
     )
     yield* checkHelixMarker(markers)
 
