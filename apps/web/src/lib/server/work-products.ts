@@ -1470,10 +1470,7 @@ async function applyWorkProductAsPr(args: {
         userId: args.actorUserId,
         workspaceId: args.workspaceId,
       }
-      const write = (
-        toolName: string,
-        toolArgs: Record<string, unknown>,
-      ) =>
+      const write = (toolName: string, toolArgs: Record<string, unknown>) =>
         callWritebackWithApproval({
           actorUserId: args.actorUserId,
           agentId,
