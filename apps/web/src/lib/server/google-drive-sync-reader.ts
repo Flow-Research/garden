@@ -1,3 +1,4 @@
+import { extractText, FileFormat } from '@garden/brain/services/extractor'
 import { Effect, Encoding, Result, Schema } from 'effect'
 import {
   ConnectionNotFoundError,
@@ -14,6 +15,7 @@ import {
 import { z } from 'zod'
 import type { GardenExecutor } from './executor-runtime'
 import {
+  isCopyableDriveMimeType,
   isDriveFolderId,
   listGoogleDriveFolders,
 } from './google-drive-folder-reader'
@@ -50,12 +52,16 @@ const metadataSchema = z.object({
 
 const versionSchema = metadataSchema.pick({ id: true, modifiedTime: true })
 
-const exportedFileSchema = z.object({
+const toolFileSchema = z.object({
   _tag: z.literal('ToolFile'),
-  mimeType: z.string().regex(/^text\/plain(?:\s*;|$)/i),
+  mimeType: z.string().min(1),
   encoding: z.literal('base64'),
   data: z.string(),
   byteLength: z.number().int().nonnegative(),
+})
+
+const exportedFileSchema = toolFileSchema.extend({
+  mimeType: z.string().regex(/^text\/plain(?:\s*;|$)/i),
 })
 
 const googleErrorSchema = z.object({
@@ -279,12 +285,28 @@ const expandFolders = Effect.fn('GoogleDriveSync.expandFolders')(function* (
   return { kind: 'folders' as const, folders: [...folders] }
 })
 
-const copyableDoc = (file: z.infer<typeof fileSchema>) =>
+const copyableFile = (file: z.infer<typeof fileSchema>) =>
   file.trashed !== true &&
-  file.mimeType === googleDocMimeType &&
+  isCopyableDriveMimeType(file.mimeType) &&
   file.modifiedTime !== undefined
 
-/** Lists Google Docs in the chosen folders, including nested folders. */
+const decodeToolFileBytes = (
+  value: unknown,
+  schema: z.ZodType<{ data: string; byteLength: number }>,
+) => {
+  const file = schema.safeParse(value)
+  if (!file.success) return undefined
+  const bytes = Encoding.decodeBase64(file.data.data)
+  if (
+    Result.isFailure(bytes) ||
+    bytes.success.byteLength !== file.data.byteLength
+  ) {
+    return undefined
+  }
+  return bytes.success
+}
+
+/** Lists Google Docs and Word `.docx` files in the chosen folders, including nested folders. */
 export const listGoogleDriveSyncItems = Effect.fn('GoogleDriveSync.listItems')(
   function* (executor: DriveExecutor, sourceIds: readonly string[]) {
     if (sourceIds.length === 0) {
@@ -307,7 +329,7 @@ export const listGoogleDriveSyncItems = Effect.fn('GoogleDriveSync.listItems')(
       )
       if (listed.kind !== 'files') return listed
       for (const file of listed.files) {
-        if (!copyableDoc(file) || file.modifiedTime === undefined) continue
+        if (!copyableFile(file) || file.modifiedTime === undefined) continue
         items.set(file.id, { itemId: file.id, version: file.modifiedTime })
       }
     }
@@ -339,37 +361,52 @@ const readConnection = Effect.fn('GoogleDriveSync.readConnection')(function* (
     return yield* unexpectedResponse()
   }
   const { name, mimeType, modifiedTime, trashed } = parsed.data
-  if (trashed || mimeType !== googleDocMimeType) {
+  if (trashed || !isCopyableDriveMimeType(mimeType)) {
     return { kind: 'skip' } as const
   }
   if (previousVersion !== undefined && modifiedTime === previousVersion) {
     return { kind: 'skip' } as const
   }
 
-  const exported = yield* callDriveTool(
-    executor,
-    tools,
-    connection,
-    exportTool,
-    { fileId, mimeType: textMimeType },
-  )
-  if (exported.kind !== 'ok') return exported
-  const file = exportedFileSchema.safeParse(exported.value)
-  if (!file.success) return yield* unexpectedResponse()
-  const bytes = Encoding.decodeBase64(file.data.data)
-  if (
-    Result.isFailure(bytes) ||
-    bytes.success.byteLength !== file.data.byteLength
-  ) {
-    return yield* unexpectedResponse()
+  let text: string
+  if (mimeType === googleDocMimeType) {
+    const exported = yield* callDriveTool(
+      executor,
+      tools,
+      connection,
+      exportTool,
+      { fileId, mimeType: textMimeType },
+    )
+    if (exported.kind !== 'ok') return exported
+    const bytes = decodeToolFileBytes(exported.value, exportedFileSchema)
+    if (bytes === undefined) return yield* unexpectedResponse()
+    text = yield* Effect.try({
+      try: () => new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+      catch: () =>
+        new GoogleDriveSyncError({
+          message: 'Google Drive returned invalid plain text.',
+        }),
+    })
+  } else {
+    const downloaded = yield* callDriveTool(
+      executor,
+      tools,
+      connection,
+      metadataTool,
+      { fileId, alt: 'media', supportsAllDrives: true },
+    )
+    if (downloaded.kind !== 'ok') return downloaded
+    const bytes = decodeToolFileBytes(downloaded.value, toolFileSchema)
+    if (bytes === undefined) return yield* unexpectedResponse()
+    text = yield* extractText(`${fileId}.docx`, bytes, FileFormat.Docx).pipe(
+      Effect.mapError(
+        () =>
+          new GoogleDriveSyncError({
+            message: 'Google Drive returned unreadable Word text.',
+          }),
+      ),
+    )
   }
-  const text = yield* Effect.try({
-    try: () => new TextDecoder('utf-8', { fatal: true }).decode(bytes.success),
-    catch: () =>
-      new GoogleDriveSyncError({
-        message: 'Google Drive returned invalid plain text.',
-      }),
-  })
   const after = yield* callDriveTool(
     executor,
     tools,
@@ -397,7 +434,7 @@ const readConnection = Effect.fn('GoogleDriveSync.readConnection')(function* (
   }
 })
 
-/** Exports one Google Doc as plain text through the member's personal Drive. */
+/** Reads one Google Doc or Word `.docx` as text through the member's personal Drive. */
 export const readGoogleDriveSyncItem = Effect.fn('GoogleDriveSync.readItem')(
   function* (
     executor: DriveExecutor,

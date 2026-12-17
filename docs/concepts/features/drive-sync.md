@@ -11,7 +11,7 @@ Copy runtime: [Connector sync into the Brain](./connector-sync.md).
 
 ## What the feature does
 
-A member with a personal Google Drive connection chooses My Drive or specific folders. The picker shows the files in each opened folder and marks which ones Garden can copy. Garden stores that choice and starts a C6 copy of Google Docs in those folders.
+A member with a personal Google Drive connection chooses My Drive or specific folders. The picker shows the files in each opened folder and marks which ones Garden can copy. Garden stores that choice and starts a C6 copy of Google Docs and Word `.docx` files in those folders.
 
 ## Why it works this way
 
@@ -19,14 +19,14 @@ Connecting Drive authorizes reads. Copying waits for an explicit folder choice, 
 
 Folder listing uses the member's personal OpenAPI Drive tools, the same connection class the [meeting notes reader](./meeting-notes.md) uses. Workspace Drive connections cannot set this choice.
 
-Choice rows live in `connector_sync_choice` with connector `google_drive`. The picker API still speaks folder ids. Files are display-only. A Google Doc is marked copyable. Other files are marked skipped. When a nested folder is chosen, the matching My Drive child shows a small circle so a collapsed parent still shows that something inside it is selected.
+Choice rows live in `connector_sync_choice` with connector `google_drive`. The picker API still speaks folder ids. Files are display-only. A Google Doc or Word `.docx` file is marked copyable. PDFs, legacy `.doc` files, and other files are marked skipped. When a nested folder is chosen, the matching My Drive child shows a small circle so a collapsed parent still shows that something inside it is selected.
 
 ## Scope
 
 In scope:
 
 - List child folders of My Drive and nested folders.
-- Show files in an opened folder, and mark Google Docs as copyable.
+- Show files in an opened folder, and mark Google Docs and Word `.docx` files as copyable.
 - Mark a top-level folder when a nested folder inside it is chosen.
 - Save, replace, or clear the folder choice.
 - Start a C6 copy after save.
@@ -40,7 +40,7 @@ Out of scope:
 ## What the user sees
 
 1. Connect personal Google Drive under Connections and open Manage.
-2. Open the **My Drive** tab next to **OpenAPI**. Under **What Garden knows from it**, pick My Drive or folders in the tree. Opening a folder shows its files. Google Docs say Copies. Other files say Skipped.
+2. Open the **My Drive** tab next to **OpenAPI**. Under **What Garden knows from it**, pick My Drive or folders in the tree. Opening a folder shows its files. Google Docs and Word `.docx` files say Copies. Other files say Skipped.
 3. Save folder choice. Reloading Manage shows the same choice. A top-level folder with a nested choice shows a small circle. Garden starts the copy.
 4. Saving with nothing selected stores an empty choice and copies nothing.
 5. If Drive is disconnected or needs a new login, listing folders asks them to connect personal Drive.
@@ -59,7 +59,7 @@ Postgres stores workspace id, user id, connector, source id, and folder name. It
 
 ## How to verify it
 
-Save no folders, reload Manage, and confirm the choice is empty. Open a folder and confirm its files appear, with Google Docs marked Copies and other files marked Skipped. Choose one nested folder, collapse its parent, and confirm the top-level folder shows a circle. Save, reload, and confirm the nested choice and circle stay. Choose My Drive and confirm nested checks no longer apply. Disconnect Drive and confirm the saved rows are gone. The matching verification path is [Drive folder choice](../../../.agents/skills/verify/features/drive-sync.md).
+Save no folders, reload Manage, and confirm the choice is empty. Open a folder and confirm its files appear, with Google Docs and Word `.docx` files marked Copies and other files marked Skipped. Choose one nested folder, collapse its parent, and confirm the top-level folder shows a circle. Save, reload, and confirm the nested choice and circle stay. Choose My Drive and confirm nested checks no longer apply. Disconnect Drive and confirm the saved rows are gone. The matching verification path is [Drive folder choice](../../../.agents/skills/verify/features/drive-sync.md).
 
 ## Gaps and follow-up
 

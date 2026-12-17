@@ -19,6 +19,13 @@ const listTool = 'drive.files.list'
 const metadataTool = 'drive.files.get'
 const folderMimeType = 'application/vnd.google-apps.folder'
 const googleDocMimeType = 'application/vnd.google-apps.document'
+const wordDocxMimeType =
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+
+/** Google Docs and Word `.docx` files are the Drive copies C6 can turn into text. */
+export const isCopyableDriveMimeType = (mimeType: string) =>
+  mimeType === googleDocMimeType || mimeType === wordDocxMimeType
+
 const unavailable = { kind: 'unavailable' } as const
 const folderIdPattern = /^[A-Za-z0-9_-]+$/
 const maxParentWalk = 50
@@ -281,7 +288,7 @@ const listConnectionContents = Effect.fn('GoogleDrive.listConnectionContents')(
       files.push({
         id: child.id,
         name: child.name,
-        copyable: child.mimeType === googleDocMimeType,
+        copyable: isCopyableDriveMimeType(child.mimeType),
       })
     }
 
@@ -386,7 +393,7 @@ export const listGoogleDriveFolders = Effect.fn('GoogleDrive.listFolderPage')(
 
 /**
  * Lists child folders and files of one personal Drive folder for the picker.
- * Files stay display-only. Garden copies Google Docs and skips other files.
+ * Files stay display-only. Garden copies Google Docs and Word `.docx` files.
  */
 export const listGoogleDriveFolderContents = Effect.fn(
   'GoogleDrive.listFolderContents',

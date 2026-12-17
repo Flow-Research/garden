@@ -3,7 +3,7 @@ title: Syncing from connectors
 description: Proposal for Garden to keep a private Brain copy of chosen content from connected apps, starting with Google Drive.
 status: proposal
 owner: Tunji
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 ---
 
 This page records the C6 design. Drive folder choice is built and
@@ -87,9 +87,10 @@ In scope for the Drive slice:
   deletes that member's C6 copies of files that no remaining chosen folder
   still contains.
 - Read-only copies of files Garden can turn into text. Google Docs export
-  to plain text, the same path notes already use. Other text files follow
-  once that export path is proven. Binary files, images and shortcuts are
-  skipped and counted, not stored as empty Documents.
+  to plain text, the same path notes already use. Word `.docx` files
+  download and extract through the Brain Word reader. PDFs, legacy `.doc`
+  files, images and shortcuts are skipped and counted, not stored as empty
+  Documents.
 - Shared drives only when Drive returns enough metadata to name the file
   and version. Notes skip shared-drive files because they have no owner
   email for the organizer check. C6 has no organizer check, so a readable
@@ -156,8 +157,9 @@ Garden pulls. A Workflow owns the durable run, matching Calendar.
    copy.
 
 The notes reader today allows only `drive.files.get` and
-`drive.files.export`. Drive sync also needs list and change reads through
-the same personal Executor connection. Those tools stay read-only.
+`drive.files.export`. Drive sync also needs list reads and Word `.docx`
+downloads through `drive.files.get` with `alt=media` on the same personal
+Executor connection. Those tools stay read-only.
 
 ## Open path, after Drive
 

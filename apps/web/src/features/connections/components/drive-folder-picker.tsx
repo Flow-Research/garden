@@ -76,8 +76,8 @@ function PickerHeading() {
         What Garden knows from it
       </h3>
       <p className="mt-1 max-w-prose text-sm text-muted-foreground">
-        Choose My Drive or specific folders. Garden copies Google Docs from
-        those folders. Other files stay in Drive.
+        Choose My Drive or specific folders. Garden copies Google Docs and Word
+        .docx files from those folders. Other files stay in Drive.
       </p>
     </>
   )

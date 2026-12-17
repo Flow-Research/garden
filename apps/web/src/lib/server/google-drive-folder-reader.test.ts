@@ -18,6 +18,8 @@ const integration = IntegrationSlug.make('google_drive')
 const connection = ConnectionName.make('personal')
 const folderMimeType = 'application/vnd.google-apps.folder'
 const googleDocMimeType = 'application/vnd.google-apps.document'
+const wordDocxMimeType =
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
 function tool(
   name: string,
@@ -105,13 +107,19 @@ describe('Google Drive folder reader', () => {
     expect(executor.execute).toHaveBeenCalledOnce()
   })
 
-  it('lists folder files and marks Google Docs as copyable', async () => {
+  it('lists folder files and marks Google Docs and Word .docx as copyable', async () => {
     const executor = driveExecutor({
       files: {
         root: [
           { id: 'folder-1', name: 'Plans', mimeType: folderMimeType },
           { id: 'doc-1', name: 'Notes', mimeType: googleDocMimeType },
+          {
+            id: 'docx-1',
+            name: 'brief.docx',
+            mimeType: wordDocxMimeType,
+          },
           { id: 'pdf-1', name: 'deck.pdf', mimeType: 'application/pdf' },
+          { id: 'doc-legacy', name: 'old.doc', mimeType: 'application/msword' },
         ],
       },
     })
@@ -125,7 +133,9 @@ describe('Google Drive folder reader', () => {
         folders: [{ id: 'folder-1', name: 'Plans' }],
         files: [
           { id: 'doc-1', name: 'Notes', copyable: true },
+          { id: 'docx-1', name: 'brief.docx', copyable: true },
           { id: 'pdf-1', name: 'deck.pdf', copyable: false },
+          { id: 'doc-legacy', name: 'old.doc', copyable: false },
         ],
       },
     })

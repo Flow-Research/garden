@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-- Saving a Drive folder choice starts a C6 copy of Google Docs in those folders.
+- Saving a Drive folder choice starts a C6 copy of Google Docs and Word `.docx` files in those folders.
 - An empty choice copies nothing.
 - An unchanged Doc is skipped on the next run.
 - Disconnect deletes that member's C6 copies.
@@ -24,8 +24,8 @@ Then drive the user path in a browser against `pnpm dev`. Live copy needs a pers
 
 ## Gotchas
 
-- Copy uses the member's personal Drive tools. A workspace Drive connection cannot list or export those Docs.
-- The first Drive slice copies Google Docs as plain text. Other files stay in Drive.
+- Copy uses the member's personal Drive tools. A workspace Drive connection cannot list or export those files.
+- The first Drive slice copies Google Docs as plain text and Word `.docx` files as extracted text. PDFs, legacy `.doc` files, and other files stay in Drive.
 - Preview does not run the copy Workflow, matching Calendar sync.
 
 Report `PASS`, `FAIL`, or `INCONCLUSIVE` for the scenario. A missing OAuth connection or unavailable local stack prevents a complete user-flow check.

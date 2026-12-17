@@ -3,7 +3,7 @@ title: Connector sync into the Brain
 description: How Garden copies chosen personal connector content into private Brain Documents and keeps those copies current.
 status: current
 owner: Tunji
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 ---
 
 Design: [Reusable connector sync](../../proposals/c6-connector-sync-architecture.md).
@@ -29,11 +29,13 @@ Copies use canonical type `c6` and value
 C7 notes Document keyed `gdrive:<fileId>`. Agent tools cannot write the
 `c6:` or `gdrive:` prefixes.
 
-The Drive adapter lists Google Docs in the chosen folders, including
-nested folders, and exports them as plain text. Other Drive files are
-skipped. Incremental Drive change tokens wait until those OpenAPI tools
-are on the personal connection. Until then each run lists the chosen
-folders and skips items whose `modifiedTime` matches the ledger.
+The Drive adapter lists Google Docs and Word `.docx` files in the chosen
+folders, including nested folders. Google Docs export as plain text.
+Word `.docx` files download as stored bytes and extract through the Brain
+Word reader. PDFs, legacy `.doc` files, and other Drive files are skipped.
+Incremental Drive change tokens wait until those OpenAPI tools are on the
+personal connection. Until then each run lists the chosen folders and
+skips items whose `modifiedTime` matches the ledger.
 
 ## Scope
 
@@ -53,7 +55,7 @@ Out of scope:
 ## What the user sees
 
 1. They save a Drive folder choice. Garden starts a copy of Google Docs
-   in those folders.
+   and Word `.docx` files in those folders.
 2. Chat search for that member can find the private Documents after the
    copy finishes.
 3. An empty choice copies nothing and deletes earlier copies for that
@@ -78,14 +80,15 @@ member. C6 writes `user` scope only. Preview stays off.
 ## How to verify it
 
 Run the core and Drive reader tests. Save no folders and confirm search
-finds no C6 Document. Choose a folder with a Google Doc, wait for sync,
-and confirm that member can find it. Edit the Doc and confirm the next
-sync updates the copy. Disconnect Drive and confirm the copies are gone.
+finds no C6 Document. Choose a folder with a Google Doc or Word `.docx`
+file, wait for sync, and confirm that member can find it. Edit the file
+and confirm the next sync updates the copy. Disconnect Drive and confirm
+the copies are gone.
 Live Google proof needs a personal Drive connection.
 
 ## Gaps and follow-up
 
 - Drive change-feed pulls.
-- Other text files besides Google Docs.
+- PDFs, legacy `.doc` files, and other text files besides Google Docs and Word `.docx`.
 - Gmail and GitHub adapters.
 - Shared drives in the folder picker.

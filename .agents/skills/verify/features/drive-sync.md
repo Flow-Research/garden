@@ -5,7 +5,7 @@
 - A member with personal Google Drive connected opens Manage and sees **OpenAPI** and **My Drive** tabs.
 - The **My Drive** tab shows **What Garden knows from it**.
 - They can choose My Drive or nested folders, then save. The choice survives reload.
-- Opening a folder shows its files. Google Docs say Copies. Other files say Skipped.
+- Opening a folder shows its files. Google Docs and Word `.docx` files say Copies. Other files say Skipped.
 - A nested choice marks the matching top-level folder with a small circle.
 - Saving with nothing selected stores an empty choice.
 - Disconnecting Drive clears the saved rows.
