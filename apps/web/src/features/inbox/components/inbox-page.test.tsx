@@ -320,6 +320,9 @@ describe('Inbox meeting approvals', () => {
       nav.setSearch(`item=${item.id}`)
       renderInbox([item])
       const button = await screen.findByRole('button', { name: label })
+      expect(
+        screen.queryAllByRole('button', { name: /archive thread/i }),
+      ).toHaveLength(0)
       expect(screen.getByText(/all organizers must agree/i)).toBeInTheDocument()
       expect(
         screen.queryByRole('button', { name: /^(Approve|Reject)$/ }),
@@ -353,6 +356,9 @@ describe('Inbox meeting approvals', () => {
       fireEvent.click(row)
       expect(await screen.findByText(review.body)).toBeInTheDocument()
       expect(screen.getByText(review.label)).toBeInTheDocument()
+      expect(
+        screen.queryAllByRole('button', { name: /archive thread/i }),
+      ).toHaveLength(0)
       expect(screen.getByText('First meeting')).toBeInTheDocument()
       expect(screen.getByText('Second meeting')).toBeInTheDocument()
       expect(screen.getByText(/everyone in the workspace/)).toBeInTheDocument()

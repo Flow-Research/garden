@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { and, eq } from 'drizzle-orm'
 import * as schema from '@garden/db/schema'
+import {
+  archiveAllVisible,
+  archiveInboxThread,
+  markInboxThreadRead,
+} from './inbox-dismissal'
 import type * as ServerDb from '@/lib/server/db'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import {
@@ -181,6 +186,14 @@ describe('inbox recipient scoping (integration)', () => {
       body: null,
       details: { approval_id: approvalId },
     })
+    expect(await archiveInboxThread({ ...member, itemKey: consentKey })).toBe(
+      'decision_required',
+    )
+    await markInboxThreadRead({ ...member, itemKey: consentKey })
+    await archiveAllVisible({ ...member, predicate: (item) => item.read })
+    expect(
+      (await computeInboxItems(member)).find((item) => item.id === consentKey),
+    ).toMatchObject({ read: true, archived: false })
     await testDb.db
       .update(schema.meetingApproval)
       .set({
@@ -219,7 +232,35 @@ describe('inbox recipient scoping (integration)', () => {
       expect(card.title).toBe('Meeting notes ready to share')
     }
 
+    expect(await archiveInboxThread({ ...admin, itemKey: key })).toBe(
+      'decision_required',
+    )
+    await testDb.db.insert(schema.inboxItem).values({
+      id: randomUUID(),
+      workspaceId,
+      recipientType: 'member',
+      recipientId: adminId,
+      itemKey: `connector_needed:${randomUUID()}:slack`,
+      type: 'connector_needed',
+      title: 'Connect Slack',
+      activityAt: new Date(),
+    })
+    expect(await archiveAllVisible(admin)).toBe(1)
+    expect(await archiveAllVisible(admin)).toBe(0)
     expect(await computeInboxUnreadCount(admin)).toBe(1)
+    // A card archived by an older client must become actionable again.
+    await testDb.db
+      .update(schema.inboxItem)
+      .set({ archived: true })
+      .where(
+        and(
+          eq(schema.inboxItem.itemKey, key),
+          eq(schema.inboxItem.recipientId, adminId),
+        ),
+      )
+    expect(
+      (await reconcileInboxItems(admin)).some((item) => item.id === key),
+    ).toBe(true)
     await testDb.db
       .update(schema.member)
       .set({ role: 'member' })

@@ -59,7 +59,10 @@ export function InboxListItemV2({
         onFocus={onPreload}
         onPointerEnter={onPreload}
         aria-current={isSelected ? 'true' : undefined}
-        className="grid min-h-20.25 w-full cursor-pointer grid-cols-[32px_minmax(0,1fr)] gap-x-3 px-3 py-3 pr-10 text-left"
+        className={cn(
+          'grid min-h-20.25 w-full cursor-pointer grid-cols-[32px_minmax(0,1fr)] gap-x-3 px-3 py-3 text-left',
+          item.type !== 'meeting_approval' && 'pr-10',
+        )}
       >
         {item.details?.avatar_url ? (
           <img
@@ -102,15 +105,17 @@ export function InboxListItemV2({
         </span>
       </button>
 
-      <button
-        type="button"
-        title="Archive"
-        aria-label={`Archive thread for ${item.title}`}
-        onClick={onArchive}
-        className="absolute top-3 right-3 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-      >
-        <Archive className="size-3.5" />
-      </button>
+      {item.type !== 'meeting_approval' && (
+        <button
+          type="button"
+          title="Archive"
+          aria-label={`Archive thread for ${item.title}`}
+          onClick={onArchive}
+          className="absolute top-3 right-3 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <Archive className="size-3.5" />
+        </button>
+      )}
     </div>
   )
 }

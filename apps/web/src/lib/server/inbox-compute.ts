@@ -1005,13 +1005,14 @@ async function persistInboxSourceItems(args: {
           body: sql`excluded.body`,
           details: sql`excluded.details`,
           read: sql`case when excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.read} end`,
-          archived: sql`case when excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.archived} end`,
+          archived: sql`case when excluded.type = 'meeting_approval' or excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.archived} end`,
           activityAt: sql`greatest(${schema.inboxItem.activityAt}, excluded.activity_at)`,
           updatedAt: now,
         },
         // Every reconcile resends each pending approval, so an unchanged
         // card must not cost a row write.
         setWhere: sql`excluded.activity_at > ${schema.inboxItem.activityAt}
+          or (excluded.type = 'meeting_approval' and ${schema.inboxItem.archived})
           or (${schema.inboxItem.actorType}, ${schema.inboxItem.actorId}, ${schema.inboxItem.type}, ${schema.inboxItem.severity}, ${schema.inboxItem.issueId}, ${schema.inboxItem.issueStatus}, ${schema.inboxItem.title}, ${schema.inboxItem.body}, ${schema.inboxItem.details})
             is distinct from (excluded.actor_type, excluded.actor_id, excluded.type, excluded.severity, excluded.issue_id, excluded.issue_status, excluded.title, excluded.body, excluded.details)`,
       })

@@ -17,6 +17,8 @@ Notes start private, including one-on-ones. As the organizer, open **Request wor
 - **Keep private** closes the request for this version. Existing access stays the same.
 - **Request workspace sharing** lets workspace owners and admins review this version, even if they did not attend. If several Meetings use the file, every organizer must agree first. Each organizer needs access to the live notes. An outside or unknown organizer keeps the file private.
 
+You can mark a request as read. Archive and bulk archive skip open requests. Inbox removes your card when you respond or the request expires.
+
 Once everyone agrees, owners and admins get **Meeting notes ready to share**. An organizer who also administers the workspace can make both decisions separately.
 
 - **Approve** shares the reviewed version and all listed Meetings that still have the attachment. Members can find them in the Brain.

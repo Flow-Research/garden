@@ -140,7 +140,7 @@ export function InboxNotificationDetailV2({
               </p>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          {item.type !== 'meeting_approval' && (
             <button
               type="button"
               onClick={onArchive}
@@ -149,7 +149,7 @@ export function InboxNotificationDetailV2({
               <Archive className="size-3.5 shrink-0" />
               Archive thread
             </button>
-          </div>
+          )}
         </div>
 
         <div className="space-y-4 py-4">
