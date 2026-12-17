@@ -955,12 +955,15 @@ async function markWorkProductApplied(args: {
 
 /**
  * Claims an approved work product for one apply attempt. The conditional
- * update is the mutex: Postgres re-checks both predicates under the row lock,
- * so a concurrent apply gets no row back.
+ * update is the mutex: Postgres re-checks every predicate under the row lock,
+ * so a concurrent apply gets no row back. The run, title, and body predicates
+ * pin the revision this attempt read: a revise-and-approve that lands before
+ * the claim makes it miss, so the write never sends a body the row no longer
+ * holds.
  */
 async function claimWorkProductApply(args: {
   env: AppEnv
-  workProductId: string
+  expected: WorkProductRow
   workspaceId: string
 }): Promise<ResultValue<WorkProductRow, WorkProductReviewError>> {
   const db = await getDb(args.env)
@@ -972,10 +975,19 @@ async function claimWorkProductApply(args: {
         .set({ status: 'applying', updatedAt: now })
         .where(
           and(
-            eq(schema.issueWorkProduct.id, args.workProductId),
+            eq(schema.issueWorkProduct.id, args.expected.id),
             eq(schema.issueWorkProduct.workspaceId, args.workspaceId),
             eq(schema.issueWorkProduct.status, 'approved'),
             isNull(schema.issueWorkProduct.appliedExternalUrl),
+            ...(args.expected.runId === null
+              ? [isNull(schema.issueWorkProduct.runId)]
+              : [eq(schema.issueWorkProduct.runId, args.expected.runId)]),
+            ...(args.expected.title === null
+              ? [isNull(schema.issueWorkProduct.title)]
+              : [eq(schema.issueWorkProduct.title, args.expected.title)]),
+            ...(args.expected.body === null
+              ? [isNull(schema.issueWorkProduct.body)]
+              : [eq(schema.issueWorkProduct.body, args.expected.body)]),
           ),
         )
         .returning()
@@ -988,7 +1000,7 @@ async function claimWorkProductApply(args: {
     ? Result.ok(result.value)
     : Result.err(
         applyConflict(
-          'Work product is already applied or an apply is in progress',
+          'Work product was revised, already applied, or an apply is in progress',
         ),
       )
 }
@@ -1023,28 +1035,46 @@ async function releaseWorkProductApply(args: {
   return result.isErr() ? Result.err(result.error) : Result.ok(undefined)
 }
 
+/** Tracks whether an apply attempt reached the connector, for claim release. */
+type WorkProductApplyAttempt = { externalWrite: boolean }
+
 /**
- * Runs an apply under the row claim and releases it when the attempt returns
- * an error. A crash leaves the row applying on purpose: the external write may
- * have happened, so an automatic retry could duplicate it.
+ * Runs an apply under the row claim. A failed attempt releases the claim only
+ * when it is known not to have written: a connector failure releases, because
+ * a retry cannot duplicate anything. Once a connector write has succeeded the
+ * row stays `applying`, even when recording the result fails, because the
+ * write may have landed and a retry could repeat it. A crash leaves the row
+ * applying for the same reason.
  */
 async function withWorkProductApplyClaim<T>(
-  args: { env: AppEnv; workProductId: string; workspaceId: string },
+  args: { env: AppEnv; expected: WorkProductRow; workspaceId: string },
   run: (
     claimed: WorkProductRow,
+    attempt: WorkProductApplyAttempt,
   ) => Promise<ResultValue<T, ConnectorError | WorkProductReviewError>>,
 ): Promise<ResultValue<T, ConnectorError | WorkProductReviewError>> {
   const claimResult = await claimWorkProductApply(args)
   if (claimResult.isErr()) return Result.err(claimResult.error)
-  const outcome = await run(claimResult.value)
-  if (outcome.isErr()) {
-    const releaseResult = await releaseWorkProductApply(args)
+  const attempt: WorkProductApplyAttempt = { externalWrite: false }
+  const outcome = await run(claimResult.value, attempt)
+  if (outcome.isErr() && !attempt.externalWrite) {
+    const releaseResult = await releaseWorkProductApply({
+      env: args.env,
+      workProductId: args.expected.id,
+      workspaceId: args.workspaceId,
+    })
     if (releaseResult.isErr()) {
       workProductLogger.error('work product apply claim release failed', {
-        workProductId: args.workProductId,
+        workProductId: args.expected.id,
         ...errorFields(releaseResult.error),
       })
     }
+  }
+  if (outcome.isErr() && attempt.externalWrite) {
+    workProductLogger.error('work product apply kept its claim after a write', {
+      workProductId: args.expected.id,
+      ...errorFields(outcome.error),
+    })
   }
   return outcome
 }
@@ -1141,14 +1171,17 @@ async function applyWorkProduct(args: {
       applyConflict('An apply is already in progress for this work product'),
     )
   }
+  // A request that loses the claim because the winner already finished reads
+  // `applied`. Answer it with the same 409 as an in-flight claim so the
+  // loser's response does not depend on when it looked; a deliberate re-apply
+  // of an applied work product gets that conflict too.
+  if (workProduct.status === 'applied' || workProduct.appliedExternalUrl) {
+    return Result.err(applyConflict('Work product has already been applied'))
+  }
   if (workProduct.status !== 'approved') {
     return Result.err(
       invalidState('Only approved work products can be applied'),
     )
-  }
-
-  if (workProduct.appliedExternalUrl) {
-    return Result.err(invalidState('Work product has already been applied'))
   }
 
   const bindingResult = await loadSourceBinding({
@@ -1176,10 +1209,10 @@ async function applyWorkProduct(args: {
   return withWorkProductApplyClaim(
     {
       env: args.env,
-      workProductId: workProduct.id,
+      expected: workProduct,
       workspaceId: args.workspaceId,
     },
-    async (claimed) => {
+    async (claimed, attempt) => {
       const callResult = await callWritebackWithApproval({
         actorUserId: args.actorUserId,
         agentId,
@@ -1190,6 +1223,9 @@ async function applyWorkProduct(args: {
         workspaceId: args.workspaceId,
       })
       if (callResult.isErr()) return Result.err(callResult.error)
+      // The connector call succeeded: from here a failed recording keeps the
+      // claim so a retry cannot post the same comment again.
+      attempt.externalWrite = true
 
       const externalUrl =
         callResult.value.externalUrl ?? bindingResult.value.externalUrl
@@ -1335,13 +1371,15 @@ async function applyWorkProductAsPr(args: {
       applyConflict('An apply is already in progress for this work product'),
     )
   }
+  // Same 409 as a lost in-flight claim: a request that arrives after the
+  // winning apply finished reads `applied`, and a re-apply is a conflict too.
+  if (workProduct.status === 'applied' || workProduct.appliedExternalUrl) {
+    return Result.err(applyConflict('Work product has already been applied'))
+  }
   if (workProduct.status !== 'approved') {
     return Result.err(
       invalidState('Only approved work products can be applied'),
     )
-  }
-  if (workProduct.appliedExternalUrl) {
-    return Result.err(invalidState('Work product has already been applied'))
   }
 
   const body = workProduct.body?.trim()
@@ -1419,10 +1457,10 @@ async function applyWorkProductAsPr(args: {
   return withWorkProductApplyClaim(
     {
       env: args.env,
-      workProductId: workProduct.id,
+      expected: workProduct,
       workspaceId: args.workspaceId,
     },
-    async (claimed) => {
+    async (claimed, attempt) => {
       const call = {
         agentId,
         connectorId: 'github',
@@ -1432,7 +1470,10 @@ async function applyWorkProductAsPr(args: {
         userId: args.actorUserId,
         workspaceId: args.workspaceId,
       }
-      const write = (toolName: string, toolArgs: Record<string, unknown>) =>
+      const write = (
+        toolName: string,
+        toolArgs: Record<string, unknown>,
+      ) =>
         callWritebackWithApproval({
           actorUserId: args.actorUserId,
           agentId,
@@ -1504,6 +1545,9 @@ async function applyWorkProductAsPr(args: {
         ...(existingSha ? { sha: existingSha } : {}),
       })
       if (fileResult.isErr()) return Result.err(fileResult.error)
+      // The approved body is now on the branch: from here a failure keeps the
+      // claim so a retry cannot write the file again.
+      attempt.externalWrite = true
 
       const invocation: WritebackInvocation = {
         connectorId: 'github',
