@@ -5,12 +5,17 @@ import {
   desc,
   eq,
   inArray,
+  isNull,
   like,
   ne,
   notInArray,
   or,
   sql,
 } from 'drizzle-orm'
+import {
+  isWorkspaceManagerRole,
+  teamIssueVisibilityCondition,
+} from '@garden/db/team-issue-visibility'
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
 import { appEnv } from '@/lib/server/env'
@@ -419,15 +424,61 @@ function rowToInboxItem(row: InboxItemRow): InboxItem {
   }
 }
 
-async function computeInboxSourceItems(args: {
+async function loadInboxScope(args: {
+  db?: Db
   workspaceId: string
   userId: string
-  limit?: number
-}): Promise<{
-  sources: SourceItem[]
-}> {
-  const db = await getDb(appEnv)
+}) {
+  const db = args.db ?? (await getDb(appEnv))
   const { workspaceId, userId } = args
+  const [membership] = await db
+    .select({ role: schema.member.role })
+    .from(schema.member)
+    .where(
+      and(
+        eq(schema.member.organizationId, workspaceId),
+        eq(schema.member.userId, userId),
+      ),
+    )
+    .limit(1)
+  const manager = isWorkspaceManagerRole(membership?.role)
+  const issueFilter = and(
+    eq(schema.issue.workspaceId, workspaceId),
+    teamIssueVisibilityCondition({ viewerId: userId, manager }),
+  )
+  const visibleIssueIds = db
+    .select({ id: schema.issue.id })
+    .from(schema.issue)
+    .where(issueFilter)
+  // A saved notification can outlive Team membership or an issue move.
+  const itemFilter = and(
+    eq(schema.inboxItem.workspaceId, workspaceId),
+    eq(schema.inboxItem.recipientType, 'member'),
+    eq(schema.inboxItem.recipientId, userId),
+    eq(schema.inboxItem.archived, false),
+    or(
+      isNull(schema.inboxItem.issueId),
+      inArray(schema.inboxItem.issueId, visibleIssueIds),
+    ),
+  )
+  return {
+    db,
+    workspaceId,
+    userId,
+    manager,
+    issueFilter,
+    visibleIssueIds,
+    itemFilter,
+  }
+}
+
+type InboxScope = Awaited<ReturnType<typeof loadInboxScope>>
+
+async function computeInboxSourceItems(
+  scope: InboxScope,
+): Promise<SourceItem[]> {
+  const { db, workspaceId, userId, manager, issueFilter, visibleIssueIds } =
+    scope
 
   const [
     workspaceIssues,
@@ -440,10 +491,7 @@ async function computeInboxSourceItems(args: {
     failedRuns,
     succeededRuns,
   ] = await Promise.all([
-    db
-      .select()
-      .from(schema.issue)
-      .where(eq(schema.issue.workspaceId, workspaceId)),
+    db.select().from(schema.issue).where(issueFilter),
     db
       .select({
         id: schema.issueComment.id,
@@ -458,7 +506,7 @@ async function computeInboxSourceItems(args: {
       .innerJoin(schema.issue, eq(schema.issue.id, schema.issueComment.issueId))
       .where(
         and(
-          eq(schema.issue.workspaceId, workspaceId),
+          issueFilter,
           or(
             eq(schema.issueComment.authorType, 'agent'),
             and(
@@ -496,6 +544,10 @@ async function computeInboxSourceItems(args: {
         and(
           eq(schema.permissionRequest.kind, 'connector_write'),
           eq(schema.permissionRequest.status, 'pending'),
+          or(
+            isNull(schema.permissionRequest.issueId),
+            inArray(schema.permissionRequest.issueId, visibleIssueIds),
+          ),
           eq(schema.agent.workspaceId, workspaceId),
         ),
       )
@@ -518,6 +570,10 @@ async function computeInboxSourceItems(args: {
       .where(
         and(
           eq(schema.agentProposalRequest.status, 'pending'),
+          or(
+            isNull(schema.agentProposalRequest.issueId),
+            inArray(schema.agentProposalRequest.issueId, visibleIssueIds),
+          ),
           eq(schema.agent.workspaceId, workspaceId),
         ),
       )
@@ -529,6 +585,7 @@ async function computeInboxSourceItems(args: {
       .where(
         and(
           eq(schema.issueWorkProduct.workspaceId, workspaceId),
+          inArray(schema.issueWorkProduct.issueId, visibleIssueIds),
           eq(schema.issueWorkProduct.status, 'review'),
           eq(schema.issueWorkProduct.reviewState, 'pending'),
         ),
@@ -552,6 +609,7 @@ async function computeInboxSourceItems(args: {
       .where(
         and(
           eq(schema.issueRun.workspaceId, workspaceId),
+          inArray(schema.issueRun.issueId, visibleIssueIds),
           eq(schema.issueRun.status, 'waiting_for_input'),
         ),
       )
@@ -563,6 +621,7 @@ async function computeInboxSourceItems(args: {
       .where(
         and(
           eq(schema.issueRun.workspaceId, workspaceId),
+          inArray(schema.issueRun.issueId, visibleIssueIds),
           eq(schema.issueRun.status, 'failed'),
         ),
       )
@@ -574,6 +633,7 @@ async function computeInboxSourceItems(args: {
       .where(
         and(
           eq(schema.issueRun.workspaceId, workspaceId),
+          inArray(schema.issueRun.issueId, visibleIssueIds),
           eq(schema.issueRun.status, 'succeeded'),
         ),
       )
@@ -719,43 +779,9 @@ async function computeInboxSourceItems(args: {
     }
   }
 
-  const approvalIssueIds = approvalRows
-    .map((row) => row.issueId)
-    .filter((id): id is string => Boolean(id))
-  const approvalIssues =
-    approvalIssueIds.length === 0
-      ? new Map<string, IssueRow>()
-      : indexById(
-          await db
-            .select()
-            .from(schema.issue)
-            .where(
-              and(
-                eq(schema.issue.workspaceId, workspaceId),
-                inArray(schema.issue.id, approvalIssueIds),
-              ),
-            ),
-        )
-  const [viewerMember] =
-    approvalRows.length === 0
-      ? []
-      : await db
-          .select({ role: schema.member.role })
-          .from(schema.member)
-          .where(
-            and(
-              eq(schema.member.organizationId, workspaceId),
-              eq(schema.member.userId, userId),
-            ),
-          )
-          .limit(1)
-  const viewerCanApprove =
-    viewerMember?.role === 'owner' || viewerMember?.role === 'admin'
   for (const request of approvalRows) {
-    if (!viewerCanApprove) continue
-    const issue = request.issueId
-      ? approvalIssues.get(request.issueId)
-      : undefined
+    if (!manager) continue
+    const issue = request.issueId ? issuesById.get(request.issueId) : undefined
     if (request.issueId && !issue) continue
     if (issue && isTerminalIssue(issue)) continue
     const item = buildApprovalSource(request, issue)
@@ -876,32 +902,28 @@ async function computeInboxSourceItems(args: {
     )
   }
 
-  return {
-    sources: sources.sort(
-      (left, right) => right.activityAt.getTime() - left.activityAt.getTime(),
-    ),
-  }
+  return sources.sort(
+    (left, right) => right.activityAt.getTime() - left.activityAt.getTime(),
+  )
 }
 
-async function persistInboxSourceItems(args: {
-  workspaceId: string
-  userId: string
-  sources: SourceItem[]
-  limit?: number
-}): Promise<InboxItem[]> {
-  const db = await getDb(appEnv)
+async function persistInboxSourceItems(
+  scope: InboxScope,
+  sources: SourceItem[],
+) {
+  const { db, workspaceId, userId, itemFilter } = scope
   const now = new Date()
-  const sourceKeys = args.sources.map((source) => source.key)
+  const sourceKeys = sources.map((source) => source.key)
 
-  if (args.sources.length > 0) {
+  if (sources.length > 0) {
     await db
       .insert(schema.inboxItem)
       .values(
-        args.sources.map((source) => ({
+        sources.map((source) => ({
           id: randomUUID(),
-          workspaceId: args.workspaceId,
+          workspaceId,
           recipientType: 'member',
-          recipientId: args.userId,
+          recipientId: userId,
           itemKey: source.key,
           actorType: source.actorType,
           actorId: source.actorId,
@@ -941,19 +963,12 @@ async function persistInboxSourceItems(args: {
       })
   }
 
-  const visibleFilter = and(
-    eq(schema.inboxItem.workspaceId, args.workspaceId),
-    eq(schema.inboxItem.recipientType, 'member'),
-    eq(schema.inboxItem.recipientId, args.userId),
-    eq(schema.inboxItem.archived, false),
-  )
-
   const existingWaiting = await db
     .select({ itemKey: schema.inboxItem.itemKey })
     .from(schema.inboxItem)
     .where(
       and(
-        visibleFilter,
+        itemFilter,
         sql`${schema.inboxItem.itemKey} like ${'waiting_for_input:%'}`,
       ),
     )
@@ -988,7 +1003,7 @@ async function persistInboxSourceItems(args: {
     'brain_proposal:',
   ]
   const staleFilter = and(
-    visibleFilter,
+    itemFilter,
     or(
       ...managedPrefixes.map((prefix) =>
         like(schema.inboxItem.itemKey, `${prefix}%`),
@@ -1003,60 +1018,41 @@ async function persistInboxSourceItems(args: {
     .update(schema.inboxItem)
     .set({ archived: true, read: true, updatedAt: now })
     .where(staleFilter)
+}
 
+async function readInboxItems(
+  { db, itemFilter }: InboxScope,
+  limit = 100,
+): Promise<InboxItem[]> {
   const rows = await db
     .select()
     .from(schema.inboxItem)
-    .where(
-      and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
-      ),
-    )
+    .where(itemFilter)
     .orderBy(desc(schema.inboxItem.activityAt))
-    .limit(args.limit ?? 100)
-
+    .limit(limit)
   return rows.map(rowToInboxItem)
 }
 
+/** Reads saved notifications with the recipient's current Team access. */
 export async function computeInboxItems(args: {
   db?: Db
   workspaceId: string
   userId: string
   limit?: number
 }): Promise<InboxItem[]> {
-  const db = args.db ?? (await getDb(appEnv))
-  const rows = await db
-    .select()
-    .from(schema.inboxItem)
-    .where(
-      and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
-      ),
-    )
-    .orderBy(desc(schema.inboxItem.activityAt))
-    .limit(args.limit ?? 100)
-
-  return rows.map(rowToInboxItem)
+  return readInboxItems(await loadInboxScope(args), args.limit)
 }
 
+/** Refreshes issue-backed notifications and returns the visible inbox. */
 export async function reconcileInboxItems(args: {
   workspaceId: string
   userId: string
   limit?: number
 }): Promise<InboxItem[]> {
-  const { sources } = await computeInboxSourceItems(args)
-  return persistInboxSourceItems({
-    workspaceId: args.workspaceId,
-    userId: args.userId,
-    sources,
-    limit: args.limit,
-  })
+  const scope = await loadInboxScope(args)
+  const sources = await computeInboxSourceItems(scope)
+  await persistInboxSourceItems(scope, sources)
+  return readInboxItems(scope, args.limit)
 }
 
 export async function computeVisibleInboxItemKeys(args: {
@@ -1079,18 +1075,10 @@ export async function computeInboxUnreadCount(args: {
   workspaceId: string
   userId: string
 }): Promise<number> {
-  const db = await getDb(appEnv)
+  const { db, itemFilter } = await loadInboxScope(args)
   const [row] = await db
     .select({ count: count() })
     .from(schema.inboxItem)
-    .where(
-      and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
-        eq(schema.inboxItem.read, false),
-      ),
-    )
+    .where(and(itemFilter, eq(schema.inboxItem.read, false)))
   return row?.count ?? 0
 }
