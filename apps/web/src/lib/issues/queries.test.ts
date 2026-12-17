@@ -10,7 +10,7 @@ import {
   issueSubscribersOptions,
   issueTimelineOptions,
   issueUsageOptions,
-  issueWorkProductsOptions,
+  workProductRefetchInterval,
 } from './queries'
 
 const api = vi.hoisted(() => ({
@@ -53,17 +53,10 @@ describe('issue sub-resource queries', () => {
   )
 
   it('polls work products only while one is applying', () => {
-    const interval = issueWorkProductsOptions('issue-1').refetchInterval
-    expect(typeof interval).toBe('function')
-    if (typeof interval !== 'function') return
-    const run = interval as unknown as (query: {
-      state: { data?: { status: string }[] }
-    }) => number | false
-
-    expect(run({ state: { data: undefined } })).toBe(false)
-    expect(run({ state: { data: [] } })).toBe(false)
-    expect(run({ state: { data: [{ status: 'approved' }] } })).toBe(false)
-    expect(run({ state: { data: [{ status: 'applying' }] } })).toBe(2000)
+    expect(workProductRefetchInterval(undefined)).toBe(false)
+    expect(workProductRefetchInterval([])).toBe(false)
+    expect(workProductRefetchInterval([{ status: 'approved' }])).toBe(false)
+    expect(workProductRefetchInterval([{ status: 'applying' }])).toBe(2000)
   })
 })
 

@@ -68,6 +68,12 @@ export function issueRunEventsOptions(issueId: string, runId?: string | null) {
   })
 }
 
+export function workProductRefetchInterval(
+  data: readonly { status: string }[] | undefined,
+): number | false {
+  return data?.some((item) => item.status === 'applying') ? 2000 : false
+}
+
 export function issueWorkProductsOptions(issueId: string) {
   return queryOptions({
     queryKey: issueKeys.workProducts(issueId),
@@ -81,12 +87,7 @@ export function issueWorkProductsOptions(issueId: string) {
     },
     // An apply claimed by another tab or person has no realtime event, so
     // poll only while a row is in flight and stop once it settles.
-    refetchInterval: (query) =>
-      query.state.data?.some(
-        (item: { status: string }) => item.status === 'applying',
-      )
-        ? 2000
-        : false,
+    refetchInterval: (query) => workProductRefetchInterval(query.state.data),
     refetchOnWindowFocus: true,
   })
 }
