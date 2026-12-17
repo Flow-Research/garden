@@ -115,11 +115,11 @@ async function waitForIssueRun(input: {
         new GardenEvalError({
           stage: 'evidence_collection',
           code: 'deadline_reached',
-          message:
-            'The issue run did not reach a terminal state before the eval deadline.',
+          message: `The issue run did not reach a terminal state before the eval deadline; its last status was ${observed.run.status}.`,
           invalidReason: 'required_evidence_unavailable',
           issueId: input.issueId,
           runId: input.runId,
+          runStatus: observed.run.status,
         }),
       )
     }
@@ -295,17 +295,21 @@ export async function runIssueRunTask(input: {
         pollIntervalMs: Math.max(1, Math.floor(cleanupBudget / 4)),
       })
       if (terminal.isErr()) {
+        const cleanupStatus = terminal.error.runStatus
         return Result.err(
           new GardenEvalError({
             stage: observedResult.error.stage,
             code: observedResult.error.code,
             message:
               observedResult.error.message +
-              ' Garden did not confirm the issue run had stopped.',
+              (cleanupStatus
+                ? ` Garden did not confirm the issue run had stopped; its last status after cancel was ${cleanupStatus}.`
+                : ' Garden did not confirm the issue run had stopped.'),
             cleanupUnconfirmed: true,
             invalidReason: observedResult.error.invalidReason,
             issueId: issue.id,
             runId: start.runId,
+            runStatus: cleanupStatus ?? observedResult.error.runStatus,
           }),
         )
       }
