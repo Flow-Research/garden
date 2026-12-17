@@ -3,7 +3,7 @@ title: Teams group people and agents, and scope who sees which issues
 description: How Teams work in a workspace, who can manage them, how invites add people to Teams, how admins reach them from Settings, how a Team agent policy caps agents, and why Team realtime events carry identifiers only.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-17
 ---
 
 Related issue: [#155](https://github.com/Flow-Research/garden/issues/155)
@@ -51,6 +51,7 @@ The rule lives in one module, `packages/db/src/team-issue-visibility.ts`. `canVi
 | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Issue detail, update, comments, and subresources                                                     | `requireIssueAccess` in `apps/web/src/lib/server/issue-access.ts`                                                                                                     |
 | Issue list, search, and child progress                                                               | `apps/web/src/routes/api/issues.ts`, `issues/search.ts`, `issues/child-progress.ts`                                                                                   |
+| Home recent issues, counts, charts and agent workloads                                               | `loadDashboardIssues` in `apps/web/src/features/dashboard/dashboard.server.ts`                                                                                        |
 | Realtime issue and comment events                                                                    | `canReceiveRealtimeEvent` in `packages/agent-runtime/src/realtime-audience.ts`                                                                                        |
 | The chat agent's `list_issues` tool                                                                  | `listIssues` in `packages/server/src/issues/server.ts`, as the chat owner sees the workspace                                                                          |
 | The chat agent's `read_issue`, `post_issue_comment`, `assign_issue`, and `update_issue_status` tools | `readIssue` and `resolveVisibleIssue` in `packages/server/src/issues/server.ts`, as the chat owner sees the workspace. A hidden Team issue returns `Issue not found.` |
