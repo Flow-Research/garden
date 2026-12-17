@@ -134,6 +134,10 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
   )
   const [editing, setEditing] = useState(false)
   const reviewVersion = Number(item.details?.review_version ?? '0')
+  const isPublishing =
+    proposalType === 'decision' && item.details?.publish_status === 'pending'
+  const publishFailed =
+    proposalType === 'decision' && item.details?.publish_status === 'failed'
   const editMutation = useMutation({
     mutationFn: () =>
       api.editBrainProposal({
@@ -170,6 +174,14 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
 
   return (
     <div className="space-y-3 rounded-lg border bg-card px-3 py-3">
+      {isPublishing && (
+        <p className="text-sm text-muted-foreground">Saving decision…</p>
+      )}
+      {publishFailed && (
+        <p className="text-sm text-destructive">
+          Couldn&apos;t save decision. Retry with the same approved version.
+        </p>
+      )}
       {item.details?.supporting_passage && (
         <div className="rounded-md bg-muted/50 px-3 py-2 text-sm">
           <p className="mb-1 font-medium">Supporting passage</p>
@@ -223,7 +235,10 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
           size="sm"
           onClick={() => resolveMutation.mutate('approve')}
           disabled={
-            resolveMutation.isPending || editMutation.isPending || editing
+            resolveMutation.isPending ||
+            editMutation.isPending ||
+            editing ||
+            isPublishing
           }
         >
           Approve
@@ -233,7 +248,10 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
           variant="outline"
           onClick={() => resolveMutation.mutate('reject')}
           disabled={
-            resolveMutation.isPending || editMutation.isPending || editing
+            resolveMutation.isPending ||
+            editMutation.isPending ||
+            editing ||
+            isPublishing
           }
         >
           Reject

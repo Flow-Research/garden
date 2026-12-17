@@ -114,6 +114,33 @@ export const resolveBrainProposal = async ({
 
   const status = action === 'approve' ? 'approved' : 'rejected'
   if (row.proposalType === 'decision') {
+    if (
+      action === 'approve' &&
+      row.status === 'approved' &&
+      row.publishStatus === 'failed'
+    ) {
+      await db.transaction(async (tx) => {
+        await tx
+          .update(schema.brainWriteProposal)
+          .set({ publishStatus: 'pending' })
+          .where(
+            and(
+              eq(schema.brainWriteProposal.id, row.id),
+              eq(schema.brainWriteProposal.approvedVersion, row.reviewVersion),
+            ),
+          )
+        await tx
+          .update(schema.brainPublishJob)
+          .set({
+            status: 'pending',
+            nextAttemptAt: new Date(),
+            lastError: null,
+          })
+          .where(eq(schema.brainPublishJob.proposalId, row.id))
+      })
+      return json({ ok: true, status: 'approved_pending_publish' })
+    }
+
     const claimed = await db.transaction(async (tx) => {
       const [updated] = await tx
         .update(schema.brainWriteProposal)

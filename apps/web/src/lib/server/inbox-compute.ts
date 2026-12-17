@@ -541,7 +541,17 @@ async function computeInboxSourceItems(args: {
       .where(
         and(
           eq(schema.brainWriteProposal.workspaceId, workspaceId),
-          eq(schema.brainWriteProposal.status, 'pending'),
+          or(
+            eq(schema.brainWriteProposal.status, 'pending'),
+            and(
+              eq(schema.brainWriteProposal.proposalType, 'decision'),
+              eq(schema.brainWriteProposal.status, 'approved'),
+              or(
+                eq(schema.brainWriteProposal.publishStatus, 'pending'),
+                eq(schema.brainWriteProposal.publishStatus, 'failed'),
+              ),
+            ),
+          ),
         ),
       )
       .orderBy(desc(schema.brainWriteProposal.createdAt))
@@ -815,7 +825,9 @@ async function computeInboxSourceItems(args: {
     const run = ref === null ? undefined : runOwnerById.get(ref.id)
     const reviewerUserId =
       proposal.assignedReviewerId ??
-      (proposal.scope.kind === 'user' ? proposal.scope.userId : run?.ownerUserId)
+      (proposal.scope.kind === 'user'
+        ? proposal.scope.userId
+        : run?.ownerUserId)
     if (reviewerUserId !== userId) continue
     sources.push({
       key: `brain_proposal:${proposal.id}`,
@@ -833,6 +845,7 @@ async function computeInboxSourceItems(args: {
         kind: proposal.kind,
         confidence: String(proposal.confidence),
         proposal_type: proposal.proposalType,
+        publish_status: proposal.publishStatus,
         review_version: String(proposal.reviewVersion),
         ...(proposal.sourceMeetingItemId === null
           ? {}
