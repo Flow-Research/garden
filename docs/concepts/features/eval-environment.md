@@ -58,6 +58,8 @@ Out of scope here, and specified in the spec:
 
 **Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Set the manual workflow's **reset** input to false for a deploy and health check only.
 
+The uploaded brief grader accepts `launch`, `launches`, `launched`, and `launching` before its expected date. It still rejects a negated date.
+
 ## Reset a trial
 
 Run `GARDEN_DEPLOY_TARGET=eval node scripts/run-with-root-env.mjs pnpm eval:reset --dry-run --task <task-id> --repeat 1` to check the eval stores and count records without deleting them. The Helix stack must be marked first with `pnpm --filter @garden/eval-fixtures mark-helix`. The marker command accepts an empty eval graph, or the existing valid marker. Remove `--dry-run` to perform the reset with the same guards. The successful reset prints one JSON line with the workspace and agent IDs and reset timing.
