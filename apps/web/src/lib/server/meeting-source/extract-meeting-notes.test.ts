@@ -1,0 +1,158 @@
+import { APICallError } from 'ai'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_AGENT_MODEL_PROFILE } from '@garden/agent-runtime/src/model'
+import { extractMeetingNotes } from './extract-meeting-notes'
+import { meetingExamples } from './extraction.fixtures'
+
+function workersAI(run: ReturnType<typeof vi.fn>) {
+  return { AI: { run } as Ai & { run: typeof run }, AI_GATEWAY_ID: 'garden' }
+}
+
+describe('extractMeetingNotes', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each(meetingExamples)(
+    'returns verified findings for $name',
+    async ({ notes, expected }) => {
+      const run = vi.fn().mockResolvedValue({ response: expected })
+      const result = await extractMeetingNotes(notes, workersAI(run))
+      expect(result).toMatchObject({ status: 'ok', value: expected })
+      expect(run).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('isolates untrusted notes in a single user message with no tools or gateway retention', async () => {
+    const { notes, expected } = meetingExamples[4]
+    const run = vi.fn().mockResolvedValue({ response: expected })
+    await extractMeetingNotes(notes, workersAI(run))
+    expect(run).toHaveBeenCalledWith(
+      DEFAULT_AGENT_MODEL_PROFILE.id,
+      expect.objectContaining({
+        messages: [
+          { role: 'system', content: expect.stringContaining('untrusted') },
+          { role: 'user', content: notes },
+        ],
+        response_format: expect.objectContaining({
+          type: 'json_schema',
+          json_schema: expect.objectContaining({
+            required: ['decisions', 'actionItems'],
+            additionalProperties: false,
+          }),
+        }),
+        max_tokens: DEFAULT_AGENT_MODEL_PROFILE.maxOutputTokens,
+        tools: undefined,
+      }),
+      expect.objectContaining({
+        gateway: { id: 'garden', collectLog: false, skipCache: true },
+      }),
+    )
+    expect(run.mock.calls[0]?.[1].messages[0].content).not.toContain(notes)
+  })
+
+  const { notes, expected } = meetingExamples[0]
+  const action = expected.actionItems[0]
+
+  it('validates JSON from the configured OpenAI-compatible endpoint', async () => {
+    const request = vi.fn().mockResolvedValue(
+      Response.json({
+        choices: [
+          {
+            message: { role: 'assistant', content: JSON.stringify(expected) },
+            finish_reason: 'stop',
+          },
+        ],
+      }),
+    )
+    vi.stubGlobal('fetch', request)
+    const result = await extractMeetingNotes(notes, {
+      AI: {} as Ai,
+      GARDEN_MODEL_PROVIDER: 'openai-compatible',
+      GARDEN_MODEL_BASE_URL: 'https://example.invalid/v1',
+      GARDEN_MODEL_ID: 'fixture-model',
+    })
+    expect(result).toMatchObject({ status: 'ok', value: expected })
+    expect(request).toHaveBeenCalledWith(
+      'https://example.invalid/v1/chat/completions',
+      expect.objectContaining({
+        body: expect.stringContaining('"model":"fixture-model"'),
+      }),
+    )
+  })
+
+  it('forwards cancellation to the provider', async () => {
+    const signal = AbortSignal.abort()
+    const run = vi.fn().mockRejectedValue(signal.reason)
+    const result = await extractMeetingNotes(notes, workersAI(run), signal)
+    expect(result).toMatchObject({
+      status: 'error',
+      error: { reason: 'provider_error' },
+    })
+    expect(run.mock.calls[0]?.[2].signal.aborted).toBe(true)
+  })
+
+  it.each([
+    ['non-JSON', 'private response text', 'invalid_output'],
+    ['empty response', '', 'invalid_output'],
+    ['missing fields', { decisions: [] }, 'invalid_output'],
+    ['extra fields', { ...expected, approved: true }, 'invalid_output'],
+    [
+      'invented passage',
+      {
+        ...expected,
+        actionItems: [{ ...action, evidence: 'Julian will invent a policy.' }],
+      },
+      'unsupported_evidence',
+    ],
+    [
+      'owner elsewhere in the notes',
+      { ...expected, actionItems: [{ ...action, ownerWording: 'Ada' }] },
+      'unsupported_evidence',
+    ],
+  ] as const)(
+    'rejects the entire response for %s',
+    async (_, response, reason) => {
+      const run = vi.fn().mockResolvedValue({ response })
+      const result = await extractMeetingNotes(notes, workersAI(run))
+      expect(result).toMatchObject({ status: 'error', error: { reason } })
+      expect(JSON.stringify(result)).not.toContain('private')
+    },
+  )
+
+  it.each([
+    ['length', '{"decisions":', 'output_limit'],
+    ['length', '', 'output_limit'],
+    ['length', '{"decisions":[],"actionItems":[]}', 'output_limit'],
+    ['error', '{"decisions":[],"actionItems":[]}', 'provider_error'],
+    ['error', '', 'provider_error'],
+  ])(
+    'rejects unfinished generations (%s, case %#)',
+    async (finish_reason, response, reason) => {
+      const run = vi.fn().mockResolvedValue({ response, finish_reason })
+      expect(await extractMeetingNotes(notes, workersAI(run))).toMatchObject({
+        status: 'error',
+        error: { reason },
+      })
+    },
+  )
+
+  it.each([
+    [new Error('AiError: 3006: Request too large'), 'input_limit'],
+    [new Error('Maximum context length exceeded'), 'input_limit'],
+    [
+      new APICallError({
+        url: 'https://example.invalid',
+        requestBodyValues: notes,
+        statusCode: 400,
+        message: 'Bad request',
+        data: { error: { code: 'context_length_exceeded' } },
+      }),
+      'input_limit',
+    ],
+    [new Error(notes), 'provider_error'],
+  ] as const)('sanitizes provider failure %#', async (error, reason) => {
+    const run = vi.fn().mockRejectedValue(error)
+    const result = await extractMeetingNotes(notes, workersAI(run))
+    expect(result).toMatchObject({ status: 'error', error: { reason } })
+    expect(JSON.stringify(result)).not.toContain(notes)
+  })
+})
