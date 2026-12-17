@@ -16,7 +16,7 @@ One [Calendar Workflow](../concepts/features/meeting-source.md) handles both pha
 
 The scheduler supplies the delivery time. At notes claim, the Workflow compares `week_notes_through` and `full_notes_through` with the latest hourly and daily slots for the member. A full scan covers both. The Calendar account mirror’s update time records a reconnect even if its Workflow cannot start. A scan covers only its delivery time, so finishing late cannot acknowledge a newer reconnect or slot.
 
-Migration 0079 starts existing calendars at rollout time to spread the initial checks. New calendars owe a full scan immediately. Neither path resets a Calendar token.
+Migration 0080 starts existing calendars at rollout time to spread the initial checks. New calendars owe a full scan immediately. Neither path resets a Calendar token.
 
 ## Trade-offs
 
