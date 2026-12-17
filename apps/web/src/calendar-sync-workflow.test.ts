@@ -443,7 +443,8 @@ describe('Calendar sync', () => {
     await expect(
       runWorkflow(
         (name, result) => {
-          if (name.startsWith('notes-') || name === 'publish-meeting-approvals') steps.set(name, result)
+          if (name.startsWith('notes-') || name === 'publish-meeting-approvals')
+            steps.set(name, result)
         },
         { notes: 'fresh' },
       ),
