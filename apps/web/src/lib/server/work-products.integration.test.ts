@@ -28,7 +28,9 @@ vi.mock('@garden/server/issues/server', () => ({
 const githubCalls = vi.hoisted(
   () => [] as Array<{ name: string; input: Record<string, unknown> }>,
 )
-const githubState = vi.hoisted(() => ({ failComment: false }))
+const githubState = vi.hoisted(() => ({
+  failComment: null as null | 'permission_denied' | 'transient',
+}))
 
 vi.mock('@garden/connectors/github/rest-client', async () => {
   const { Layer } = await import('effect')
@@ -54,7 +56,10 @@ vi.mock('@garden/connectors/github/tools', async () => {
         execute: (input: Record<string, unknown>) => {
           githubCalls.push({ name: 'add_issue_comment', input })
           if (githubState.failComment) {
-            return Effect.fail({ kind: 'unknown', message: 'comment failed' })
+            return Effect.fail({
+              kind: githubState.failComment,
+              message: 'comment failed',
+            })
           }
           return Effect.succeed({
             id: 7001,
@@ -142,7 +147,7 @@ describe('reviewWorkProduct apply (integration)', () => {
 
   beforeEach(async () => {
     githubCalls.length = 0
-    githubState.failComment = false
+    githubState.failComment = null
     await testDb.db.delete(schema.issueWorkProduct)
     await testDb.db.insert(schema.issueWorkProduct).values({
       id: workProductId,
@@ -185,7 +190,7 @@ describe('reviewWorkProduct apply (integration)', () => {
   })
 
   it('returns the claim to approved when the GitHub write fails', async () => {
-    githubState.failComment = true
+    githubState.failComment = 'permission_denied'
 
     const result = await apply()
 
@@ -195,6 +200,21 @@ describe('reviewWorkProduct apply (integration)', () => {
       .from(schema.issueWorkProduct)
       .where(eq(schema.issueWorkProduct.id, workProductId))
     expect(row?.status).toBe('approved')
+    expect(row?.appliedExternalUrl).toBeNull()
+    expect(row?.appliedAt).toBeNull()
+  })
+
+  it('keeps the claim when the comment write may have landed and the response was lost', async () => {
+    githubState.failComment = 'transient'
+
+    const result = await apply()
+
+    expect(result.isErr()).toBe(true)
+    const [row] = await testDb.db
+      .select()
+      .from(schema.issueWorkProduct)
+      .where(eq(schema.issueWorkProduct.id, workProductId))
+    expect(row?.status).toBe('applying')
     expect(row?.appliedExternalUrl).toBeNull()
     expect(row?.appliedAt).toBeNull()
   })

@@ -1039,12 +1039,50 @@ async function releaseWorkProductApply(args: {
 type WorkProductApplyAttempt = { externalWrite: boolean }
 
 /**
+ * Whether a connector error leaves the write's outcome unknown. Auth,
+ * permission, rate-limit, and missing-target failures are rejections: the
+ * connector refused before writing, so a retry cannot duplicate anything. A
+ * timeout or an unclassified failure may have landed at GitHub after the
+ * request was accepted, so the claim has to stay for a person to check.
+ */
+function connectorFailureMayHaveWritten(error: ConnectorError): boolean {
+  switch (error.kind) {
+    case 'transient':
+    case 'unknown':
+      return true
+    case 'auth_expired':
+    case 'permission_denied':
+    case 'rate_limited':
+    case 'not_found':
+      return false
+  }
+}
+
+/**
+ * An attempt may have written when its connector write succeeded, or when the
+ * connector call failed without proving it never reached GitHub.
+ */
+function applyAttemptMayHaveWritten(
+  outcome: ResultValue<unknown, ConnectorError | WorkProductReviewError>,
+  attempt: WorkProductApplyAttempt,
+): boolean {
+  if (attempt.externalWrite) return true
+  return (
+    outcome.isErr() &&
+    'kind' in outcome.error &&
+    connectorFailureMayHaveWritten(outcome.error)
+  )
+}
+
+/**
  * Runs an apply under the row claim. A failed attempt releases the claim only
- * when it is known not to have written: a connector failure releases, because
- * a retry cannot duplicate anything. Once a connector write has succeeded the
- * row stays `applying`, even when recording the result fails, because the
- * write may have landed and a retry could repeat it. A crash leaves the row
- * applying for the same reason.
+ * when it is known not to have written: a rejected connector call (auth,
+ * permission, rate limit, missing target) releases, because a retry cannot
+ * duplicate anything. Once a connector write has succeeded, or when a
+ * connector call failed ambiguously (timeout, unclassified error), the row
+ * stays `applying` even if recording the result failed, because the write may
+ * have landed and a retry could repeat it. A crash leaves the row applying for
+ * the same reason.
  */
 async function withWorkProductApplyClaim<T>(
   args: { env: AppEnv; expected: WorkProductRow; workspaceId: string },
@@ -1057,7 +1095,8 @@ async function withWorkProductApplyClaim<T>(
   if (claimResult.isErr()) return Result.err(claimResult.error)
   const attempt: WorkProductApplyAttempt = { externalWrite: false }
   const outcome = await run(claimResult.value, attempt)
-  if (outcome.isErr() && !attempt.externalWrite) {
+  const mayHaveWritten = applyAttemptMayHaveWritten(outcome, attempt)
+  if (outcome.isErr() && !mayHaveWritten) {
     const releaseResult = await releaseWorkProductApply({
       env: args.env,
       workProductId: args.expected.id,
@@ -1070,8 +1109,8 @@ async function withWorkProductApplyClaim<T>(
       })
     }
   }
-  if (outcome.isErr() && attempt.externalWrite) {
-    workProductLogger.error('work product apply kept its claim after a write', {
+  if (outcome.isErr() && mayHaveWritten) {
+    workProductLogger.error('work product apply claim kept after a write', {
       workProductId: args.expected.id,
       ...errorFields(outcome.error),
     })

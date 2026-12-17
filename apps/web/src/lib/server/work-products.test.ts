@@ -270,6 +270,7 @@ const githubCalls = vi.hoisted(
 /** What already exists on GitHub, to replay an apply that failed midway. */
 const githubState = vi.hoisted(() => ({
   branchExists: false,
+  failKind: 'permission_denied' as 'permission_denied' | 'transient',
   failTool: null as string | null,
   fileExists: false,
   openPrs: [] as unknown[],
@@ -301,7 +302,10 @@ vi.mock('@garden/connectors/github/tools', async () => {
       execute: (input: Record<string, unknown>) => {
         githubCalls.push({ name, input })
         if (name === githubState.failTool) {
-          return Effect.fail({ kind: 'unknown', message: `${name} failed` })
+          return Effect.fail({
+            kind: githubState.failKind,
+            message: `${name} failed`,
+          })
         }
         const notFound = Effect.fail({
           kind: 'not_found',
@@ -514,6 +518,7 @@ describe('reviewWorkProduct apply_pr', () => {
     vi.clearAllMocks()
     githubCalls.length = 0
     githubState.branchExists = false
+    githubState.failKind = 'permission_denied'
     githubState.failTool = null
     githubState.fileExists = false
     githubState.openPrs = []
@@ -703,6 +708,24 @@ describe('reviewWorkProduct apply_pr', () => {
     expect(result.isErr()).toBe(true)
     expect(sets).toContainEqual(expect.objectContaining({ status: 'applying' }))
     expect(sets).toContainEqual(expect.objectContaining({ status: 'approved' }))
+  })
+
+  it('keeps the claim when a connector call may have written (lost response)', async () => {
+    githubState.failKind = 'transient'
+    githubState.failTool = 'create_or_update_file'
+    const { db, sets } = await makeApplyDb({
+      linkedRepos: [{ fullName: 'Flow-Research/garden' }],
+      workProduct: approvedWorkProduct({ pr_target: prTarget }),
+    })
+    state.db = db
+
+    const result = await applyPr()
+
+    expect(result.isErr()).toBe(true)
+    expect(sets).toContainEqual(expect.objectContaining({ status: 'applying' }))
+    expect(sets).not.toContainEqual(
+      expect.objectContaining({ status: 'approved' }),
+    )
   })
 
   it('rejects a work product that is not approved', async () => {
