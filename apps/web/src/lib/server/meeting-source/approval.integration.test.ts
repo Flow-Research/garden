@@ -189,6 +189,81 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ])
     })
 
+    it('revokes a removed attendee’s live access while retaining the published snapshot', async () => {
+      const f = await ready(database.db)
+      await f.publish((await f.claim()).id)
+      const live = await f.document()
+      const snapshot = await f.snapshot()
+      if (!live || !snapshot) throw new Error('Expected both versions')
+      await f.write(
+        f.ada.id,
+        f.event(f.ada.id, {
+          attendees: [
+            { email: f.ada.email, self: true, responseStatus: 'accepted' },
+          ],
+        }),
+      )
+      await f.save({ text: 'Private edit', modifiedTime: editedModifiedTime })
+      expect(await f.read(live.id, f.tunde.id)).toBeNull()
+      expect(await f.read(snapshot.id, f.tunde.id)).toMatchObject({
+        body: live.body,
+      })
+      expect(await f.meeting()).toMatchObject({
+        scope: orgScope(),
+        attendeeUserIds: [f.ada.id],
+      })
+    })
+
+    it.each([0, 1])(
+      'repairs publication interrupted after %i snapshot links',
+      async (completed) => {
+        const f = await ready(database.db)
+        const uid = randomUUID()
+        await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: uid }))
+        const row = await f.claim()
+        expect(row.meetingKeys).toHaveLength(2)
+        let links = 0
+        const broken: BrainShape = {
+          ...f.brain,
+          linkItems: (input) =>
+            links++ === completed
+              ? Effect.fail(
+                  new HelixError({
+                    message: 'Injected link failure',
+                    status: 503,
+                  }),
+                )
+              : f.brain.linkItems(input),
+        }
+        await expect(f.publish(row.id, broken)).rejects.toThrow()
+        const snapshot = await f.snapshot()
+        if (!snapshot) throw new Error('Expected saved snapshot')
+        const linked = async () =>
+          (await Promise.all(row.meetingKeys.map((key) => f.noteLinks(key))))
+            .flat()
+            .filter((id) => id === snapshot.id)
+        expect(await linked()).toHaveLength(completed)
+        expect(
+          (await f.requests()).find((r) => r.id === row.id)?.publishedAt,
+        ).toBeNull()
+        await expect(
+          Effect.runPromise(publishPendingMeetingApprovals(f)),
+        ).resolves.toEqual([])
+        expect(await documentCount(f.workspaceId, `${f.fileId}#approved`)).toBe(
+          1,
+        )
+        for (const key of row.meetingKeys) {
+          expect((await f.meeting(key))?.scope).toEqual(orgScope())
+          expect(
+            (await f.noteLinks(key)).filter((id) => id === snapshot.id),
+          ).toHaveLength(1)
+        }
+        expect(
+          (await f.requests()).find((r) => r.id === row.id)?.publishedAt,
+        ).toBeInstanceOf(Date)
+      },
+    )
+
     it.each(['snapshot', 'meeting'] as const)(
       'retries a failed %s write once across concurrent calendar runs',
       async (stage) => {
