@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
 import { getPooledDb } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
@@ -44,10 +44,18 @@ export type CancelAutomationRunInput = {
   reason: string
 }
 
-export type StartAutomationRunOutcome = {
-  kind: 'started'
-  runId: string
+type AutomationRunRow = typeof schema.automationRun.$inferSelect
+type AutomationConcurrencyPolicy = 'skip' | 'replace'
+type ReplacedAutomationRun = {
+  id: string
+  hostName: string
+  workflowInstanceId: string | null
+  previousStatus: string
 }
+
+export type StartAutomationRunOutcome =
+  | { kind: 'started'; runId: string; run: AutomationRunRow }
+  | { kind: 'skipped'; runId: string; run: AutomationRunRow }
 
 export class AutomationRunServiceError extends TaggedError(
   'AutomationRunServiceError',
@@ -55,9 +63,11 @@ export class AutomationRunServiceError extends TaggedError(
   code:
     | 'agent_not_found'
     | 'automation_not_found'
+    | 'invalid_config'
     | 'run_not_found'
     | 'runtime_error'
     | 'db_error'
+    | 'unsupported_policy'
   message: string
   cause?: unknown
 }>() {}
@@ -79,6 +89,26 @@ function runtimeError(operation: string, cause: unknown) {
     message: `${operation} failed: ${message}`,
     cause,
   })
+}
+
+function parseConcurrencyPolicy(
+  value: string,
+): ResultValue<AutomationConcurrencyPolicy, AutomationRunServiceError> {
+  if (value === 'skip' || value === 'replace') return Result.ok(value)
+  if (value === 'queue') {
+    return Result.err(
+      new AutomationRunServiceError({
+        code: 'unsupported_policy',
+        message: 'Automation queue concurrency policy is not implemented.',
+      }),
+    )
+  }
+  return Result.err(
+    new AutomationRunServiceError({
+      code: 'invalid_config',
+      message: `Invalid automation concurrency policy "${value}".`,
+    }),
+  )
 }
 
 /**
@@ -221,16 +251,76 @@ async function markAutomationStartFailed(args: {
   return Result.ok()
 }
 
+/**
+ * Workflows reports a missing instance with `instance.not_found` and an
+ * already-ended one with `instance.not_running`. A queued run can be replaced
+ * before its Workflow instance exists, so there may be nothing to signal.
+ */
+function isWorkflowInstanceGone(cause: unknown) {
+  return (
+    cause instanceof Error &&
+    (cause.message.includes('instance.not_found') ||
+      cause.message.includes('instance.not_running'))
+  )
+}
+
+async function signalReplacedAutomationRun(
+  env: AutomationRunEnv,
+  run: ReplacedAutomationRun,
+): Promise<ResultValue<void, AutomationRunServiceError>> {
+  const workflowResult = await sendAutomationWorkflowControlEvent({
+    env,
+    workflowInstanceId: run.workflowInstanceId ?? run.id,
+    event: { kind: 'cancel' },
+    operation: 'cancel automation run workflow',
+  })
+  // The run row was already marked cancelled in the dispatch transaction. A
+  // late Workflow start reads cancelRequestedAt and exits before running a
+  // turn, so a missing or finished instance needs no further signal.
+  if (
+    workflowResult.isErr() &&
+    !isWorkflowInstanceGone(workflowResult.error.cause)
+  )
+    return workflowResult
+  if (run.previousStatus !== 'running') return Result.ok()
+  return await abortRunningAutomationRuntime({
+    env,
+    agentRuntimeName: run.hostName,
+    runId: run.id,
+  })
+}
+
 export async function startAutomationRun(
   env: AutomationRunEnv,
   input: StartAutomationRunInput,
 ): Promise<ResultValue<StartAutomationRunOutcome, AutomationRunServiceError>> {
   const db = getDb(env)
-  const lookupResult = await Result.tryPromise({
-    try: async () => {
-      const [[automation], [agent]] = await Promise.all([
-        db
-          .select({ id: schema.automation.id })
+  const runId = input.runId ?? crypto.randomUUID()
+  const now = new Date()
+  const claimResult = await Result.tryPromise({
+    try: async (): Promise<
+      | { kind: 'error'; error: AutomationRunServiceError }
+      | { kind: 'skipped'; run: AutomationRunRow }
+      | {
+          kind: 'started'
+          run: AutomationRunRow
+          replaced: ReplacedAutomationRun | null
+        }
+    > =>
+      await db.transaction(async (tx) => {
+        // Serialize every dispatch source for this automation on the same
+        // transaction-scoped advisory lock: active-run check, skip/replace
+        // decision, and run insert are one atomic step.
+        await tx.execute(sql`
+          select pg_advisory_xact_lock(hashtextextended(${input.automationId}::text, 0))
+        `)
+
+        const [automation] = await tx
+          .select({
+            id: schema.automation.id,
+            status: schema.automation.status,
+            concurrencyPolicy: schema.automation.concurrencyPolicy,
+          })
           .from(schema.automation)
           .where(
             and(
@@ -238,11 +328,36 @@ export async function startAutomationRun(
               eq(schema.automation.workspaceId, input.workspaceId),
             ),
           )
-          .limit(1),
-        db
+          .limit(1)
+        if (!automation) {
+          return {
+            kind: 'error',
+            error: new AutomationRunServiceError({
+              code: 'automation_not_found',
+              message: 'Automation not found.',
+            }),
+          }
+        }
+        if (automation.status !== 'active') {
+          return {
+            kind: 'error',
+            error: new AutomationRunServiceError({
+              code: 'invalid_config',
+              message: 'Automation is not active.',
+            }),
+          }
+        }
+        const policyResult = parseConcurrencyPolicy(
+          automation.concurrencyPolicy,
+        )
+        if (policyResult.isErr()) {
+          return { kind: 'error', error: policyResult.error }
+        }
+        const policy = policyResult.value
+
+        const [agent] = await tx
           .select({
             id: schema.agent.id,
-            workspaceId: schema.agent.workspaceId,
             hostName: schema.agent.hostName,
             status: schema.agent.status,
           })
@@ -253,80 +368,181 @@ export async function startAutomationRun(
               eq(schema.agent.workspaceId, input.workspaceId),
             ),
           )
-          .limit(1),
-      ])
-      return { automation: automation ?? null, agent: agent ?? null }
-    },
-    catch: (cause) => serviceDbError('load automation run inputs', cause),
+          .limit(1)
+        if (!agent || agent.status === 'archived') {
+          return {
+            kind: 'error',
+            error: new AutomationRunServiceError({
+              code: 'agent_not_found',
+              message: 'Agent not found.',
+            }),
+          }
+        }
+
+        const activeQuery = tx
+          .select({
+            id: schema.automationRun.id,
+            status: schema.automationRun.status,
+            hostName: schema.automationRun.hostName,
+            workflowInstanceId: schema.automationRun.workflowInstanceId,
+          })
+          .from(schema.automationRun)
+          .where(
+            and(
+              eq(schema.automationRun.automationId, input.automationId),
+              inArray(
+                schema.automationRun.status,
+                LIVE_AUTOMATION_RUN_STATUSES,
+              ),
+            ),
+          )
+          .orderBy(desc(schema.automationRun.triggeredAt))
+          .limit(1)
+        const [active] =
+          policy === 'replace'
+            ? await activeQuery.for('update')
+            : await activeQuery
+
+        if (active && policy === 'skip') {
+          const [skippedRun] = await tx
+            .insert(schema.automationRun)
+            .values({
+              id: runId,
+              workspaceId: input.workspaceId,
+              automationId: input.automationId,
+              triggerId: input.triggerId ?? null,
+              source: input.source,
+              status: 'skipped',
+              agentId: input.agentId,
+              hostName: agent.hostName ?? agent.id,
+              triggeredAt: now,
+              completedAt: now,
+              failureReason: 'concurrency_policy_skip',
+              triggerPayload: input.payload ?? null,
+              updatedAt: now,
+            })
+            .returning()
+          if (!skippedRun) {
+            throw new Error('Expected skipped automation run insert row')
+          }
+          await tx
+            .update(schema.automation)
+            .set({
+              lastRunAt: now,
+              updatedAt: now,
+              runCount: sql`${schema.automation.runCount} + 1`,
+              skipCount: sql`${schema.automation.skipCount} + 1`,
+            })
+            .where(eq(schema.automation.id, input.automationId))
+          return { kind: 'skipped', run: skippedRun }
+        }
+
+        let replaced: ReplacedAutomationRun | null = null
+        if (active) {
+          const [cancelled] = await tx
+            .update(schema.automationRun)
+            .set({
+              status: 'cancelled',
+              cancelRequestedAt: now,
+              completedAt: now,
+              failureReason: 'replaced_by_automation',
+              error: 'replaced_by_automation',
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(schema.automationRun.id, active.id),
+                inArray(
+                  schema.automationRun.status,
+                  LIVE_AUTOMATION_RUN_STATUSES,
+                ),
+              ),
+            )
+            .returning({ id: schema.automationRun.id })
+          if (cancelled) {
+            replaced = {
+              id: active.id,
+              hostName: active.hostName,
+              workflowInstanceId: active.workflowInstanceId,
+              previousStatus: active.status,
+            }
+          }
+        }
+
+        const [run] = await tx
+          .insert(schema.automationRun)
+          .values({
+            id: runId,
+            workspaceId: input.workspaceId,
+            automationId: input.automationId,
+            triggerId: input.triggerId ?? null,
+            source: input.source,
+            status: 'queued',
+            agentId: input.agentId,
+            hostName: agent.hostName ?? agent.id,
+            workflowInstanceId: runId,
+            triggerPayload: input.payload ?? null,
+            contextSnapshot: {
+              kind: 'automation',
+              source: input.source,
+              trigger: input.trigger ?? {},
+              actor: input.actor,
+              payload: input.payload ?? null,
+              ...input.contextSnapshot,
+            },
+            triggeredAt: now,
+            updatedAt: now,
+          })
+          .returning()
+        if (!run) throw new Error('Expected automation run insert row')
+        await tx
+          .update(schema.automation)
+          .set({ lastRunAt: now, updatedAt: now })
+          .where(eq(schema.automation.id, input.automationId))
+        return { kind: 'started', run, replaced }
+      }),
+    catch: (cause) => serviceDbError('dispatch automation run', cause),
   })
-  if (lookupResult.isErr()) return Result.err(lookupResult.error)
-
-  const { automation, agent } = lookupResult.value
-  if (!automation) {
-    return Result.err(
-      new AutomationRunServiceError({
-        code: 'automation_not_found',
-        message: 'Automation not found.',
-      }),
-    )
-  }
-  if (!agent || agent.status === 'archived') {
-    return Result.err(
-      new AutomationRunServiceError({
-        code: 'agent_not_found',
-        message: 'Agent not found.',
-      }),
-    )
+  if (claimResult.isErr()) return Result.err(claimResult.error)
+  const claim = claimResult.value
+  if (claim.kind === 'error') return Result.err(claim.error)
+  if (claim.kind === 'skipped') {
+    return Result.ok({ kind: 'skipped', runId: claim.run.id, run: claim.run })
   }
 
-  const agentRuntimeName = agent.hostName ?? agent.id
-  const runId = input.runId ?? crypto.randomUUID()
-  const now = new Date()
-  const writeResult = await Result.tryPromise({
-    try: async () => {
-      await db.insert(schema.automationRun).values({
-        id: runId,
-        workspaceId: input.workspaceId,
-        automationId: input.automationId,
-        triggerId: input.triggerId ?? null,
-        source: input.source,
-        status: 'queued',
-        agentId: input.agentId,
-        hostName: agentRuntimeName,
-        workflowInstanceId: runId,
-        triggerPayload: input.payload ?? null,
-        contextSnapshot: {
-          kind: 'automation',
-          source: input.source,
-          trigger: input.trigger ?? {},
-          actor: input.actor,
-          payload: input.payload ?? null,
-          ...input.contextSnapshot,
-        },
-        triggeredAt: now,
-        updatedAt: now,
+  if (claim.replaced) {
+    const signalResult = await signalReplacedAutomationRun(env, claim.replaced)
+    if (signalResult.isErr()) {
+      const failedResult = await markAutomationStartFailed({
+        env,
+        runId: claim.run.id,
+        error: signalResult.error,
       })
-    },
-    catch: (cause) => serviceDbError('create automation run', cause),
-  })
-  if (writeResult.isErr()) return Result.err(writeResult.error)
+      if (failedResult.isErr()) return Result.err(failedResult.error)
+      return Result.err(signalResult.error)
+    }
+  }
 
   const startResult = await startAutomationRunRuntime({
     env,
-    agentRuntimeName,
-    runId,
+    agentRuntimeName: claim.run.hostName,
+    runId: claim.run.id,
   })
   if (startResult.isErr()) {
     const failedResult = await markAutomationStartFailed({
       env,
-      runId,
+      runId: claim.run.id,
       error: startResult.error,
     })
     if (failedResult.isErr()) return Result.err(failedResult.error)
     return Result.err(startResult.error)
   }
 
-  return Result.ok({ kind: 'started', runId })
+  return Result.ok({
+    kind: 'started',
+    runId: claim.run.id,
+    run: claim.run,
+  })
 }
 
 export async function cancelAutomationRun(
