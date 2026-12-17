@@ -8,6 +8,17 @@ export type WriteCandidate = {
   readonly duplicateOf?: string
 }
 
+export const RECOGNIZED_BRAIN_WRITE_BACK_KINDS = [
+  'decision',
+  'fact',
+  'rule',
+  'owner',
+  'definition',
+  'gotcha',
+] as const
+
+const recognizedKinds = new Set<string>(RECOGNIZED_BRAIN_WRITE_BACK_KINDS)
+
 export type WriteDecision =
   | {
       readonly action: 'link'
@@ -18,7 +29,12 @@ export type WriteDecision =
   | {
       readonly action: 'review'
       readonly candidate: WriteCandidate
-      readonly reason: 'sensitive' | 'low_confidence' | 'user_scope'
+      readonly reason:
+        | 'decision'
+        | 'sensitive'
+        | 'low_confidence'
+        | 'unknown_kind'
+        | 'user_scope'
     }
   | {
       readonly action: 'skip'
@@ -49,6 +65,12 @@ export const decideWriteBack = (
     }
     if (candidate.scope === 'user') {
       return { action: 'review', candidate, reason: 'user_scope' }
+    }
+    if (candidate.kind === 'decision') {
+      return { action: 'review', candidate, reason: 'decision' }
+    }
+    if (!recognizedKinds.has(candidate.kind)) {
+      return { action: 'review', candidate, reason: 'unknown_kind' }
     }
     const duplicateOf = candidate.duplicateOf?.trim()
     if (duplicateOf !== undefined && duplicateOf !== '') {

@@ -41,6 +41,7 @@ import {
   logBrainSyncDrainFailure,
   runBrainSyncDrain,
 } from '@/lib/server/brain-sync/run'
+import { runBrainPublishDrain } from '@/lib/server/brain-publish/run'
 import {
   BrainSyncTicker,
   ensureBrainSyncTicker,
@@ -402,6 +403,12 @@ const scheduledJobs: Record<
         const result = await runBrainSyncDrain(env)
         if (result.isErr()) {
           logBrainSyncDrainFailure(result.error)
+        }
+        const publishResult = await runBrainPublishDrain(env)
+        if (publishResult.isErr()) {
+          webLogger.error('brain_publish.drain_failed', {
+            message: publishResult.error.message,
+          })
         }
       },
     ]),

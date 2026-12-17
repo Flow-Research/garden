@@ -541,7 +541,17 @@ async function computeInboxSourceItems(args: {
       .where(
         and(
           eq(schema.brainWriteProposal.workspaceId, workspaceId),
-          eq(schema.brainWriteProposal.status, 'pending'),
+          or(
+            eq(schema.brainWriteProposal.status, 'pending'),
+            and(
+              eq(schema.brainWriteProposal.proposalType, 'decision'),
+              eq(schema.brainWriteProposal.status, 'approved'),
+              or(
+                eq(schema.brainWriteProposal.publishStatus, 'pending'),
+                eq(schema.brainWriteProposal.publishStatus, 'failed'),
+              ),
+            ),
+          ),
         ),
       )
       .orderBy(desc(schema.brainWriteProposal.createdAt))
@@ -814,7 +824,10 @@ async function computeInboxSourceItems(args: {
     const ref = parseBrainWriteBackRunId(proposal.runId)
     const run = ref === null ? undefined : runOwnerById.get(ref.id)
     const reviewerUserId =
-      proposal.scope.kind === 'user' ? proposal.scope.userId : run?.ownerUserId
+      proposal.assignedReviewerId ??
+      (proposal.scope.kind === 'user'
+        ? proposal.scope.userId
+        : run?.ownerUserId)
     if (reviewerUserId !== userId) continue
     sources.push({
       key: `brain_proposal:${proposal.id}`,
@@ -831,6 +844,21 @@ async function computeInboxSourceItems(args: {
         run_id: proposal.runId,
         kind: proposal.kind,
         confidence: String(proposal.confidence),
+        proposal_type: proposal.proposalType,
+        publish_status: proposal.publishStatus,
+        review_version: String(proposal.reviewVersion),
+        ...(proposal.sourceMeetingItemId === null
+          ? {}
+          : { source_meeting_item_id: proposal.sourceMeetingItemId }),
+        ...(proposal.supportingPassage === null
+          ? {}
+          : { supporting_passage: proposal.supportingPassage }),
+        ...(proposal.links === null
+          ? {}
+          : {
+              decided_by_item_id: proposal.links.decidedByItemId ?? '',
+              about_project_item_id: proposal.links.aboutProjectItemId ?? '',
+            }),
       },
     })
   }

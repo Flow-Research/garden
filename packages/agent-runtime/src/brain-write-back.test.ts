@@ -92,7 +92,7 @@ describe('createBrainWriteBackTools user scope without user context', () => {
 
     const result = await execute(tools.propose_brain_item, {
       claim: 'The org chose D1 as the primary datastore.',
-      kind: 'decision',
+      kind: 'fact',
       confidence: 0.9,
       sensitive: false,
       scope: 'org',
@@ -190,7 +190,7 @@ describe('createBrainWriteBackTools user scope without user context', () => {
       })
       const result = await execute(tools.propose_brain_item, {
         claim: 'Retention is 90 days.',
-        kind: 'policy',
+        kind: 'fact',
         confidence: 0.9,
         sensitive: false,
         scope: 'org',
@@ -241,7 +241,7 @@ describe('createBrainWriteBackTools user scope without user context', () => {
         for (const claim of [first, second]) {
           const result = await execute(tools.propose_brain_item, {
             claim,
-            kind: 'policy',
+            kind: 'fact',
             confidence,
             sensitive: false,
             scope: 'org',
@@ -251,6 +251,7 @@ describe('createBrainWriteBackTools user scope without user context', () => {
             action: confidence < 0.75 ? 'proposed' : 'written',
           })
         }
+        expect(values.mock.calls[0]?.[0].assignedReviewerId).toBeUndefined()
         const hashes =
           confidence < 0.75
             ? values.mock.calls.map(([row]) => row.claimHash)
@@ -311,6 +312,36 @@ describe('createBrainWriteBackTools user scope without user context', () => {
     expect(firstWrite.claimHash).toBe(secondWrite.claimHash)
     expect(firstWrite.operationKey).not.toBe(secondWrite.operationKey)
     expect(onConflictDoNothing).toHaveBeenCalledTimes(2)
+  })
+
+  it('assigns the identified write-back owner as reviewer', async () => {
+    const returning = vi.fn().mockResolvedValue([{ id: 'proposal' }])
+    const values = vi.fn().mockReturnValue({
+      onConflictDoNothing: vi.fn().mockReturnValue({ returning }),
+    })
+    mockGetPooledDb.mockReturnValue({ insert: vi.fn().mockReturnValue({ values }) })
+    const tools = createBrainWriteBackTools({
+      env: {},
+      ai: { run: async () => ({ data: [] }) },
+      files: { get: async () => null },
+      databaseUrl: 'postgres://test:test@localhost:5432/test',
+      getContext: () => ({
+        workspaceId: 'workspace-1',
+        agentId: 'agent-1',
+        runId: 'run-1',
+        userId: 'owner-1',
+      }),
+    })
+
+    await execute(tools.propose_brain_item, {
+      claim: 'The team follows a weekly review.',
+      kind: 'fact',
+      confidence: 0.4,
+      sensitive: false,
+      scope: 'org',
+    })
+
+    expect(values.mock.calls[0]?.[0].assignedReviewerId).toBe('owner-1')
   })
 
   it('identifies same-run proposal retries separately from cross-run duplicates', async () => {
@@ -402,7 +433,7 @@ describe('writeback originating grant boundaries', () => {
   }
   const candidate = {
     claim: 'Durable org policy.',
-    kind: 'policy',
+    kind: 'fact',
     confidence: 0.9,
     sensitive: false,
     scope: 'org',

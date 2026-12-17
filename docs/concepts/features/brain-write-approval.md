@@ -1,0 +1,78 @@
+---
+title: Human approval for Brain write-back
+description: How Garden reviews, edits, and publishes decisions proposed by agent runs.
+status: implemented
+owner: "@KolarDev"
+last_reviewed: 2026-12-16
+---
+
+## What the feature does
+
+After an agent run, Garden can propose durable knowledge for the Brain. Decisions use an explicit Decision proposal type and always wait for an assigned human reviewer. The reviewer can edit the decision and its links, then approve or reject the complete version from the Inbox.
+
+## Why it works this way
+
+Confidence may allow recognized non-decision knowledge to bypass review, but it must never publish a decision automatically. Decisions affect shared understanding and therefore require a person to approve them. Unknown proposal kinds also go to review because Garden cannot safely apply an unrecognized write policy.
+
+Approval records the version the reviewer saw. The approved version is saved in Postgres with a publish job in the same transaction. A background publisher then writes the Brain decision and its links idempotently. This keeps approval recoverable when Brain or Helix is unavailable and prevents a retry from asking for approval again.
+
+## Scope
+
+In scope:
+
+- Require review for every Decision proposal and every unknown proposal kind.
+- Keep recognized non-decision write-back behavior unchanged.
+- Require a source Meeting and supporting passage for meeting-derived decisions.
+- Carry optional `DECIDED_BY` and `ABOUT` links with the proposal.
+- Route the proposal only to an eligible assigned reviewer.
+- Allow the reviewer to edit the decision text and links before approval.
+- Recheck source access and the reviewed version at approval and publication.
+- Publish a Brain item with type `decision` and links through `linkItems`.
+- Record the approver and approval time on the proposal and Brain item.
+- Retry the same approved version without another approval.
+- Keep the decision no wider than its source.
+- Reuse the approval record for C8 task publishing.
+
+Out of scope:
+
+- A new approval screen outside the existing Inbox.
+- Editing an approved decision through the proposal flow.
+- Automatic inference of missing project or decision-maker links.
+- Changing the existing behavior of recognized non-decision kinds.
+
+## What the user sees
+
+1. An eligible reviewer sees the decision proposal in the Inbox with its supporting passage, source Meeting, visibility summary, editable decision text, and editable links.
+2. The reviewer approves or rejects the complete edited version. Only the assigned reviewer can take either action.
+3. After approval, the Inbox card shows `Saving` while Garden publishes the Brain item and links.
+4. A failed publish shows `Couldn't save` and offers retry for the same approved version. The card is archived only after publication succeeds.
+5. If no eligible reviewer exists, the proposal remains unpublished and does not become an actionable Inbox item.
+
+## Where it lives
+
+The agent proposal tool and write-back policy live in `packages/agent-runtime/src/brain-write-back.ts` and `packages/brain/src/services/write-back.ts`. Proposal persistence lives in `packages/db/src/schema/brain-telemetry.ts`. The review API and Inbox card live under `apps/web/src/routes/api/brain/proposals/` and `apps/web/src/features/inbox/`. Brain publication uses the existing leased outbox and drain pattern from [Brain sync](./brain-sync.md), with a dedicated job contract for approved proposals.
+
+The saved item uses the Brain item model and the core relationships documented in [Brain item types](./brain-item-types.md).
+
+## Data and permissions
+
+Decision proposals store the source Meeting, supporting passage, edited decision text, optional decision-maker and project targets, assigned reviewer, approved version, and publication state. The approval record stores the approver and approval time.
+
+The run owner is the default reviewer only when they can read the source. No other user can approve or reject the proposal. Garden checks source access again before approval and publication. The resulting Brain scope cannot be wider than the source Meeting scope.
+
+The proposal and publish job are committed in one Postgres transaction. Brain writes occur through the publisher and use a stable operation identity so retries create one decision and one set of links. A failed link write must not leave a searchable partial decision.
+
+## How to verify it
+
+The user path is documented in the [C11 verification map](../../../.agents/skills/verify/features/brain-write-approval.md).
+
+Proof must cover high-confidence decisions, unknown kinds, reviewer assignment, editing, authorization, source visibility, approval transaction and job creation, idempotent publication, failure after item creation, retry without re-approval, complete relationship writes, and Inbox saving/error/archive states.
+
+## Verification follow-up
+
+- Run the local Postgres migration for the publish-job table before exercising
+  approval and publication.
+- Run the local Brain integration path to prove that a link failure removes the
+  canonical decision before the retry becomes searchable.
+- Keep the approval record generic so C8 can publish Tasks through the same
+  review contract.
