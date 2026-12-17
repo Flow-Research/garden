@@ -106,12 +106,7 @@ export function resolveMeetingApproval(
   id: string,
   decision: MeetingApprovalDecision,
 ): Promise<{
-  status:
-    | 'awaiting_organizer'
-    | 'pending'
-    | 'kept_private'
-    | 'approved'
-    | 'rejected'
+  status: 'pending' | 'kept_private' | 'approved' | 'rejected'
   deferred?: true
 }> {
   return getApiTransport().request(

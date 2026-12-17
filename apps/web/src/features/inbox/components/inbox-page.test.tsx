@@ -279,7 +279,6 @@ describe('Inbox meeting approvals', () => {
   })
   const review = {
     stage: 'admin' as const,
-    organizerCount: 1,
     meetings: [
       {
         key: 'gcal:first',
@@ -306,15 +305,14 @@ describe('Inbox meeting approvals', () => {
   })
 
   it.each([
-    ['Request workspace sharing', 'request', 'awaiting_organizer'],
+    ['Request workspace sharing', 'request', 'pending'],
     ['Keep private', 'keep_private', 'kept_private'],
   ] as const)(
-    'offers organizers %s without admin actions',
+    'offers attendees %s without admin actions',
     async (label, action, status) => {
       vi.mocked(api.getMeetingApproval).mockResolvedValueOnce({
         ...review,
-        stage: 'organizer',
-        organizerCount: 2,
+        stage: 'attendee',
       })
       vi.mocked(api.resolveMeetingApproval).mockResolvedValueOnce({ status })
       nav.setSearch(`item=${item.id}`)
@@ -323,7 +321,7 @@ describe('Inbox meeting approvals', () => {
       expect(
         screen.queryAllByRole('button', { name: /archive thread/i }),
       ).toHaveLength(0)
-      expect(screen.getByText(/all organizers must agree/i)).toBeInTheDocument()
+      expect(screen.getByText(/requesting sharing lets/i)).toBeInTheDocument()
       expect(
         screen.queryByRole('button', { name: /^(Approve|Reject)$/ }),
       ).toBeNull()

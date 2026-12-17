@@ -451,6 +451,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
         version: 0,
         attendeesIncomplete: false,
         pendingUserIds: null,
+        attendeeUserIds: null,
       },
     ] = yield* fromPromise(() =>
       db
@@ -460,6 +461,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
           version: calendarMeeting.version,
           attendeesIncomplete: calendarMeeting.attendeesIncomplete,
           pendingUserIds: calendarMeeting.pendingUserIds,
+          attendeeUserIds: calendarMeeting.attendeeUserIds,
         })
         .from(calendarMeeting)
         .where(meetingFilter(workspaceId, key)),
@@ -765,12 +767,18 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       restricts: Boolean(restricts),
     })
 
+    const audience = meetingAudience(item)
+    const attendanceChanged =
+      row.attendeeUserIds === null ||
+      audience.length !== row.attendeeUserIds.length ||
+      audience.some((id) => !row.attendeeUserIds?.includes(id))
     const { eventLinks, notes } = change
     // A retry finds its reservation committed, so review coverage of every
     // attached version is reconciled, not only new reservations. Requesting a
     // review is idempotent.
     const reviews = (notes?.fileIds ?? []).filter((id) => versions.has(id))
     if (
+      !attendanceChanged &&
       eventLinks === undefined &&
       reviews.length === 0 &&
       !deletes &&
@@ -785,6 +793,11 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     }
     const detached: string[] = []
     const guarded = yield* guardMeeting(store, key, version, async (tx) => {
+      if (attendanceChanged)
+        await tx
+          .update(calendarMeeting)
+          .set({ attendeeUserIds: [...audience] })
+          .where(meetingFilter(workspaceId, key))
       if (restricts || clears)
         await restrict(tx, fenced || clears ? null : undefined)
       if (deletes) {

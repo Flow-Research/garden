@@ -33,11 +33,10 @@ export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
         if (body.isErr()) return badRequest(body.error.message)
         if (body.value.modifiedTime !== input.row.modifiedTime)
           return staleReview()
-        const organizing =
+        const submitting =
           body.value.action === 'request' ||
           body.value.action === 'keep_private'
-        if (organizing !== (input.row.status === 'awaiting_organizer'))
-          return staleReview()
+        if (submitting === input.row.reviewer) return staleReview()
         // A direct POST must cover exactly the same readable Meetings as GET.
         if (input.live === null) return serviceUnavailable()
         const live = await Effect.runPromise(

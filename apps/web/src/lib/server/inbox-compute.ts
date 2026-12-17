@@ -10,11 +10,12 @@ import {
   notInArray,
   or,
   sql,
+  type SQLWrapper,
 } from 'drizzle-orm'
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
 import { appEnv } from '@/lib/server/env'
-import { reviewableMeetingApproval } from '@/lib/server/queries/meetings/approval'
+import { reviewableMeetingApprovals } from '@/lib/server/queries/meetings/approval'
 import type {
   InboxItem,
   InboxItemType,
@@ -420,17 +421,24 @@ function rowToInboxItem(row: InboxItemRow): InboxItem {
   }
 }
 
-const meetingCardKey = sql<string>`(case when ${schema.meetingApproval.status} = 'awaiting_organizer'
-  then 'meeting_consent:' else 'meeting_approval:' end) || ${schema.meetingApproval.id}`
+const meetingCardKey = (id: SQLWrapper) =>
+  sql<string>`'meeting_approval:' || ${id}`
 
 function pendingMeetingApprovals(
   db: Db,
   args: { workspaceId: string; userId: string },
 ) {
-  return and(
-    reviewableMeetingApproval({ ...args, db }),
-    inArray(schema.meetingApproval.status, ['awaiting_organizer', 'pending']),
-  )
+  const requests = reviewableMeetingApprovals({ ...args, db })
+  return db
+    .select({
+      id: requests.id,
+      key: meetingCardKey(requests.id).as('card_key'),
+      createdAt: requests.createdAt,
+      requestedAt: requests.requestedAt,
+      reviewer: requests.reviewer,
+    })
+    .from(requests)
+    .where(eq(requests.status, 'pending'))
 }
 
 // Dashboard and unread counts read stored cards between Inbox reconciliations.
@@ -438,6 +446,7 @@ function visibleInboxItems(
   db: Db,
   args: { workspaceId: string; userId: string },
 ) {
+  const pending = pendingMeetingApprovals(db, args).as('pending_meetings')
   return and(
     eq(schema.inboxItem.workspaceId, args.workspaceId),
     eq(schema.inboxItem.recipientType, 'member'),
@@ -447,12 +456,7 @@ function visibleInboxItems(
       ne(schema.inboxItem.type, 'meeting_approval'),
       inArray(
         schema.inboxItem.itemKey,
-        db
-          .select({
-            key: meetingCardKey,
-          })
-          .from(schema.meetingApproval)
-          .where(pendingMeetingApprovals(db, args)),
+        db.select({ key: pending.key }).from(pending),
       ),
     ),
   )
@@ -586,15 +590,7 @@ async function computeInboxSourceItems(args: {
       )
       .orderBy(desc(schema.brainWriteProposal.createdAt))
       .limit(100),
-    db
-      .select({
-        id: schema.meetingApproval.id,
-        key: meetingCardKey,
-        createdAt: schema.meetingApproval.createdAt,
-        requestedAt: schema.meetingApproval.requestedAt,
-      })
-      .from(schema.meetingApproval)
-      .where(pendingMeetingApprovals(db, args)),
+    pendingMeetingApprovals(db, args),
     db
       .select()
       .from(schema.issueRun)
@@ -890,7 +886,7 @@ async function computeInboxSourceItems(args: {
       type: 'meeting_approval',
       severity: 'action_required',
       issueId: null,
-      title: approval.requestedAt
+      title: approval.reviewer
         ? 'Meeting notes ready to share'
         : 'Request workspace sharing for meeting notes?',
       body: null,
@@ -1092,16 +1088,13 @@ async function persistInboxSourceItems(args: {
           schema.inboxItem.itemKey,
           db
             .select({
-              key: meetingCardKey,
+              key: meetingCardKey(schema.meetingApproval.id),
             })
             .from(schema.meetingApproval)
             .where(
               and(
                 eq(schema.meetingApproval.workspaceId, args.workspaceId),
-                inArray(schema.meetingApproval.status, [
-                  'awaiting_organizer',
-                  'pending',
-                ]),
+                eq(schema.meetingApproval.status, 'pending'),
               ),
             ),
         ),

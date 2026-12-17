@@ -139,6 +139,11 @@ describe('inbox recipient scoping (integration)', () => {
       userId: adminId,
       role: 'admin',
     })
+    await testDb.db.insert(schema.calendarMeeting).values({
+      workspaceId,
+      meetingKey: 'gcal:meeting-id',
+      attendeeUserIds: [otherUserId],
+    })
     await testDb.db.insert(schema.meetingNotes).values({
       workspaceId,
       fileId: 'file-id',
@@ -150,7 +155,6 @@ describe('inbox recipient scoping (integration)', () => {
     })
     await testDb.db.insert(schema.meetingApproval).values({
       id: approvalId,
-      organizerMemberIds: [otherMemberId],
       workspaceId,
       fileId: 'file-id',
       meetingKeys: ['gcal:meeting-id'],
@@ -169,7 +173,6 @@ describe('inbox recipient scoping (integration)', () => {
     ).rejects.toMatchObject({
       cause: { constraint: 'meeting_approval_consent_check' },
     })
-    const consentKey = `meeting_consent:${approvalId}`
     for (const reviewer of [owner, admin]) {
       expect(
         (await reconcileInboxItems(reviewer)).filter(
@@ -178,32 +181,30 @@ describe('inbox recipient scoping (integration)', () => {
       ).toEqual([])
     }
     expect(
-      (await reconcileInboxItems(member)).find(
-        (item) => item.id === consentKey,
-      ),
+      (await reconcileInboxItems(member)).find((item) => item.id === key),
     ).toMatchObject({
       type: 'meeting_approval',
       body: null,
       details: { approval_id: approvalId },
     })
-    expect(await archiveInboxThread({ ...member, itemKey: consentKey })).toBe(
+    expect(await archiveInboxThread({ ...member, itemKey: key })).toBe(
       'decision_required',
     )
-    await markInboxThreadRead({ ...member, itemKey: consentKey })
+    await markInboxThreadRead({ ...member, itemKey: key })
     await archiveAllVisible({ ...member, predicate: (item) => item.read })
     expect(
-      (await computeInboxItems(member)).find((item) => item.id === consentKey),
+      (await computeInboxItems(member)).find((item) => item.id === key),
     ).toMatchObject({ read: true, archived: false })
     await testDb.db
       .update(schema.meetingApproval)
       .set({
         status: 'pending',
-        consentedMemberIds: [otherMemberId],
+        submittedByMemberId: otherMemberId,
         requestedAt: new Date(),
       })
       .where(eq(schema.meetingApproval.id, approvalId))
     expect(
-      (await computeInboxItems(member)).some((item) => item.id === consentKey),
+      (await computeInboxItems(member)).some((item) => item.id === key),
     ).toBe(false)
     for (const reviewer of [owner, admin]) {
       const items = await reconcileInboxItems(reviewer)
@@ -225,11 +226,12 @@ describe('inbox recipient scoping (integration)', () => {
         .from(schema.inboxItem)
         .where(eq(schema.inboxItem.itemKey, key))
     const cards = await storedCards()
-    expect(cards).toHaveLength(2)
+    expect(cards).toHaveLength(3)
     for (const card of cards) {
       expect(card.details).toEqual({ approval_id: approvalId })
       expect(card.body).toBeNull()
-      expect(card.title).toBe('Meeting notes ready to share')
+      if (card.recipientId !== otherUserId)
+        expect(card.title).toBe('Meeting notes ready to share')
     }
 
     expect(await archiveInboxThread({ ...admin, itemKey: key })).toBe(
@@ -283,7 +285,9 @@ describe('inbox recipient scoping (integration)', () => {
     ).toBe(false)
     await reconcileInboxItems(owner)
     await reconcileInboxItems(admin)
+    await reconcileInboxItems(member)
     expect((await storedCards()).map((card) => card.archived)).toEqual([
+      true,
       true,
       true,
     ])
@@ -303,7 +307,6 @@ describe('inbox recipient scoping (integration)', () => {
     })
     const requests = Array.from({ length: 4400 }, (_, index) => ({
       workspaceId,
-      organizerMemberIds: [ownerMemberId],
       fileId: `file-${index}`,
       meetingKeys: [`gcal:${index}`],
       modifiedTime: '2026-12-14T09:00:00.000Z',
@@ -318,6 +321,13 @@ describe('inbox recipient scoping (integration)', () => {
         leadUserId: ownerUserId,
         calendarKey: 'cal',
         googleEventId: String(index),
+      })),
+    )
+    await testDb.db.insert(schema.calendarMeeting).values(
+      requests.map((_, index) => ({
+        workspaceId,
+        meetingKey: `gcal:${index}`,
+        attendeeUserIds: [ownerUserId],
       })),
     )
     await testDb.db.insert(schema.meetingApproval).values(requests)
@@ -355,6 +365,11 @@ describe('inbox recipient scoping (integration)', () => {
       userId: ownerUserId,
       role: 'owner',
     })
+    await testDb.db.insert(schema.calendarMeeting).values({
+      workspaceId,
+      meetingKey: 'gcal:meeting-id',
+      attendeeUserIds: [ownerUserId],
+    })
     await testDb.db.insert(schema.meetingNotes).values({
       workspaceId,
       fileId: 'file-id',
@@ -365,7 +380,6 @@ describe('inbox recipient scoping (integration)', () => {
       googleEventId: 'meeting-id',
     })
     await testDb.db.insert(schema.meetingApproval).values({
-      organizerMemberIds: [ownerMemberId],
       workspaceId,
       fileId: 'file-id',
       meetingKeys: ['gcal:meeting-id'],
@@ -381,6 +395,11 @@ describe('inbox recipient scoping (integration)', () => {
     await reconcileInboxItems(reviewer)
     const first = await cards()
     expect(first).toHaveLength(1)
+    expect(
+      (await computeInboxItems(reviewer)).find(
+        (item) => item.type === 'meeting_approval',
+      ),
+    ).toMatchObject({ title: 'Meeting notes ready to share' })
     await reconcileInboxItems(reviewer)
     expect(await cards()).toEqual(first)
   })

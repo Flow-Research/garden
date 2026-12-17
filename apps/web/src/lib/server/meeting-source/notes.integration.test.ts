@@ -159,8 +159,18 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     )
 
     it('keeps notes, row and link when the whole meeting is cancelled', async () => {
-      const { ada, event, write, save, document, rows, noteLinks } =
-        await setup(testDb.db)
+      const {
+        ada,
+        tunde,
+        third,
+        read,
+        event,
+        write,
+        save,
+        document,
+        rows,
+        noteLinks,
+      } = await setup(testDb.db)
       await write(ada.id)
       await save()
       const original = await document()
@@ -170,6 +180,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         body: original?.body,
         scope: original?.scope,
       })
+      if (!original) throw new Error('Expected private notes')
+      expect(await read(original.id, tunde.id)).toMatchObject({
+        body: original.body,
+      })
+      expect(await read(original.id, third.id)).toBeNull()
       await expect(rows()).resolves.toHaveLength(1)
       await expect(noteLinks()).resolves.toEqual([original?.id])
     })

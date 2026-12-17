@@ -14,7 +14,6 @@ function reviewUnavailable(error: unknown) {
 }
 
 const confirmation = {
-  awaiting_organizer: 'Waiting for the other organizers',
   pending: 'Sent to workspace owners and admins for review',
   kept_private: 'This version will stay private',
   approved: 'Meeting notes approved',
@@ -102,7 +101,7 @@ export function MeetingApprovalDetail({
     )
   }
   const { meetings, syncing, label, body, modifiedTime } = review.data
-  const organizing = review.data.stage === 'organizer'
+  const submitting = review.data.stage === 'attendee'
   const decide = (action: MeetingApprovalDecision['action']) =>
     decision.mutate({
       action,
@@ -133,13 +132,12 @@ export function MeetingApprovalDetail({
         <h3 className="font-semibold">{label}</h3>
         <div className="leading-relaxed whitespace-pre-wrap">{body}</div>
       </section>
-      {organizing ? (
+      {submitting ? (
         <p className="text-muted-foreground">
-          {review.data.organizerCount > 1
-            ? 'All organizers must agree before workspace owners and admins can review these notes. '
-            : 'Requesting sharing lets workspace owners and admins review these notes. '}
-          If approved, everyone in the workspace can see the listed meetings and
-          this version of the notes. Later edits need a new request.
+          Requesting sharing lets workspace owners and admins review this
+          version. If approved, everyone in the workspace can see the listed
+          meetings and this version of the notes. Later edits need a new
+          request.
         </p>
       ) : (
         <p className="text-muted-foreground">
@@ -162,17 +160,17 @@ export function MeetingApprovalDetail({
         <Button
           size="sm"
           disabled={decision.isPending}
-          onClick={() => decide(organizing ? 'request' : 'approve')}
+          onClick={() => decide(submitting ? 'request' : 'approve')}
         >
-          {organizing ? 'Request workspace sharing' : 'Approve'}
+          {submitting ? 'Request workspace sharing' : 'Approve'}
         </Button>
         <Button
           size="sm"
           variant="outline"
           disabled={decision.isPending}
-          onClick={() => decide(organizing ? 'keep_private' : 'reject')}
+          onClick={() => decide(submitting ? 'keep_private' : 'reject')}
         >
-          {organizing ? 'Keep private' : 'Reject'}
+          {submitting ? 'Keep private' : 'Reject'}
         </Button>
       </div>
     </article>

@@ -8,7 +8,7 @@ import type { Db } from '../db'
 import { notesQuery, readNotesVersion } from './notes'
 import {
   attachedMeetingKeys,
-  currentOrganizers,
+  currentSubmission,
   lockNotesFile,
 } from './notes-change'
 import { updateMeeting } from './write-meeting'
@@ -62,7 +62,7 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
         const [consent] = await tx
           .select({ id: approval.id })
           .from(approval)
-          .where(and(match, currentOrganizers(tx, workspaceId)))
+          .where(and(match, currentSubmission(tx, workspaceId)))
         const live =
           consent && row.requestedAt
             ? await Effect.runPromise(readNotesVersion(brain, workspaceId, row))
@@ -90,7 +90,7 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
         // The Brain body never returns to an older version. A Meeting deleted
         // since the review, or a reattached one, needs a fresh review: the
         // Calendar save that writes it again asks for one once this decision
-        // no longer lists it. Retire the rest so the hourly retry stops.
+        // no longer lists it. Retire the rest so the Calendar retry stops.
         if (live === null || !keys.length) {
           await tx
             .update(approval)
@@ -195,7 +195,7 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
 )
 
 /**
- * Retry durable decisions from any connected member's hourly calendar sync.
+ * Retry durable decisions from any connected member's Calendar sync.
  * One decision that cannot publish must not block the others or fail the
  * Workflow step, so failures are returned for the caller to log.
  */

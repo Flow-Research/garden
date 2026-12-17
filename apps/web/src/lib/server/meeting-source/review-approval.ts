@@ -20,9 +20,8 @@ export const readMeetingApproval = Effect.fn('MeetingApproval.review')(
     const document = yield* readNotesVersion(brain, workspaceId, row)
     if (document === null) return { kind: 'stale' } as const
 
-    const organizing = row.status === 'awaiting_organizer'
     if (
-      organizing &&
+      !row.submitted &&
       (document.scope?.kind !== 'members' ||
         !document.scope.userIds.includes(input.userId))
     )
@@ -40,7 +39,7 @@ export const readMeetingApproval = Effect.fn('MeetingApproval.review')(
       // land. The reviewer decides on the Meetings that exist; Calendar asks
       // again for each other one once it writes that Meeting.
       if (meeting !== null) {
-        if (organizing && !meetingAudience(meeting).includes(input.userId))
+        if (!row.submitted && !meetingAudience(meeting).includes(input.userId))
           return { kind: 'forbidden' } as const
         meetings.push({
           key,
@@ -55,14 +54,15 @@ export const readMeetingApproval = Effect.fn('MeetingApproval.review')(
     if (current === undefined) return { kind: 'forbidden' } as const
     if (
       current.status !== row.status ||
+      current.reviewer !== row.reviewer ||
+      current.submitted !== row.submitted ||
       current.meetingKeys.length !== row.meetingKeys.length
     )
       return { kind: 'stale', status: current.status } as const
     if (!meetings.length) return { kind: 'unavailable' } as const
 
     const review: MeetingApprovalReview = {
-      stage: organizing ? 'organizer' : 'admin',
-      organizerCount: row.organizerMemberIds.length,
+      stage: row.reviewer ? 'admin' : 'attendee',
       meetings,
       syncing: row.meetingKeys.length - meetings.length,
       label: document.label,

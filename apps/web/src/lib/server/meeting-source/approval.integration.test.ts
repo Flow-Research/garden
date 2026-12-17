@@ -4,7 +4,7 @@ import { HelixError } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { meetingApproval, member } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
 import {
   afterAll,
@@ -45,24 +45,31 @@ async function ready(db: TestDb['db']) {
         canonicalType: 'gdrive_approved',
       }),
     )
+  const [submitter] = await db
+    .select()
+    .from(member)
+    .where(
+      and(eq(member.organizationId, workspaceId), eq(member.userId, ada.id)),
+    )
+  if (!submitter) throw new Error('Expected attendee membership')
   const claim = async () => {
     const [row] = await db
       .update(meetingApproval)
       .set({
         status: 'approved',
         requestedAt: new Date(),
-        consentedMemberIds: sql`${meetingApproval.organizerMemberIds}`,
+        submittedByMemberId: submitter.id,
         decidedBy: third.id,
         decidedAt: new Date(),
       })
-      .where(and(workspace, eq(meetingApproval.status, 'awaiting_organizer')))
+      .where(and(workspace, eq(meetingApproval.status, 'pending')))
       .returning()
     if (!row) throw new Error('No pending request')
     return row
   }
   const publish = (id: string, writer = brain) =>
     Effect.runPromise(publishMeetingApproval({ ...fixture, brain: writer }, id))
-  return { ...fixture, requests, snapshot, claim, publish }
+  return { ...fixture, requests, snapshot, claim, publish, submitter }
 }
 
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
@@ -176,6 +183,13 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         scope: orgScope(),
         summary: 'Cancelled',
       })
+      expect(await f.read(live.id, ada.id)).toMatchObject({
+        body: 'New version',
+      })
+      expect(await f.read(live.id, tunde.id)).toBeNull()
+      expect(await f.read(snapshot.id, third.id)).toMatchObject({
+        body: live.body,
+      })
       expect(await f.snapshot()).toMatchObject({
         id: snapshot.id,
         body: live.body,
@@ -185,7 +199,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       )
       expect((await f.requests()).map((r) => r.status)).toEqual([
         'approved',
-        'awaiting_organizer',
+        'pending',
       ])
     })
 
@@ -366,7 +380,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect((await f.row()).modifiedTime).toBe(row.modifiedTime)
     })
 
-    it('retires a deferred publication after the organizer leaves the workspace', async () => {
+    it('retires a deferred publication after the submitter leaves the workspace', async () => {
       const f = await ready(database.db)
       const { id } = await f.claim()
       await database.db
@@ -392,7 +406,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await f.save({ modifiedTime: editedModifiedTime, text: 'Updated' })
       expect((await f.requests()).map((r) => r.status)).toEqual([
         'superseded',
-        'awaiting_organizer',
+        'pending',
       ])
       const row = await f.claim()
       await f.save({
@@ -403,7 +417,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect((await f.requests()).map((r) => r.status)).toEqual([
         'superseded',
         'superseded',
-        'awaiting_organizer',
+        'pending',
       ])
       expect(await f.snapshot()).toBeNull()
     })
@@ -468,7 +482,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await f.write(ada.id, f.event(ada.id, { iCalUID: uid }))
       await f.write(ada.id, f.event(ada.id, { attachments: [] }))
       const pending = (await f.requests()).filter(
-        (row) => row.status === 'awaiting_organizer',
+        (row) => row.status === 'pending',
       )
       expect(pending.map((row) => row.meetingKeys)).toEqual([[second]])
       expect(await f.publish((await f.claim()).id)).toBe('published')
@@ -511,7 +525,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect((await f.meeting())?.scope).toEqual(orgScope())
       expect((await f.meeting(second))?.scope?.kind).toBe('members')
       const pending = (await f.requests()).filter(
-        (request) => request.status === 'awaiting_organizer',
+        (request) => request.status === 'pending',
       )
       expect(pending.map((request) => [...request.meetingKeys].sort())).toEqual(
         [[f.key, second].sort()],
@@ -541,9 +555,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       )
       await f.write(ada.id, f.event(ada.id, { attachments: [] }))
       const pending = async () =>
-        (await f.requests()).filter(
-          (row) => row.status === 'awaiting_organizer',
-        )
+        (await f.requests()).filter((row) => row.status === 'pending')
       expect((await pending()).map((row) => row.meetingKeys)).toEqual([
         [second],
       ])
@@ -588,16 +600,14 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       )
       await f.write(ada.id, attach)
       const pending = (await f.requests()).filter(
-        (row) => row.status === 'awaiting_organizer',
+        (row) => row.status === 'pending',
       )
       expect(pending.map((row) => [...row.meetingKeys].sort())).toEqual([
         [f.key, second].sort(),
       ])
       await f.write(ada.id, attach)
       expect(
-        (await f.requests()).filter(
-          (row) => row.status === 'awaiting_organizer',
-        ),
+        (await f.requests()).filter((row) => row.status === 'pending'),
       ).toHaveLength(1)
     })
 
@@ -644,7 +654,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect((await f.meeting())?.scope?.kind).toBe('members')
       expect((await f.requests()).map((row) => row.status)).toEqual([
         'approved',
-        'awaiting_organizer',
+        'pending',
       ])
     })
 
@@ -683,7 +693,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         .set({
           status: 'rejected',
           requestedAt: new Date(),
-          consentedMemberIds: sql`${meetingApproval.organizerMemberIds}`,
+          submittedByMemberId: f.submitter.id,
           decidedBy: f.third.id,
           decidedAt: new Date(),
         })
@@ -699,7 +709,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         status: 'rejected',
         meetingKeys: [f.key],
       })
-      expect(pending?.status).toBe('awaiting_organizer')
+      expect(pending?.status).toBe('pending')
       expect(pending?.meetingKeys.sort()).toEqual([`gcal:${uid}`, f.key].sort())
       expect((await f.meeting(`gcal:${uid}`))?.scope?.kind).toBe('members')
     })
@@ -737,7 +747,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(await f.snapshot()).toBeNull()
       expect((await f.requests()).map((request) => request.status)).toEqual([
         'superseded',
-        'awaiting_organizer',
+        'pending',
       ])
     })
 
@@ -757,7 +767,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await f.save({ text: 'Replacement' })
       expect(await f.requests()).toMatchObject([
         { id: approved.id, status: 'approved', publishedAt: expect.any(Date) },
-        { status: 'awaiting_organizer', modifiedTime: approved.modifiedTime },
+        { status: 'pending', modifiedTime: approved.modifiedTime },
       ])
       expect((await f.snapshot())?.body).toBe(live.body)
     })
@@ -802,7 +812,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(await f.requests()).toMatchObject([
         { id: original.id, status: 'superseded' },
         {
-          status: 'awaiting_organizer',
+          status: 'pending',
           modifiedTime: original.modifiedTime,
           contentHash: expect.not.stringMatching(original.contentHash),
         },

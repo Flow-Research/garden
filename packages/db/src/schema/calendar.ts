@@ -111,6 +111,8 @@ export const calendarMeeting = pgTable(
      * it back.
      */
     version: integer('version').notNull().default(0),
+    /** Inbox checks attendance independently of a Meeting's published scope. */
+    attendeeUserIds: uuid('attendee_user_ids').array(),
     /** Whether the Meeting's last lead copy had an incomplete guest list. */
     attendeesIncomplete: boolean('attendees_incomplete')
       .notNull()
@@ -171,25 +173,14 @@ export const meetingApproval = pgTable(
     meetingKeys: text('meeting_keys').array().notNull(),
     modifiedTime: text('modified_time').notNull(),
     contentHash: text('content_hash').notNull(),
-    /** Membership IDs prevent a rejoin from restoring an earlier request. */
-    organizerMemberIds: uuid('organizer_member_ids').array().notNull(),
-    consentedMemberIds: uuid('consented_member_ids')
-      .array()
-      .notNull()
-      .default(sql`'{}'::uuid[]`),
+    /** A new membership cannot restore a previous submission. */
+    submittedByMemberId: uuid('submitted_by_member_id'),
     requestedAt: timestamp('requested_at', { withTimezone: true }),
     status: text('status', {
-      enum: [
-        'awaiting_organizer',
-        'kept_private',
-        'pending',
-        'approved',
-        'rejected',
-        'superseded',
-      ],
+      enum: ['kept_private', 'pending', 'approved', 'rejected', 'superseded'],
     })
       .notNull()
-      .default('awaiting_organizer'),
+      .default('pending'),
     decidedBy: uuid('decided_by'),
     decidedAt: timestamp('decided_at', { withTimezone: true }),
     publishedAt: timestamp('published_at', { withTimezone: true }),
@@ -208,17 +199,15 @@ export const meetingApproval = pgTable(
   (table) => [
     check(
       'meeting_approval_status_check',
-      sql`${table.status} in ('awaiting_organizer', 'kept_private', 'pending', 'approved', 'rejected', 'superseded')`,
+      sql`${table.status} in ('kept_private', 'pending', 'approved', 'rejected', 'superseded')`,
     ),
     check(
       'meeting_approval_consent_check',
-      sql`${table.consentedMemberIds} <@ ${table.organizerMemberIds}
-        and (${table.requestedAt} is not null) = (cardinality(${table.organizerMemberIds}) > 0 and ${table.organizerMemberIds} <@ ${table.consentedMemberIds})
-        and (${table.status} = 'superseded' or
-          (${table.status} in ('pending', 'approved', 'rejected')) = (${table.requestedAt} is not null))`,
+      sql`(${table.submittedByMemberId} is null) = (${table.requestedAt} is null)
+        and (${table.status} <> 'approved' or ${table.submittedByMemberId} is not null)`,
     ),
     uniqueIndex('meeting_approval_pending_idx')
       .on(table.workspaceId, table.fileId)
-      .where(sql`${table.status} in ('awaiting_organizer', 'pending')`),
+      .where(sql`${table.status} = 'pending'`),
   ],
 )

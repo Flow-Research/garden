@@ -17,8 +17,7 @@ export type MeetingApprovalDecision = z.infer<
  * written yet. A decision does not cover them; each gets its own review.
  */
 export type MeetingApprovalReview = {
-  stage: 'organizer' | 'admin'
-  organizerCount: number
+  stage: 'attendee' | 'admin'
   meetings: { key: string; title: string; occurredAt: string | null }[]
   syncing: number
   label: string

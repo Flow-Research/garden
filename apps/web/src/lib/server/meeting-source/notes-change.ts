@@ -1,6 +1,7 @@
 import {
   meetingApproval as approval,
   meetingNotes,
+  calendarMeeting,
   member,
 } from '@garden/db/schema'
 import {
@@ -8,7 +9,6 @@ import {
   desc,
   eq,
   exists,
-  inArray,
   isNotNull,
   isNull,
   ne,
@@ -86,36 +86,37 @@ export async function attachedMeetingKeys(
 const approvalFile = (workspaceId: string, fileId: string) =>
   and(eq(approval.workspaceId, workspaceId), eq(approval.fileId, fileId))
 
-// A missing organizer contributes NULL, so the whole file stays private.
-const organizerMembers = (
-  db: Db,
+/**
+ * Check every attachment, including reservations that have already narrowed
+ * the live Document. A missing ledger row must never grant access.
+ */
+export const attendsAllMeetings = (
   workspaceId: string,
-  fileId: string | typeof approval.fileId,
+  userId: string | typeof member.userId,
 ) =>
-  db
-    .selectDistinct({ id: member.id })
-    .from(meetingNotes)
-    .leftJoin(
-      member,
-      and(
-        eq(member.organizationId, meetingNotes.workspaceId),
-        eq(member.userId, meetingNotes.organizerUserId),
-      ),
-    )
-    .where(
-      and(
-        eq(meetingNotes.workspaceId, workspaceId),
-        eq(meetingNotes.fileId, fileId),
-        eq(meetingNotes.detaching, false),
-      ),
-    )
-    .orderBy(member.id)
+  sql<boolean>`(select coalesce(bool_and((
+    ${userId}::uuid = any(coalesce(${calendarMeeting.attendeeUserIds}, ${calendarMeeting.pendingUserIds}))
+    and (${calendarMeeting.pendingUserIds} is null or ${userId}::uuid = any(${calendarMeeting.pendingUserIds}))
+  ) is true), false)
+  from ${meetingNotes}
+  left join ${calendarMeeting} on ${calendarMeeting.workspaceId} = ${meetingNotes.workspaceId}
+    and ${calendarMeeting.meetingKey} = ${meetingNotes.meetingKey}
+  where ${meetingNotes.workspaceId} = ${workspaceId}
+    and ${meetingNotes.fileId} = ${approval.fileId} and not ${meetingNotes.detaching})`
 
-/** A transfer, a missing organizer, or a new membership invalidates the entire request. */
-export const currentOrganizers = (db: Db, workspaceId: string) =>
-  and(
-    sql`cardinality(${approval.organizerMemberIds}) > 0`,
-    sql`${approval.organizerMemberIds} = array(${organizerMembers(db, workspaceId, approval.fileId)})`,
+/** A non-attendee can review only while the submitting membership remains eligible. */
+export const currentSubmission = (db: Db, workspaceId: string) =>
+  exists(
+    db
+      .select({ id: member.id })
+      .from(member)
+      .where(
+        and(
+          eq(member.organizationId, workspaceId),
+          eq(member.id, approval.submittedByMemberId),
+          attendsAllMeetings(workspaceId, member.userId),
+        ),
+      ),
   )
 
 const publishedParents = (
@@ -242,7 +243,7 @@ const reviewChange: Handler = async (tx, event) => {
           and(
             approvalFile(workspaceId, fileId),
             or(
-              inArray(approval.status, ['awaiting_organizer', 'pending']),
+              eq(approval.status, 'pending'),
               and(
                 eq(approval.status, 'approved'),
                 isNull(approval.publishedAt),
@@ -275,7 +276,7 @@ export async function leavePendingReview(
     .where(
       and(
         approvalFile(workspaceId, fileId),
-        inArray(approval.status, ['awaiting_organizer', 'pending']),
+        eq(approval.status, 'pending'),
         sql`${key} = any(${approval.meetingKeys})`,
       ),
     )
@@ -313,11 +314,6 @@ async function requestReview(
   )
     return
   if (latest && latest.modifiedTime > modifiedTime) return
-  const members = await organizerMembers(tx, workspaceId, fileId)
-  // Preserve the version checkpoint even when nobody can request sharing.
-  const organizerMemberIds = members.some(({ id }) => id === null)
-    ? []
-    : members.flatMap(({ id }) => id ?? [])
   // A request or decision on this version covers only the Meetings it listed.
   // It need not be the latest row: a detach supersedes the request that added
   // a Meeting, which leaves an earlier decision for the rest in effect.
@@ -330,7 +326,6 @@ async function requestReview(
         eq(approval.modifiedTime, modifiedTime),
         eq(approval.contentHash, contentHash),
         ne(approval.status, 'superseded'),
-        eq(approval.organizerMemberIds, organizerMemberIds),
         sql`${approval.meetingKeys} @> array[${sql.join(
           meetingKeys.map((key) => sql`${key}`),
           sql`, `,
@@ -347,14 +342,13 @@ async function requestReview(
       and(
         file,
         or(
-          inArray(approval.status, ['awaiting_organizer', 'pending']),
+          eq(approval.status, 'pending'),
           and(
             eq(approval.status, 'approved'),
             isNull(approval.publishedAt),
             or(
               ne(approval.modifiedTime, modifiedTime),
               ne(approval.contentHash, contentHash),
-              ne(approval.organizerMemberIds, organizerMemberIds),
             ),
           ),
         ),
@@ -364,7 +358,6 @@ async function requestReview(
     workspaceId,
     fileId,
     meetingKeys: [...meetingKeys],
-    organizerMemberIds,
     modifiedTime,
     contentHash,
   })
