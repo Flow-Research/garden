@@ -79,6 +79,14 @@ export function issueWorkProductsOptions(issueId: string) {
       if (realCall.isOk()) return realCall.value
       throw realCall.error
     },
+    // An apply claimed by another tab or person has no realtime event, so
+    // poll only while a row is in flight and stop once it settles.
+    refetchInterval: (query) =>
+      query.state.data?.some(
+        (item: { status: string }) => item.status === 'applying',
+      )
+        ? 2000
+        : false,
     refetchOnWindowFocus: true,
   })
 }

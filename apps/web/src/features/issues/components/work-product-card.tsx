@@ -362,12 +362,22 @@ export function WorkProductCard({
         onConfirm={() => (onApply ? onApply() : Promise.resolve())}
       />
 
-      {workProduct.status === 'applying' && (
-        <div className="flex items-center gap-2 border-t border-info/15 px-4 py-2.5 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
-          Applying to the connector…
-        </div>
-      )}
+      <div
+        role="status"
+        aria-live="polite"
+        className={
+          workProduct.status === 'applying'
+            ? 'flex items-center gap-2 border-t border-info/15 px-4 py-2.5 text-xs text-muted-foreground'
+            : 'sr-only'
+        }
+      >
+        {workProduct.status === 'applying' && (
+          <>
+            <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
+            Applying to the connector…
+          </>
+        )}
+      </div>
 
       {workProduct.status === 'applied' && workProduct.applied_external_url && (
         <div className="flex items-center gap-2 border-t border-success/15 px-4 py-2.5">
