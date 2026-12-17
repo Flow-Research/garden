@@ -149,6 +149,25 @@ describe('extractMeetingNotes', () => {
     },
   )
 
+  it('recognizes a vLLM output budget rejection with a numeric code', async () => {
+    vi.stubGlobal('fetch', async () =>
+      Response.json(
+        {
+          error: {
+            code: 400,
+            message:
+              'max_completion_tokens=16000 cannot be greater than max_model_len=8192',
+          },
+        },
+        { status: 400 },
+      ),
+    )
+    expect(await extractMeetingNotes(notes, openAI)).toMatchObject({
+      status: 'error',
+      error: { reason: 'output_limit' },
+    })
+  })
+
   it('forwards cancellation to the provider', async () => {
     const signal = AbortSignal.abort()
     const run = vi.fn().mockRejectedValue(signal.reason)

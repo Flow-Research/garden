@@ -61,7 +61,9 @@ function generationError(cause: unknown, rawFinishReason: string | undefined) {
       limit?.param === 'max_tokens' ||
       limit?.param === 'max_completion_tokens' ||
       limit?.param === 'max_output_tokens' ||
-      /max_(?:completion_|output_)?tokens['"]? is too large/i.test(
+      // vLLM may return only a numeric code and identify the limit in the message.
+      // https://github.com/vllm-project/semantic-router/blob/main/website/docs/api/router.md#request-budget-errors
+      /max_(?:completion_|output_)?tokens(?:['"]? is too large|=\d+ cannot be greater than max_model_len)/i.test(
         error.message,
       )
     ) {
