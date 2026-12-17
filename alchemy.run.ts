@@ -268,6 +268,7 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       'GITHUB_APP_ID',
       'GITHUB_APP_SLUG',
       'SLACK_CLIENT_ID',
+      'DISCORD_CLIENT_ID',
       'GARDEN_ALERT_EMAIL',
     ]),
     GOOGLE_CLIENT_SECRET: Config.redacted('GOOGLE_CLIENT_SECRET'),
@@ -276,6 +277,8 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       'GITHUB_APP_PRIVATE_KEY',
       'GITHUB_WEBHOOK_SECRET',
       'SLACK_CLIENT_SECRET',
+      'DISCORD_CLIENT_SECRET',
+      'DISCORD_BOT_TOKEN',
     ]),
   },
 })
