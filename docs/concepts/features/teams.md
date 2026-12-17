@@ -3,7 +3,7 @@ title: Teams group people and agents, and scope who sees which issues
 description: How Teams work in a workspace, who can manage them, how invites add people to Teams, how admins reach them from Settings, how a Team agent policy caps agents, and why Team realtime events carry identifiers only.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-17
 ---
 
 Related issue: [#155](https://github.com/Flow-Research/garden/issues/155)
@@ -55,7 +55,7 @@ The rule lives in one module, `packages/db/src/team-issue-visibility.ts`. `canVi
 | The chat agent's `list_issues` tool                                                                  | `listIssues` in `packages/server/src/issues/server.ts`, as the chat owner sees the workspace                                                                          |
 | The chat agent's `read_issue`, `post_issue_comment`, `assign_issue`, and `update_issue_status` tools | `readIssue` and `resolveVisibleIssue` in `packages/server/src/issues/server.ts`, as the chat owner sees the workspace. A hidden Team issue returns `Issue not found.` |
 
-The Team owner needs no separate term. Creating a Team adds its owner as a member, an ownership transfer requires an existing member, and the owner cannot be removed. Team issue counts in `GET /api/teams` and `GET /api/teams/:teamId` count the whole board, because only managers and members can open a Team.
+The Team owner needs no separate term. Creating a Team adds its owner as a member, an ownership transfer requires an existing member, and the owner cannot be removed. Member removal locks and re-reads the `team` row inside its transaction and uses that row's current owner for both the owner check and open-issue reassignment, so a concurrent ownership transfer cannot make the new owner removable or send open issues to the previous owner. Team issue counts in `GET /api/teams` and `GET /api/teams/:teamId` count the whole board, because only managers and members can open a Team.
 
 Write access follows read access, with limits on assignment and Team moves. A member can update any issue on their Team's board and comment on it, so they can move cards across the board and pick up work. A Team issue may be unassigned. When it has an assignee, that assignee must be a member of the Team or an agent on the Team, and `POST /api/issues` and `PUT /api/issues/:id` reject any other assignee with `Assignee must be a Team member`, including when an issue moves onto a Team. A member can assign a Team issue only to themselves. Through the API a member may create a Team issue unassigned or assigned to themselves; the create modal on a Team page locks the assignee to that member. Assigning a Team issue to someone else, clearing an assignee, and moving an issue between Teams stay with the Team owner and workspace owners and admins, whose assignee picker offers **Unassigned** on Team issues. Deleting an issue needs the workspace `issue:update` permission, which normal members do not have. The `PUT` and `DELETE` handlers in `apps/web/src/routes/api/issues/$id.ts` enforce these limits.
 
@@ -132,7 +132,7 @@ Team query keys are scoped by workspace: `['teams', workspaceId, 'list']`, `['te
 | `DELETE`     | `/api/teams/:teamId`                                  | Delete a Team with no issues. Owners and admins only.                                                             |
 | `GET`        | `/api/teams/:teamId/members`                          | Member rows for users and agents                                                                                  |
 | `POST`       | `/api/teams/:teamId/members`                          | Add one user or agent from the same workspace                                                                     |
-| `DELETE`     | `/api/teams/:teamId/members/:membershipId`            | Remove a member. The owner cannot be removed.                                                                     |
+| `DELETE`     | `/api/teams/:teamId/members/:membershipId`            | Remove a member. The current owner, re-read under lock, cannot be removed.                                        |
 | `PUT`        | `/api/teams/:teamId/owner`                            | Transfer ownership to a human member. Owners and admins only.                                                     |
 | `GET`        | `/api/teams/:teamId/repositories`                     | GitHub repositories linked to the Team, with import state                                                         |
 | `GET`        | `/api/teams/:teamId/repositories/available`           | Repositories the workspace's GitHub App can access, marked with the Team each is linked to. Team managers only.   |
