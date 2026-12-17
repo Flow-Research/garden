@@ -1,6 +1,6 @@
 import { and, eq } from 'drizzle-orm'
 import { Effect, Exit, Cause } from 'effect'
-import { Brain, type BrainShape } from '@garden/brain/services/brain'
+import type { BrainShape } from '@garden/brain/services/brain'
 import { Kind, WorkspaceId } from '@garden/brain/domain'
 import { schema, type Db } from '@/lib/server/db'
 
@@ -55,8 +55,7 @@ export const publishBrainDecision = async ({
   }
   const exit = await Effect.runPromiseExit(
     Effect.gen(function* () {
-      const brainService = yield* Brain
-      const decision = yield* brainService.addText({
+      const decision = yield* brain.addText({
         tenantId: WorkspaceId.make(job.proposal.workspaceId),
         label: job.proposal.claim.slice(0, 80),
         body: job.proposal.claim,
@@ -75,7 +74,7 @@ export const publishBrainDecision = async ({
             ? job.proposal.sourceMeetingItemId
             : links?.[field]
         if (target !== null && target !== undefined) {
-          yield* brainService.linkItems({
+          yield* brain.linkItems({
             tenantId: WorkspaceId.make(job.proposal.workspaceId),
             from: decision.id,
             to: target,
