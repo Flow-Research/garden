@@ -66,14 +66,45 @@ async function waitForIssueRun(input: {
   deadlineAt: number
   pollIntervalMs: number
 }): Promise<Result<GardenIssueRunResponse, GardenEvalError>> {
-  return Result.gen(async function* () {
-    let observed = yield* Result.await(
-      input.api.getIssueRun({
+  const getRun = () =>
+    input.api
+      .getIssueRun({
         issueId: input.issueId,
         runId: input.runId,
         deadlineAt: input.deadlineAt,
-      }),
-    )
+      })
+      .then((result) => result.andThen(checkRunIdentity))
+  const checkRunIdentity = (
+    observed: GardenIssueRunResponse,
+  ): Result<GardenIssueRunResponse, GardenEvalError> =>
+    observed.run.id === input.runId &&
+    observed.run.issue_id === input.issueId &&
+    observed.run.workspace_id === input.workspaceId
+      ? Result.ok(observed)
+      : Result.err(
+          new GardenEvalError({
+            stage: 'evidence_collection',
+            code: 'identity_mismatch',
+            message:
+              'Garden returned a run from a different issue or workspace.',
+            invalidReason: 'required_evidence_unavailable',
+            issueId: input.issueId,
+            runId: input.runId,
+          }),
+        )
+  const deadlineReached = (status: IssueRunStatus) =>
+    new GardenEvalError({
+      stage: 'evidence_collection',
+      code: 'deadline_reached',
+      message: `The issue run did not reach a terminal state before the eval deadline; its last status was ${status}.`,
+      invalidReason: 'required_evidence_unavailable',
+      issueId: input.issueId,
+      runId: input.runId,
+      runStatus: status,
+    })
+
+  return Result.gen(async function* () {
+    let observed = yield* Result.await(getRun())
 
     while (
       !isTerminalRunStatus(observed.run.status) &&
@@ -86,42 +117,22 @@ async function waitForIssueRun(input: {
       await sleep(delayMs)
       if (Date.now() >= input.deadlineAt) break
 
+      // A poll still in flight at the deadline fails without a status, so the
+      // error carries the status from the last verified poll.
+      const lastStatus = observed.run.status
       observed = yield* Result.await(
-        input.api.getIssueRun({
-          issueId: input.issueId,
-          runId: input.runId,
-          deadlineAt: input.deadlineAt,
-        }),
+        getRun().then((result) =>
+          result.mapError((error) =>
+            error.code === 'deadline_reached'
+              ? deadlineReached(lastStatus)
+              : error,
+          ),
+        ),
       )
-    }
-
-    if (
-      observed.run.id !== input.runId ||
-      observed.run.issue_id !== input.issueId ||
-      observed.run.workspace_id !== input.workspaceId
-    ) {
-      yield* new GardenEvalError({
-        stage: 'evidence_collection',
-        code: 'identity_mismatch',
-        message: 'Garden returned a run from a different issue or workspace.',
-        invalidReason: 'required_evidence_unavailable',
-        issueId: input.issueId,
-        runId: input.runId,
-      })
     }
 
     if (!isTerminalRunStatus(observed.run.status)) {
-      return Result.err(
-        new GardenEvalError({
-          stage: 'evidence_collection',
-          code: 'deadline_reached',
-          message: `The issue run did not reach a terminal state before the eval deadline; its last status was ${observed.run.status}.`,
-          invalidReason: 'required_evidence_unavailable',
-          issueId: input.issueId,
-          runId: input.runId,
-          runStatus: observed.run.status,
-        }),
-      )
+      return Result.err(deadlineReached(observed.run.status))
     }
 
     return Result.ok(observed)

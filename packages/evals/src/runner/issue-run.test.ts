@@ -192,3 +192,29 @@ it('names the status after cancel when Garden does not confirm the run stopped',
     'the trial report caps diagnostic messages at 300 characters',
   )
 })
+
+it('keeps the last verified status when a later poll is still in flight at the deadline', async () => {
+  const respond = stuckRunFetch({ runStatus: 'waiting_for_approval' })
+  let reads = 0
+  const result = await runStuckTask(async (url, init) => {
+    if (new URL(String(url)).pathname !== '/api/runs/' + runId)
+      return respond(url, init)
+    reads += 1
+    if (reads === 1) return respond(url, init)
+    // Later polls never answer, so the request's deadline signal ends them.
+    // AbortSignal.timeout does not keep Node running; the held timer does.
+    return new Promise<Response>((_, reject) => {
+      const hold = setTimeout(() => {}, 10_000)
+      init?.signal?.addEventListener('abort', () => {
+        clearTimeout(hold)
+        reject(init.signal?.reason)
+      })
+    })
+  })
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'deadline_reached')
+  assert.equal(result.error.runStatus, 'waiting_for_approval')
+  assert.equal(result.error.cleanupUnconfirmed, true)
+  assert.match(result.error.message, /last status was waiting_for_approval\./)
+})
