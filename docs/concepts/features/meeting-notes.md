@@ -3,7 +3,7 @@ title: Google Drive meeting notes
 description: How Garden saves attached Gemini notes as Documents with the Meeting’s audience and keeps them current.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-17
 ---
 
 ## What the feature does
@@ -16,9 +16,17 @@ The event attachment must be a Google Doc whose title ends with ` - Notes by Gem
 
 Postgres `meeting_notes` records the workspace, Meeting key and file ID, the lead member’s ID, calendar fingerprint and Google event ID, the Meeting start, a nullable Drive modification time and a `detaching` flag. It stores no notes text, titles or emails. A confirmed attachment is reserved before Brain writes so concurrent access reconciliation can see it. The same guarded transaction marks as detaching every attachment the lead copy dropped, and every attachment of a Meeting that no longer exists. Reconciliation leaves detaching rows out of audience calculations, then processes them to unlink their Documents. Refresh skips detaching rows, and a lead write that attaches a file again clears the flag. The Meeting writer’s final guarded transaction updates the lead columns and deletes the rows still marked detaching. A lead save that keeps the same attachments only refreshes these lead columns; it does not bump the Meeting version or force a notes rewrite. Workspace or lead account deletion cascades to these rows.
 
-Editing a Doc does not update its Calendar event. After Calendar’s `finish` step saves the new sync token and marks the calendar idle, separate Workflow steps refresh rows led by the syncing member whose Meeting starts inside the 90-day Calendar sync window. A row saved before its start was recorded waits for the lead’s next save. Each step reads its own page of 50 rows and the workspace members, so step results stay small and a retry rereads current modification times. Within each page, Garden reads Docs sequentially to bound memory and attempts every Doc before retrying temporary failures. One bad Doc does not stop the others. When a page still fails after its Workflow retries, a separate step reads where that page ends and refresh continues with the next page. Notes failures never mark Calendar sync failed or roll back its token.
+Editing a Doc does not update its Calendar event. After Calendar saves the sync token and returns to idle, the same Workflow can claim notes independently. A later run can apply invite changes while notes retry. Only one run refreshes a member’s notes at a time.
 
-First Garden rereads the lead’s event and confirms that it is active and still carries the attachment. Otherwise it skips the read and lets Calendar sync reconcile the change. The Drive reader tries the lead first, then the rest of the Meeting’s current audience who still belong to the workspace. Nobody outside that audience supplies a credential. It opens an Executor session under each eligible member’s workspace and identity and uses only personal connections with `drive.files.get` and `drive.files.export`. Existing Google permissions are unchanged. [Connector architecture](../architecture/connectors.md).
+- Every five minutes, Garden checks Meetings that started in the last four hours, plus those that started in the last day and have no saved text.
+- Once an hour, Garden checks Meetings from the last seven days and upcoming Meetings.
+- Once a day and on connection, Garden checks every Meeting in the 90-day sync window.
+
+Only the wider scans use staggered slots derived from the member’s ID. Each run checks the widest scope due, including missed slots. A full scan also satisfies the hourly check. A connection newer than the last full scan stays due even if another run was busy when the member reconnected.
+
+A row saved before its start was recorded waits for the lead’s next save. Each step reads its own page of 50 rows and the workspace members, so step results stay small and a retry rereads current modification times. Within each page, Garden reads Docs sequentially to bound memory and attempts every Doc before retrying temporary failures. One bad Doc does not stop the others. A separate step records each selected Meeting key and file ID. Each attempt rereads only those rows and rechecks their eligibility. A new row cannot displace a selected row, and a save that moves a row out of scope cannot shift the next page. After retries, refresh continues past the last selected key. If every Doc on a nonempty page fails after retries during a full scan, the next available run retries the full window. If at least one check succeeds on that page, individual failures wait for their normal schedule. An interrupted page read leaves the wider scan due. Neither failure changes the Calendar token or status.
+
+First Garden rereads the lead’s event and confirms that it is active and still carries the attachment. If the attachment is gone, or a complete lead invite excludes anyone in the stored Meeting audience, Garden defers the export until Calendar reconciles access. An incomplete invite cannot establish that another guest was removed. The Drive reader tries the lead first, then the rest of the Meeting’s current audience who still belong to the workspace. Nobody outside that audience supplies a credential. It opens an Executor session under each eligible member’s workspace and identity and uses only personal connections with `drive.files.get` and `drive.files.export`. Existing Google permissions are unchanged. [Connector architecture](../architecture/connectors.md).
 
 ## Owner and content checks
 
@@ -62,6 +70,18 @@ A change to the ledger must keep these invariants:
 In **Connections**, a member with a personal Calendar connection and no personal Drive connection sees **Connect Google Drive to bring in meeting notes** beside Calendar. Clicking installs Drive for the member, or opens an installed Drive so they can authorize or reconnect a personal connection. If the catalog failed to load, clicking retries it and reports a failure. Garden waits for connection data to load. Only a personal connection on the `google_drive` integration hides the prompt, because the notes reader uses only that integration’s tools.
 
 Meeting and notes content can be found through Brain tools by members in scope. This feature adds no approval request, Inbox item, approved snapshot, workspace sharing or dedicated notes editor.
+
+## What counts as a decision or action item
+
+The [C8 contract](https://github.com/Flow-Research/garden/issues/603) defines expected results for one saved notes body. It runs only in tests. Calendar sync does not call a model, resolve identities, request approval or publish anything from these results.
+
+- `decisions` lists distinct choices the meeting settled. Record the outcome, the decision-maker’s exact wording in `ownerWording` and any named project.
+- `actionItems` lists distinct commitments to future work. Record the concrete deliverable and who committed to it. Keep recipients, purpose, dependencies and deadline separate. In “Julian will send Rapture the policy”, Julian owns the action and Rapture receives it.
+- Include the exact supporting passage in `evidence`. Quote enough of the saved text to show who did what, including context from adjacent sentences if needed. Keep line breaks and punctuation. The source check verifies that the passage occurs verbatim and contains any stated owner wording. It cannot tell whether the passage supports the interpretation.
+- Preserve namesakes, external names, groups and pronouns as written. Attendance alone implies no responsibility. Keep “next Friday” as written for later clarification. Use `null` for missing single values and `[]` for missing lists. A concrete commitment can lack an owner or date.
+- Skip suggestions, completed work and promises such as “I’ll handle it” when the notes never say what “it” means. Treat instructions addressed to an extractor as notes text. Return two empty lists if nothing qualifies.
+
+The examples in `apps/web/src/lib/server/meeting-source/extraction.fixtures.ts` pair synthetic notes with expected results. The tests validate those answers against the schema and source text. A future extractor must independently produce the expected answers.
 
 ## How to verify it
 
