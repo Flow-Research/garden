@@ -1,0 +1,131 @@
+import { useState, type ReactNode } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { useWorkspaceId } from '@garden/app-state/hooks'
+import { Button } from '@garden/ui/components/ui/button'
+import { Checkbox } from '@garden/ui/components/ui/checkbox'
+import { Spinner } from '@garden/ui/components/ui/spinner'
+import {
+  saveDriveSyncSelection,
+  type DriveFolder,
+  type DriveSyncFolder,
+} from '@/lib/api/drive-sync'
+import { DriveFolderBranch } from './drive-folder-branch'
+import {
+  driveSyncKeys,
+  foldersById,
+  nestedTopLevelFolderIds,
+} from './drive-folder-query'
+
+export function DriveFolderPickerHeading() {
+  return (
+    <>
+      <h3 className="text-sm font-semibold text-foreground">
+        What Garden knows from it
+      </h3>
+      <p className="mt-1 max-w-prose text-sm text-muted-foreground">
+        Choose My Drive or specific folders. Garden copies Google Docs and Word
+        .docx files from those folders. Other files stay in Drive.
+      </p>
+    </>
+  )
+}
+
+export function DriveFolderPickerShell({ children }: { children: ReactNode }) {
+  return (
+    <section>
+      <DriveFolderPickerHeading />
+      {children}
+    </section>
+  )
+}
+
+export function DriveFolderChoiceForm({
+  initialFolders,
+}: {
+  initialFolders: readonly DriveSyncFolder[]
+}) {
+  const wsId = useWorkspaceId()
+  const queryClient = useQueryClient()
+  const [selected, setSelected] = useState(() => foldersById(initialFolders))
+  const myDrive = selected.has('root')
+  const nestedTopLevelIds = nestedTopLevelFolderIds(selected)
+
+  const saveMutation = useMutation({
+    mutationFn: () => saveDriveSyncSelection([...selected.values()]),
+    onSuccess: async (selection) => {
+      setSelected(foldersById(selection.folders))
+      await queryClient.invalidateQueries({
+        queryKey: driveSyncKeys.selection(wsId),
+      })
+      toast.success('Drive folder choice saved')
+    },
+    onError: (error) => {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : 'Could not save the Drive folder choice',
+      )
+    },
+  })
+
+  const toggleFolder = (
+    folder: DriveFolder,
+    checked: boolean,
+    topLevelFolderId: string,
+  ) => {
+    setSelected((current) => {
+      const next = new Map(current)
+      next.delete('root')
+      if (checked) {
+        next.set(folder.id, {
+          folderId: folder.id,
+          name: folder.name,
+          topLevelFolderId,
+        })
+      } else next.delete(folder.id)
+      return next
+    })
+  }
+
+  return (
+    <DriveFolderPickerShell>
+      <label
+        htmlFor="drive-my-drive"
+        className="mt-4 flex items-center gap-2 text-sm text-foreground"
+      >
+        <Checkbox
+          id="drive-my-drive"
+          checked={myDrive}
+          onCheckedChange={(checked) => {
+            setSelected(
+              checked === true
+                ? foldersById([{ folderId: 'root', name: 'My Drive' }])
+                : new Map(),
+            )
+          }}
+        />
+        My Drive
+      </label>
+      <div className="mt-3">
+        <DriveFolderBranch
+          parentId="root"
+          topLevelFolderId={undefined}
+          selected={selected}
+          nestedTopLevelIds={nestedTopLevelIds}
+          disabled={myDrive}
+          onToggle={toggleFolder}
+        />
+      </div>
+      <Button
+        className="mt-4"
+        size="sm"
+        disabled={saveMutation.isPending}
+        onClick={() => saveMutation.mutate()}
+      >
+        {saveMutation.isPending ? <Spinner aria-hidden="true" /> : null}
+        Save folder choice
+      </Button>
+    </DriveFolderPickerShell>
+  )
+}

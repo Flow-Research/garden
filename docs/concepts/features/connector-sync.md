@@ -68,6 +68,7 @@ Out of scope:
   `connector_sync_item` in `packages/db/src/schema/connector-sync.ts`.
 - Core `apps/web/src/lib/server/connector-sync/run.ts`.
 - Drive adapter `apps/web/src/lib/server/connector-sync/drive-adapter.ts`.
+- Drive reader `apps/web/src/lib/server/google-drive-sync-reader.ts`.
 - Workflow `apps/web/src/connector-sync-workflow.ts`.
 
 ## Data and permissions

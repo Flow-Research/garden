@@ -1,34 +1,32 @@
 import { Effect, Result, Schema } from 'effect'
-import {
-  ConnectionNotFoundError,
-  CredentialResolutionError,
-  ElicitationDeclinedError,
-  IntegrationSlug,
-  isToolResult,
-  ToolBlockedError,
-  ToolNotFoundError,
-  type ConnectionName,
-  type Tool,
-  type ToolError,
-} from '@executor-js/sdk/core'
+import type { ConnectionName, Tool, ToolError } from '@executor-js/sdk/core'
 import { z } from 'zod'
-import type { GardenExecutor } from './executor-runtime'
+import {
+  callPersonalGoogleDriveTool,
+  googleDriveUnavailable,
+  isGoogleDriveQuotaError,
+  isGoogleDriveUnavailableError,
+  listPersonalGoogleDriveTools,
+  personalGoogleDriveConnections,
+  type GoogleDriveExecutor,
+} from './google-drive-openapi'
 
-const integration = IntegrationSlug.make('google_drive')
 const listTool = 'drive.files.list'
 const metadataTool = 'drive.files.get'
 const folderMimeType = 'application/vnd.google-apps.folder'
 const googleDocMimeType = 'application/vnd.google-apps.document'
 const wordDocxMimeType =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const folderIdPattern = /^[A-Za-z0-9_-]+$/
+const maxParentWalk = 50
 
 /** Google Docs and Word `.docx` files are the Drive copies C6 can turn into text. */
 export const isCopyableDriveMimeType = (mimeType: string) =>
   mimeType === googleDocMimeType || mimeType === wordDocxMimeType
 
-const unavailable = { kind: 'unavailable' } as const
-const folderIdPattern = /^[A-Za-z0-9_-]+$/
-const maxParentWalk = 50
+/** Drive folder ids are unquoted tokens, plus the My Drive alias `root`. */
+export const isDriveFolderId = (value: string) =>
+  value === 'root' || folderIdPattern.test(value)
 
 const folderSchema = z.object({
   id: z.string().regex(folderIdPattern),
@@ -61,28 +59,6 @@ const metadataSchema = z.object({
   parents: z.array(z.string().regex(folderIdPattern)).optional(),
 })
 
-const googleErrorSchema = z.object({
-  error: z.object({
-    errors: z.array(z.object({ reason: z.string() })).optional(),
-    status: z.string().optional(),
-    details: z.array(z.object({ reason: z.string().optional() })).optional(),
-  }),
-})
-
-const authDetailsSchema = z.object({
-  upstream: z.object({ details: googleErrorSchema }),
-})
-
-type DriveExecutor = Pick<GardenExecutor, 'execute'> & {
-  readonly tools: Pick<GardenExecutor['tools'], 'list'>
-}
-
-type DriveToolName = typeof listTool | typeof metadataTool
-
-type DriveToolOutcome =
-  | { readonly kind: 'ok'; readonly value: unknown }
-  | typeof unavailable
-
 /** A failed Drive folder list that the caller may retry. */
 export class GoogleDriveFolderListError extends Schema.TaggedError<GoogleDriveFolderListError>()(
   'GoogleDriveFolderListError',
@@ -98,11 +74,6 @@ export type DriveFolderFile = {
   readonly id: string
   readonly name: string
   readonly copyable: boolean
-}
-
-export type DriveFolderPage = {
-  readonly folders: readonly DriveFolder[]
-  readonly nextPageToken?: string
 }
 
 export type DriveFolderContentsPage = {
@@ -122,191 +93,88 @@ const failed = (message: string) =>
 const unexpectedResponse = () =>
   failed('Google Drive returned an unexpected response.')
 
-/** Drive folder ids are unquoted tokens, plus the My Drive alias `root`. */
-export const isDriveFolderId = (value: string) =>
-  value === 'root' || folderIdPattern.test(value)
-
-const isPersonalDriveTool = (tool: Tool, name: DriveToolName) =>
-  tool.integration === integration &&
-  tool.owner === 'user' &&
-  tool.pluginId === 'openapi' &&
-  !tool.static &&
-  tool.name === name
-
-const mapExecuteError = (error: unknown) =>
-  error instanceof ConnectionNotFoundError ||
-  error instanceof ElicitationDeclinedError ||
-  error instanceof ToolBlockedError ||
-  error instanceof ToolNotFoundError ||
-  (error instanceof CredentialResolutionError && error.reauthRequired)
-    ? Effect.succeed(unavailable)
-    : failed('Google Drive request failed.')
-
 const mapProviderError = (error: ToolError) => {
-  const direct = googleErrorSchema.safeParse(error.details)
-  const auth = authDetailsSchema.safeParse(error.details)
-  const googleError = direct.data?.error ?? auth.data?.upstream.details.error
-  const reasons = [
-    ...(googleError?.errors ?? []),
-    ...(googleError?.details ?? []),
-  ].map(({ reason }) => reason ?? '')
-
-  if (
-    error.status === 403 &&
-    (googleError?.status === 'RESOURCE_EXHAUSTED' ||
-      reasons.some((reason) => /(?:limit|quota)_?exceeded$/i.test(reason)))
-  ) {
+  if (isGoogleDriveQuotaError(error)) {
     return failed('Google Drive quota exceeded.')
   }
-  if (
-    error.status === 401 ||
-    error.status === 403 ||
-    error.status === 404 ||
-    error.code === 'oauth_connection_missing' ||
-    error.code === 'oauth_reauth_required' ||
-    error.code === 'oauth_scope_insufficient'
-  ) {
-    return Effect.succeed(unavailable)
+  if (isGoogleDriveUnavailableError(error)) {
+    return Effect.succeed(googleDriveUnavailable)
   }
   return failed('Google Drive request failed.')
 }
 
-const callDriveTool = Effect.fn('GoogleDrive.call')(function* (
-  executor: Pick<DriveExecutor, 'execute'>,
+const callDriveTool = (
+  executor: Pick<GoogleDriveExecutor, 'execute'>,
   tools: readonly Tool[],
   connection: ConnectionName,
-  toolName: DriveToolName,
+  toolName: typeof listTool | typeof metadataTool,
   args: unknown,
-) {
-  const tool = tools.find(
-    (candidate) =>
-      candidate.name === toolName &&
-      candidate.connection === connection &&
-      isPersonalDriveTool(candidate, toolName),
+) =>
+  callPersonalGoogleDriveTool(
+    executor,
+    tools,
+    connection,
+    toolName,
+    args,
+    failed,
+    mapProviderError,
   )
-  if (!tool) return unavailable
 
-  return yield* executor.execute(tool.address, args).pipe(
-    Effect.matchEffect({
-      onFailure: mapExecuteError,
-      onSuccess: (
-        result,
-      ): Effect.Effect<DriveToolOutcome, GoogleDriveFolderListError> => {
-        if (!isToolResult(result)) return unexpectedResponse()
-        return result.ok
-          ? Effect.succeed({ kind: 'ok', value: result.data } as const)
-          : mapProviderError(result.error)
-      },
-    }),
-  )
+const listPage = Effect.fn('GoogleDrive.listConnectionPage')(function* <
+  T extends { files: readonly unknown[]; nextPageToken?: string },
+>(
+  executor: GoogleDriveExecutor,
+  tools: readonly Tool[],
+  connection: ConnectionName,
+  query: string,
+  schema: z.ZodType<T>,
+  pageToken?: string,
+) {
+  const listed = yield* callDriveTool(executor, tools, connection, listTool, {
+    q: query,
+    fields: 'nextPageToken, files(id, name, mimeType, trashed)',
+    pageSize: 100,
+    spaces: 'drive',
+    corpora: 'user',
+    ...(pageToken === undefined ? {} : { pageToken }),
+  })
+  if (listed.kind === 'unavailable') return listed
+  const parsed = schema.safeParse(listed.value)
+  if (!parsed.success) return yield* unexpectedResponse()
+  return { kind: 'page' as const, page: parsed.data }
 })
 
-const listPersonalDriveTools = (executor: DriveExecutor) =>
-  executor.tools
-    .list({ integration, owner: 'user', includeBlocked: true })
-    .pipe(
-      Effect.mapError(
-        () =>
-          new GoogleDriveFolderListError({
-            message: 'Google Drive tools could not be listed.',
-          }),
-      ),
-    )
-
-const listConnections = (tools: readonly Tool[], toolName: DriveToolName) => [
-  ...new Set(
-    tools
-      .filter((tool) => isPersonalDriveTool(tool, toolName))
-      .map((tool) => tool.connection),
-  ),
-]
-
-const listConnectionFolders = Effect.fn('GoogleDrive.listConnectionFolders')(
-  function* (
-    executor: DriveExecutor,
+const firstReady = Effect.fn('GoogleDrive.firstReady')(function* <
+  A extends { readonly kind: string },
+>(
+  executor: GoogleDriveExecutor,
+  toolName: typeof listTool | typeof metadataTool,
+  attempt: (
     tools: readonly Tool[],
     connection: ConnectionName,
-    parentId: string,
-    pageToken?: string,
-  ) {
-    const listed = yield* callDriveTool(executor, tools, connection, listTool, {
-      q: `'${parentId}' in parents and mimeType = '${folderMimeType}' and trashed = false`,
-      fields: 'nextPageToken, files(id, name, mimeType, trashed)',
-      pageSize: 100,
-      spaces: 'drive',
-      corpora: 'user',
-      ...(pageToken === undefined ? {} : { pageToken }),
-    })
-    if (listed.kind === 'unavailable') return listed
-
-    const parsed = folderPageSchema.safeParse(listed.value)
-    if (!parsed.success) return yield* unexpectedResponse()
-
-    return {
-      kind: 'page' as const,
-      page: {
-        folders: parsed.data.files
-          .filter((file) => file.trashed !== true)
-          .map((file) => ({ id: file.id, name: file.name })),
-        ...(parsed.data.nextPageToken === undefined
-          ? {}
-          : { nextPageToken: parsed.data.nextPageToken }),
-      },
+  ) => Effect.Effect<
+    A | typeof googleDriveUnavailable,
+    GoogleDriveFolderListError
+  >,
+) {
+  const tools = yield* listPersonalGoogleDriveTools(
+    executor,
+    (message) => new GoogleDriveFolderListError({ message }),
+  )
+  let failure: GoogleDriveFolderListError | undefined
+  for (const connection of personalGoogleDriveConnections(tools, toolName)) {
+    const result = yield* Effect.result(attempt(tools, connection))
+    if (Result.isFailure(result)) {
+      failure ??= result.failure
+    } else if (result.success.kind !== 'unavailable') {
+      return result.success
     }
-  },
-)
-
-const listConnectionContents = Effect.fn('GoogleDrive.listConnectionContents')(
-  function* (
-    executor: DriveExecutor,
-    tools: readonly Tool[],
-    connection: ConnectionName,
-    parentId: string,
-    pageToken?: string,
-  ) {
-    const listed = yield* callDriveTool(executor, tools, connection, listTool, {
-      q: `'${parentId}' in parents and trashed = false`,
-      fields: 'nextPageToken, files(id, name, mimeType, trashed)',
-      pageSize: 100,
-      spaces: 'drive',
-      corpora: 'user',
-      ...(pageToken === undefined ? {} : { pageToken }),
-    })
-    if (listed.kind === 'unavailable') return listed
-
-    const parsed = contentsPageSchema.safeParse(listed.value)
-    if (!parsed.success) return yield* unexpectedResponse()
-
-    const folders: DriveFolder[] = []
-    const files: DriveFolderFile[] = []
-    for (const child of parsed.data.files) {
-      if (child.trashed === true) continue
-      if (child.mimeType === folderMimeType) {
-        folders.push({ id: child.id, name: child.name })
-        continue
-      }
-      files.push({
-        id: child.id,
-        name: child.name,
-        copyable: isCopyableDriveMimeType(child.mimeType),
-      })
-    }
-
-    return {
-      kind: 'page' as const,
-      page: {
-        folders,
-        files,
-        ...(parsed.data.nextPageToken === undefined
-          ? {}
-          : { nextPageToken: parsed.data.nextPageToken }),
-      },
-    }
-  },
-)
+  }
+  return failure ? yield* failure : googleDriveUnavailable
+})
 
 const readMetadata = Effect.fn('GoogleDrive.readMetadata')(function* (
-  executor: DriveExecutor,
+  executor: GoogleDriveExecutor,
   tools: readonly Tool[],
   connection: ConnectionName,
   fileId: string,
@@ -326,7 +194,7 @@ const readMetadata = Effect.fn('GoogleDrive.readMetadata')(function* (
 
 const resolveTopLevelFolder = Effect.fn('GoogleDrive.resolveTopLevel')(
   function* (
-    executor: DriveExecutor,
+    executor: GoogleDriveExecutor,
     tools: readonly Tool[],
     connection: ConnectionName,
     folderId: string,
@@ -361,33 +229,38 @@ const resolveTopLevelFolder = Effect.fn('GoogleDrive.resolveTopLevel')(
  */
 export const listGoogleDriveFolders = Effect.fn('GoogleDrive.listFolderPage')(
   function* (
-    executor: DriveExecutor,
+    executor: GoogleDriveExecutor,
     input: { readonly parentId: string; readonly pageToken?: string },
   ) {
     if (!isDriveFolderId(input.parentId)) {
       return yield* failed('Drive folder id is invalid.')
     }
-
-    const tools = yield* listPersonalDriveTools(executor)
-    const connections = listConnections(tools, listTool)
-    let failure: GoogleDriveFolderListError | undefined
-    for (const connection of connections) {
-      const result = yield* Effect.result(
-        listConnectionFolders(
-          executor,
-          tools,
-          connection,
-          input.parentId,
-          input.pageToken,
+    return yield* firstReady(executor, listTool, (tools, connection) =>
+      listPage(
+        executor,
+        tools,
+        connection,
+        `'${input.parentId}' in parents and mimeType = '${folderMimeType}' and trashed = false`,
+        folderPageSchema,
+        input.pageToken,
+      ).pipe(
+        Effect.map((listed) =>
+          listed.kind === 'unavailable'
+            ? listed
+            : {
+                kind: 'page' as const,
+                page: {
+                  folders: listed.page.files
+                    .filter((file) => file.trashed !== true)
+                    .map((file) => ({ id: file.id, name: file.name })),
+                  ...(listed.page.nextPageToken === undefined
+                    ? {}
+                    : { nextPageToken: listed.page.nextPageToken }),
+                },
+              },
         ),
-      )
-      if (Result.isFailure(result)) {
-        failure ??= result.failure
-      } else if (result.success.kind !== 'unavailable') {
-        return result.success
-      }
-    }
-    return failure ? yield* failure : unavailable
+      ),
+    )
   },
 )
 
@@ -398,33 +271,50 @@ export const listGoogleDriveFolders = Effect.fn('GoogleDrive.listFolderPage')(
 export const listGoogleDriveFolderContents = Effect.fn(
   'GoogleDrive.listFolderContents',
 )(function* (
-  executor: DriveExecutor,
+  executor: GoogleDriveExecutor,
   input: { readonly parentId: string; readonly pageToken?: string },
 ) {
   if (!isDriveFolderId(input.parentId)) {
     return yield* failed('Drive folder id is invalid.')
   }
-
-  const tools = yield* listPersonalDriveTools(executor)
-  const connections = listConnections(tools, listTool)
-  let failure: GoogleDriveFolderListError | undefined
-  for (const connection of connections) {
-    const result = yield* Effect.result(
-      listConnectionContents(
-        executor,
-        tools,
-        connection,
-        input.parentId,
-        input.pageToken,
-      ),
-    )
-    if (Result.isFailure(result)) {
-      failure ??= result.failure
-    } else if (result.success.kind !== 'unavailable') {
-      return result.success
-    }
-  }
-  return failure ? yield* failure : unavailable
+  return yield* firstReady(executor, listTool, (tools, connection) =>
+    listPage(
+      executor,
+      tools,
+      connection,
+      `'${input.parentId}' in parents and trashed = false`,
+      contentsPageSchema,
+      input.pageToken,
+    ).pipe(
+      Effect.map((listed) => {
+        if (listed.kind === 'unavailable') return listed
+        const folders: DriveFolder[] = []
+        const files: DriveFolderFile[] = []
+        for (const child of listed.page.files) {
+          if (child.trashed === true) continue
+          if (child.mimeType === folderMimeType) {
+            folders.push({ id: child.id, name: child.name })
+            continue
+          }
+          files.push({
+            id: child.id,
+            name: child.name,
+            copyable: isCopyableDriveMimeType(child.mimeType),
+          })
+        }
+        return {
+          kind: 'page' as const,
+          page: {
+            folders,
+            files,
+            ...(listed.page.nextPageToken === undefined
+              ? {}
+              : { nextPageToken: listed.page.nextPageToken }),
+          },
+        }
+      }),
+    ),
+  )
 })
 
 /**
@@ -433,7 +323,7 @@ export const listGoogleDriveFolderContents = Effect.fn(
  */
 export const resolveGoogleDriveTopLevelFolders = Effect.fn(
   'GoogleDrive.resolveTopLevelFolders',
-)(function* (executor: DriveExecutor, folderIds: readonly string[]) {
+)(function* (executor: GoogleDriveExecutor, folderIds: readonly string[]) {
   const uniqueIds = [...new Set(folderIds.filter((id) => id !== 'root'))]
   if (uniqueIds.length === 0) {
     return { kind: 'resolved' as const, folders: [] }
@@ -442,38 +332,26 @@ export const resolveGoogleDriveTopLevelFolders = Effect.fn(
     return yield* failed('Drive folder id is invalid.')
   }
 
-  const tools = yield* listPersonalDriveTools(executor)
-  const connections = listConnections(tools, metadataTool)
-  let failure: GoogleDriveFolderListError | undefined
-  for (const connection of connections) {
-    const resolved = yield* Effect.result(
-      Effect.gen(function* () {
-        const myDrive = yield* readMetadata(executor, tools, connection, 'root')
-        if (myDrive.kind === 'unavailable') return myDrive
-
-        const folders: DriveTopLevelFolder[] = []
-        for (const folderId of uniqueIds) {
-          const topLevel = yield* resolveTopLevelFolder(
-            executor,
-            tools,
-            connection,
-            folderId,
-            myDrive.metadata.id,
-          )
-          if (topLevel.kind === 'unavailable') return topLevel
-          folders.push({
-            folderId,
-            topLevelFolderId: topLevel.topLevelFolderId,
-          })
-        }
-        return { kind: 'resolved' as const, folders }
-      }),
-    )
-    if (Result.isFailure(resolved)) {
-      failure ??= resolved.failure
-    } else if (resolved.success.kind !== 'unavailable') {
-      return resolved.success
-    }
-  }
-  return failure ? yield* failure : unavailable
+  return yield* firstReady(executor, metadataTool, (tools, connection) =>
+    Effect.gen(function* () {
+      const myDrive = yield* readMetadata(executor, tools, connection, 'root')
+      if (myDrive.kind === 'unavailable') return myDrive
+      const folders: DriveTopLevelFolder[] = []
+      for (const folderId of uniqueIds) {
+        const topLevel = yield* resolveTopLevelFolder(
+          executor,
+          tools,
+          connection,
+          folderId,
+          myDrive.metadata.id,
+        )
+        if (topLevel.kind === 'unavailable') return topLevel
+        folders.push({
+          folderId,
+          topLevelFolderId: topLevel.topLevelFolderId,
+        })
+      }
+      return { kind: 'resolved' as const, folders }
+    }),
+  )
 })

@@ -49,8 +49,9 @@ Out of scope:
 
 - Choice table `connector_sync_choice` in `packages/db/src/schema/connector-sync.ts`.
 - Folder list reader `apps/web/src/lib/server/google-drive-folder-reader.ts`.
+- Shared personal Drive OpenAPI calls `apps/web/src/lib/server/google-drive-openapi.ts`.
 - Routes `apps/web/src/routes/api/drive-sync/folders.ts` and `apps/web/src/routes/api/drive-sync/selection.ts`.
-- Picker `apps/web/src/features/connections/components/drive-folder-picker.tsx` on the **My Drive** tab in the Drive Manage drawer.
+- Picker `apps/web/src/features/connections/components/drive-folder-picker.tsx` on the **My Drive** tab in the Drive Manage drawer. Choice form, folder branch, and folder rows live beside it.
 - Tab switcher `apps/web/src/features/connections/components/manage-drawer-body.tsx`.
 
 ## Data and permissions

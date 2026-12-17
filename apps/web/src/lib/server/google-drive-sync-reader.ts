@@ -1,19 +1,17 @@
 import { extractText, FileFormat } from '@garden/brain/services/extractor'
 import { Effect, Encoding, Result, Schema } from 'effect'
-import {
-  ConnectionNotFoundError,
-  CredentialResolutionError,
-  ElicitationDeclinedError,
-  IntegrationSlug,
-  isToolResult,
-  ToolBlockedError,
-  ToolNotFoundError,
-  type ConnectionName,
-  type Tool,
-  type ToolError,
-} from '@executor-js/sdk/core'
+import type { ConnectionName, Tool, ToolError } from '@executor-js/sdk/core'
 import { z } from 'zod'
-import type { GardenExecutor } from './executor-runtime'
+import {
+  callPersonalGoogleDriveTool,
+  googleDriveUnavailable,
+  googleDriveErrorReasons,
+  isGoogleDriveQuotaError,
+  isGoogleDriveUnavailableError,
+  listPersonalGoogleDriveTools,
+  personalGoogleDriveConnections,
+  type GoogleDriveExecutor,
+} from './google-drive-openapi'
 import {
   isCopyableDriveMimeType,
   isDriveFolderId,
@@ -21,13 +19,11 @@ import {
 } from './google-drive-folder-reader'
 import { removeEmails } from './meeting-source/plan'
 
-const integration = IntegrationSlug.make('google_drive')
 const listTool = 'drive.files.list'
 const metadataTool = 'drive.files.get'
 const exportTool = 'drive.files.export'
 const googleDocMimeType = 'application/vnd.google-apps.document'
 const textMimeType = 'text/plain'
-const unavailable = { kind: 'unavailable' } as const
 
 const fileSchema = z.object({
   id: z.string().min(1),
@@ -64,27 +60,6 @@ const exportedFileSchema = toolFileSchema.extend({
   mimeType: z.string().regex(/^text\/plain(?:\s*;|$)/i),
 })
 
-const googleErrorSchema = z.object({
-  error: z.object({
-    errors: z.array(z.object({ reason: z.string() })).optional(),
-    status: z.string().optional(),
-    details: z.array(z.object({ reason: z.string().optional() })).optional(),
-  }),
-})
-
-const authDetailsSchema = z.object({
-  upstream: z.object({ details: googleErrorSchema }),
-})
-
-type DriveExecutor = Pick<GardenExecutor, 'execute'> & {
-  readonly tools: Pick<GardenExecutor['tools'], 'list'>
-}
-
-type DriveToolName = typeof listTool | typeof metadataTool | typeof exportTool
-type DriveToolOutcome =
-  | { readonly kind: 'ok'; readonly value: unknown }
-  | typeof unavailable
-
 export class GoogleDriveSyncError extends Schema.TaggedError<GoogleDriveSyncError>()(
   'GoogleDriveSyncError',
   { message: Schema.String },
@@ -104,7 +79,7 @@ export type DriveSyncRead =
       readonly version: string
     }
   | { readonly kind: 'changed' }
-  | typeof unavailable
+  | typeof googleDriveUnavailable
 
 const failed = (message: string) =>
   Effect.fail(new GoogleDriveSyncError({ message }))
@@ -112,106 +87,47 @@ const failed = (message: string) =>
 const unexpectedResponse = () =>
   failed('Google Drive returned an unexpected response.')
 
-const isDriveSyncTool = (tool: Tool, name: DriveToolName) =>
-  tool.integration === integration &&
-  tool.owner === 'user' &&
-  tool.pluginId === 'openapi' &&
-  !tool.static &&
-  tool.name === name
-
-const mapExecuteError = (error: unknown) =>
-  error instanceof ConnectionNotFoundError ||
-  error instanceof ElicitationDeclinedError ||
-  error instanceof ToolBlockedError ||
-  error instanceof ToolNotFoundError ||
-  (error instanceof CredentialResolutionError && error.reauthRequired)
-    ? Effect.succeed(unavailable)
-    : failed('Google Drive request failed.')
-
-const mapProviderError = (toolName: DriveToolName, error: ToolError) => {
-  const direct = googleErrorSchema.safeParse(error.details)
-  const auth = authDetailsSchema.safeParse(error.details)
-  const googleError = direct.data?.error ?? auth.data?.upstream.details.error
-  const reasons = [
-    ...(googleError?.errors ?? []),
-    ...(googleError?.details ?? []),
-  ].map(({ reason }) => reason ?? '')
-
-  if (toolName === exportTool && reasons.includes('exportSizeLimitExceeded')) {
+const mapProviderError = (toolName: string, error: ToolError) => {
+  if (
+    toolName === exportTool &&
+    googleDriveErrorReasons(error).reasons.includes('exportSizeLimitExceeded')
+  ) {
     return Effect.succeed({ kind: 'skip' } as const)
   }
-  if (
-    error.status === 403 &&
-    (googleError?.status === 'RESOURCE_EXHAUSTED' ||
-      reasons.some((reason) => /(?:limit|quota)_?exceeded$/i.test(reason)))
-  ) {
+  if (isGoogleDriveQuotaError(error)) {
     return failed('Google Drive quota exceeded.')
   }
-  if (
-    error.status === 401 ||
-    error.status === 403 ||
-    error.status === 404 ||
-    error.code === 'oauth_connection_missing' ||
-    error.code === 'oauth_reauth_required' ||
-    error.code === 'oauth_scope_insufficient'
-  ) {
-    return Effect.succeed(unavailable)
+  if (isGoogleDriveUnavailableError(error)) {
+    return Effect.succeed(googleDriveUnavailable)
   }
   return failed('Google Drive request failed.')
 }
 
-const callDriveTool = Effect.fn('GoogleDriveSync.call')(function* (
-  executor: Pick<DriveExecutor, 'execute'>,
+const callDriveTool = (
+  executor: Pick<GoogleDriveExecutor, 'execute'>,
   tools: readonly Tool[],
   connection: ConnectionName,
-  toolName: DriveToolName,
+  toolName: typeof listTool | typeof metadataTool | typeof exportTool,
   args: unknown,
-) {
-  const tool = tools.find(
-    (candidate) =>
-      candidate.name === toolName &&
-      candidate.connection === connection &&
-      isDriveSyncTool(candidate, toolName),
+) =>
+  callPersonalGoogleDriveTool(
+    executor,
+    tools,
+    connection,
+    toolName,
+    args,
+    failed,
+    (error) => mapProviderError(toolName, error),
   )
-  if (!tool) return unavailable
 
-  return yield* executor.execute(tool.address, args).pipe(
-    Effect.matchEffect({
-      onFailure: mapExecuteError,
-      onSuccess: (
-        result,
-      ): Effect.Effect<
-        DriveToolOutcome | { readonly kind: 'skip' },
-        GoogleDriveSyncError
-      > => {
-        if (!isToolResult(result)) return unexpectedResponse()
-        return result.ok
-          ? Effect.succeed({ kind: 'ok', value: result.data } as const)
-          : mapProviderError(toolName, result.error)
-      },
-    }),
+const listTools = (executor: GoogleDriveExecutor) =>
+  listPersonalGoogleDriveTools(
+    executor,
+    (message) => new GoogleDriveSyncError({ message }),
   )
-})
-
-const listTools = (executor: DriveExecutor) =>
-  executor.tools
-    .list({ integration, owner: 'user', includeBlocked: true })
-    .pipe(
-      Effect.mapError(
-        () =>
-          new GoogleDriveSyncError({
-            message: 'Google Drive tools could not be listed.',
-          }),
-      ),
-    )
-
-const firstConnection = (tools: readonly Tool[]) => {
-  const match = tools.find((tool) => isDriveSyncTool(tool, listTool))
-  return match?.connection
-}
 
 const listFilePage = Effect.fn('GoogleDriveSync.listPage')(function* (
-  executor: DriveExecutor,
+  executor: GoogleDriveExecutor,
   tools: readonly Tool[],
   connection: ConnectionName,
   folderId: string,
@@ -234,7 +150,7 @@ const listFilePage = Effect.fn('GoogleDriveSync.listPage')(function* (
 })
 
 const listAllFilesInFolder = Effect.fn('GoogleDriveSync.listFolder')(function* (
-  executor: DriveExecutor,
+  executor: GoogleDriveExecutor,
   tools: readonly Tool[],
   connection: ConnectionName,
   folderId: string,
@@ -257,7 +173,7 @@ const listAllFilesInFolder = Effect.fn('GoogleDriveSync.listFolder')(function* (
 })
 
 const expandFolders = Effect.fn('GoogleDriveSync.expandFolders')(function* (
-  executor: DriveExecutor,
+  executor: GoogleDriveExecutor,
   sourceIds: readonly string[],
 ) {
   const folders = new Set<string>()
@@ -308,7 +224,7 @@ const decodeToolFileBytes = (
 
 /** Lists Google Docs and Word `.docx` files in the chosen folders, including nested folders. */
 export const listGoogleDriveSyncItems = Effect.fn('GoogleDriveSync.listItems')(
-  function* (executor: DriveExecutor, sourceIds: readonly string[]) {
+  function* (executor: GoogleDriveExecutor, sourceIds: readonly string[]) {
     if (sourceIds.length === 0) {
       return { kind: 'items' as const, items: [] as DriveSyncFile[] }
     }
@@ -316,8 +232,8 @@ export const listGoogleDriveSyncItems = Effect.fn('GoogleDriveSync.listItems')(
     if (expanded.kind === 'unavailable') return expanded
 
     const tools = yield* listTools(executor)
-    const connection = firstConnection(tools)
-    if (connection === undefined) return unavailable
+    const connection = personalGoogleDriveConnections(tools, listTool)[0]
+    if (connection === undefined) return googleDriveUnavailable
 
     const items = new Map<string, DriveSyncFile>()
     for (const folderId of expanded.folders) {
@@ -338,7 +254,7 @@ export const listGoogleDriveSyncItems = Effect.fn('GoogleDriveSync.listItems')(
 )
 
 const readConnection = Effect.fn('GoogleDriveSync.readConnection')(function* (
-  executor: DriveExecutor,
+  executor: GoogleDriveExecutor,
   tools: readonly Tool[],
   connection: ConnectionName,
   fileId: string,
@@ -437,17 +353,15 @@ const readConnection = Effect.fn('GoogleDriveSync.readConnection')(function* (
 /** Reads one Google Doc or Word `.docx` as text through the member's personal Drive. */
 export const readGoogleDriveSyncItem = Effect.fn('GoogleDriveSync.readItem')(
   function* (
-    executor: DriveExecutor,
+    executor: GoogleDriveExecutor,
     input: { readonly fileId: string; readonly previousVersion?: string },
   ) {
     const tools = yield* listTools(executor)
-    const connections = new Set(
-      tools
-        .filter((tool) => isDriveSyncTool(tool, metadataTool))
-        .map((tool) => tool.connection),
-    )
     let failure: GoogleDriveSyncError | undefined
-    for (const connection of connections) {
+    for (const connection of personalGoogleDriveConnections(
+      tools,
+      metadataTool,
+    )) {
       const result = yield* Effect.result(
         readConnection(
           executor,
@@ -463,6 +377,6 @@ export const readGoogleDriveSyncItem = Effect.fn('GoogleDriveSync.readItem')(
         return result.success
       }
     }
-    return failure ? yield* failure : unavailable
+    return failure ? yield* failure : googleDriveUnavailable
   },
 )
