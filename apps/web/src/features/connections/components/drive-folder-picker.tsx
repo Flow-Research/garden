@@ -11,6 +11,7 @@ import {
   listDriveFolders,
   saveDriveSyncSelection,
   type DriveFolder,
+  type DriveFolderFile,
   type DriveSyncFolder,
 } from '@/lib/api/drive-sync'
 
@@ -20,7 +21,7 @@ const driveSyncKeys = {
     ['workspaces', wsId, 'drive-sync', 'folders', parentId] as const,
 }
 
-/** Lets a member choose which personal Drive folders Garden will copy later. */
+/** Lets a member choose which personal Drive folders Garden will copy. */
 export function DriveFolderPicker() {
   const wsId = useWorkspaceId()
   const selectionQuery = useQuery({
@@ -30,7 +31,7 @@ export function DriveFolderPicker() {
 
   if (selectionQuery.isPending) {
     return (
-      <section className="mt-8 border-t pt-6">
+      <section>
         <PickerHeading />
         <p className="mt-3 text-sm text-muted-foreground">
           Loading folder choice…
@@ -40,7 +41,7 @@ export function DriveFolderPicker() {
   }
   if (selectionQuery.isError) {
     return (
-      <section className="mt-8 border-t pt-6">
+      <section>
         <PickerHeading />
         <p className="mt-3 text-sm text-muted-foreground">
           Garden could not load the Drive folder choice.
@@ -75,8 +76,8 @@ function PickerHeading() {
         What Garden knows from it
       </h3>
       <p className="mt-1 max-w-prose text-sm text-muted-foreground">
-        Choose My Drive or specific folders. Garden stores the choice now and
-        copies files in a later step.
+        Choose My Drive or specific folders. Garden copies Google Docs from
+        those folders. Other files stay in Drive.
       </p>
     </>
   )
@@ -91,6 +92,7 @@ function DriveFolderChoiceForm({
   const queryClient = useQueryClient()
   const [selected, setSelected] = useState(() => foldersById(initialFolders))
   const myDrive = selected.has('root')
+  const nestedTopLevelIds = nestedTopLevelFolderIds(selected)
 
   const saveMutation = useMutation({
     mutationFn: () => saveDriveSyncSelection([...selected.values()]),
@@ -111,7 +113,7 @@ function DriveFolderChoiceForm({
   })
 
   return (
-    <section className="mt-8 border-t pt-6">
+    <section>
       <PickerHeading />
       <label className="mt-4 flex items-center gap-2 text-sm text-foreground">
         <Checkbox
@@ -129,15 +131,21 @@ function DriveFolderChoiceForm({
       <div className="mt-3">
         <DriveFolderBranch
           parentId="root"
+          topLevelFolderId={undefined}
           selected={selected}
+          nestedTopLevelIds={nestedTopLevelIds}
           disabled={myDrive}
-          onToggle={(folder, checked) => {
+          onToggle={(folder, checked, topLevelFolderId) => {
             setSelected((current) => {
               const next = new Map(current)
               next.delete('root')
-              if (checked)
-                next.set(folder.id, { folderId: folder.id, name: folder.name })
-              else next.delete(folder.id)
+              if (checked) {
+                next.set(folder.id, {
+                  folderId: folder.id,
+                  name: folder.name,
+                  topLevelFolderId,
+                })
+              } else next.delete(folder.id)
               return next
             })
           }}
@@ -158,18 +166,27 @@ function DriveFolderChoiceForm({
 
 function DriveFolderBranch({
   parentId,
+  topLevelFolderId,
   selected,
+  nestedTopLevelIds,
   disabled,
   onToggle,
 }: {
   parentId: string
+  topLevelFolderId: string | undefined
   selected: ReadonlyMap<string, DriveSyncFolder>
+  nestedTopLevelIds: ReadonlySet<string>
   disabled: boolean
-  onToggle: (folder: DriveFolder, checked: boolean) => void
+  onToggle: (
+    folder: DriveFolder,
+    checked: boolean,
+    topLevelFolderId: string,
+  ) => void
 }) {
   const wsId = useWorkspaceId()
   const [pageToken, setPageToken] = useState<string | undefined>()
-  const [loaded, setLoaded] = useState<DriveFolder[]>([])
+  const [loadedFolders, setLoadedFolders] = useState<DriveFolder[]>([])
+  const [loadedFiles, setLoadedFiles] = useState<DriveFolderFile[]>([])
   const query = useQuery({
     queryKey: [...driveSyncKeys.folders(wsId, parentId), pageToken ?? ''],
     queryFn: () =>
@@ -179,12 +196,13 @@ function DriveFolderBranch({
       }),
   })
 
-  const folders = mergeFolders(loaded, query.data?.folders ?? [])
+  const folders = mergeById(loadedFolders, query.data?.folders ?? [])
+  const files = mergeById(loadedFiles, query.data?.files ?? [])
 
-  if (query.isPending && folders.length === 0) {
+  if (query.isPending && folders.length === 0 && files.length === 0) {
     return <p className="text-sm text-muted-foreground">Loading folders…</p>
   }
-  if (query.isError && folders.length === 0) {
+  if (query.isError && folders.length === 0 && files.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
         Garden could not list Drive folders.{' '}
@@ -198,22 +216,32 @@ function DriveFolderBranch({
       </p>
     )
   }
-  if (folders.length === 0) {
-    return parentId === 'root' ? (
-      <p className="text-sm text-muted-foreground">No folders in My Drive.</p>
-    ) : null
+  if (folders.length === 0 && files.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {parentId === 'root' ? 'Nothing in My Drive.' : 'This folder is empty.'}
+      </p>
+    )
   }
 
   return (
     <ul className="space-y-1">
-      {folders.map((folder) => (
-        <DriveFolderRow
-          key={folder.id}
-          folder={folder}
-          selected={selected}
-          disabled={disabled}
-          onToggle={onToggle}
-        />
+      {folders.map((folder) => {
+        const folderTopLevelId = topLevelFolderId ?? folder.id
+        return (
+          <DriveFolderRow
+            key={folder.id}
+            folder={folder}
+            selected={selected}
+            nestedTopLevelIds={nestedTopLevelIds}
+            topLevelFolderId={folderTopLevelId}
+            disabled={disabled}
+            onToggle={onToggle}
+          />
+        )
+      })}
+      {files.map((file) => (
+        <DriveFolderFileRow key={file.id} file={file} />
       ))}
       {query.data?.nextPageToken ? (
         <li>
@@ -223,11 +251,12 @@ function DriveFolderBranch({
             className="h-7 px-2 text-xs"
             disabled={query.isFetching}
             onClick={() => {
-              setLoaded(folders)
+              setLoadedFolders(folders)
+              setLoadedFiles(files)
               setPageToken(query.data.nextPageToken)
             }}
           >
-            Load more folders
+            Load more
           </Button>
         </li>
       ) : null}
@@ -238,16 +267,28 @@ function DriveFolderBranch({
 function DriveFolderRow({
   folder,
   selected,
+  nestedTopLevelIds,
+  topLevelFolderId,
   disabled,
   onToggle,
 }: {
   folder: DriveFolder
   selected: ReadonlyMap<string, DriveSyncFolder>
+  nestedTopLevelIds: ReadonlySet<string>
+  topLevelFolderId: string
   disabled: boolean
-  onToggle: (folder: DriveFolder, checked: boolean) => void
+  onToggle: (
+    folder: DriveFolder,
+    checked: boolean,
+    topLevelFolderId: string,
+  ) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const checked = disabled || selected.has(folder.id)
+  const nestedSelected =
+    folder.id === topLevelFolderId &&
+    nestedTopLevelIds.has(folder.id) &&
+    !checked
 
   return (
     <li>
@@ -269,16 +310,26 @@ function DriveFolderRow({
           <Checkbox
             checked={checked}
             disabled={disabled}
-            onCheckedChange={(value) => onToggle(folder, value === true)}
+            onCheckedChange={(value) =>
+              onToggle(folder, value === true, topLevelFolderId)
+            }
           />
           <span className="truncate">{folder.name}</span>
+          {nestedSelected ? (
+            <span
+              className="size-1.5 shrink-0 rounded-full bg-foreground"
+              aria-label={`${folder.name} contains a selected folder`}
+            />
+          ) : null}
         </label>
       </div>
       {expanded ? (
         <div className="ml-6 mt-1">
           <DriveFolderBranch
             parentId={folder.id}
+            topLevelFolderId={topLevelFolderId}
             selected={selected}
+            nestedTopLevelIds={nestedTopLevelIds}
             disabled={disabled || selected.has(folder.id)}
             onToggle={onToggle}
           />
@@ -288,14 +339,40 @@ function DriveFolderRow({
   )
 }
 
+function DriveFolderFileRow({ file }: { file: DriveFolderFile }) {
+  return (
+    <li className="flex items-center gap-2 py-0.5 pl-7 text-sm text-muted-foreground">
+      <span className="min-w-0 flex-1 truncate">{file.name}</span>
+      <span className="shrink-0 text-xs">
+        {file.copyable ? 'Copies' : 'Skipped'}
+      </span>
+    </li>
+  )
+}
+
 function foldersById(folders: readonly DriveSyncFolder[]) {
   return new Map(folders.map((folder) => [folder.folderId, folder]))
 }
 
-function mergeFolders(
-  loaded: readonly DriveFolder[],
-  page: readonly DriveFolder[],
+function nestedTopLevelFolderIds(
+  selected: ReadonlyMap<string, DriveSyncFolder>,
 ) {
-  const seen = new Set(loaded.map((folder) => folder.id))
-  return [...loaded, ...page.filter((folder) => !seen.has(folder.id))]
+  const ids = new Set<string>()
+  for (const folder of selected.values()) {
+    if (
+      folder.topLevelFolderId !== undefined &&
+      folder.topLevelFolderId !== folder.folderId
+    ) {
+      ids.add(folder.topLevelFolderId)
+    }
+  }
+  return ids
+}
+
+function mergeById<T extends { id: string }>(
+  loaded: readonly T[],
+  page: readonly T[],
+) {
+  const seen = new Set(loaded.map((item) => item.id))
+  return [...loaded, ...page.filter((item) => !seen.has(item.id))]
 }

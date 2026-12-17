@@ -8,10 +8,16 @@ import {
 } from '@executor-js/sdk/core'
 import { Effect } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
-import { listGoogleDriveFolders } from './google-drive-folder-reader'
+import {
+  listGoogleDriveFolderContents,
+  listGoogleDriveFolders,
+  resolveGoogleDriveTopLevelFolders,
+} from './google-drive-folder-reader'
 
 const integration = IntegrationSlug.make('google_drive')
 const connection = ConnectionName.make('personal')
+const folderMimeType = 'application/vnd.google-apps.folder'
+const googleDocMimeType = 'application/vnd.google-apps.document'
 
 function tool(
   name: string,
@@ -32,24 +38,58 @@ function tool(
 }
 
 const listTool = tool('drive.files.list')
+const getTool = tool('drive.files.get')
 
-function driveExecutor(
-  list: Effect.Effect<unknown> = Effect.succeed(
-    ToolResult.ok({
-      files: [
-        {
-          id: 'folder-1',
-          name: 'Plans',
-          mimeType: 'application/vnd.google-apps.folder',
-        },
-      ],
-    }),
-  ),
-  tools: readonly Tool[] = [listTool],
-) {
+function driveExecutor(input?: {
+  list?: Effect.Effect<unknown>
+  tools?: readonly Tool[]
+  files?: Record<
+    string,
+    { id: string; name: string; mimeType: string; trashed?: boolean }[]
+  >
+  metadata?: Record<
+    string,
+    { id: string; mimeType: string; parents?: string[]; trashed?: boolean }
+  >
+}) {
   return {
-    tools: { list: vi.fn(() => Effect.succeed(tools)) },
-    execute: vi.fn(() => list),
+    tools: {
+      list: vi.fn(() => Effect.succeed(input?.tools ?? [listTool, getTool])),
+    },
+    execute: vi.fn((address: ToolAddress, args: unknown) => {
+      if (input?.list !== undefined && address === listTool.address) {
+        return input.list
+      }
+      if (address === listTool.address) {
+        const q = String((args as { q?: string }).q ?? '')
+        const parent = q.match(/^'([^']+)' in parents/)?.[1] ?? ''
+        const files = input?.files?.[parent] ?? [
+          {
+            id: 'folder-1',
+            name: 'Plans',
+            mimeType: folderMimeType,
+          },
+        ]
+        const foldersOnly = q.includes(`mimeType = '${folderMimeType}'`)
+        return Effect.succeed(
+          ToolResult.ok({
+            files: foldersOnly
+              ? files.filter((file) => file.mimeType === folderMimeType)
+              : files,
+          }),
+        )
+      }
+      const fileId = String((args as { fileId?: string }).fileId ?? '')
+      return Effect.succeed(
+        ToolResult.ok(
+          input?.metadata?.[fileId] ?? {
+            id: fileId,
+            mimeType: folderMimeType,
+            parents: ['root'],
+          },
+        ),
+      )
+    }),
   }
 }
 
@@ -65,8 +105,62 @@ describe('Google Drive folder reader', () => {
     expect(executor.execute).toHaveBeenCalledOnce()
   })
 
+  it('lists folder files and marks Google Docs as copyable', async () => {
+    const executor = driveExecutor({
+      files: {
+        root: [
+          { id: 'folder-1', name: 'Plans', mimeType: folderMimeType },
+          { id: 'doc-1', name: 'Notes', mimeType: googleDocMimeType },
+          { id: 'pdf-1', name: 'deck.pdf', mimeType: 'application/pdf' },
+        ],
+      },
+    })
+    await expect(
+      Effect.runPromise(
+        listGoogleDriveFolderContents(executor, { parentId: 'root' }),
+      ),
+    ).resolves.toEqual({
+      kind: 'page',
+      page: {
+        folders: [{ id: 'folder-1', name: 'Plans' }],
+        files: [
+          { id: 'doc-1', name: 'Notes', copyable: true },
+          { id: 'pdf-1', name: 'deck.pdf', copyable: false },
+        ],
+      },
+    })
+  })
+
+  it('resolves a nested folder to its My Drive child', async () => {
+    const executor = driveExecutor({
+      metadata: {
+        root: { id: 'mydrive', mimeType: folderMimeType },
+        'nested-1': {
+          id: 'nested-1',
+          mimeType: folderMimeType,
+          parents: ['folder-1'],
+        },
+        'folder-1': {
+          id: 'folder-1',
+          mimeType: folderMimeType,
+          parents: ['mydrive'],
+        },
+      },
+    })
+    await expect(
+      Effect.runPromise(
+        resolveGoogleDriveTopLevelFolders(executor, ['nested-1']),
+      ),
+    ).resolves.toEqual({
+      kind: 'resolved',
+      folders: [{ folderId: 'nested-1', topLevelFolderId: 'folder-1' }],
+    })
+  })
+
   it('refuses workspace Drive tools', async () => {
-    const executor = driveExecutor(undefined, [tool('drive.files.list', 'org')])
+    const executor = driveExecutor({
+      tools: [tool('drive.files.list', 'org')],
+    })
     await expect(
       Effect.runPromise(listGoogleDriveFolders(executor, { parentId: 'root' })),
     ).resolves.toEqual({ kind: 'unavailable' })

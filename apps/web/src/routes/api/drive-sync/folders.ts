@@ -11,8 +11,8 @@ import { driveFolderListQuerySchema } from '@/lib/server/validation/drive-sync'
 import { parseSearchParams } from '@/lib/server/validation/common'
 
 /**
- * GET /api/drive-sync/folders — lists child folders of one personal Drive
- * folder so the member can choose what Garden will copy.
+ * GET /api/drive-sync/folders — lists child folders and files of one personal
+ * Drive folder so the member can choose what Garden will copy.
  */
 export const Route = createFileRoute('/api/drive-sync/folders')({
   server: {

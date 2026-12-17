@@ -32,6 +32,7 @@ describe('DriveFolderPicker', () => {
     getDriveSyncSelection.mockResolvedValue({ folders: [] })
     listDriveFolders.mockResolvedValue({
       folders: [{ id: 'folder-1', name: 'Plans' }],
+      files: [],
     })
     saveDriveSyncSelection.mockResolvedValue({
       folders: [{ folderId: 'folder-1', name: 'Plans' }],
@@ -47,8 +48,52 @@ describe('DriveFolderPicker', () => {
 
     await waitFor(() => {
       expect(saveDriveSyncSelection).toHaveBeenCalledWith([
-        { folderId: 'folder-1', name: 'Plans' },
+        { folderId: 'folder-1', name: 'Plans', topLevelFolderId: 'folder-1' },
       ])
     })
+  })
+
+  it('marks a top-level folder that contains a nested choice', async () => {
+    getDriveSyncSelection.mockResolvedValue({
+      folders: [
+        {
+          folderId: 'nested-1',
+          name: '05-market',
+          topLevelFolderId: 'folder-1',
+        },
+      ],
+    })
+    listDriveFolders.mockImplementation(
+      async ({ parentId }: { parentId: string }) => {
+        if (parentId === 'root') {
+          return {
+            folders: [{ id: 'folder-1', name: 'Elioe Data Room' }],
+            files: [],
+          }
+        }
+        return {
+          folders: [{ id: 'nested-1', name: '05-market' }],
+          files: [
+            { id: 'pdf-1', name: 'deck.pdf', copyable: false },
+            { id: 'doc-1', name: 'Notes', copyable: true },
+          ],
+        }
+      },
+    )
+
+    renderPicker()
+
+    expect(
+      await screen.findByLabelText(
+        'Elioe Data Room contains a selected folder',
+      ),
+    ).toBeTruthy()
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Expand Elioe Data Room' }),
+    )
+    expect(await screen.findByText('deck.pdf')).toBeTruthy()
+    expect(screen.getByText('Skipped')).toBeTruthy()
+    expect(screen.getByText('Notes')).toBeTruthy()
+    expect(screen.getByText('Copies')).toBeTruthy()
   })
 })

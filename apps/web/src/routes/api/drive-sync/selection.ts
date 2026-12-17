@@ -5,7 +5,10 @@ import {
   json,
   requireWorkspaceContext,
 } from '@/lib/server/control-plane'
-import { listDriveSyncSelection } from '@/lib/server/drive-sync/list-selection-service'
+import {
+  attachDriveTopLevelFolders,
+  listDriveSyncSelection,
+} from '@/lib/server/drive-sync/list-selection-service'
 import { saveDriveSyncSelection } from '@/lib/server/drive-sync/save-selection-service'
 import { driveSyncErrorResponse } from '@/lib/server/drive-sync/http'
 import { driveSyncSelectionBodySchema } from '@/lib/server/validation/drive-sync'
@@ -29,9 +32,13 @@ export const Route = createFileRoute('/api/drive-sync/selection')({
           workspaceId: workspace.workspaceId,
           userId: workspace.session.user.id,
         })
-        return result.match({
-          ok: (selection) => json(selection),
-          err: driveSyncErrorResponse,
+        if (result.isErr()) return driveSyncErrorResponse(result.error)
+        return json({
+          folders: await attachDriveTopLevelFolders({
+            workspaceId: workspace.workspaceId,
+            userId: workspace.session.user.id,
+            folders: result.value.folders,
+          }),
         })
       },
       PUT: async ({ context, request }) => {
@@ -61,9 +68,13 @@ export const Route = createFileRoute('/api/drive-sync/selection')({
             { kind: 'save', savedAt: Date.now() },
           )
         }
-        return result.match({
-          ok: (selection) => json(selection),
-          err: driveSyncErrorResponse,
+        if (result.isErr()) return driveSyncErrorResponse(result.error)
+        return json({
+          folders: await attachDriveTopLevelFolders({
+            workspaceId: workspace.workspaceId,
+            userId: workspace.session.user.id,
+            folders: result.value.folders,
+          }),
         })
       },
     },

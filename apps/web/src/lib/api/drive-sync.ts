@@ -6,14 +6,22 @@ const driveFolderSchema = z.object({
   name: z.string(),
 })
 
+const driveFolderFileSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  copyable: z.boolean(),
+})
+
 const driveFolderPageSchema = z.object({
   folders: z.array(driveFolderSchema),
+  files: z.array(driveFolderFileSchema).default([]),
   nextPageToken: z.string().min(1).optional(),
 })
 
 const driveSyncFolderSchema = z.object({
   folderId: z.string().min(1),
   name: z.string(),
+  topLevelFolderId: z.string().min(1).optional(),
 })
 
 const driveSyncSelectionSchema = z.object({
@@ -21,11 +29,12 @@ const driveSyncSelectionSchema = z.object({
 })
 
 export type DriveFolder = z.infer<typeof driveFolderSchema>
+export type DriveFolderFile = z.infer<typeof driveFolderFileSchema>
 export type DriveFolderPage = z.infer<typeof driveFolderPageSchema>
 export type DriveSyncFolder = z.infer<typeof driveSyncFolderSchema>
 export type DriveSyncSelection = z.infer<typeof driveSyncSelectionSchema>
 
-/** Lists one page of child folders under a personal Drive folder. */
+/** Lists one page of child folders and files under a personal Drive folder. */
 export async function listDriveFolders(input: {
   parentId: string
   pageToken?: string
@@ -54,7 +63,12 @@ export async function saveDriveSyncSelection(
     '/api/drive-sync/selection',
     {
       method: 'PUT',
-      body: JSON.stringify({ folders }),
+      body: JSON.stringify({
+        folders: folders.map((folder) => ({
+          folderId: folder.folderId,
+          name: folder.name,
+        })),
+      }),
     },
   )
   return driveSyncSelectionSchema.parse(response)

@@ -1,9 +1,9 @@
 import { Result, type Result as ResultValue } from 'better-result'
-import { listGoogleDriveFolders } from '@/lib/server/google-drive-folder-reader'
+import { listGoogleDriveFolderContents } from '@/lib/server/google-drive-folder-reader'
 import { runExecutor } from '@/lib/server/executor-runtime'
 import { DriveSyncError } from './errors'
 
-/** Lists one page of child folders from the member's personal Drive. */
+/** Lists one page of child folders and files from the member's personal Drive. */
 export async function listDriveFoldersForMember(input: {
   workspaceId: string
   userId: string
@@ -13,6 +13,7 @@ export async function listDriveFoldersForMember(input: {
   ResultValue<
     {
       folders: { id: string; name: string }[]
+      files: { id: string; name: string; copyable: boolean }[]
       nextPageToken?: string
     },
     DriveSyncError
@@ -23,7 +24,7 @@ export async function listDriveFoldersForMember(input: {
       await runExecutor(
         { tenant: input.workspaceId, subject: input.userId },
         (executor) =>
-          listGoogleDriveFolders(executor, {
+          listGoogleDriveFolderContents(executor, {
             parentId: input.parentId,
             ...(input.pageToken === undefined
               ? {}
@@ -52,6 +53,11 @@ export async function listDriveFoldersForMember(input: {
     folders: page.page.folders.map((folder) => ({
       id: folder.id,
       name: folder.name,
+    })),
+    files: page.page.files.map((file) => ({
+      id: file.id,
+      name: file.name,
+      copyable: file.copyable,
     })),
     ...(page.page.nextPageToken === undefined
       ? {}
