@@ -85,6 +85,8 @@ Garden checks both the provider’s finish reason and the AI SDK’s interpretat
 
 The AI SDK validates structured output against `meetingExtractionSchema`. Then `meetingExtractionForNotes` checks each quote against the saved text and each stated owner against the quote. One unsupported finding rejects the whole response. Provider failures, reported input and output limits, invalid output and unsupported evidence return distinct errors without private text.
 
+Once every finding passes, Garden keeps the first copy of each exact decision or action. All fields must match, including the quote and the order of any lists. Two different tasks can share the same quote.
+
 ## How to verify it
 
 Run `pnpm --dir apps/web exec vitest run src/lib/server/meeting-source/extract` for the contract, controlled model responses and grading tests. These tests check the request, validation and error handling. They cannot measure model accuracy.

@@ -52,6 +52,40 @@ describe('extractMeetingNotes', () => {
   const { notes, expected } = meetingExamples[0]
   const action = expected.actionItems[0]
 
+  it('keeps one copy of each verified decision and action regardless of JSON key order', async () => {
+    const decision = expected.decisions[0]
+    const run = vi.fn().mockResolvedValue({
+      response: {
+        decisions: [decision, { ...decision }],
+        actionItems: [
+          action,
+          Object.fromEntries(Object.entries(action).reverse()),
+        ],
+      },
+    })
+    expect(await extractMeetingNotes(notes, workersAI(run))).toMatchObject({
+      status: 'ok',
+      value: expected,
+    })
+  })
+
+  it('keeps distinct actions sharing evidence in first-seen order', async () => {
+    const example = meetingExamples[2]
+    const actions = example.expected.actionItems.map((item) => ({
+      ...item,
+      evidence: example.notes,
+    }))
+    const run = vi.fn().mockResolvedValue({
+      response: { decisions: [], actionItems: [...actions, actions[0]] },
+    })
+    expect(
+      await extractMeetingNotes(example.notes, workersAI(run)),
+    ).toMatchObject({
+      status: 'ok',
+      value: { decisions: [], actionItems: actions },
+    })
+  })
+
   const openAI = {
     AI: {} as Ai,
     GARDEN_MODEL_PROVIDER: 'openai-compatible',

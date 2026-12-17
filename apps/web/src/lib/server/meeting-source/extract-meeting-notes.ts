@@ -80,6 +80,17 @@ function generationError(cause: unknown, rawFinishReason: string | undefined) {
   return new MeetingExtractionError({ reason: 'provider_error' })
 }
 
+function distinctFindings<T>(findings: T[]) {
+  const seen = new Set<string>()
+  return findings.filter((finding) => {
+    // The strict Zod objects emit keys in schema order. One passage can support multiple findings.
+    const key = JSON.stringify(finding)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 /** Extracts verified findings from one saved notes body without reading or publishing anything else. */
 export async function extractMeetingNotes(
   notes: string,
@@ -139,7 +150,10 @@ export async function extractMeetingNotes(
     }
     const verified = meetingExtractionForNotes(notes).safeParse(response.output)
     return verified.success
-      ? Result.ok(verified.data)
+      ? Result.ok({
+          decisions: distinctFindings(verified.data.decisions),
+          actionItems: distinctFindings(verified.data.actionItems),
+        })
       : Result.err(
           new MeetingExtractionError({ reason: 'unsupported_evidence' }),
         )
