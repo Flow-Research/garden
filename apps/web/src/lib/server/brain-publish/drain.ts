@@ -32,7 +32,8 @@ const claimJobs = async (db: Db, token: string): Promise<ClaimedJob[]> => {
 const releaseJob = async (db: Db, job: ClaimedJob, retry: boolean) => {
   await db.execute(sql`
     update public.brain_publish_job
-    set lease_until = null, lease_token = null
+    set status = ${retry ? sql`'pending'` : sql`status`},
+        lease_until = null, lease_token = null
       ${retry ? sql`, next_attempt_at = now() + interval '5 minutes'` : sql``}
     where id = ${job.id} and lease_token = ${job.leaseToken}
   `)
