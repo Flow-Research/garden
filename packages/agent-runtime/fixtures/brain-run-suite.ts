@@ -513,7 +513,7 @@ export function registerBrainRunHooks() {
             : writeback
               ? {
                   claim: JSON.stringify(observations),
-                  kind: 'policy',
+                  kind: 'fact',
                   confidence: toolResults.length === 1 ? 0.5 : 0.9,
                   sensitive: false,
                   scope: 'org',
@@ -546,7 +546,7 @@ export function registerBrainRunHooks() {
                 ? { query: 'G06', k: 8 }
                 : {
                     claim: `G08 durable ${n === 1 ? 'review' : 'direct'} knowledge ${runId}`,
-                    kind: 'policy',
+                    kind: 'fact',
                     confidence:
                       scenario.grantScenario.confidence ?? (n === 1 ? 0.5 : 0.9),
                     sensitive: false,
