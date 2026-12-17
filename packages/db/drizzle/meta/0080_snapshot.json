@@ -1,6 +1,6 @@
 {
-  "id": "379f22d1-ccc2-48d7-8392-6895bae5d61f",
-  "prevId": "5b44b104-0343-4afb-9f1a-f3a5858dacd2",
+  "id": "8a3aacc6-7187-451e-8f09-2276f45841b7",
+  "prevId": "0d8b192b-14da-4537-9568-55dbeb3ad350",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1863,6 +1863,110 @@
         "agent_proposal_request_status_check": {
           "name": "agent_proposal_request_status_check",
           "value": "\"agent_proposal_request\".\"status\" in ('pending', 'approved', 'denied')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.chat_message_rating": {
+      "name": "chat_message_rating",
+      "schema": "",
+      "columns": {
+        "thread_id": {
+          "name": "thread_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "message_id": {
+          "name": "message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rating": {
+          "name": "rating",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "model_id": {
+          "name": "model_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "trace_id": {
+          "name": "trace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "chat_message_rating_thread_id_chat_thread_id_fk": {
+          "name": "chat_message_rating_thread_id_chat_thread_id_fk",
+          "tableFrom": "chat_message_rating",
+          "tableTo": "chat_thread",
+          "columnsFrom": [
+            "thread_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "chat_message_rating_user_id_user_id_fk": {
+          "name": "chat_message_rating_user_id_user_id_fk",
+          "tableFrom": "chat_message_rating",
+          "tableTo": "user",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "chat_message_rating_thread_id_user_id_message_id_pk": {
+          "name": "chat_message_rating_thread_id_user_id_message_id_pk",
+          "columns": [
+            "thread_id",
+            "user_id",
+            "message_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "chat_message_rating_value_check": {
+          "name": "chat_message_rating_value_check",
+          "value": "\"chat_message_rating\".\"rating\" in ('up', 'down')"
         }
       },
       "isRLSEnabled": false
@@ -9276,8 +9380,8 @@
       },
       "isRLSEnabled": false
     },
-    "public.connector_sync_choice": {
-      "name": "connector_sync_choice",
+    "public.drive_sync_folder": {
+      "name": "drive_sync_folder",
       "schema": "",
       "columns": {
         "workspace_id": {
@@ -9292,14 +9396,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "connector": {
-          "name": "connector",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source_id": {
-          "name": "source_id",
+        "folder_id": {
+          "name": "folder_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -9327,9 +9425,9 @@
       },
       "indexes": {},
       "foreignKeys": {
-        "connector_sync_choice_workspace_id_organization_id_fk": {
-          "name": "connector_sync_choice_workspace_id_organization_id_fk",
-          "tableFrom": "connector_sync_choice",
+        "drive_sync_folder_workspace_id_organization_id_fk": {
+          "name": "drive_sync_folder_workspace_id_organization_id_fk",
+          "tableFrom": "drive_sync_folder",
           "tableTo": "organization",
           "columnsFrom": [
             "workspace_id"
@@ -9340,9 +9438,9 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "connector_sync_choice_user_id_user_id_fk": {
-          "name": "connector_sync_choice_user_id_user_id_fk",
-          "tableFrom": "connector_sync_choice",
+        "drive_sync_folder_user_id_user_id_fk": {
+          "name": "drive_sync_folder_user_id_user_id_fk",
+          "tableFrom": "drive_sync_folder",
           "tableTo": "user",
           "columnsFrom": [
             "user_id"
@@ -9355,236 +9453,18 @@
         }
       },
       "compositePrimaryKeys": {
-        "connector_sync_choice_workspace_id_user_id_connector_source_id_pk": {
-          "name": "connector_sync_choice_workspace_id_user_id_connector_source_id_pk",
+        "drive_sync_folder_workspace_id_user_id_folder_id_pk": {
+          "name": "drive_sync_folder_workspace_id_user_id_folder_id_pk",
           "columns": [
             "workspace_id",
             "user_id",
-            "connector",
-            "source_id"
+            "folder_id"
           ]
         }
       },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.connector_sync_item": {
-      "name": "connector_sync_item",
-      "schema": "",
-      "columns": {
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "connector": {
-          "name": "connector",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "item_id": {
-          "name": "item_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "version": {
-          "name": "version",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "brain_key": {
-          "name": "brain_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "connector_sync_item_workspace_id_organization_id_fk": {
-          "name": "connector_sync_item_workspace_id_organization_id_fk",
-          "tableFrom": "connector_sync_item",
-          "tableTo": "organization",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "connector_sync_item_user_id_user_id_fk": {
-          "name": "connector_sync_item_user_id_user_id_fk",
-          "tableFrom": "connector_sync_item",
-          "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "connector_sync_item_workspace_id_user_id_connector_item_id_pk": {
-          "name": "connector_sync_item_workspace_id_user_id_connector_item_id_pk",
-          "columns": [
-            "workspace_id",
-            "user_id",
-            "connector",
-            "item_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.connector_sync_run": {
-      "name": "connector_sync_run",
-      "schema": "",
-      "columns": {
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "connector": {
-          "name": "connector",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "cursor": {
-          "name": "cursor",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "run_id": {
-          "name": "run_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'idle'"
-        },
-        "last_synced_at": {
-          "name": "last_synced_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_error": {
-          "name": "last_error",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "connector_sync_run_workspace_id_organization_id_fk": {
-          "name": "connector_sync_run_workspace_id_organization_id_fk",
-          "tableFrom": "connector_sync_run",
-          "tableTo": "organization",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "connector_sync_run_user_id_user_id_fk": {
-          "name": "connector_sync_run_user_id_user_id_fk",
-          "tableFrom": "connector_sync_run",
-          "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "connector_sync_run_workspace_id_user_id_connector_pk": {
-          "name": "connector_sync_run_workspace_id_user_id_connector_pk",
-          "columns": [
-            "workspace_id",
-            "user_id",
-            "connector"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "connector_sync_run_status_check": {
-          "name": "connector_sync_run_status_check",
-          "value": "\"connector_sync_run\".\"status\" in ('idle', 'syncing', 'failed', 'needs_reconnect')"
-        }
-      },
       "isRLSEnabled": false
     }
   },
