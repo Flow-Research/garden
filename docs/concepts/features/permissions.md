@@ -3,7 +3,7 @@ title: One permission story covers direct tools, codemode, and connectors
 description: How agent permissions, capability risk classes, and trust levels decide whether a tool call runs, asks for approval, or is blocked, and the rules that keep approvals out of codemode.
 status: current
 owner: "@Flow-Research/security"
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 ---
 
 An agent can act through direct tools, through codemode, and through connector tools that Executor serves over MCP. Approval behavior should not depend on which of those paths a call took. Garden is not fully there yet, but every path already reads the same two inputs: the agent's permissions and the capability's trust level.
@@ -58,7 +58,7 @@ Older planning documents used `ask_always`, `ask_on_risky`, and `never_ask`. Tho
 
 `packages/agent-runtime/src/runtime-mcp-controller.ts` wraps each MCP tool with a `needsApproval` check. For a connector call, it looks up the capability's risk class, then takes the trust level from the agent's tool grant, else its connection grant, else the risk-based default that Executor and the Connectors page use (`resolveEffectiveTrust`), so read tools do not raise stale approval cards. Calls routed through Executor are resolved to their connector first and then checked the same way.
 
-An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
+An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. Resolution only updates requests that are still `pending`, and audit rows come from the returned updated rows; if a concurrent decision already resolved any request in the batch, the transaction rolls back, writes no audit rows, returns `409`, and does not retry the tool call. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
 
 ![Permission decision](../../diagrams/permission-decision.drawio.svg)
 
