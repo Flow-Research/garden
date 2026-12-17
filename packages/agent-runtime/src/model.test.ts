@@ -366,6 +366,17 @@ describe('createAgentModel', () => {
     expect(modelSpy).toHaveBeenCalledWith('qwen3:8b')
   })
 
+  it('opts into structured outputs when a caller requires a schema', () => {
+    createAgentModel({
+      ai: {} as Ai,
+      env: { GARDEN_OFFLINE: '1' },
+      requireStructuredOutputs: true,
+    })
+    expect(createOpenAICompatibleSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ supportsStructuredOutputs: true }),
+    )
+  })
+
   it('passes explicit endpoint, model id, and api key through unchanged', () => {
     const ai = {} as Ai
     const modelSpy = vi.fn(() => ({ id: 'hosted' }))

@@ -84,6 +84,7 @@ export async function extractMeetingNotes(
         profile,
         gatewayId: env.AI_GATEWAY_ID,
         gatewayPrivacyMode: true,
+        requireStructuredOutputs: true,
       })
       return generateText({
         model,

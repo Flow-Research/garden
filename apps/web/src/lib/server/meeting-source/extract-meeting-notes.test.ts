@@ -52,8 +52,15 @@ describe('extractMeetingNotes', () => {
   const { notes, expected } = meetingExamples[0]
   const action = expected.actionItems[0]
 
-  it('validates JSON from the configured OpenAI-compatible endpoint', async () => {
-    const request = vi.fn().mockResolvedValue(
+  const openAI = {
+    AI: {} as Ai,
+    GARDEN_MODEL_PROVIDER: 'openai-compatible',
+    GARDEN_MODEL_BASE_URL: 'https://example.invalid/v1',
+    GARDEN_MODEL_ID: 'fixture-model',
+  }
+
+  it('sends the required schema to the configured OpenAI-compatible endpoint', async () => {
+    const request = vi.fn(async (_url: string, _init: RequestInit) =>
       Response.json({
         choices: [
           {
@@ -64,19 +71,23 @@ describe('extractMeetingNotes', () => {
       }),
     )
     vi.stubGlobal('fetch', request)
-    const result = await extractMeetingNotes(notes, {
-      AI: {} as Ai,
-      GARDEN_MODEL_PROVIDER: 'openai-compatible',
-      GARDEN_MODEL_BASE_URL: 'https://example.invalid/v1',
-      GARDEN_MODEL_ID: 'fixture-model',
-    })
+    const result = await extractMeetingNotes(notes, openAI)
     expect(result).toMatchObject({ status: 'ok', value: expected })
-    expect(request).toHaveBeenCalledWith(
-      'https://example.invalid/v1/chat/completions',
-      expect.objectContaining({
-        body: expect.stringContaining('"model":"fixture-model"'),
-      }),
-    )
+    const [url, init] = request.mock.calls[0] ?? []
+    expect(url).toBe('https://example.invalid/v1/chat/completions')
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      model: 'fixture-model',
+      response_format: {
+        type: 'json_schema',
+        json_schema: {
+          strict: true,
+          schema: {
+            required: ['decisions', 'actionItems'],
+            additionalProperties: false,
+          },
+        },
+      },
+    })
   })
 
   it('forwards cancellation to the provider', async () => {

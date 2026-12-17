@@ -77,6 +77,8 @@ The [C8 contract](https://github.com/Flow-Research/garden/issues/603) defines re
 
 Garden sends the full body as untrusted source text, separate from the extraction instructions. It uses the [configured agent model](./model-health-check.md) without tracing. For Workers AI, the request keeps the configured AI Gateway and disables gateway logging and caching. Operators of OpenAI-compatible endpoints control their own retention settings.
 
+Extraction sends the required fields to the model as JSON Schema. An OpenAI-compatible endpoint must support strict structured output for this operation. Other model calls keep their existing settings.
+
 Garden checks both the provider’s finish reason and the AI SDK’s interpretation. Filtered or unfinished replies fail even if they contain valid JSON. Only a completed response with two valid empty lists means the model found nothing.
 
 The AI SDK validates structured output against `meetingExtractionSchema`. Then `meetingExtractionForNotes` checks each quote against the saved text and each stated owner against the quote. One unsupported finding rejects the whole response. Provider failures, reported input and output limits, invalid output and unsupported evidence return distinct errors without private text.
