@@ -1,5 +1,10 @@
 [
   {
+    "file": "apps/web/src/lib/server/meeting-source/extraction.eval.test.ts",
+    "env": "GARDEN_EVAL_MEETING_NOTES",
+    "reason": "Sends synthetic notes to an explicitly configured model endpoint. CI runs the controlled provider and grading tests without model credentials."
+  },
+  {
     "file": "packages/agent-runtime/src/model.integration.test.ts",
     "env": "GARDEN_ITEST_OLLAMA",
     "reason": "Needs a local Ollama server with a pulled model. CI has no Ollama service, so this suite runs only on developer machines via `pnpm offline:up:ollama`."

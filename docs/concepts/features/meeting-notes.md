@@ -81,6 +81,16 @@ The AI SDK validates structured output against `meetingExtractionSchema`. Then `
 
 ## How to verify it
 
+Run `pnpm --dir apps/web exec vitest run src/lib/server/meeting-source/extract` for the contract, controlled model responses and grading tests. These tests check the request, validation and error handling. They cannot measure model accuracy.
+
+For a live evaluation, export `GARDEN_MODEL_BASE_URL` and `GARDEN_MODEL_ID` for an OpenAI-compatible endpoint and supply `GARDEN_MODEL_API_KEY` if required. Run the evaluation from the repository root.
+
+```sh
+GARDEN_EVAL_MEETING_NOTES=1 pnpm --dir apps/web exec vitest run src/lib/server/meeting-source/extraction.eval.test.ts
+```
+
+The evaluation calls the extractor directly. Only synthetic notes from `extraction.fixtures.ts` go to the model. The grader pairs each expected finding with one result containing its complete supporting passage. It reports missing and extra findings and field mismatches. It accepts reordered lists and minor wording variations. Review unfamiliar paraphrases for meaning. Record provider errors and timeouts separately from accuracy.
+
 Follow the [meeting source verification path](../../../.agents/skills/verify/features/meeting-source.md). Run the reader and notes-sync tests for file filtering, owner matching, eligible-member order, modification times and content sanitization. Use real Postgres and Helix for access, deletion and interleaved saves; a mocked scope write cannot prove the revision boundary.
 
 ## Gaps and follow-up
