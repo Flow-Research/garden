@@ -102,6 +102,8 @@ type AgentModelConfig = {
     VITE_PUBLIC_POSTHOG_PROJECT_TOKEN?: string
   }
   gatewayId?: string
+  /** Keep private prompts and completions out of the configured AI Gateway's logs and cache. */
+  gatewayPrivacyMode?: boolean
   onModelRetired?: () => void
   profile?: AgentModelProfile
   tracing?: AgentModelTracing
@@ -315,9 +317,12 @@ function createWorkersAiAgentModel(
   config: AgentModelConfig,
 ) {
   const gatewayId = config.gatewayId?.trim()
+  const privacy = config.gatewayPrivacyMode
+    ? { collectLog: false, skipCache: true }
+    : {}
   const workersai = createWorkersAI({
     binding: config.ai,
-    ...(gatewayId ? { gateway: { id: gatewayId } } : {}),
+    ...(gatewayId ? { gateway: { id: gatewayId, ...privacy } } : {}),
   })
   const model = workersai(profile.id, {
     reasoning_effort: profile.reasoningEffort,

@@ -340,6 +340,16 @@ describe('createAgentModel', () => {
     })
   })
 
+  it('keeps private requests on the gateway without logging or caching them', () => {
+    const ai = {} as Ai
+    createAgentModel({ ai, gatewayId: 'garden', gatewayPrivacyMode: true })
+
+    expect(createWorkersAISpy).toHaveBeenCalledWith({
+      binding: ai,
+      gateway: { id: 'garden', collectLog: false, skipCache: true },
+    })
+  })
+
   it('uses the OpenAI-compatible provider with Ollama defaults in offline mode', () => {
     const ai = {} as Ai
     const modelSpy = vi.fn(() => ({ id: 'local' }))
