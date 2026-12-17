@@ -2,7 +2,10 @@ import { isDeepStrictEqual } from 'node:util'
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { z } from 'zod'
 import { extractMeetingNotes } from './extract-meeting-notes'
-import { meetingExtractionSchema } from './extraction'
+import {
+  meetingExtractionForNotes,
+  meetingExtractionSchema,
+} from './extraction'
 import { meetingExamples } from './extraction.fixtures'
 
 type Findings = z.infer<typeof meetingExtractionSchema>
@@ -20,13 +23,62 @@ function wording(value: string | null) {
     .replace('legal signoff', 'legal sign-off')
 }
 
+function differingFields(
+  target: Example[keyof Example][number],
+  item: Findings[keyof Findings][number],
+) {
+  const fields: string[] = []
+  if (item.ownerWording !== target.ownerWording) fields.push('ownerWording')
+  if ('outcome' in item && 'outcome' in target) {
+    if (wording(item.outcome) !== wording(target.outcome))
+      fields.push('outcome')
+    if (item.project !== target.project) fields.push('project')
+  }
+  if ('deliverable' in item && 'deliverable' in target) {
+    if (wording(item.deliverable) !== wording(target.deliverable))
+      fields.push('deliverable')
+    if (item.deadline !== target.deadline) fields.push('deadline')
+    if (wording(item.purpose) !== wording(target.purpose))
+      fields.push('purpose')
+    if (
+      !isDeepStrictEqual(
+        [...item.recipients].sort(),
+        [...target.recipients].sort(),
+      )
+    )
+      fields.push('recipients')
+    if (
+      !isDeepStrictEqual(
+        item.dependencies.map(wording).sort(),
+        target.dependencies.map(wording).sort(),
+      )
+    )
+      fields.push('dependencies')
+  }
+  return fields
+}
+
 // Compare against a complete supporting passage once, regardless of result order.
 // Return safe field labels so failed live assertions never print generated content.
 function discrepancies(expected: Example, actual: Findings) {
   const issues: string[] = []
   for (const kind of ['decisions', 'actionItems'] as const) {
     const remaining = [...actual[kind]]
-    for (const [index, target] of expected[kind].entries()) {
+    const pending = new Map([...expected[kind]].entries())
+
+    // A broad quote may cover several actions. Match correct findings before diagnosing the rest.
+    for (const [index, target] of pending) {
+      const match = remaining.findIndex(
+        (item) =>
+          item.evidence.includes(target.evidence) &&
+          differingFields(target, item).length === 0,
+      )
+      if (match < 0) continue
+      remaining.splice(match, 1)
+      pending.delete(index)
+    }
+
+    for (const [index, target] of pending) {
       const label = `${kind}[${index}]`
       const match = remaining.findIndex((candidate) =>
         candidate.evidence.includes(target.evidence),
@@ -37,34 +89,8 @@ function discrepancies(expected: Example, actual: Findings) {
         continue
       }
       remaining.splice(match, 1)
-      if (item.ownerWording !== target.ownerWording)
-        issues.push(`${label} ownerWording`)
-      if ('outcome' in item && 'outcome' in target) {
-        if (wording(item.outcome) !== wording(target.outcome))
-          issues.push(`${label} outcome`)
-        if (item.project !== target.project) issues.push(`${label} project`)
-      }
-      if ('deliverable' in item && 'deliverable' in target) {
-        if (wording(item.deliverable) !== wording(target.deliverable))
-          issues.push(`${label} deliverable`)
-        if (item.deadline !== target.deadline) issues.push(`${label} deadline`)
-        if (wording(item.purpose) !== wording(target.purpose))
-          issues.push(`${label} purpose`)
-        if (
-          !isDeepStrictEqual(
-            [...item.recipients].sort(),
-            [...target.recipients].sort(),
-          )
-        )
-          issues.push(`${label} recipients`)
-        if (
-          !isDeepStrictEqual(
-            item.dependencies.map(wording).sort(),
-            target.dependencies.map(wording).sort(),
-          )
-        )
-          issues.push(`${label} dependencies`)
-      }
+      for (const field of differingFields(target, item))
+        issues.push(`${label} ${field}`)
     }
     if (remaining.length) issues.push(`${kind} unmatched: ${remaining.length}`)
   }
@@ -72,6 +98,30 @@ function discrepancies(expected: Example, actual: Findings) {
 }
 
 describe('meeting extraction grading', () => {
+  it('matches reversed actions that all quote the same passage', () => {
+    const { notes, expected } = meetingExamples[2]
+    const actual = meetingExtractionForNotes(notes).parse({
+      decisions: [],
+      actionItems: expected.actionItems
+        .map((item) => ({ ...item, evidence: notes }))
+        .reverse(),
+    })
+    expect(discrepancies(expected, actual)).toEqual([])
+  })
+
+  it('keeps a shared quote with its matching action when another is missing', () => {
+    const { notes, expected } = meetingExamples[2]
+    const actual = meetingExtractionForNotes(notes).parse({
+      decisions: [],
+      actionItems: expected.actionItems
+        .slice(1)
+        .map((item) => ({ ...item, evidence: notes })),
+    })
+    expect(discrepancies(expected, actual)).toEqual([
+      'actionItems[0] missing supporting passage',
+    ])
+  })
+
   it('allows reordered findings, recipients and equivalent descriptions', () => {
     const { expected } = meetingExamples[2]
     const actual = meetingExtractionSchema.parse(expected)
