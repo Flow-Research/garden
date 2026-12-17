@@ -865,6 +865,7 @@ type RemoveMemberOutcome =
     }
   | { kind: 'not_found' }
   | { kind: 'team_not_found' }
+  | { kind: 'access_denied' }
   | { kind: 'owner' }
 
 /**
@@ -900,6 +901,24 @@ export async function removeTeamMember(args: {
           .where(eq(schema.team.id, args.team.id))
           .for('update')
         if (!team) return { kind: 'team_not_found' }
+
+        // Re-check the actor's management grant against the same locked Team
+        // ownership that governs the removal. A non-manager Team owner who
+        // passed the route guard before a concurrent transfer must not use the
+        // stale ownership snapshot to remove a membership.
+        const [actorWorkspaceMembership] = await tx
+          .select({ role: schema.member.role })
+          .from(schema.member)
+          .where(
+            and(
+              eq(schema.member.organizationId, team.workspaceId),
+              eq(schema.member.userId, args.actorUserId),
+            ),
+          )
+        const actorCanManage =
+          isWorkspaceManager(actorWorkspaceMembership?.role) ||
+          team.ownerUserId === args.actorUserId
+        if (!actorCanManage) return { kind: 'access_denied' }
 
         const [membership] = await tx
           .select()
@@ -956,6 +975,11 @@ export async function removeTeamMember(args: {
   }
   if (outcome.kind === 'team_not_found') {
     return Result.err(serviceError('TEAM_NOT_FOUND', 404, 'Team not found'))
+  }
+  if (outcome.kind === 'access_denied') {
+    return Result.err(
+      serviceError('TEAM_ACCESS_DENIED', 403, 'Team management denied'),
+    )
   }
   if (outcome.kind === 'owner') {
     return Result.err(

@@ -1114,6 +1114,77 @@ describe('teams API (integration)', () => {
     expect(remainingOwner?.id).toBe(newOwnerMembership?.id)
   })
 
+  it('denies a former non-manager owner removing a member after transfer', async () => {
+    const fixture = await seedWorkspace(testDb)
+    const teamId = await seedTeamRow(testDb, {
+      workspaceId: fixture.workspaceId,
+      name: 'Former owner denial',
+      ownerUserId: fixture.memberId,
+      memberUserIds: [fixture.otherId],
+    })
+    const [staleTeam] = await testDb.db
+      .select()
+      .from(schema.team)
+      .where(eq(schema.team.id, teamId))
+    if (!staleTeam) throw new Error('Expected seeded Team')
+    const transferred = await transferTeamOwner({
+      db: testDb.db,
+      team: staleTeam,
+      actorUserId: fixture.ownerId,
+      ownerUserId: fixture.otherId,
+    })
+    expect(transferred.isOk()).toBe(true)
+
+    const issueId = await seedTeamIssue(testDb, {
+      workspaceId: fixture.workspaceId,
+      teamId,
+      number: 1,
+      createdBy: fixture.memberId,
+      assigneeId: fixture.memberId,
+      status: 'in_progress',
+    })
+    const [formerOwnerMembership] = await testDb.db
+      .select()
+      .from(schema.teamMember)
+      .where(
+        and(
+          eq(schema.teamMember.teamId, teamId),
+          eq(schema.teamMember.userId, fixture.memberId),
+        ),
+      )
+    if (!formerOwnerMembership) {
+      throw new Error('Expected former owner membership')
+    }
+    const removed = await removeTeamMember({
+      db: testDb.db,
+      team: staleTeam,
+      actorUserId: fixture.memberId,
+      membershipId: formerOwnerMembership.id,
+    })
+    expect(removed.isErr()).toBe(true)
+    if (removed.isErr()) {
+      expect(removed.error.code).toBe('TEAM_ACCESS_DENIED')
+      expect(removed.error.status).toBe(403)
+    }
+
+    const [remainingMembership] = await testDb.db
+      .select({ id: schema.teamMember.id })
+      .from(schema.teamMember)
+      .where(eq(schema.teamMember.id, formerOwnerMembership.id))
+    expect(remainingMembership?.id).toBe(formerOwnerMembership.id)
+    const [issue] = await testDb.db
+      .select({
+        assigneeType: schema.issue.assigneeType,
+        assigneeId: schema.issue.assigneeId,
+      })
+      .from(schema.issue)
+      .where(eq(schema.issue.id, issueId))
+    expect(issue).toEqual({
+      assigneeType: 'user',
+      assigneeId: fixture.memberId,
+    })
+  })
+
   it('reassigns open issues to the current owner when the Team snapshot is stale', async () => {
     const fixture = await seedWorkspace(testDb)
     const teamId = await seedTeamRow(testDb, {
