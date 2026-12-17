@@ -361,7 +361,9 @@ function finishedIssueRun(input: {
   finish?: ReturnType<typeof vi.fn>
 }) {
   const workflow = Object.create(RunWorkflow.prototype) as {
-    agent: Record<string, ReturnType<typeof vi.fn>>
+    agent: Record<string, ReturnType<typeof vi.fn>> & {
+      recordBrainWriteBackFailure: ReturnType<typeof vi.fn>
+    }
     run: (
       event: { payload: { kind: 'issue'; runId: string; issueId: string } },
       step: unknown,
@@ -390,6 +392,7 @@ function finishedIssueRun(input: {
     readBrainWriteBackStatus: vi.fn(async () => ({ status: 'completed' })),
     finishBrainWriteBack:
       input.finish ?? vi.fn(async () => ({ status: 'completed' })),
+    recordBrainWriteBackFailure: vi.fn(async () => undefined),
   }
   const cache = new Map<string, unknown>()
   const step = {
@@ -426,6 +429,9 @@ const writeBackSteps = (step: { do: ReturnType<typeof vi.fn> }) =>
   step.do.mock.calls
     .map(([name]) => name as string)
     .filter((name) => name.startsWith('brain-write-back'))
+
+const firstCallOrder = (fn: ReturnType<typeof vi.fn>) =>
+  fn.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
 
 describe('RunWorkflow Brain write-back', () => {
   afterEach(() => {
@@ -464,6 +470,7 @@ describe('RunWorkflow Brain write-back', () => {
     expect(finish.mock.invocationCallOrder[0]).toBeLessThan(
       step.reportComplete.mock.invocationCallOrder[0]!,
     )
+    expect(workflow.agent.recordBrainWriteBackFailure).not.toHaveBeenCalled()
   })
 
   it('retries a failed write-back turn with a fresh submission', async () => {
@@ -494,9 +501,10 @@ describe('RunWorkflow Brain write-back', () => {
       submissionId: 'brain-write-back:issue:run-1:2',
     })
     expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(2)
+    expect(workflow.agent.recordBrainWriteBackFailure).not.toHaveBeenCalled()
   })
 
-  it('logs the attempt count and keeps the run status when every attempt fails', async () => {
+  it('records exhausted write-back retries on the run before reporting complete', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { workflow, step } = finishedIssueRun({
@@ -512,12 +520,21 @@ describe('RunWorkflow Brain write-back', () => {
     })
     expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(3)
     expect(writeBackSteps(step)).toContain('brain-write-back-finish-3')
+    expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledTimes(1)
+    expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledWith({
+      params: issueEvent.payload,
+      attempts: 3,
+      reason: 'failed',
+    })
+    expect(
+      firstCallOrder(workflow.agent.recordBrainWriteBackFailure),
+    ).toBeLessThan(firstCallOrder(step.reportComplete))
     const failure = JSON.stringify(logged.mock.calls)
     expect(failure).toContain('run_workflow.brain_write_back_failed')
     expect(failure).toContain('"attempts":3')
   })
 
-  it('does not start another attempt while an unsettled turn may still write', async () => {
+  it('records an unsettled write-back on the run before reporting complete', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { workflow, step } = finishedIssueRun({
       finish: finishing('unsettled'),
@@ -527,6 +544,14 @@ describe('RunWorkflow Brain write-back', () => {
 
     expect(result).toEqual({ runId: 'run-1', status: 'succeeded' })
     expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(1)
+    expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledWith({
+      params: issueEvent.payload,
+      attempts: 1,
+      reason: 'unsettled',
+    })
+    expect(
+      firstCallOrder(workflow.agent.recordBrainWriteBackFailure),
+    ).toBeLessThan(firstCallOrder(step.reportComplete))
     const failure = JSON.stringify(logged.mock.calls)
     expect(failure).toContain('run_workflow.brain_write_back_failed')
     expect(failure).toContain('"status":"unsettled"')
@@ -545,6 +570,7 @@ describe('RunWorkflow Brain write-back', () => {
     expect(replayed).toEqual({ runId: 'run-1', status: 'succeeded' })
     expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(2)
     expect(workflow.agent.finishBrainWriteBack).toHaveBeenCalledTimes(2)
+    expect(workflow.agent.recordBrainWriteBackFailure).not.toHaveBeenCalled()
   })
 
   it('does not wait or finish when the write-back was skipped', async () => {
@@ -560,6 +586,7 @@ describe('RunWorkflow Brain write-back', () => {
     expect(step.waitForEvent).not.toHaveBeenCalled()
     expect(workflow.agent.finishBrainWriteBack).not.toHaveBeenCalled()
     expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(1)
+    expect(workflow.agent.recordBrainWriteBackFailure).not.toHaveBeenCalled()
   })
 
   it('skips write-back for a run that ended without knowledge to file', async () => {
@@ -573,7 +600,7 @@ describe('RunWorkflow Brain write-back', () => {
     expect(workflow.agent.submitBrainWriteBack).not.toHaveBeenCalled()
   })
 
-  it('keeps the run status when submitting still fails after retries', async () => {
+  it('records a write-back error result on the run before reporting complete', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { workflow, step } = finishedIssueRun({
       submit: vi.fn(async () => {
@@ -589,8 +616,76 @@ describe('RunWorkflow Brain write-back', () => {
       status: 'succeeded',
     })
     expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(1)
+    expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledTimes(1)
+    expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledWith({
+      params: issueEvent.payload,
+      attempts: 1,
+      reason: 'error',
+    })
+    expect(
+      firstCallOrder(workflow.agent.recordBrainWriteBackFailure),
+    ).toBeLessThan(firstCallOrder(step.reportComplete))
     expect(JSON.stringify(logged.mock.calls)).toContain(
       'run_workflow.brain_write_back_failed',
     )
+  })
+
+  it('records an automation write-back failure before reporting complete', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const workflow = Object.create(RunWorkflow.prototype) as {
+      agent: Record<string, ReturnType<typeof vi.fn>> & {
+        recordBrainWriteBackFailure: ReturnType<typeof vi.fn>
+      }
+      run: (
+        event: { payload: { kind: 'automation'; runId: string } },
+        step: unknown,
+      ) => Promise<{ runId: string; status: string }>
+    }
+    workflow.agent = {
+      executeAutomationRunTurn: vi.fn(async () => ({
+        kind: 'submitted',
+        submissionId: 'submission-0',
+        submissionStatus: 'completed',
+      })),
+      completeAutomationRunTurn: vi.fn(async () => ({
+        status: 'completed',
+        brainWriteBack: { originGeneration: 0 },
+      })),
+      submitBrainWriteBack: vi.fn(async ({ attempt }: { attempt: number }) => ({
+        kind: 'submitted',
+        submissionId: `brain-write-back:automation:automation-run-1:${attempt}`,
+        status: 'running',
+      })),
+      readBrainWriteBackStatus: vi.fn(async () => ({ status: 'completed' })),
+      finishBrainWriteBack: finishing('failed'),
+      recordBrainWriteBackFailure: vi.fn(async () => undefined),
+    }
+    const step = {
+      do: vi.fn(
+        async (
+          _name: string,
+          _config: unknown,
+          callback: () => Promise<unknown>,
+        ) => await callback(),
+      ),
+      waitForEvent: vi.fn(async (name: string) => ({
+        payload: {},
+        type: name,
+      })),
+      reportComplete: vi.fn(async () => undefined),
+    }
+
+    const result = await workflow.run(automationEvent, step)
+
+    expect(result).toEqual({ runId: 'automation-run-1', status: 'completed' })
+    expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledWith({
+      params: automationEvent.payload,
+      attempts: 3,
+      reason: 'failed',
+    })
+    expect(
+      firstCallOrder(workflow.agent.recordBrainWriteBackFailure),
+    ).toBeLessThan(firstCallOrder(step.reportComplete))
   })
 })
