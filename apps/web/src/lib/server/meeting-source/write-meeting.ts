@@ -367,7 +367,7 @@ const meetingFilter = (workspaceId: WorkspaceId, key: string) =>
     eq(calendarMeeting.meetingKey, key),
   )
 
-/** Spreads out retries, since every guest's sync starts on the hour. */
+/** Spreads out retries, since guests can sync the same Meeting at once. */
 const retryConflicts = <A, E extends { readonly _tag: string }, R>(
   effect: Effect.Effect<A, E, R>,
 ) =>

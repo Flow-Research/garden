@@ -307,6 +307,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         owner,
         'new-run',
         new Date(),
+        cursor.runId,
       )
       expect(claimedCursor).toMatchObject({ ...cursor, runId: 'new-run' })
       await expect(

@@ -34,6 +34,14 @@ export const calendarSyncState = pgTable(
     calendarKey: text('calendar_key'),
     syncToken: text('sync_token'),
     runId: text('run_id'),
+    notesRunId: text('notes_run_id'),
+    // Existing calendars start at rollout so their first scans stay staggered.
+    weekNotesThrough: timestamp('week_notes_through', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    fullNotesThrough: timestamp('full_notes_through', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
     windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
     status: text('status', { enum: calendarSyncStatuses })
       .notNull()
