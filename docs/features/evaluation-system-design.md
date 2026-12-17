@@ -232,7 +232,9 @@ record the cookie or raw API responses.
 
 The deadline is the total trial budget. Each API request uses the remaining
 budget. A live run at the deadline is invalid. The runner requests cancellation
-through the public API and keeps the run ID for follow-up. The cancellation
+through the public API and keeps the run ID for follow-up. The invalid report
+names the run's last status at the deadline and, when Garden does not confirm
+that the run stopped, its last status after the cancel request. The cancellation
 request for an issue uses one poll interval. If the chat turn does not end
 cleanly, the report identifies the thread for follow-up.
 

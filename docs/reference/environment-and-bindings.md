@@ -61,9 +61,10 @@ Deployed resource names come from `deploy-targets.mjs`. See [Deploy targets](./d
 | --------------- | ------------------------------------------ | ------------------------------------------------------------- |
 | `0 */12 * * *`  | `scheduledJobs` in `apps/web/src/server.ts` | Calls `reconcile(env)` to repair stale issue-run ledger state. |
 | `0 8 * * *`     | `scheduledJobs` in `apps/web/src/server.ts` | Calls `runModelHealthCheck(env)`. See [Model health check](../concepts/features/model-health-check.md). |
-| `0 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Starts Calendar sync for members with a connected account, then expires Meeting access that Calendar no longer confirms. See [Google Calendar meeting source](../concepts/features/meeting-source.md). |
+| `*/5 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Starts [Calendar sync](../concepts/features/meeting-source.md) for connected members. At minute 00 UTC it also retries failed calendars. Notes refresh picks up overdue hourly and daily checks after a busy run. |
+| `0 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Checks expired Meeting access in an independent hourly invocation. |
 
-The base schedules in `apps/web/wrangler.jsonc` and `alchemy.run.ts` match `scheduledJobs`, as checked by `apps/web/src/server.test.ts`. Alchemy omits the Calendar schedule, `CALENDAR_SYNC_WORKFLOW`, and `CONNECTOR_SYNC_WORKFLOW` on preview because preview shares staging's Postgres but has its own Executor credentials. A Cron pattern with no job logs `scheduled.unknown_cron` and runs nothing.
+The base schedules in `apps/web/wrangler.jsonc` and `alchemy.run.ts` match `scheduledJobs`, as checked by `apps/web/src/server.test.ts`. Alchemy omits both Calendar schedules, `CALENDAR_SYNC_WORKFLOW`, and `CONNECTOR_SYNC_WORKFLOW` on preview because preview shares staging's Postgres but has its own Executor credentials. A Cron pattern with no job logs `scheduled.unknown_cron` and runs nothing.
 
 ## Runtime variables and secrets
 

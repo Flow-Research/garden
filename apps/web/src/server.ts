@@ -16,7 +16,9 @@ import { CalendarSyncWorkflow } from './calendar-sync-workflow'
 import { ConnectorSyncWorkflow } from './connector-sync-workflow'
 import {
   CALENDAR_SYNC_CRON,
+  MEETING_ACCESS_EXPIRY_CRON,
   scheduleCalendarSyncs,
+  scheduleMeetingAccessExpiry,
 } from '@/lib/server/meeting-source/schedule'
 import { scheduleConnectorSyncs } from '@/lib/server/connector-sync/schedule'
 import { DecideAnalysisWorkflow } from './decide-analysis-workflow'
@@ -413,6 +415,7 @@ const scheduledJobs: Record<
     if (calendar.isErr()) throw calendar.error
     if (connector.isErr()) throw connector.error
   },
+  [MEETING_ACCESS_EXPIRY_CRON]: scheduleMeetingAccessExpiry,
   [MODEL_HEALTH_CHECK_CRON]: async (env) => {
     await runModelHealthCheck(env)
   },

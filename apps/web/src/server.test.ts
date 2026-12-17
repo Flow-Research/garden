@@ -17,6 +17,7 @@ const harness = vi.hoisted(() => ({
   modelHealthCheck: vi.fn(),
   calendarSync: vi.fn(),
   connectorSync: vi.fn(),
+  meetingExpiry: vi.fn(),
 }))
 
 vi.mock('@tanstack/react-start/server-entry', () => ({ default: {} }))
@@ -49,6 +50,7 @@ vi.mock('./connector-sync-workflow', () => ({
 vi.mock('@/lib/server/meeting-source/schedule', async (importOriginal) => ({
   ...(await importOriginal<typeof CalendarSchedule>()),
   scheduleCalendarSyncs: harness.calendarSync,
+  scheduleMeetingAccessExpiry: harness.meetingExpiry,
 }))
 vi.mock('@/lib/server/connector-sync/schedule', () => ({
   scheduleConnectorSyncs: harness.connectorSync,
@@ -445,7 +447,7 @@ const { ISSUE_RUN_RECONCILE_CRON } =
 const { MODEL_HEALTH_CHECK_CRON } =
   await import('@/lib/server/model-health-check')
 
-const { CALENDAR_SYNC_CRON } =
+const { CALENDAR_SYNC_CRON, MEETING_ACCESS_EXPIRY_CRON } =
   await import('@/lib/server/meeting-source/schedule')
 
 describe('scheduled', () => {
@@ -476,6 +478,7 @@ describe('scheduled', () => {
     })
     harness.calendarSync.mockResolvedValue(undefined)
     harness.connectorSync.mockResolvedValue(undefined)
+    harness.meetingExpiry.mockResolvedValue(undefined)
   })
 
   it('runs only the reconciler on its cron', async () => {
@@ -492,8 +495,9 @@ describe('scheduled', () => {
     expect(harness.reconcile).not.toHaveBeenCalled()
   })
 
-  it('dispatches Calendar sync using the scheduled delivery time', async () => {
-    await fire(CALENDAR_SYNC_CRON)
+  it('dispatches Calendar sync every five minutes using the scheduled delivery time', async () => {
+    await fire('*/5 * * * *')
+    expect(harness.meetingExpiry).not.toHaveBeenCalled()
 
     expect(harness.calendarSync).toHaveBeenCalledWith(
       expect.anything(),
@@ -534,11 +538,18 @@ describe('scheduled', () => {
     )
   })
 
-  it('runs no job for an unknown cron', async () => {
+  it('runs only access expiry on its independent hourly cron', async () => {
+    await fire('0 * * * *')
+    expect(harness.meetingExpiry).toHaveBeenCalledOnce()
+    expect(harness.calendarSync).not.toHaveBeenCalled()
+  })
+
+  it('logs an unknown cron without running a job', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await fire('1 2 3 4 5')
+    expect(harness.meetingExpiry).not.toHaveBeenCalled()
 
-    await fire('*/5 * * * *')
-
+    expect(harness.calendarSync).not.toHaveBeenCalled()
     expect(harness.reconcile).not.toHaveBeenCalled()
     expect(harness.modelHealthCheck).not.toHaveBeenCalled()
     expect(error).toHaveBeenCalledWith(
@@ -551,9 +562,14 @@ describe('scheduled', () => {
       ISSUE_RUN_RECONCILE_CRON,
       MODEL_HEALTH_CHECK_CRON,
       CALENDAR_SYNC_CRON,
+      MEETING_ACCESS_EXPIRY_CRON,
     ].sort()
     const wrangler = readFileSync(
       new URL('../wrangler.jsonc', import.meta.url),
+      'utf8',
+    )
+    const containers = readFileSync(
+      new URL('../wrangler.containers.jsonc', import.meta.url),
       'utf8',
     )
     const alchemy = readFileSync(
@@ -567,9 +583,19 @@ describe('scheduled', () => {
 
     // Local development keeps the shared crons and never drains the Brain.
     expect(crons(wrangler, /"crons":\s*\[([^\]]*)\]/)).toEqual(sharedJobs)
-    expect(crons(alchemy, /crons:\s*\[\s*\.\.\.\[([^\]]*)\]/)).toEqual(
-      sharedJobs,
+    const calendarJobs = [CALENDAR_SYNC_CRON, MEETING_ACCESS_EXPIRY_CRON].sort()
+    expect(crons(containers, /"crons":\s*\[([^\]]*)\]/)).toEqual(
+      expect.arrayContaining(calendarJobs),
     )
+    expect(
+      crons(
+        alchemy,
+        /crons:\s*\[([\s\S]*?)\.\.\.\(deployTarget\.brainSyncCron/,
+      ),
+    ).toEqual(sharedJobs)
+    expect(
+      crons(alchemy, /calendarSyncEnabled\s*\?\s*\[([^\]]*)\]\s*:\s*\[\]/),
+    ).toEqual(calendarJobs)
     expect(alchemy).toContain('deployTarget.brainSyncCron')
     for (const target of Object.values(deploymentTargets)) {
       if (target.brainSyncCron !== null) {
