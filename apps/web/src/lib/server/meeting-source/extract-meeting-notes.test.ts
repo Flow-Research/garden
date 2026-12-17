@@ -119,7 +119,25 @@ describe('extractMeetingNotes', () => {
   )
 
   it.each([
+    ['content_filter', '{"decisions":[],"actionItems":[]}'],
+    ['content_filter', null],
+    ['function_call', JSON.stringify(expected)],
+  ] as const)(
+    'rejects Workers AI %s even when the adapter reports stop (case %#)',
+    async (finish_reason, content) => {
+      const run = vi.fn().mockResolvedValue({
+        choices: [{ finish_reason, message: { role: 'assistant', content } }],
+      })
+      expect(await extractMeetingNotes(notes, workersAI(run))).toMatchObject({
+        status: 'error',
+        error: { reason: 'provider_error' },
+      })
+    },
+  )
+
+  it.each([
     ['length', '{"decisions":', 'output_limit'],
+    ['model_length', '{"decisions":', 'output_limit'],
     ['length', '', 'output_limit'],
     ['length', '{"decisions":[],"actionItems":[]}', 'output_limit'],
     ['error', '{"decisions":[],"actionItems":[]}', 'provider_error'],

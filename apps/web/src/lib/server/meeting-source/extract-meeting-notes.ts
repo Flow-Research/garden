@@ -43,12 +43,12 @@ const contextLimit = z.object({
   error: z.object({ code: z.literal('context_length_exceeded') }),
 })
 
-function generationError(cause: unknown) {
+function generationError(cause: unknown, rawFinishReason: string | undefined) {
   const error = RetryError.isInstance(cause) ? cause.lastError : cause
   if (NoObjectGeneratedError.isInstance(error)) {
     if (error.finishReason === 'length')
       return new MeetingExtractionError({ reason: 'output_limit' })
-    if (error.finishReason === 'stop')
+    if (error.finishReason === 'stop' && rawFinishReason === 'stop')
       return new MeetingExtractionError({ reason: 'invalid_output' })
   }
   if (
@@ -72,6 +72,9 @@ export async function extractMeetingNotes(
 ): Promise<
   Result<z.infer<typeof meetingExtractionSchema>, MeetingExtractionError>
 > {
+  // Workers AI maps some blocked replies to "stop". The SDK drops the raw
+  // reason from parse errors, so capture it before structured output parsing.
+  let rawFinishReason: string | undefined
   const generation = await Result.tryPromise({
     try: () => {
       const profile = resolveAgentModelProfile(env)
@@ -90,15 +93,21 @@ export async function extractMeetingNotes(
         output: Output.object({ schema: meetingExtractionSchema }),
         maxOutputTokens: profile.maxOutputTokens,
         temperature: 0,
+        onEnd: (event) => {
+          rawFinishReason = event.rawFinishReason
+        },
         // Provider diagnostics may contain parts of the request.
         onWarning: () => {},
       })
     },
-    catch: generationError,
+    catch: (cause) => generationError(cause, rawFinishReason),
   })
 
   return generation.andThen((response) => {
-    if (response.finishReason !== 'stop') {
+    if (
+      response.finishReason !== 'stop' ||
+      response.rawFinishReason !== 'stop'
+    ) {
       return Result.err(
         new MeetingExtractionError({
           reason:
