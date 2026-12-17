@@ -162,6 +162,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         expect(response.headers.get('cache-control')).toContain('no-store')
         const review: MeetingApprovalReview = await response.json()
         expect(review).toEqual({
+          label: live.label,
           body: live.body,
           modifiedTime,
           syncing: 0,
@@ -200,33 +201,39 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect((await invoke(admin, approve)).status).toBe(409)
     })
 
-    it('rejects access when the live Document moved ahead of its pending checkpoint', async () => {
-      const { invoke, source, rows, snapshots, approve, reject } =
-        await fixture()
-      const live = await source.document()
-      if (!live) throw new Error('Expected live notes')
-      await Effect.runPromise(
-        source.brain.addItem(
-          {
-            ...live,
-            body: 'Edited',
-            occurredAt: DateTime.makeUnsafe(editedModifiedTime),
-          },
-          { ifRevision: live.revision ?? '' },
-        ),
-      )
-      const response = await invoke(admin)
-      expect(response.status).toBe(409)
-      expect(await response.json()).toEqual({
-        error: expect.stringMatching(/reload/i),
-      })
-      for (const decision of [approve, reject])
-        expect((await invoke(owner, decision)).status).toBe(409)
-      expect(await rows()).toMatchObject([
-        { status: 'pending', decidedBy: null, decidedAt: null },
-      ])
-      expect(await snapshots()).toBe(0)
-    })
+    it.each([
+      { body: 'Edited' },
+      { label: 'Private - Notes by Gemini' },
+      { occurredAt: DateTime.makeUnsafe(editedModifiedTime) },
+    ])(
+      'refuses a review and decision when the live Document changes (%j)',
+      async (change) => {
+        const { invoke, source, rows, snapshots, approve, reject } =
+          await fixture()
+        const live = await source.document()
+        if (!live) throw new Error('Expected live notes')
+        await Effect.runPromise(
+          source.brain.addItem(
+            {
+              ...live,
+              ...change,
+            },
+            { ifRevision: live.revision ?? '' },
+          ),
+        )
+        const response = await invoke(admin)
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+          error: expect.stringMatching(/reload/i),
+        })
+        for (const decision of [approve, reject])
+          expect((await invoke(owner, decision)).status).toBe(409)
+        expect(await rows()).toMatchObject([
+          { status: 'pending', decidedBy: null, decidedAt: null },
+        ])
+        expect(await snapshots()).toBe(0)
+      },
+    )
 
     it('rejects once, archives all recipients, and leaves unchanged notes private', async () => {
       const { row, source, invoke, rows, snapshots, approve, reject } =
@@ -344,22 +351,18 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(await (await invoke(admin)).json()).toMatchObject({ syncing: 0 })
     })
 
-    it('reports an accepted decision as retryable when Brain is unavailable', async () => {
+    it('leaves the review pending when Brain cannot verify the content', async () => {
       const { source, invoke, rows, snapshots, approve } = await fixture()
       const response = await invoke(owner, approve, source.workspaceId, {
         ...env,
         HELIX_URL: undefined,
       })
-      expect(response.status).toBe(200)
-      expect(await response.json()).toEqual({
-        status: 'approved',
-        deferred: true,
-      })
+      expect(response.status).toBe(503)
       expect(await rows()).toMatchObject([
-        { status: 'approved', decidedBy: owner.userId, publishedAt: null },
+        { status: 'pending', decidedBy: null, publishedAt: null },
       ])
       expect(await snapshots()).toBe(0)
-      expect((await invoke(admin)).status).toBe(409)
+      expect((await invoke(admin)).status).toBe(200)
     })
   },
 )

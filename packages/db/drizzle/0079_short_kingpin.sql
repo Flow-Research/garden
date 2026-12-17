@@ -8,6 +8,7 @@ CREATE TABLE "meeting_approval" (
 	"file_id" text NOT NULL,
 	"meeting_keys" text[] NOT NULL,
 	"modified_time" text NOT NULL,
+	"content_hash" text NOT NULL,
 	"status" text DEFAULT 'pending' NOT NULL,
 	"decided_by" uuid,
 	"decided_at" timestamp with time zone,

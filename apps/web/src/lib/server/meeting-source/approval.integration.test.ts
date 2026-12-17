@@ -95,6 +95,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         meetingKeys: [f.key],
         fileKey: `gdrive:${f.fileId}`,
         change: 'saved',
+        contentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
         modifiedTime: '2026-12-01T15:00:00.000Z',
       })
       expect(await rows()).toHaveLength(1)
@@ -283,27 +284,33 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(await f.snapshot()).toBeNull()
     })
 
-    it('retires a decision once the live Document moves past its version', async () => {
-      const f = await ready(database.db)
-      const row = await f.claim()
-      const live = await f.document()
-      if (!live) throw new Error('Expected live notes')
-      await Effect.runPromise(
-        f.brain.addItem(
-          {
-            ...live,
-            body: 'Edited',
-            occurredAt: DateTime.makeUnsafe(editedModifiedTime),
-          },
-          { ifRevision: live.revision ?? '' },
-        ),
-      )
-      expect(await f.publish(row.id)).toBe('stale')
-      expect(await f.requests()).toMatchObject([
-        { id: row.id, status: 'superseded', publishedAt: null },
-      ])
-      expect(await f.snapshot()).toBeNull()
-    })
+    it.each([
+      { body: 'Edited' },
+      { label: 'Private - Notes by Gemini' },
+      { occurredAt: DateTime.makeUnsafe(editedModifiedTime) },
+    ])(
+      'retires an unpublished approval when the live Document changes (%j)',
+      async (change) => {
+        const f = await ready(database.db)
+        const row = await f.claim()
+        const live = await f.document()
+        if (!live) throw new Error('Expected live notes')
+        await Effect.runPromise(
+          f.brain.addItem(
+            {
+              ...live,
+              ...change,
+            },
+            { ifRevision: live.revision ?? '' },
+          ),
+        )
+        expect(await f.publish(row.id)).toBe('stale')
+        expect(await f.requests()).toMatchObject([
+          { id: row.id, status: 'superseded', publishedAt: null },
+        ])
+        expect(await f.snapshot()).toBeNull()
+      },
+    )
 
     it('requires separate review for a later attachment and retires only detached links', async () => {
       const f = await ready(database.db)
@@ -602,6 +609,76 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         'superseded',
         'pending',
       ])
+    })
+
+    it('keeps the approved snapshot when a recreated Document has different content at the same Drive time', async () => {
+      const f = await ready(database.db)
+      const approved = await f.claim()
+      await f.publish(approved.id)
+      const live = await f.document()
+      if (!live?.revision) throw new Error('Expected a saved Document')
+      await Effect.runPromise(
+        f.brain.deleteMeetingNotes({
+          tenantId: f.workspaceId,
+          itemId: live.id,
+          ifRevision: live.revision,
+        }),
+      )
+      await f.save({ text: 'Replacement' })
+      expect(await f.requests()).toMatchObject([
+        { id: approved.id, status: 'approved', publishedAt: expect.any(Date) },
+        { status: 'pending', modifiedTime: approved.modifiedTime },
+      ])
+      expect((await f.snapshot())?.body).toBe(live.body)
+    })
+
+    it('requires fresh review when a refresh races detachment after the deletion transaction failed', async () => {
+      const f = await ready(database.db)
+      const { tunde, third, brain } = f
+      const original = await f.claim()
+      const unrelated = f.event(third.id, {
+        iCalUID: randomUUID(),
+        organizer: { email: third.email, self: true },
+        attendees: [{ email: tunde.email, responseStatus: 'declined' }],
+      })
+      const delivery = vi.spyOn(changes, 'notifyNotesChange')
+      onTestFinished(() => delivery.mockRestore())
+      delivery.mockRejectedValueOnce(new Error('Injected reset failure'))
+      await expect(f.write(third.id, unrelated)).rejects.toThrow()
+      expect(delivery.mock.calls[0]?.[1].change).toBe('deleted')
+      expect(await f.document()).toBeNull()
+      expect((await f.row()).modifiedTime).not.toBeNull()
+
+      // The original lead can refresh as soon as the other attachment is
+      // marked detaching, before that Calendar save repairs the reset.
+      let refreshed = false
+      const writer: BrainShape = {
+        ...brain,
+        readNoteByCanonicalKey: (input) =>
+          Effect.gen(function* () {
+            if (input.type === 'document' && !refreshed) {
+              refreshed = true
+              yield* Effect.promise(() => f.save({ text: 'Replacement' }))
+            }
+            return yield* brain.readNoteByCanonicalKey(input)
+          }),
+      }
+      await f.write(third.id, { ...unrelated, attachments: [] }, writer)
+      expect(refreshed).toBe(true)
+      expect((await f.document())?.body).toBe('Replacement')
+      expect(await f.publish(original.id)).toBe('stale')
+      expect(await f.snapshot()).toBeNull()
+      await f.save({ text: 'Replacement' })
+      expect(await f.requests()).toMatchObject([
+        { id: original.id, status: 'superseded' },
+        {
+          status: 'pending',
+          modifiedTime: original.modifiedTime,
+          contentHash: expect.not.stringMatching(original.contentHash),
+        },
+      ])
+      expect(await f.publish((await f.claim()).id)).toBe('published')
+      expect((await f.snapshot())?.body).toBe('Replacement')
     })
 
     it('does not let an older retry overwrite the reviewer of a later attachment', async () => {

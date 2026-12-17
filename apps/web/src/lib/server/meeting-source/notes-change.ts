@@ -15,13 +15,19 @@ import type { Db } from '../db'
 
 type Transaction = Parameters<Parameters<Db['transaction']>[0]>[0]
 
+/** The Drive timestamp orders saves. The hash identifies what can be shared. */
+export type NotesVersion = Pick<
+  typeof approval.$inferSelect,
+  'modifiedTime' | 'contentHash'
+>
+
 /** A committed source change. Consumers reread content by canonical key. */
 export type MeetingNotesChange = {
   workspaceId: string
   fileKey: `gdrive:${string}`
   meetingKeys: readonly string[]
 } & (
-  | { change: 'saved'; modifiedTime: string }
+  | ({ change: 'saved' } & NotesVersion)
   | { change: 'detached' | 'deleted'; modifiedTime?: never }
 )
 
@@ -209,7 +215,7 @@ const reviewChange: Handler = async (tx, event) => {
         )
     return
   }
-  await requestReview(tx, workspaceId, fileId, event.modifiedTime, meetingKeys)
+  await requestReview(tx, workspaceId, fileId, event, meetingKeys)
 }
 
 /**
@@ -236,13 +242,16 @@ export async function leavePendingReview(
         sql`${key} = any(${approval.meetingKeys})`,
       ),
     )
-    .returning({ modifiedTime: approval.modifiedTime })
+    .returning({
+      modifiedTime: approval.modifiedTime,
+      contentHash: approval.contentHash,
+    })
   if (pending)
     await requestReview(
       tx,
       workspaceId,
       fileId,
-      pending.modifiedTime,
+      pending,
       await attachedMeetingKeys(tx, workspaceId, fileId),
     )
 }
@@ -251,7 +260,7 @@ async function requestReview(
   tx: Transaction,
   workspaceId: string,
   fileId: string,
-  modifiedTime: string,
+  { modifiedTime, contentHash }: NotesVersion,
   meetingKeys: readonly string[],
   attachment = false,
 ) {
@@ -260,7 +269,12 @@ async function requestReview(
   const [latest] = await latestReview(tx, workspaceId, fileId)
   // Only a committed checkpoint can introduce a Drive version. The Calendar
   // writer can extend a review to a new parent without another text export.
-  if (attachment && latest?.modifiedTime !== modifiedTime) return
+  if (
+    attachment &&
+    (latest?.modifiedTime !== modifiedTime ||
+      latest.contentHash !== contentHash)
+  )
+    return
   if (latest && latest.modifiedTime > modifiedTime) return
   // A request or decision on this version covers only the Meetings it listed.
   // It need not be the latest row: a detach supersedes the request that added
@@ -272,6 +286,7 @@ async function requestReview(
       and(
         file,
         eq(approval.modifiedTime, modifiedTime),
+        eq(approval.contentHash, contentHash),
         ne(approval.status, 'superseded'),
         sql`${approval.meetingKeys} @> array[${sql.join(
           meetingKeys.map((key) => sql`${key}`),
@@ -293,7 +308,10 @@ async function requestReview(
           and(
             eq(approval.status, 'approved'),
             isNull(approval.publishedAt),
-            sql`${approval.modifiedTime} <> ${modifiedTime}`,
+            or(
+              ne(approval.modifiedTime, modifiedTime),
+              ne(approval.contentHash, contentHash),
+            ),
           ),
         ),
       ),
@@ -303,6 +321,7 @@ async function requestReview(
     fileId,
     meetingKeys: [...meetingKeys],
     modifiedTime,
+    contentHash,
   })
 }
 
@@ -344,10 +363,10 @@ export async function reviewNewAttachment(
   tx: Transaction,
   workspaceId: string,
   fileId: string,
-  modifiedTime: string,
+  version: NotesVersion,
 ) {
   const keys = await attachedMeetingKeys(tx, workspaceId, fileId)
-  await requestReview(tx, workspaceId, fileId, modifiedTime, keys, true)
+  await requestReview(tx, workspaceId, fileId, version, keys, true)
 }
 
 /** Restrict cleanup to snapshots that have lost every approved parent. */

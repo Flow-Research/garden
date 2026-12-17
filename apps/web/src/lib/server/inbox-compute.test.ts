@@ -138,6 +138,7 @@ describe('inbox recipient scoping (integration)', () => {
       fileId: 'file-id',
       meetingKeys: ['gcal:meeting-id'],
       modifiedTime: '2026-12-14T09:00:00.000Z',
+      contentHash: 'a'.repeat(64),
     })
 
     const owner = { workspaceId, userId: ownerUserId }
@@ -214,6 +215,7 @@ describe('inbox recipient scoping (integration)', () => {
       fileId: `file-${index}`,
       meetingKeys: [`gcal:${index}`],
       modifiedTime: '2026-12-14T09:00:00.000Z',
+      contentHash: 'a'.repeat(64),
     }))
     await testDb.db.insert(schema.meetingApproval).values(requests)
     const connectorKey = `connector_needed:${randomUUID()}:slack`
@@ -253,6 +255,7 @@ describe('inbox recipient scoping (integration)', () => {
       fileId: 'file-id',
       meetingKeys: ['gcal:meeting-id'],
       modifiedTime: '2026-12-14T09:00:00.000Z',
+      contentHash: 'a'.repeat(64),
     })
     const reviewer = { workspaceId, userId: ownerUserId }
     const cards = () =>

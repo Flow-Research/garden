@@ -35,15 +35,14 @@ export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
           return staleReview()
         // Brain saves a newer body before its checkpoint supersedes this row.
         // Refuse a decision on text the reviewer can no longer load.
-        if (input.live !== null) {
-          const live = await Effect.runPromise(
-            Effect.flatMap(Brain, (brain) =>
-              readNotesVersion(brain, input.workspaceId, input.row),
-            ).pipe(Effect.provide(input.live), Effect.result),
-          )
-          if (EffectResult.isFailure(live)) return serviceUnavailable()
-          if (live.success === null) return staleReview()
-        }
+        if (input.live === null) return serviceUnavailable()
+        const live = await Effect.runPromise(
+          Effect.flatMap(Brain, (brain) =>
+            readNotesVersion(brain, input.workspaceId, input.row),
+          ).pipe(Effect.provide(input.live), Effect.result),
+        )
+        if (EffectResult.isFailure(live)) return serviceUnavailable()
+        if (live.success === null) return staleReview()
 
         const decision = await Result.tryPromise(() =>
           claimMeetingApproval(
@@ -59,7 +58,6 @@ export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
           return status === undefined ? notFound() : staleReview(status)
         }
         if (body.value.action === 'reject') return json({ status: 'rejected' })
-        if (input.live === null) return deferredShare()
         const published = await Effect.runPromise(
           Effect.flatMap(Brain, (brain) =>
             publishMeetingApproval({ ...input, brain }, input.id),

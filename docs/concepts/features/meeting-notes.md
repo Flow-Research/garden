@@ -3,7 +3,7 @@ title: Google Drive meeting notes
 description: How attendees read live Gemini notes and workspace owners and admins review a version for sharing.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-17
 ---
 
 ## What the feature does
@@ -12,7 +12,7 @@ Garden reads Gemini notes attached to the confirmed lead copy of a [Meeting](./m
 
 ## Review in Inbox
 
-Every workspace owner and admin gets **Meeting notes ready to share** when Garden saves a new version. Open it to check the notes and the titles and times of all affected Meetings. You can review a pending version even if you did not attend. That includes one-on-ones.
+Every workspace owner and admin gets **Meeting notes ready to share** when Garden saves a new version. Open it to check the Drive document title, the notes and the titles and times of all affected Meetings. You can review a pending version even if you did not attend. That includes one-on-ones.
 
 - **Approve** shares the reviewed version and all listed Meetings that still have the attachment. Members can find them in the Brain.
 - **Reject** leaves existing access unchanged. Repeated syncs of the same version do not ask for another decision. Attaching that version to another Meeting asks for a new decision covering every attached Meeting.
@@ -71,19 +71,23 @@ A change to the ledger must keep these invariants:
 
 `apps/web/src/lib/server/meeting-source/notes-change.ts` exports `MeetingNotesChange` and the `meetingNotesChangeHandlers` list. The notes writer calls each handler inside the same Postgres transaction as the final ledger change. If a handler fails, the ledger change rolls back with it. Handlers write their own Postgres rows. Consumers that need content read the Brain using the canonical keys.
 
-Each change carries `workspaceId`, the live `fileKey` (`gdrive:<fileId>`), `meetingKeys` and a `change` value. Only `saved` carries `modifiedTime`.
+Each change carries `workspaceId`, the live `fileKey` (`gdrive:<fileId>`), `meetingKeys` and a `change` value. Only `saved` carries `modifiedTime` and `contentHash`.
 
-| Change | When it happens |
-| --- | --- |
-| `saved` | The writer records the saved Drive version after writing and linking the live Document. Its `occurredAt` identifies the version. |
-| `detached` | The Meeting writer removes a dropped attachment in its final guarded transaction. Another Meeting still uses the file. |
-| `deleted` | The last attachment goes away or the live Document loses its entire audience. An empty audience clears the modification time. It sends `deleted` even when no checkpoint was set, because a partial detach can leave a request for a Meeting whose reservation never saved text. |
+| Change     | When it happens                                                                                                                                                                                                                                                                  |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `saved`    | The writer records the saved Drive version after writing and linking the live Document. Its `occurredAt` holds the Drive modification time. The hash identifies the content.                                                                                                     |
+| `detached` | The Meeting writer removes a dropped attachment in its final guarded transaction. Another Meeting still uses the file.                                                                                                                                                           |
+| `deleted`  | The last attachment goes away or the live Document loses its entire audience. An empty audience clears the modification time. It sends `deleted` even when no checkpoint was set, because a partial detach can leave a request for a Meeting whose reservation never saved text. |
 
 An empty placeholder or a change to access alone never starts a review. A Brain `revision` can change on an access update, so it cannot identify a saved Drive version.
 
 ## The meeting_approval ledger
 
-Each request records a workspace, a file, a Drive `modified_time` and the Meeting keys attached at review creation. Rows marked `detaching` are excluded. One partial unique index permits at most one `pending` request per workspace and file.
+Each request records a workspace, a file, a Drive `modified_time`, a `content_hash` and the Meeting keys attached at review creation. Rows marked `detaching` are excluded. One partial unique index permits at most one `pending` request per workspace and file.
+
+Garden computes SHA-256 over the saved Drive label encoded as a JSON string followed by the saved body, both in UTF-8 after email removal. The label and body are the fields copied into the shared snapshot. The hash stays on the server. Changing attendees, links or scope leaves it unchanged.
+
+If deletion succeeds in Brain and the database reset fails, the next export can encounter an empty placeholder and an old checkpoint. Before filling it, Garden clears the stale checkpoints and retires pending requests and unpublished approvals under the file lock. A replacement at the same Drive time can then request its own review. The last published snapshot stays visible while the replacement awaits approval.
 
 - Replaying a save for the same version and Meetings creates no duplicate. A later Meeting attaching an approved file requires another review before it can be shared. Every Calendar save that carries a Meeting's attachments checks review coverage for each attached version, so a retry after a committed reservation still requests the review.
 - A newer version supersedes the pending request. It also supersedes an unpublished approval for text that the live Document no longer holds. The transaction that marks an attachment `detaching` takes the file lock and supersedes a pending request that lists the departing Meeting, so no later claim can cover it if Calendar restores the attachment. It issues a new request for the same version to the Meetings still attached, unless a request or decision on that version already lists them all. Deletion supersedes the pending request and any unpublished approval. Drive lets an editor set `modifiedTime`, so a later export could recreate the Document with other text at the same version. An empty-audience reset rereads the ledger under the file lock and restarts if a newer save committed, so it cannot supersede that save's request.
@@ -92,11 +96,11 @@ Each request records a workspace, a file, a Drive `modified_time` and the Meetin
 
 The computed Inbox key is `meeting_approval:<id>`. The only field in `details` is `approval_id`. Postgres stores neither Meeting titles nor notes text. Inbox reads show a stored card only while its request is pending and the recipient is an owner or admin. Losing the role only hides a card, so an admin who is demoted and promoted again still sees pending requests. Inbox archives the card once the request is no longer pending. Approval cards have their own budget of 100 in the Inbox list, so a Calendar backfill cannot push other notifications out. Older requests past that budget wait for [#587](https://github.com/Flow-Research/garden/issues/587). Reconciliation writes a card only when it is new or has changed.
 
-The review endpoint (`GET /api/meetings/approvals/$id`) checks the workspace and the current owner or admin role before reading the Brain. It returns content only for a pending request whose version matches the live Document. A stale review gets HTTP 409. A listed Meeting that Calendar reserved but has not yet written to Brain is left out of the review and counted in `syncing`. The reviewer sees that the decision will not cover it. If no listed Meeting exists yet, the request gets HTTP 503, so the reviewer can retry. The resolve endpoint (`POST /api/meetings/approvals/$id/resolve`) checks the role and workspace again and requires the reviewed `modifiedTime` and the Meeting keys the review showed. Before it records a decision it rereads the live Document, and returns 409 with the request still pending if Brain already holds a newer version. If sharing fails after the decision commits, it returns `{ "status": "approved", "deferred": true }`. Inbox closes the review and says that Calendar sync will retry sharing.
+The review endpoint (`GET /api/meetings/approvals/$id`) checks the workspace and the current owner or admin role before reading the Brain. It returns content only for a pending request whose timestamp and hash match the live Document. A stale review gets HTTP 409. A listed Meeting that Calendar reserved but has not yet written to Brain is left out of the review and counted in `syncing`. The reviewer sees that the decision will not cover it. If no listed Meeting exists yet, the request gets HTTP 503, so the reviewer can retry. The resolve endpoint (`POST /api/meetings/approvals/$id/resolve`) checks the role and workspace again and requires the reviewed `modifiedTime` and the Meeting keys the review showed. Before recording a decision, Garden checks the live timestamp and hash again. A mismatch returns 409. If Brain is unavailable, Garden returns 503 and leaves the decision pending. If sharing fails after the decision commits, it returns `{ "status": "approved", "deferred": true }`. Inbox closes the review and says that Calendar sync will retry sharing.
 
 ### Publishing and removing a snapshot
 
-Publishing rereads the matching live version, copies its label, body and `occurredAt` into `gdrive:<fileId>#approved`, and records the reviewer and approval time as its Human origin. This `gdrive_approved` Document has `org` scope. Each approved Meeting still attached to the file gets a second `HAS_NOTES` link through `linkItems`. The live Document keeps its own `members` scope and link.
+Each publication attempt, including retries, verifies the timestamp and hash of the live Document, copies its label, body and `occurredAt` into `gdrive:<fileId>#approved`, and records the reviewer and approval time as its Human origin. This `gdrive_approved` Document has `org` scope. Each approved Meeting still attached to the file gets a second `HAS_NOTES` link through `linkItems`. The live Document keeps its own `members` scope and link.
 
 A transaction-scoped lock on the workspace and file serializes publishers. Helix can otherwise create two items for the same key. Garden sets `published_at` and uses the regular Meeting writer to apply `org` scope. The transaction commits only after the scope writes succeed. A failed write leaves the decision approved with a null `published_at`. After refreshing notes, the hourly Calendar Workflow retries those decisions using the same snapshot key. Each decision that still fails logs `meeting_approval.publish_failed` with its approval ID and waits for the next sync, without failing the step or the other decisions. A Meeting deleted since the review drops off the decision when it publishes. If Calendar writes that Meeting again, its save requests a fresh review. A decision whose live Document no longer holds the approved version, or that has no attached and existing Meeting left, can never publish, so publication marks it `superseded` and the resolve endpoint answers 409. The newer version's checkpoint requests its own review.
 

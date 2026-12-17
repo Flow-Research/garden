@@ -1,5 +1,5 @@
 {
-  "id": "41940c01-8c1c-4b62-875f-d50093466184",
+  "id": "34e006ed-1d2f-4827-b042-3e0cb8e80e01",
   "prevId": "3966e0bd-09bc-47ed-8c55-d0a05a4a82f1",
   "version": "7",
   "dialect": "postgresql",
@@ -9053,6 +9053,12 @@
         },
         "modified_time": {
           "name": "modified_time",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "content_hash": {
+          "name": "content_hash",
           "type": "text",
           "primaryKey": false,
           "notNull": true

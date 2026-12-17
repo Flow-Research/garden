@@ -98,7 +98,7 @@ export function MeetingApprovalDetail({
       </p>
     )
   }
-  const { meetings, syncing, body, modifiedTime } = review.data
+  const { meetings, syncing, label, body, modifiedTime } = review.data
   const decide = (action: MeetingApprovalDecision['action']) =>
     decision.mutate({
       action,
@@ -125,9 +125,10 @@ export function MeetingApprovalDetail({
           </li>
         ))}
       </ul>
-      <div className="border-y py-4 leading-relaxed whitespace-pre-wrap break-words">
-        {body}
-      </div>
+      <section className="space-y-2 border-y py-4 break-words">
+        <h3 className="font-semibold">{label}</h3>
+        <div className="leading-relaxed whitespace-pre-wrap">{body}</div>
+      </section>
       <p className="text-muted-foreground">
         Approving shares{' '}
         {meetings.length === 1 ? 'this meeting' : 'the meetings listed above'}{' '}

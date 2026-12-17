@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { Kind, type BrainItem, type WorkspaceId } from '@garden/brain/domain'
 import { membersScope, scopeKey } from '@garden/brain/domain/scope'
 import {
@@ -15,6 +16,7 @@ import {
   hasPublishedParent,
   lockNotesFile,
   notifyNotesChange,
+  type NotesVersion,
   retireApprovalKey,
 } from './notes-change'
 import { removeEmails } from './plan'
@@ -52,16 +54,25 @@ export const readNotesDocument = (
     canonicalType: 'gdrive',
   })
 
+// The quoted label is self-delimiting. Feed the body separately so large
+// notes need no second, JSON-escaped copy. Scope and links can change freely.
+const contentHash = (document: Pick<BrainItem, 'label' | 'body'>) =>
+  createHash('sha256')
+    .update(JSON.stringify(document.label))
+    .update(document.body ?? '')
+    .digest('hex')
+
 /** The live Document only while it still holds the reviewed Drive version. */
 export const readNotesVersion = (
   brain: BrainShape,
   workspaceId: WorkspaceId,
-  row: { fileId: string; modifiedTime: string },
+  row: { fileId: string } & NotesVersion,
 ) =>
   readNotesDocument(brain, workspaceId, row.fileId).pipe(
     Effect.map((document) =>
       document?.occurredAt &&
-      DateTime.formatIso(document.occurredAt) === row.modifiedTime
+      DateTime.formatIso(document.occurredAt) === row.modifiedTime &&
+      contentHash(document) === row.contentHash
         ? { ...document, occurredAt: document.occurredAt }
         : null,
     ),
@@ -259,8 +270,16 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     )
       return yield* Effect.fail(conflict())
   }
-  if (userIds.length === 0) {
-    if (document !== null) {
+  // A failed reset can leave a checkpoint for a deleted Document. Clear it
+  // before recreating the body, or a save at the same Drive time (including
+  // a retry after a failed checkpoint) would never ask for a new review.
+  const recreating =
+    text !== undefined &&
+    document !== null &&
+    isPlaceholder(document) &&
+    attached.some((row) => row.modifiedTime !== null)
+  if (userIds.length === 0 || recreating) {
+    if (userIds.length === 0 && document !== null) {
       yield* brain.deleteMeetingNotes({
         tenantId: workspaceId,
         itemId: document.id,
@@ -302,6 +321,8 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       )
       if (reset === 'conflict') return yield* Effect.fail(conflict())
     }
+    // Filling the placeholder must start from the reset ledger.
+    if (recreating && userIds.length > 0) return yield* Effect.fail(conflict())
     return { kind: 'skipped', reason: 'audience_empty' } as const
   }
 
@@ -460,9 +481,24 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   }
   if (text !== undefined) {
     const occurredAt = saved.occurredAt
-    yield* notesQuery(() =>
+    const version =
+      occurredAt &&
+      DateTime.toEpochMillis(occurredAt) === Date.parse(text.modifiedTime)
+        ? {
+            modifiedTime: DateTime.formatIso(occurredAt),
+            contentHash: contentHash(saved),
+          }
+        : undefined
+    const outcome = yield* notesQuery(() =>
       db.transaction(async (tx) => {
         await lockNotesFile(tx, workspaceId, fileId)
+        // A concurrent reset or another lead's checkpoint can land while
+        // we wait for the file lock. Never advance from that stale ledger.
+        if (
+          JSON.stringify(await ledgerQuery(tx, workspaceId, fileId)) !==
+          JSON.stringify(ledger)
+        )
+          return 'conflict' as const
         const [checkpoint] = await tx
           .update(meetingNotes)
           .set({ modifiedTime: text.modifiedTime })
@@ -483,26 +519,27 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             ),
           )
           .returning({ key: meetingNotes.meetingKey })
-        if (
-          checkpoint &&
-          occurredAt &&
-          DateTime.toEpochMillis(occurredAt) === Date.parse(text.modifiedTime)
-        )
+        if (checkpoint && version)
           await notifyNotesChange(tx, {
             workspaceId,
             fileKey: key,
             change: 'saved',
-            modifiedTime: DateTime.formatIso(occurredAt),
+            ...version,
             meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
           })
+        return 'saved' as const
       }),
     )
+    if (outcome === 'conflict') return yield* Effect.fail(conflict())
   }
   return {
     kind: 'saved',
     ...(text === undefined &&
       saved.occurredAt && {
-        modifiedTime: DateTime.formatIso(saved.occurredAt),
+        version: {
+          modifiedTime: DateTime.formatIso(saved.occurredAt),
+          contentHash: contentHash(saved),
+        },
       }),
   } as const
 })
@@ -549,7 +586,7 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
           files.add(item.canonical.value.slice('gdrive:'.length))
       }
     }
-    const versions = new Map<string, string>()
+    const versions = new Map<string, NotesVersion>()
     for (const fileId of files) {
       const reconcile = (narrow: boolean) =>
         reconcileFile(store, fileId, {
@@ -567,8 +604,8 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
           () => reconcile(true),
         ),
       )
-      if (result.kind === 'saved' && result.modifiedTime)
-        versions.set(fileId, result.modifiedTime)
+      if (result.kind === 'saved' && result.version)
+        versions.set(fileId, result.version)
     }
     return versions
   },

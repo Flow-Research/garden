@@ -154,6 +154,7 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
               unpublished(workspaceId),
               eq(approval.fileId, fileId),
               eq(approval.modifiedTime, row.modifiedTime),
+              eq(approval.contentHash, row.contentHash),
               lt(approval.seq, row.seq),
             ),
           )

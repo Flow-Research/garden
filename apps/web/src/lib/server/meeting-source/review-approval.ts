@@ -48,6 +48,7 @@ export const readMeetingApproval = Effect.fn('MeetingApproval.review')(
     const review: MeetingApprovalReview = {
       meetings,
       syncing: row.meetingKeys.length - meetings.length,
+      label: document.label,
       body: document.body ?? '',
       modifiedTime: row.modifiedTime,
     }

@@ -19,6 +19,7 @@ export type MeetingApprovalDecision = z.infer<
 export type MeetingApprovalReview = {
   meetings: { key: string; title: string; occurredAt: string | null }[]
   syncing: number
+  label: string
   body: string
   modifiedTime: string
 }

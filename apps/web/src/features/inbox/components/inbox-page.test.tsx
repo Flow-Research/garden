@@ -287,6 +287,7 @@ describe('Inbox meeting approvals', () => {
       { key: 'gcal:second', title: 'Second meeting', occurredAt: null },
     ],
     syncing: 0,
+    label: 'Planning - Notes by Gemini',
     body: 'Notes for review',
     modifiedTime: '2026-12-11T10:01:00.000Z',
   }
@@ -318,6 +319,7 @@ describe('Inbox meeting approvals', () => {
       expect(screen.queryByText(review.body)).toBeNull()
       fireEvent.click(row)
       expect(await screen.findByText(review.body)).toBeInTheDocument()
+      expect(screen.getByText(review.label)).toBeInTheDocument()
       expect(screen.getByText('First meeting')).toBeInTheDocument()
       expect(screen.getByText('Second meeting')).toBeInTheDocument()
       expect(screen.getByText(/everyone in the workspace/)).toBeInTheDocument()

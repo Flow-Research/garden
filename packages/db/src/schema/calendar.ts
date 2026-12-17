@@ -160,6 +160,7 @@ export const meetingApproval = pgTable(
     fileId: text('file_id').notNull(),
     meetingKeys: text('meeting_keys').array().notNull(),
     modifiedTime: text('modified_time').notNull(),
+    contentHash: text('content_hash').notNull(),
     status: text('status', {
       enum: ['pending', 'approved', 'rejected', 'superseded'],
     })
