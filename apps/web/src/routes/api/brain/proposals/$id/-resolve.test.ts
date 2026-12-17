@@ -76,13 +76,15 @@ const proposalRow = () => ({
   claim: 'Alice prefers short replies.',
   kind: 'preference',
   confidence: 0.9,
-  scope: { kind: 'user', userId: ownerId },
+    scope: { kind: 'user' as const, userId: ownerId },
   assignedReviewerId: ownerId,
   status: 'pending',
 })
 
 function fakeDb(
-  row: ReturnType<typeof proposalRow>,
+  row: Omit<ReturnType<typeof proposalRow>, 'scope'> & {
+    scope: { kind: 'org' } | { kind: 'user'; userId: string }
+  },
   options: {
     claimedRows?: Array<{ id: string }>
     currentStatus?: string

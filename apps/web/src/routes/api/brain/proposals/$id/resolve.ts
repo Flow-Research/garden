@@ -2,7 +2,7 @@ import { Effect, Result as EffectResult } from 'effect'
 import { createFileRoute } from '@tanstack/react-router'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
-import { Kind, WorkspaceId } from '@garden/brain/domain'
+import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { archiveInboxItemsByKey } from '@garden/db/inbox'
@@ -77,6 +77,12 @@ export const resolveBrainProposal = async ({
   ) {
     return json({ error: 'Proposal not found' }, 404)
   }
+  if (
+    row.proposalType === 'decision' &&
+    row.assignedReviewerId !== workspaceContext.session.user.id
+  ) {
+    return json({ error: 'Proposal not found' }, 404)
+  }
 
   if (
     row.scope.kind === 'user' &&
@@ -98,18 +104,53 @@ export const resolveBrainProposal = async ({
     HELIX_API_KEY?: string
   }
   const approveLayer =
-    row.proposalType === 'decision'
-      ? null
-      : action === 'approve' && env.HELIX_URL !== undefined
-        ? makeWebBrainLive({
-            baseUrl: env.HELIX_URL,
-            apiKey: env.HELIX_API_KEY,
-            ai: env.AI,
-            files: env.BRAIN_FILES,
-          })
-        : null
+    action === 'approve' && env.HELIX_URL !== undefined
+      ? makeWebBrainLive({
+          baseUrl: env.HELIX_URL,
+          apiKey: env.HELIX_API_KEY,
+          ai: env.AI,
+          files: env.BRAIN_FILES,
+        })
+      : null
   if (action === 'approve' && approveLayer === null) {
     return json({ error: 'Brain is not configured' }, 503)
+  }
+  const activeApproveLayer = approveLayer
+
+  if (action === 'approve' && row.proposalType === 'decision') {
+    if (activeApproveLayer === null) {
+      return json({ error: 'Brain is not configured' }, 503)
+    }
+    const teamRows = await db
+      .select({ teamId: schema.teamMember.teamId })
+      .from(schema.teamMember)
+      .where(
+        and(
+          eq(schema.teamMember.workspaceId, workspaceContext.workspaceId),
+          eq(schema.teamMember.userId, workspaceContext.session.user.id),
+        ),
+      )
+    const sourceResult = await Effect.runPromise(
+      Effect.result(
+        Effect.flatMap(Brain, (brain) =>
+          brain.read(
+            ItemId.make(row.sourceMeetingItemId ?? ''),
+            WorkspaceId.make(workspaceContext.workspaceId),
+            {
+              userId: workspaceContext.session.user.id,
+              teamIds: new Set(teamRows.map(({ teamId }) => teamId)),
+            },
+          ),
+        ).pipe(Effect.provide(activeApproveLayer)),
+      ),
+    )
+    if (
+      EffectResult.isFailure(sourceResult) ||
+      sourceResult.success === null ||
+      sourceResult.success.type !== 'meeting'
+    ) {
+      return json({ error: 'The source meeting is no longer available' }, 403)
+    }
   }
 
   const status = action === 'approve' ? 'approved' : 'rejected'

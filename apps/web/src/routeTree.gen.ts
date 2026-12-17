@@ -162,6 +162,7 @@ import { Route as ApiBrainFilesIdDocxRouteImport } from './routes/api/brain/file
 import { Route as ApiBrainFilesIdTextRouteImport } from './routes/api/brain/files/$id/text'
 import { Route as ApiBrainFoldersIdFilesRouteImport } from './routes/api/brain/folders/$id/files'
 import { Route as ApiBrainProposalsIdResolveRouteImport } from './routes/api/brain/proposals/$id/resolve'
+import { Route as ApiBrainProposalsIdEditRouteImport } from './routes/api/brain/proposals/$id/edit'
 import { Route as ApiChatThreadsIdDocumentsRouteImport } from './routes/api/chat/threads/$id/documents'
 import { Route as ApiChatThreadsIdPermissionRequestsRouteImport } from './routes/api/chat/threads/$id/permission-requests'
 import { Route as ApiChatThreadsIdPrimaryIssueRouteImport } from './routes/api/chat/threads/$id/primary-issue'
@@ -986,6 +987,11 @@ const ApiBrainProposalsIdResolveRoute =
     path: '/api/brain/proposals/$id/resolve',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiBrainProposalsIdEditRoute = ApiBrainProposalsIdEditRouteImport.update({
+  id: '/api/brain/proposals/$id/edit',
+  path: '/api/brain/proposals/$id/edit',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiChatThreadsIdDocumentsRoute =
   ApiChatThreadsIdDocumentsRouteImport.update({
     id: '/documents',
@@ -1234,6 +1240,7 @@ export interface FileRoutesByFullPath {
   '/api/brain/files/$id/text': typeof ApiBrainFilesIdTextRoute
   '/api/brain/folders/$id/files': typeof ApiBrainFoldersIdFilesRoute
   '/api/brain/proposals/$id/resolve': typeof ApiBrainProposalsIdResolveRoute
+  '/api/brain/proposals/$id/edit': typeof ApiBrainProposalsIdEditRoute
   '/api/chat/threads/$id/documents': typeof ApiChatThreadsIdDocumentsRoute
   '/api/chat/threads/$id/permission-requests': typeof ApiChatThreadsIdPermissionRequestsRoute
   '/api/chat/threads/$id/primary-issue': typeof ApiChatThreadsIdPrimaryIssueRoute
@@ -1397,6 +1404,7 @@ export interface FileRoutesByTo {
   '/api/brain/files/$id/text': typeof ApiBrainFilesIdTextRoute
   '/api/brain/folders/$id/files': typeof ApiBrainFoldersIdFilesRoute
   '/api/brain/proposals/$id/resolve': typeof ApiBrainProposalsIdResolveRoute
+  '/api/brain/proposals/$id/edit': typeof ApiBrainProposalsIdEditRoute
   '/api/chat/threads/$id/documents': typeof ApiChatThreadsIdDocumentsRoute
   '/api/chat/threads/$id/permission-requests': typeof ApiChatThreadsIdPermissionRequestsRoute
   '/api/chat/threads/$id/primary-issue': typeof ApiChatThreadsIdPrimaryIssueRoute
@@ -1569,6 +1577,7 @@ export interface FileRoutesById {
   '/api/brain/files/$id/text': typeof ApiBrainFilesIdTextRoute
   '/api/brain/folders/$id/files': typeof ApiBrainFoldersIdFilesRoute
   '/api/brain/proposals/$id/resolve': typeof ApiBrainProposalsIdResolveRoute
+  '/api/brain/proposals/$id/edit': typeof ApiBrainProposalsIdEditRoute
   '/api/chat/threads/$id/documents': typeof ApiChatThreadsIdDocumentsRoute
   '/api/chat/threads/$id/permission-requests': typeof ApiChatThreadsIdPermissionRequestsRoute
   '/api/chat/threads/$id/primary-issue': typeof ApiChatThreadsIdPrimaryIssueRoute
@@ -2155,6 +2164,7 @@ export interface RootRouteChildren {
   ApiPermissionRequestsIdResolveRoute: typeof ApiPermissionRequestsIdResolveRoute
   ApiWorkProductsIdReviewRoute: typeof ApiWorkProductsIdReviewRoute
   ApiBrainProposalsIdResolveRoute: typeof ApiBrainProposalsIdResolveRoute
+  ApiBrainProposalsIdEditRoute: typeof ApiBrainProposalsIdEditRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -3230,6 +3240,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiBrainProposalsIdResolveRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/brain/proposals/$id/edit': {
+      id: '/api/brain/proposals/$id/edit'
+      path: '/api/brain/proposals/$id/edit'
+      fullPath: '/api/brain/proposals/$id/edit'
+      preLoaderRoute: typeof ApiBrainProposalsIdEditRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/chat/threads/$id/documents': {
       id: '/api/chat/threads/$id/documents'
       path: '/documents'
@@ -4041,6 +4058,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPermissionRequestsIdResolveRoute: ApiPermissionRequestsIdResolveRoute,
   ApiWorkProductsIdReviewRoute: ApiWorkProductsIdReviewRoute,
   ApiBrainProposalsIdResolveRoute: ApiBrainProposalsIdResolveRoute,
+  ApiBrainProposalsIdEditRoute: ApiBrainProposalsIdEditRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

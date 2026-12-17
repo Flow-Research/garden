@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm'
-import { Effect, Exit, Cause } from 'effect'
+import { Effect, Exit, Cause, Result as EffectResult } from 'effect'
 import type { BrainShape } from '@garden/brain/services/brain'
-import { Kind, WorkspaceId } from '@garden/brain/domain'
+import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { schema, type Db } from '@/lib/server/db'
 
 const DECISION_EDGES = [
@@ -48,19 +48,59 @@ export const publishBrainDecision = async ({
 
   if (job === undefined) return 'skipped'
 
+  const reviewerId = job.proposal.assignedReviewerId
+  if (reviewerId === null) return 'skipped'
+  const reviewerTeams = await db
+    .select({ teamId: schema.teamMember.teamId })
+    .from(schema.teamMember)
+    .where(
+      and(
+        eq(schema.teamMember.workspaceId, job.proposal.workspaceId),
+        eq(schema.teamMember.userId, reviewerId),
+      ),
+    )
+
   const links = job.proposal.links
   const actor = {
     _tag: 'Human' as const,
     userId: job.proposal.decidedBy ?? 'unknown',
   }
+  const existingResult = await Effect.runPromise(
+    Effect.result(
+      brain.readNoteByCanonicalKey({
+        tenantId: WorkspaceId.make(job.proposal.workspaceId),
+        key: job.proposal.id,
+        type: 'decision',
+      }),
+    ),
+  )
+  const canCleanupCanonical =
+    EffectResult.isSuccess(existingResult) && existingResult.success === null
   const exit = await Effect.runPromiseExit(
     Effect.gen(function* () {
+      const source = yield* brain.read(
+        ItemId.make(job.proposal.sourceMeetingItemId ?? ''),
+        WorkspaceId.make(job.proposal.workspaceId),
+        {
+          userId: reviewerId,
+          teamIds: new Set(reviewerTeams.map(({ teamId }) => teamId)),
+        },
+      )
+      if (
+        source === null ||
+        source.type !== 'meeting' ||
+        source.scope === undefined
+      ) {
+        return yield* Effect.fail(
+          new Error('approved decision source is unavailable'),
+        )
+      }
       const decision = yield* brain.addText({
         tenantId: WorkspaceId.make(job.proposal.workspaceId),
         label: job.proposal.claim.slice(0, 80),
         body: job.proposal.claim,
         kind: Kind.make('decision'),
-        scope: job.proposal.scope,
+        scope: source.scope,
         canonical: {
           type: 'brain_write_proposal',
           value: job.proposal.id,
@@ -77,7 +117,7 @@ export const publishBrainDecision = async ({
           yield* brain.linkItems({
             tenantId: WorkspaceId.make(job.proposal.workspaceId),
             from: decision.id,
-            to: target,
+            to: ItemId.make(target),
             edge,
             actor,
           })
@@ -88,6 +128,16 @@ export const publishBrainDecision = async ({
 
   if (Exit.isFailure(exit)) {
     const message = Cause.squash(exit.cause)
+    if (canCleanupCanonical) {
+      await Effect.runPromise(
+        Effect.result(
+          brain.deleteItemByKey({
+            tenantId: WorkspaceId.make(job.proposal.workspaceId),
+            canonicalValue: job.proposal.id,
+          }),
+        ),
+      )
+    }
     await db
       .update(schema.brainPublishJob)
       .set({ status: 'failed', lastError: String(message) })

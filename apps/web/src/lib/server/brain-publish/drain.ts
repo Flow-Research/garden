@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { sql } from 'drizzle-orm'
-import { Effect } from 'effect'
+import { Effect, Exit } from 'effect'
 import type { BrainShape } from '@garden/brain/services/brain'
 import type { Db } from '@/lib/server/db'
 import { publishBrainDecision } from './publish'
@@ -48,11 +48,10 @@ export const drainBrainPublishJobs = async (input: {
   const jobs = await claimJobs(input.db, token)
   let published = 0
   for (const job of jobs) {
-    const result = await Effect.tryPromise({
-      try: () => publishBrainDecision({ ...input, jobId: job.id }),
-      catch: () => 'skipped' as const,
-    })
-    const succeeded = result.isOk() && result.value === 'published'
+    const result = await Effect.runPromiseExit(
+      Effect.promise(() => publishBrainDecision({ ...input, jobId: job.id })),
+    )
+    const succeeded = Exit.isSuccess(result) && result.value === 'published'
     if (succeeded) published += 1
     await releaseJob(input.db, job, !succeeded)
   }

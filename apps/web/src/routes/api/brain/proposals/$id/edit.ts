@@ -79,6 +79,7 @@ export const editBrainProposal = async ({
   return json({ ok: true, proposal })
 }
 
+/** Updates the still-pending version shown to the assigned reviewer. */
 export const Route = createFileRoute('/api/brain/proposals/$id/edit')({
   server: {
     handlers: {

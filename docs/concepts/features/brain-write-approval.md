@@ -1,7 +1,7 @@
 ---
 title: Human approval for Brain write-back
 description: How Garden reviews, edits, and publishes decisions proposed by agent runs.
-status: proposal
+status: implemented
 owner: "@KolarDev"
 last_reviewed: 2026-12-16
 ---
@@ -68,8 +68,11 @@ The user path is documented in the [C11 verification map](../../../.agents/skill
 
 Proof must cover high-confidence decisions, unknown kinds, reviewer assignment, editing, authorization, source visibility, approval transaction and job creation, idempotent publication, failure after item creation, retry without re-approval, complete relationship writes, and Inbox saving/error/archive states.
 
-## Gaps and follow-up
+## Verification follow-up
 
-- The Brain publication strategy for hiding an item until all links succeed must be selected and tested before implementation.
-- The shared approval contract must remain generic enough for C8 to publish Tasks as well as C11 Decisions.
-- Local end-to-end proof requires the local Postgres and Brain stack; deployed Brain credentials must not be used for tests.
+- Run the local Postgres migration for the publish-job table before exercising
+  approval and publication.
+- Run the local Brain integration path to prove that a link failure removes the
+  canonical decision before the retry becomes searchable.
+- Keep the approval record generic so C8 can publish Tasks through the same
+  review contract.
