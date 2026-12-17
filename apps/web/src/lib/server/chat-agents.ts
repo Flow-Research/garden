@@ -196,6 +196,17 @@ export async function refreshChatThreadPromptConfig(input: {
   )
 }
 
+/** Reads the model and trace IDs of an authorized assistant reply. */
+export function getChatThreadAssistantReplyAttribution(input: {
+  threadId: string
+  hostName: string
+  messageId: string
+}) {
+  return callChatThreadRuntime(input, (stub, threadId) =>
+    stub.getThreadAssistantReplyAttribution(threadId, input.messageId),
+  )
+}
+
 export async function debugChatThreadMeta(input: {
   threadId: string
   hostName: string

@@ -3,7 +3,7 @@ title: One permission story covers direct tools, codemode, and connectors
 description: How agent permissions, capability risk classes, and trust levels decide whether a tool call runs, asks for approval, or is blocked, and the rules that keep approvals out of codemode.
 status: current
 owner: "@Flow-Research/security"
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-16
 ---
 
 An agent can act through direct tools, through codemode, and through connector tools that Executor serves over MCP. Approval behavior should not depend on which of those paths a call took. Garden is not fully there yet, but every path already reads the same two inputs: the agent's permissions and the capability's trust level.
@@ -63,6 +63,8 @@ An approval surfaces in the chat timeline through `apps/web/src/features/chat/us
 ![Permission decision](../../diagrams/permission-decision.drawio.svg)
 
 Garden runs a connector call only when the tool gate allows it and the trust level or a person's approval clears it.
+
+Executor failures and approval requests are separate outcomes. When a connector returns a failure, Garden gives the model a plain-language result, such as a permission or reconnect message. Garden keeps provider details in Debug mode and server logs. See [chat tool failures](./chat.md#tool-failures-name-the-action-not-the-exception) for the failure copy and diagnostic rules.
 
 ## Codemode and the container sandbox are separate surfaces
 

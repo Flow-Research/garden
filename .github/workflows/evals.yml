@@ -1,10 +1,11 @@
 name: Evals
 
-# Deploys dev to the isolated eval target. The nightly schedule and the eval
-# step arrive with the nightly-run PR (docs/specs/eval-copy.md, part 6).
+# Deploys dev and runs evals only on the isolated eval target.
 # There is no pull_request trigger, so fork PRs cannot start this workflow
 # or reach the eval environment's secrets.
 on:
+  schedule:
+    - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
       reset:
@@ -21,12 +22,16 @@ permissions:
 
 jobs:
   eval:
-    name: Deploy eval
+    name: Deploy and evaluate
     if: github.repository == 'Flow-Research/garden'
     runs-on: ubuntu-latest
     environment: eval
     timeout-minutes: 60
     steps:
+      - name: Record workflow start
+        id: timing
+        run: echo "started_at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
+
       - name: Checkout dev
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -61,8 +66,6 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: ${{ secrets.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN }}
-          VITE_PUBLIC_POSTHOG_HOST: ${{ secrets.VITE_PUBLIC_POSTHOG_HOST }}
           # deploy:migrate parses the server env, which requires BETTER_AUTH_URL
           # (packages/env/src/index.ts:14). The Worker itself gets its URL from
           # Alchemy's Cloudflare.Worker.URL binding.
@@ -87,3 +90,57 @@ jobs:
           done
           echo "eval health check failed after 5 attempts" >&2
           exit 1
+
+      - name: Run nightly evals
+        id: nightly
+        if: github.event_name == 'schedule' || inputs.reset
+        env:
+          GARDEN_DEPLOY_TARGET: eval
+          GARDEN_EVAL_BASE_URL: ${{ vars.GARDEN_EVAL_BASE_URL }}
+          GARDEN_EVAL_EMAIL: ${{ secrets.GARDEN_EVAL_EMAIL }}
+          GARDEN_EVAL_PASSWORD: ${{ secrets.GARDEN_EVAL_PASSWORD }}
+          EVAL_DATABASE_URL: ${{ secrets.EVAL_DATABASE_URL }}
+          EVAL_HELIX_URL: ${{ secrets.EVAL_HELIX_URL }}
+          EVAL_HELIX_API_KEY: ${{ secrets.EVAL_HELIX_API_KEY }}
+          EVAL_R2_ACCESS_KEY_ID: ${{ secrets.EVAL_R2_ACCESS_KEY_ID }}
+          EVAL_R2_SECRET_ACCESS_KEY: ${{ secrets.EVAL_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GARDEN_EVAL_DEADLINE_MS: '240000'
+          GARDEN_EVAL_POLL_INTERVAL_MS: '1000'
+          EVAL_RESET_DEADLINE_MS: '225000'
+          EVAL_SIGN_IN_DEADLINE_MS: '15000'
+          EVAL_SIGN_OUT_DEADLINE_MS: '15000'
+        run: pnpm eval:nightly
+
+      - name: Record workflow timing
+        if: always() && steps.nightly.outcome != 'skipped'
+        env:
+          STARTED_AT: ${{ steps.timing.outputs.started_at }}
+          DEV_SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          mkdir -p .artifacts/evals
+          node --input-type=module -e '
+            import { writeFileSync } from "node:fs";
+            const started = Number(process.env.STARTED_AT) * 1000;
+            const ended = Date.now();
+            if (!started) process.exit(1);
+            writeFileSync(".artifacts/evals/workflow-timing.json", JSON.stringify({
+              devSha: process.env.DEV_SHA,
+              startedAt: new Date(started).toISOString(),
+              endedAt: new Date(ended).toISOString(),
+              elapsedMs: ended - started,
+            }, null, 2));
+          '
+
+      - name: Upload nightly eval reports
+        if: always() && steps.nightly.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: garden-evals-${{ steps.commit.outputs.sha }}
+          path: |
+            .artifacts/evals/*/promptfoo.json
+            .artifacts/evals/*/promptfoo.html
+            .artifacts/evals/*/run-error.json
+            .artifacts/evals/workflow-timing.json
+          include-hidden-files: true
+          retention-days: 30

@@ -29,6 +29,7 @@ import {
   resolveEffectiveTrust,
 } from '@garden/connectors/capabilities'
 import {
+  executorFailureModelOutput,
   extractExecutorToolFailure,
   extractExecutorToolRefsFromInput,
   mentionsUnparsedExecutorTools,
@@ -176,6 +177,7 @@ function executorToolFailureResult(
   failure: ExecutorToolFailure | null,
 ) {
   const message = failure?.message || error.message || 'MCP tool call failed.'
+  const userMessage = failure?.userMessage ?? "Couldn't complete that action."
   const details = {
     ...(failure?.kind === undefined ? {} : { kind: failure.kind }),
     ...(failure?.status === undefined ? {} : { status: failure.status }),
@@ -198,16 +200,93 @@ function executorToolFailureResult(
   }
   return {
     isError: true,
-    content: [{ type: 'text' as const, text: message }],
+    content: [{ type: 'text' as const, text: userMessage }],
     structuredContent: {
       status: 'error' as const,
       failureStage: failure?.stage ?? 'mcp_handoff',
+      userMessage,
       ...(failure?.code === undefined ? {} : { errorCode: failure.code }),
       error: {
         message,
         ...(failure?.code === undefined ? {} : { code: failure.code }),
       },
       ...(Object.keys(details).length === 0 ? {} : { details }),
+    },
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Joins the text blocks Garden is about to replace. The provider's own words
+ * are the only copy Debug mode can read once the plain sentence takes their
+ * place, so they are captured before the rewrite.
+ */
+function textBlockContent(value: unknown) {
+  if (!Array.isArray(value)) return ''
+  return value
+    .map((block) =>
+      isRecord(block) && block.type === 'text' && typeof block.text === 'string'
+        ? block.text.trim()
+        : '',
+    )
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
+ * Adds the plain outcome to a returned failure, including content-only
+ * envelopes, and keeps the raw message for diagnostics.
+ */
+function withPlainFailureMessage(value: unknown, failure: ExecutorToolFailure) {
+  if (!isRecord(value)) return value
+  const structured = isRecord(value.structuredContent)
+    ? value.structuredContent
+    : null
+  const structuredError = structured?.error
+  const preservedError = isRecord(structuredError)
+    ? structuredError
+    : isRecord(value.error)
+      ? value.error
+      : undefined
+  const hasRawMessage =
+    typeof structuredError === 'string'
+      ? structuredError.trim().length > 0
+      : isRecord(structuredError) &&
+        typeof structuredError.message === 'string' &&
+        structuredError.message.trim().length > 0
+  const originalText = textBlockContent(value.content)
+  const keptMessage = hasRawMessage
+    ? typeof structuredError === 'string'
+      ? structuredError.trim()
+      : isRecord(structuredError) && typeof structuredError.message === 'string'
+        ? structuredError.message.trim()
+        : ''
+    : failure.message
+  const content = Array.isArray(value.content) ? value.content : null
+  const failureContent = [{ type: 'text' as const, text: failure.userMessage }]
+  const otherContent = content
+    ? content.filter((block) => !(isRecord(block) && block.type === 'text'))
+    : []
+  return {
+    ...value,
+    content: [...failureContent, ...otherContent],
+    structuredContent: {
+      ...structured,
+      userMessage: failure.userMessage,
+      ...(hasRawMessage
+        ? {}
+        : {
+            error: {
+              ...preservedError,
+              message: failure.message,
+            },
+          }),
+      // The provider text can carry more detail than the message kept above.
+      // Store it under its own key so replacing the text blocks loses nothing.
+      ...(originalText && originalText !== keptMessage ? { originalText } : {}),
     },
   }
 }
@@ -637,7 +716,7 @@ export class RuntimeMcpController {
                     if (result.isErr()) {
                       const failure = extractExecutorToolFailure({
                         error: result.error,
-                        toolName: tool.name,
+                        toolName: rawToolKey,
                         toolInput: args[0],
                       })
                       runtimeMcpLogger.error('mcp.tool_call.failed', {
@@ -654,7 +733,7 @@ export class RuntimeMcpController {
 
                     const failure = extractExecutorToolFailure({
                       output: result.value,
-                      toolName: tool.name,
+                      toolName: rawToolKey,
                       toolInput: args[0],
                     })
                     if (failure) {
@@ -676,21 +755,37 @@ export class RuntimeMcpController {
                         ...callFields,
                         ...executorResultFields(result.value),
                       })
-                    } else {
-                      runtimeMcpLogger.info('mcp.tool_call.completed', {
-                        agentName: this.host.name,
-                        serverId: tool.serverId,
-                        toolName: tool.name,
-                        durationMs: Date.now() - startedAt,
-                        ...callFields,
-                        ...executorResultFields(result.value),
-                      })
+                      return withPlainFailureMessage(result.value, failure)
                     }
 
+                    runtimeMcpLogger.info('mcp.tool_call.completed', {
+                      agentName: this.host.name,
+                      serverId: tool.serverId,
+                      toolName: tool.name,
+                      durationMs: Date.now() - startedAt,
+                      ...callFields,
+                      ...executorResultFields(result.value),
+                    })
                     return result.value
                   },
                 }
               : {}),
+            toModelOutput: ({ input, output }) => {
+              const failure = extractExecutorToolFailure({
+                output,
+                toolName: rawToolKey,
+                toolInput: input,
+              })
+              if (failure) {
+                return {
+                  type: 'text' as const,
+                  value: executorFailureModelOutput(failure),
+                }
+              }
+              return typeof output === 'string'
+                ? { type: 'text' as const, value: output }
+                : { type: 'json' as const, value: (output ?? null) as never }
+            },
             needsApproval: async (
               input: unknown,
               options: {
