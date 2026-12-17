@@ -39,8 +39,11 @@ export class MeetingExtractionError extends TaggedError(
     | 'unsupported_evidence'
 }>() {}
 
-const contextLimit = z.object({
-  error: z.object({ code: z.literal('context_length_exceeded') }),
+const providerLimit = z.object({
+  error: z.object({
+    code: z.enum(['context_length_exceeded', 'max_output_tokens_exceeded']),
+    param: z.string().nullish(),
+  }),
 })
 
 function generationError(cause: unknown, rawFinishReason: string | undefined) {
@@ -51,15 +54,28 @@ function generationError(cause: unknown, rawFinishReason: string | undefined) {
     if (error.finishReason === 'stop' && rawFinishReason === 'stop')
       return new MeetingExtractionError({ reason: 'invalid_output' })
   }
-  if (
-    APICallError.isInstance(error) &&
-    (error.statusCode === 413 ||
-      contextLimit.safeParse(error.data).success ||
+  if (APICallError.isInstance(error)) {
+    const limit = providerLimit.safeParse(error.data).data?.error
+    if (
+      limit?.code === 'max_output_tokens_exceeded' ||
+      limit?.param === 'max_tokens' ||
+      limit?.param === 'max_completion_tokens' ||
+      limit?.param === 'max_output_tokens' ||
+      /max_(?:completion_|output_)?tokens['"]? is too large/i.test(
+        error.message,
+      )
+    ) {
+      return new MeetingExtractionError({ reason: 'output_limit' })
+    }
+    if (
+      error.statusCode === 413 ||
+      limit?.code === 'context_length_exceeded' ||
       /context[_ ]length[_ ]exceeded|maximum context length|(?:prompt|input) (?:is )?too long|too many input tokens/i.test(
         error.message,
-      ))
-  ) {
-    return new MeetingExtractionError({ reason: 'input_limit' })
+      )
+    ) {
+      return new MeetingExtractionError({ reason: 'input_limit' })
+    }
   }
   return new MeetingExtractionError({ reason: 'provider_error' })
 }
@@ -92,7 +108,10 @@ export async function extractMeetingNotes(
         system: instructions,
         prompt: notes,
         output: Output.object({ schema: meetingExtractionSchema }),
-        maxOutputTokens: profile.maxOutputTokens,
+        maxOutputTokens: Math.min(
+          profile.maxOutputTokens,
+          Math.max(1, profile.compaction.responseReserveTokens),
+        ),
         temperature: 0,
         onEnd: (event) => {
           rawFinishReason = event.rawFinishReason

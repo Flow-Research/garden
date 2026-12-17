@@ -59,7 +59,7 @@ describe('extractMeetingNotes', () => {
     GARDEN_MODEL_ID: 'fixture-model',
   }
 
-  it('sends the required schema to the configured OpenAI-compatible endpoint', async () => {
+  it('sends the required schema and fits the configured OpenAI-compatible response budget', async () => {
     const request = vi.fn(async (_url: string, _init: RequestInit) =>
       Response.json({
         choices: [
@@ -71,12 +71,16 @@ describe('extractMeetingNotes', () => {
       }),
     )
     vi.stubGlobal('fetch', request)
-    const result = await extractMeetingNotes(notes, openAI)
+    const result = await extractMeetingNotes(notes, {
+      ...openAI,
+      GARDEN_MODEL_CONTEXT_WINDOW_TOKENS: '8192',
+    })
     expect(result).toMatchObject({ status: 'ok', value: expected })
     const [url, init] = request.mock.calls[0] ?? []
     expect(url).toBe('https://example.invalid/v1/chat/completions')
     expect(JSON.parse(String(init?.body))).toMatchObject({
       model: 'fixture-model',
+      max_tokens: 1024,
       response_format: {
         type: 'json_schema',
         json_schema: {
@@ -89,6 +93,27 @@ describe('extractMeetingNotes', () => {
       },
     })
   })
+
+  it.each([
+    ['context_length_exceeded', 'messages', 'input_limit'],
+    ['context_length_exceeded', 'max_tokens', 'output_limit'],
+    ['context_length_exceeded', 'max_completion_tokens', 'output_limit'],
+    ['max_output_tokens_exceeded', null, 'output_limit'],
+    ['unsupported_parameter', 'max_tokens', 'provider_error'],
+  ])(
+    'classifies %s for %s without disclosing the response',
+    async (code, param, reason) => {
+      vi.stubGlobal('fetch', async () =>
+        Response.json(
+          { error: { code, param, message: notes } },
+          { status: 400 },
+        ),
+      )
+      const result = await extractMeetingNotes(notes, openAI)
+      expect(result).toMatchObject({ status: 'error', error: { reason } })
+      expect(JSON.stringify(result)).not.toContain(notes)
+    },
+  )
 
   it('forwards cancellation to the provider', async () => {
     const signal = AbortSignal.abort()
@@ -167,6 +192,12 @@ describe('extractMeetingNotes', () => {
   it.each([
     [new Error('AiError: 3006: Request too large'), 'input_limit'],
     [new Error('Maximum context length exceeded'), 'input_limit'],
+    [
+      new Error(
+        'max_tokens is too large: 16000. Maximum context length is 8192.',
+      ),
+      'output_limit',
+    ],
     [
       new APICallError({
         url: 'https://example.invalid',

@@ -181,6 +181,8 @@ describe.skipIf(process.env.GARDEN_EVAL_MEETING_NOTES !== '1')(
             GARDEN_MODEL_BASE_URL: baseURL,
             GARDEN_MODEL_ID: modelId,
             GARDEN_MODEL_API_KEY: process.env.GARDEN_MODEL_API_KEY,
+            GARDEN_MODEL_CONTEXT_WINDOW_TOKENS:
+              process.env.GARDEN_MODEL_CONTEXT_WINDOW_TOKENS,
           },
           signal,
         )
