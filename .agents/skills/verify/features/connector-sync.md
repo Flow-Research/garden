@@ -7,6 +7,8 @@
 - An unchanged Doc is skipped on the next run.
 - Disconnect deletes that member's C6 copies. A failed cleanup can be retried after the Drive connection is gone.
 - A successful Brain delete on disconnect keeps its ledger row removed even if a later item fails.
+- Disconnect clears the folder choice before Brain deletes, and does not wipe a choice saved during cleanup.
+- Disconnect reports failure when another run supersedes the final item clear.
 - A copy is recorded as pending before the Brain write, so cleanup can still find an interrupted first copy.
 - A per-file export 403 fails that file and continues the run.
 - One Brain delete failure does not stop cleanup of the remaining copies.

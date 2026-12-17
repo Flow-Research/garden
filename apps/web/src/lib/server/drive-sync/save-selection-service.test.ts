@@ -13,8 +13,8 @@ vi.mock('@/lib/server/connector-sync/queries', () => ({
 
 const { saveDriveSyncSelection } = await import('./save-selection-service')
 
-function selectDb(where: () => Promise<unknown[]>) {
-  return {
+function selectDb(where: () => Promise<unknown[]>): Db {
+  return Object.assign({} as Db, {
     select: () => ({
       from: () => ({
         where,
@@ -26,7 +26,7 @@ function selectDb(where: () => Promise<unknown[]>) {
     insert: () => ({
       values: async () => undefined,
     }),
-  }
+  })
 }
 
 describe('saveDriveSyncSelection', () => {
@@ -49,7 +49,7 @@ describe('saveDriveSyncSelection', () => {
       folderIds: ['root'],
     })
     const result = await saveDriveSyncSelection(
-      selectDb(async () => []) as Db,
+      selectDb(async () => []),
       {
         workspaceId: 'ws',
         userId: 'user',
@@ -71,7 +71,7 @@ describe('saveDriveSyncSelection', () => {
 
   it('stores an empty choice so Garden copies nothing', async () => {
     const result = await saveDriveSyncSelection(
-      selectDb(async () => []) as Db,
+      selectDb(async () => []),
       {
         workspaceId: 'ws',
         userId: 'user',
@@ -91,7 +91,7 @@ describe('saveDriveSyncSelection', () => {
       folderIds: [],
     })
     const result = await saveDriveSyncSelection(
-      selectDb(async () => []) as Db,
+      selectDb(async () => []),
       {
         workspaceId: 'ws',
         userId: 'user',
@@ -126,7 +126,7 @@ describe('saveDriveSyncSelection', () => {
       ) => run(selectDb(where)),
     )
 
-    const result = await saveDriveSyncSelection(selectDb(where) as Db, {
+    const result = await saveDriveSyncSelection(selectDb(where), {
       workspaceId: 'ws',
       userId: 'user',
       folders: [{ folderId: 'folder-1', name: 'Plans' }],
@@ -154,7 +154,7 @@ describe('saveDriveSyncSelection', () => {
       ) => run(selectDb(where)),
     )
 
-    const result = await saveDriveSyncSelection(selectDb(where) as Db, {
+    const result = await saveDriveSyncSelection(selectDb(where), {
       workspaceId: 'ws',
       userId: 'user',
       folders: [],
@@ -180,7 +180,7 @@ describe('saveDriveSyncSelection', () => {
       ) => run(selectDb(where)),
     )
 
-    const result = await saveDriveSyncSelection(selectDb(where) as Db, {
+    const result = await saveDriveSyncSelection(selectDb(where), {
       workspaceId: 'ws',
       userId: 'user',
       folders: [],

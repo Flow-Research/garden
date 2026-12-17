@@ -4,7 +4,8 @@ import type { AppEnv } from '@/lib/server/env'
 import { ConnectorSyncError } from './errors'
 
 const claimConnectorRun = vi.hoisted(() => vi.fn())
-const clearConnectorSync = vi.hoisted(() => vi.fn())
+const clearConnectorChoice = vi.hoisted(() => vi.fn())
+const clearConnectorItems = vi.hoisted(() => vi.fn())
 const connectorRunIsCurrent = vi.hoisted(() => vi.fn())
 const deleteConnectorItem = vi.hoisted(() => vi.fn())
 const listConnectorItems = vi.hoisted(() => vi.fn())
@@ -14,7 +15,8 @@ const runPromise = vi.hoisted(() => vi.fn())
 
 vi.mock('./queries', () => ({
   claimConnectorRun,
-  clearConnectorSync,
+  clearConnectorChoice,
+  clearConnectorItems,
   connectorRunIsCurrent,
   deleteConnectorItem,
   listConnectorItems,
@@ -64,7 +66,8 @@ const env = {
 describe('disconnectConnectorSync', () => {
   beforeEach(() => {
     claimConnectorRun.mockReset().mockResolvedValue('claimed')
-    clearConnectorSync.mockReset().mockResolvedValue(undefined)
+    clearConnectorChoice.mockReset().mockResolvedValue(undefined)
+    clearConnectorItems.mockReset().mockResolvedValue(undefined)
     connectorRunIsCurrent.mockReset().mockResolvedValue(true)
     deleteConnectorItem.mockReset().mockResolvedValue(undefined)
     listConnectorItems.mockReset()
@@ -79,6 +82,27 @@ describe('disconnectConnectorSync', () => {
       )
     deleteConnectorDocument.mockReset()
     runPromise.mockReset().mockResolvedValue(undefined)
+  })
+
+  it('clears the choice before Brain deletes so a mid-cleanup save survives', async () => {
+    listConnectorItems.mockResolvedValue([
+      { itemId: 'a', version: '1', brainKey: 'c6:google_drive:user:a' },
+    ])
+    const order: string[] = []
+    clearConnectorChoice.mockImplementation(async () => {
+      order.push('choice')
+    })
+    runPromise.mockImplementation(async () => {
+      order.push('brain')
+    })
+    clearConnectorItems.mockImplementation(async () => {
+      order.push('items')
+    })
+
+    const result = await disconnectConnectorSync(env, {} as Db, owner)
+
+    expect(result.isOk()).toBe(true)
+    expect(order).toEqual(['choice', 'brain', 'items'])
   })
 
   it('keeps successful ledger deletes when a later Brain delete fails', async () => {
@@ -96,10 +120,11 @@ describe('disconnectConnectorSync', () => {
     expect(result.isErr() && result.error).toBeInstanceOf(ConnectorSyncError)
     expect(deleteConnectorItem).toHaveBeenCalledOnce()
     expect(deleteConnectorItem).toHaveBeenCalledWith({}, owner, 'a')
-    expect(clearConnectorSync).not.toHaveBeenCalled()
+    expect(clearConnectorChoice).toHaveBeenCalledOnce()
+    expect(clearConnectorItems).not.toHaveBeenCalled()
   })
 
-  it('clears choice after every Brain delete succeeds and keeps the run tombstone', async () => {
+  it('clears remaining items after every Brain delete succeeds', async () => {
     listConnectorItems.mockResolvedValue([
       { itemId: 'a', version: '1', brainKey: 'c6:google_drive:user:a' },
     ])
@@ -109,11 +134,27 @@ describe('disconnectConnectorSync', () => {
 
     expect(result.isOk()).toBe(true)
     expect(deleteConnectorItem).toHaveBeenCalledWith({}, owner, 'a')
-    expect(clearConnectorSync).toHaveBeenCalled()
+    expect(clearConnectorChoice).toHaveBeenCalledOnce()
+    expect(clearConnectorItems).toHaveBeenCalledOnce()
     expect(claimConnectorRun).toHaveBeenCalledWith(
       {},
       owner,
       expect.stringMatching(/^disconnect:/),
     )
+  })
+
+  it('fails when a newer run supersedes the final item clear', async () => {
+    listConnectorItems.mockResolvedValue([
+      { itemId: 'a', version: '1', brainKey: 'c6:google_drive:user:a' },
+    ])
+    runPromise.mockResolvedValue(undefined)
+    connectorRunIsCurrent
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+
+    const result = await disconnectConnectorSync(env, {} as Db, owner)
+
+    expect(result.isErr()).toBe(true)
+    expect(clearConnectorItems).not.toHaveBeenCalled()
   })
 })

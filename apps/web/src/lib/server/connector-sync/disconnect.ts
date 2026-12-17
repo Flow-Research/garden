@@ -7,7 +7,8 @@ import type { Db } from '@/lib/server/db'
 import { ConnectorSyncError } from './errors'
 import {
   claimConnectorRun,
-  clearConnectorSync,
+  clearConnectorChoice,
+  clearConnectorItems,
   connectorRunIsCurrent,
   deleteConnectorItem,
   listConnectorItems,
@@ -15,6 +16,12 @@ import {
 } from './queries'
 import type { ConnectorSyncOwner } from './types'
 import { deleteConnectorDocument } from './write'
+
+const cleanupFailed = () =>
+  new ConnectorSyncError({
+    message: 'Could not delete connector Brain copies.',
+    code: 'brain',
+  })
 
 /** Deletes one member's C6 copies and sync rows after disconnect. */
 export async function disconnectConnectorSync(
@@ -25,13 +32,12 @@ export async function disconnectConnectorSync(
   return await Result.tryPromise({
     try: async () => {
       const disconnectRunId = `disconnect:${crypto.randomUUID()}`
+      // Claim the run and drop the choice before Brain deletes so a later
+      // clear cannot wipe a folder save that landed during cleanup.
       const items = await withConnectorOwnerLock(db, owner, async (tx) => {
         await claimConnectorRun(tx, owner, disconnectRunId)
         const listed = await listConnectorItems(tx, owner)
-        if (listed.length === 0) {
-          await clearConnectorSync(tx, owner)
-          return []
-        }
+        await clearConnectorChoice(tx, owner)
         return listed
       })
       if (items.length === 0) return
@@ -69,52 +75,36 @@ export async function disconnectConnectorSync(
                       )
                     }).pipe(Effect.provide(brainLive)),
                   ),
-                catch: () =>
-                  new ConnectorSyncError({
-                    message: 'Could not delete connector Brain copies.',
-                    code: 'brain',
-                  }),
+                catch: () => cleanupFailed(),
               })
               if (deleted.isErr()) return 'error' as const
               await deleteConnectorItem(tx, owner, item.itemId)
               return 'deleted' as const
             }),
-          catch: () =>
-            new ConnectorSyncError({
-              message: 'Could not delete connector Brain copies.',
-              code: 'brain',
-            }),
+          catch: () => cleanupFailed(),
         })
         if (removed.isErr() || removed.value === 'error') {
           failed += 1
           continue
         }
         if (removed.value === 'superseded') {
-          throw new ConnectorSyncError({
-            message: 'Could not delete connector Brain copies.',
-            code: 'brain',
-          })
+          throw cleanupFailed()
         }
       }
 
       if (failed > 0) {
-        throw new ConnectorSyncError({
-          message: 'Could not delete connector Brain copies.',
-          code: 'brain',
-        })
+        throw cleanupFailed()
       }
 
       await withConnectorOwnerLock(db, owner, async (tx) => {
-        if (!(await connectorRunIsCurrent(tx, owner, disconnectRunId))) return
-        await clearConnectorSync(tx, owner)
+        if (!(await connectorRunIsCurrent(tx, owner, disconnectRunId))) {
+          throw cleanupFailed()
+        }
+        // Items only — a fresh save may have written a new choice already.
+        await clearConnectorItems(tx, owner)
       })
     },
     catch: (cause) =>
-      cause instanceof ConnectorSyncError
-        ? cause
-        : new ConnectorSyncError({
-            message: 'Could not delete connector Brain copies.',
-            code: 'brain',
-          }),
+      cause instanceof ConnectorSyncError ? cause : cleanupFailed(),
   })
 }

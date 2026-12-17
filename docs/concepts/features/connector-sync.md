@@ -67,11 +67,13 @@ Out of scope:
    copy finishes.
 3. An empty choice copies nothing and deletes earlier copies for that
    connector.
-4. Disconnect deletes that member's C6 Drive copies and ledger. Each
+4. Disconnect deletes that member's C6 Drive copies and ledger. It clears
+   the folder choice first, then deletes Brain copies one by one. Each
    successful Brain delete commits its ledger row before the next item.
    If cleanup fails partway, remaining ledger rows stay for a later
    disconnect. A disconnect run tombstone stays so a stale folder save
-   cannot restore the cleared choice.
+   cannot restore the cleared choice. The final step clears leftover
+   items only, so a save that landed during cleanup is kept.
 
 ## Where it lives
 
