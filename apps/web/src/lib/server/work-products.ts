@@ -744,9 +744,12 @@ async function requestWorkProductChanges(args: {
     : 'Changes requested:'
   const commentId = crypto.randomUUID()
   const updateResult = await Result.tryPromise({
-    try: async () => {
-      await db.transaction(async (tx) => {
-        await tx
+    try: async () =>
+      db.transaction(async (tx) => {
+        // The status guard above runs on a read from before the transaction.
+        // Re-check it in the UPDATE so a claim taken in between makes the
+        // request fail here instead of writing the comment beside the claim.
+        const [updated] = await tx
           .update(schema.issueWorkProduct)
           .set({
             reviewState: 'changes_requested',
@@ -756,8 +759,13 @@ async function requestWorkProductChanges(args: {
             and(
               eq(schema.issueWorkProduct.id, args.workProductId),
               eq(schema.issueWorkProduct.workspaceId, args.workspaceId),
+              ne(schema.issueWorkProduct.status, 'applying'),
+              ne(schema.issueWorkProduct.status, 'applied'),
+              ne(schema.issueWorkProduct.status, 'superseded'),
             ),
           )
+          .returning({ id: schema.issueWorkProduct.id })
+        if (!updated) return false
         await tx.insert(schema.issueComment).values({
           id: commentId,
           issueId: issue.id,
@@ -766,11 +774,18 @@ async function requestWorkProductChanges(args: {
           body: commentBody,
           mentions: null,
         })
-      })
-    },
+        return true
+      }),
     catch: (cause) => dbError('Failed to request work product changes', cause),
   })
   if (updateResult.isErr()) return Result.err(updateResult.error)
+  if (!updateResult.value) {
+    return Result.err(
+      invalidState(
+        'Applied, applying, or superseded work products cannot request changes',
+      ),
+    )
+  }
 
   const wakeResult = await wakeAgentsForIssueComment({
     databaseUrl: args.env.HYPERDRIVE.connectionString,

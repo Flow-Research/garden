@@ -174,4 +174,15 @@ describe('revise_work_product (integration)', () => {
     expect(row.status).toBe('applying')
     expect(row.body).toBe('Body v3')
   })
+
+  it('reports an unknown work product as not_found', async () => {
+    const execute = tool().execute
+    if (!execute) throw new Error('revise_work_product has no execute')
+    const result = await execute(
+      { id: randomUUID(), body: 'Body v4' },
+      { toolCallId: randomUUID(), messages: [], context: {} },
+    )
+
+    expect(result).toMatchObject({ ok: false, code: 'not_found' })
+  })
 })

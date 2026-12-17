@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Result } from 'better-result'
+import { wakeAgentsForIssueComment } from '@garden/server/issues/server'
 import { reviewWorkProduct, workProductReviewBodySchema } from './work-products'
 
 const state = vi.hoisted(() => ({ db: undefined as unknown }))
@@ -195,6 +197,59 @@ describe('reviewWorkProduct approve', () => {
     expect(
       inserts.find((row) => row.eventType === 'issue_run:message')?.payload,
     ).toEqual({ from: 'in_review', to: 'in_progress' })
+  })
+})
+
+describe('reviewWorkProduct request_changes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('refuses a row claimed before the update and posts no comment', async () => {
+    const { db, inserts } = makeDb({ issueUpdateReturns: [] })
+    state.db = db
+
+    const result = await reviewWorkProduct({
+      actorUserId: '00000000-0000-4000-8000-000000000005',
+      env: {} as never,
+      input: { action: 'request_changes' },
+      workProductId,
+      workspaceId,
+    })
+
+    expect(result.isErr() && String(result.error)).toContain(
+      'cannot request changes',
+    )
+    expect(inserts).toEqual([])
+    expect(wakeAgentsForIssueComment).not.toHaveBeenCalled()
+  })
+
+  it('posts the comment and wakes agents when the guarded update matches', async () => {
+    vi.mocked(wakeAgentsForIssueComment).mockResolvedValue(
+      Result.ok(undefined) as never,
+    )
+    const { db, inserts } = makeDb({
+      issueUpdateReturns: [{ id: workProductId }],
+    })
+    state.db = db
+
+    const result = await reviewWorkProduct({
+      actorUserId: '00000000-0000-4000-8000-000000000005',
+      env: { HYPERDRIVE: { connectionString: 'postgres://test' } } as never,
+      input: { action: 'request_changes', comment: 'Needs a shorter summary.' },
+      workProductId,
+      workspaceId,
+    })
+
+    expect(result.isOk()).toBe(true)
+    expect(
+      inserts.some((row) =>
+        String((row as { body?: unknown }).body ?? '').startsWith(
+          'Changes requested: Needs a shorter summary.',
+        ),
+      ),
+    ).toBe(true)
+    expect(wakeAgentsForIssueComment).toHaveBeenCalledTimes(1)
   })
 })
 

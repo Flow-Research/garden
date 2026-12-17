@@ -114,8 +114,23 @@ export function createReviseWorkProductTool(context: IssueRunToolContext) {
               workspaceId: run.workspaceId,
               workProductId: updated.id,
             })
+            return updated
           }
-          return updated ?? ('applying' as const)
+          // The update matches nothing when the row was deleted or claimed
+          // between the two statements. Tell them apart so a deleted work
+          // product is not reported as applying.
+          const [current] = await db
+            .select({ id: schema.issueWorkProduct.id })
+            .from(schema.issueWorkProduct)
+            .where(
+              and(
+                eq(schema.issueWorkProduct.id, input.id),
+                eq(schema.issueWorkProduct.workspaceId, run.workspaceId),
+                eq(schema.issueWorkProduct.issueId, run.issueId),
+              ),
+            )
+            .limit(1)
+          return current ? ('applying' as const) : null
         },
         catch: (cause) => dbError('revise issue work product', cause),
       })
