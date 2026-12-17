@@ -2,12 +2,15 @@ import { Result, type Result as ResultValue } from 'better-result'
 import type { Db } from '@/lib/server/db'
 import { ConnectorSyncError } from './errors'
 import {
+  CONNECTOR_SYNC_PENDING_VERSION,
   claimConnectorRun,
+  connectorRunIsCurrent,
   deleteConnectorItem,
   finishConnectorRun,
   listConnectorChoices,
   listConnectorItems,
   upsertConnectorItem,
+  withConnectorOwnerLock,
 } from './queries'
 import { connectorSyncBrainKey } from './keys'
 import type {
@@ -39,15 +42,15 @@ export async function runConnectorSync(input: {
   brain: BrainWriter
 }): Promise<ResultValue<ConnectorSyncOutcome, ConnectorSyncError>> {
   return await Result.gen(async function* () {
-    const claimed = yield* Result.await(
+    yield* Result.await(
       Result.tryPromise({
-        try: () => claimConnectorRun(input.db, input.owner, input.runId),
+        try: () =>
+          withConnectorOwnerLock(input.db, input.owner, (tx) =>
+            claimConnectorRun(tx, input.owner, input.runId),
+          ),
         catch: () => persistence('Could not claim the connector sync run.'),
       }),
     )
-    if (claimed === 'superseded') {
-      return Result.ok({ kind: 'superseded' } as const)
-    }
 
     const sources = yield* Result.await(
       Result.tryPromise({
@@ -62,16 +65,35 @@ export async function runConnectorSync(input: {
       }),
     )
 
+    const deleteCopy = (row: { itemId: string; brainKey: string }) =>
+      Result.tryPromise({
+        try: () =>
+          withConnectorOwnerLock(input.db, input.owner, async (tx) => {
+            if (!(await connectorRunIsCurrent(tx, input.owner, input.runId))) {
+              return { status: 'superseded' as const }
+            }
+            const deleted = await input.brain.deleteDocument(row.brainKey)
+            if (deleted.isErr()) {
+              return { status: 'error' as const, error: deleted.error }
+            }
+            await deleteConnectorItem(tx, input.owner, row.itemId)
+            return { status: 'deleted' as const }
+          }),
+        catch: () => persistence('Could not delete a connector ledger row.'),
+      }).then((result) =>
+        result.andThen((outcome) =>
+          outcome.status === 'error'
+            ? Result.err(outcome.error)
+            : Result.ok(outcome.status),
+        ),
+      )
+
     if (sources.length === 0) {
       for (const row of ledger) {
-        yield* Result.await(input.brain.deleteDocument(row.brainKey))
-        yield* Result.await(
-          Result.tryPromise({
-            try: () => deleteConnectorItem(input.db, input.owner, row.itemId),
-            catch: () =>
-              persistence('Could not delete a connector ledger row.'),
-          }),
-        )
+        const deleted = yield* Result.await(deleteCopy(row))
+        if (deleted === 'superseded') {
+          return Result.ok({ kind: 'superseded' } as const)
+        }
       }
       yield* Result.await(
         Result.tryPromise({
@@ -110,7 +132,10 @@ export async function runConnectorSync(input: {
     for (const item of listed) {
       seen.add(item.itemId)
       const current = versions.get(item.itemId)
-      if (current?.version === item.version) {
+      if (
+        current?.version === item.version &&
+        current.version !== CONNECTOR_SYNC_PENDING_VERSION
+      ) {
         skipped += 1
         continue
       }
@@ -143,6 +168,10 @@ export async function runConnectorSync(input: {
         skipped += 1
         continue
       }
+      if (read.kind === 'failed') {
+        failed += 1
+        continue
+      }
       if (read.kind === 'changed') {
         return Result.err(
           new ConnectorSyncError({
@@ -152,43 +181,70 @@ export async function runConnectorSync(input: {
         )
       }
 
-      const written = await input.brain.writeDocument({
-        itemId: item.itemId,
-        label: read.label,
-        body: read.body,
-      })
-      if (written.isErr()) {
-        failed += 1
-        continue
-      }
-      yield* Result.await(
+      const brainKey = connectorSyncBrainKey(
+        input.owner.connector,
+        input.owner.userId,
+        item.itemId,
+      )
+      const written = yield* Result.await(
         Result.tryPromise({
           try: () =>
-            upsertConnectorItem(input.db, input.owner, {
-              itemId: item.itemId,
-              version: read.version,
-              brainKey: connectorSyncBrainKey(
-                input.owner.connector,
-                input.owner.userId,
-                item.itemId,
-              ),
+            withConnectorOwnerLock(input.db, input.owner, async (tx) => {
+              if (
+                !(await connectorRunIsCurrent(tx, input.owner, input.runId))
+              ) {
+                return 'superseded' as const
+              }
+              await upsertConnectorItem(tx, input.owner, {
+                itemId: item.itemId,
+                version: CONNECTOR_SYNC_PENDING_VERSION,
+                brainKey,
+              })
+              const saved = await input.brain.writeDocument({
+                itemId: item.itemId,
+                label: read.label,
+                body: read.body,
+              })
+              if (saved.isErr()) return 'failed' as const
+              await upsertConnectorItem(tx, input.owner, {
+                itemId: item.itemId,
+                version: read.version,
+                brainKey,
+              })
+              return 'copied' as const
             }),
           catch: () => persistence('Could not save the connector ledger row.'),
         }),
       )
+      if (written === 'superseded') {
+        return Result.ok({ kind: 'superseded' } as const)
+      }
+      if (written === 'failed') {
+        failed += 1
+        continue
+      }
       copied += 1
     }
 
     let deleted = 0
     for (const row of ledger) {
       if (seen.has(row.itemId)) continue
-      yield* Result.await(input.brain.deleteDocument(row.brainKey))
-      yield* Result.await(
-        Result.tryPromise({
-          try: () => deleteConnectorItem(input.db, input.owner, row.itemId),
-          catch: () => persistence('Could not delete a connector ledger row.'),
+      const retained = yield* Result.await(
+        input.adapter.retainsItem({
+          owner: input.owner,
+          itemId: row.itemId,
+          sources,
         }),
       )
+      if (retained === 'keep') continue
+      if (retained === 'unknown') {
+        failed += 1
+        continue
+      }
+      const removed = yield* Result.await(deleteCopy(row))
+      if (removed === 'superseded') {
+        return Result.ok({ kind: 'superseded' } as const)
+      }
       deleted += 1
     }
 

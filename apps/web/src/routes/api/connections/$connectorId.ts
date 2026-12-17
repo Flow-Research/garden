@@ -696,6 +696,33 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
           return notFound('Integration not found')
         }
         if (outcome.kind === 'connection-not-found') {
+          if (
+            params.connectorId === 'google_drive' &&
+            (bodyResult.value.action === 'disconnect' ||
+              bodyResult.value.action === 'delete')
+          ) {
+            const cleared = await disconnectConnectorSync(
+              appEnv,
+              await appContext.db(),
+              {
+                workspaceId: workspaceContext.workspaceId,
+                userId: workspaceContext.session.user.id,
+                connector: GOOGLE_DRIVE_CONNECTOR,
+              },
+            )
+            if (cleared.isErr()) {
+              logger.warn('connector_sync.disconnect_failed', {
+                workspaceId: workspaceContext.workspaceId,
+                connector: GOOGLE_DRIVE_CONNECTOR,
+                ...errorFields(cleared.error),
+              })
+              return Response.json(
+                { error: 'Could not delete Drive Brain copies.' },
+                { status: 502 },
+              )
+            }
+            return Response.json({ ok: true })
+          }
           return notFound('Connection not found')
         }
         if (outcome.kind === 'credentials-required') {
@@ -721,6 +748,10 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
               connector: GOOGLE_DRIVE_CONNECTOR,
               ...errorFields(cleared.error),
             })
+            return Response.json(
+              { error: 'Could not delete Drive Brain copies.' },
+              { status: 502 },
+            )
           }
         }
         capturePostHogEvent(appContext, {

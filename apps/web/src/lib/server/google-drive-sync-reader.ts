@@ -6,6 +6,7 @@ import {
   callPersonalGoogleDriveTool,
   googleDriveUnavailable,
   googleDriveErrorReasons,
+  isGoogleDriveNotFoundError,
   isGoogleDriveQuotaError,
   isGoogleDriveUnavailableError,
   listPersonalGoogleDriveTools,
@@ -13,6 +14,7 @@ import {
   type GoogleDriveExecutor,
 } from './google-drive-openapi'
 import {
+  confirmGoogleDriveMyDriveFolders,
   isCopyableDriveMimeType,
   isDriveFolderId,
   listGoogleDriveFolders,
@@ -29,7 +31,9 @@ const fileSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
   mimeType: z.string(),
-  modifiedTime: z.iso.datetime({ offset: true }).optional(),
+  version: z.string().min(1).optional(),
+  size: z.string().regex(/^\d+$/).optional(),
+  driveId: z.string().min(1).optional(),
   trashed: z.boolean().optional(),
 })
 
@@ -42,11 +46,17 @@ const metadataSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
   mimeType: z.string(),
-  modifiedTime: z.iso.datetime({ offset: true }),
+  version: z.string().min(1),
+  size: z.string().regex(/^\d+$/).optional(),
+  driveId: z.string().min(1).optional(),
+  parents: z.array(z.string().min(1)).optional(),
   trashed: z.boolean(),
 })
 
-const versionSchema = metadataSchema.pick({ id: true, modifiedTime: true })
+const versionSchema = metadataSchema.pick({ id: true, version: true })
+
+/** Matches the Brain meeting-notes request bound for one stored document. */
+const maxDocxBytes = 16 * 1024 * 1024
 
 const toolFileSchema = z.object({
   _tag: z.literal('ToolFile'),
@@ -79,6 +89,7 @@ export type DriveSyncRead =
       readonly version: string
     }
   | { readonly kind: 'changed' }
+  | { readonly kind: 'failed' }
   | typeof googleDriveUnavailable
 
 const failed = (message: string) =>
@@ -87,15 +98,26 @@ const failed = (message: string) =>
 const unexpectedResponse = () =>
   failed('Google Drive returned an unexpected response.')
 
-const mapProviderError = (toolName: string, error: ToolError) => {
+const mapProviderError = (
+  toolName: string,
+  error: ToolError,
+  previousVersion?: string,
+) => {
   if (
     toolName === exportTool &&
     googleDriveErrorReasons(error).reasons.includes('exportSizeLimitExceeded')
   ) {
-    return Effect.succeed({ kind: 'skip' } as const)
+    return Effect.succeed(
+      previousVersion === undefined
+        ? ({ kind: 'skip' } as const)
+        : ({ kind: 'failed' } as const),
+    )
   }
   if (isGoogleDriveQuotaError(error)) {
     return failed('Google Drive quota exceeded.')
+  }
+  if (isGoogleDriveNotFoundError(error)) {
+    return Effect.succeed({ kind: 'skip' } as const)
   }
   if (isGoogleDriveUnavailableError(error)) {
     return Effect.succeed(googleDriveUnavailable)
@@ -109,6 +131,7 @@ const callDriveTool = (
   connection: ConnectionName,
   toolName: typeof listTool | typeof metadataTool | typeof exportTool,
   args: unknown,
+  previousVersion?: string,
 ) =>
   callPersonalGoogleDriveTool(
     executor,
@@ -117,7 +140,7 @@ const callDriveTool = (
     toolName,
     args,
     failed,
-    (error) => mapProviderError(toolName, error),
+    (error) => mapProviderError(toolName, error, previousVersion),
   )
 
 const listTools = (executor: GoogleDriveExecutor) =>
@@ -135,12 +158,12 @@ const listFilePage = Effect.fn('GoogleDriveSync.listPage')(function* (
 ) {
   const listed = yield* callDriveTool(executor, tools, connection, listTool, {
     q: `'${folderId}' in parents and trashed = false`,
-    fields: 'nextPageToken, files(id, name, mimeType, modifiedTime, trashed)',
+    fields:
+      'nextPageToken, files(id, name, mimeType, version, size, trashed, driveId)',
     pageSize: 100,
     spaces: 'drive',
     corpora: 'user',
-    supportsAllDrives: true,
-    includeItemsFromAllDrives: true,
+    includeItemsFromAllDrives: false,
     ...(pageToken === undefined ? {} : { pageToken }),
   })
   if (listed.kind !== 'ok') return listed
@@ -165,6 +188,7 @@ const listAllFilesInFolder = Effect.fn('GoogleDriveSync.listFolder')(function* (
       folderId,
       pageToken,
     )
+    if (page.kind === 'skip') return { kind: 'files' as const, files: [] }
     if (page.kind !== 'page') return page
     files.push(...page.page.files)
     pageToken = page.page.nextPageToken
@@ -192,6 +216,7 @@ const expandFolders = Effect.fn('GoogleDriveSync.expandFolders')(function* (
         ...(pageToken === undefined ? {} : { pageToken }),
       })
       if (listed.kind === 'unavailable') return listed
+      if (listed.kind !== 'page') break
       for (const child of listed.page.folders) {
         if (!folders.has(child.id)) queue.push(child.id)
       }
@@ -203,8 +228,9 @@ const expandFolders = Effect.fn('GoogleDriveSync.expandFolders')(function* (
 
 const copyableFile = (file: z.infer<typeof fileSchema>) =>
   file.trashed !== true &&
+  file.driveId === undefined &&
   isCopyableDriveMimeType(file.mimeType) &&
-  file.modifiedTime !== undefined
+  file.version !== undefined
 
 const decodeToolFileBytes = (
   value: unknown,
@@ -228,7 +254,15 @@ export const listGoogleDriveSyncItems = Effect.fn('GoogleDriveSync.listItems')(
     if (sourceIds.length === 0) {
       return { kind: 'items' as const, items: [] as DriveSyncFile[] }
     }
-    const expanded = yield* expandFolders(executor, sourceIds)
+    const confirmed = yield* confirmGoogleDriveMyDriveFolders(
+      executor,
+      sourceIds,
+    )
+    if (confirmed.kind === 'unavailable') return confirmed
+    if (confirmed.kind !== 'confirmed' || confirmed.folderIds.length === 0) {
+      return { kind: 'items' as const, items: [] as DriveSyncFile[] }
+    }
+    const expanded = yield* expandFolders(executor, confirmed.folderIds)
     if (expanded.kind === 'unavailable') return expanded
 
     const tools = yield* listTools(executor)
@@ -245,8 +279,8 @@ export const listGoogleDriveSyncItems = Effect.fn('GoogleDriveSync.listItems')(
       )
       if (listed.kind !== 'files') return listed
       for (const file of listed.files) {
-        if (!copyableFile(file) || file.modifiedTime === undefined) continue
-        items.set(file.id, { itemId: file.id, version: file.modifiedTime })
+        if (!copyableFile(file) || file.version === undefined) continue
+        items.set(file.id, { itemId: file.id, version: file.version })
       }
     }
     return { kind: 'items' as const, items: [...items.values()] }
@@ -267,20 +301,20 @@ const readConnection = Effect.fn('GoogleDriveSync.readConnection')(function* (
     metadataTool,
     {
       fileId,
-      fields: 'id,name,mimeType,modifiedTime,trashed',
-      supportsAllDrives: true,
+      fields: 'id,name,mimeType,version,size,driveId,parents,trashed',
     },
+    previousVersion,
   )
   if (metadata.kind !== 'ok') return metadata
   const parsed = metadataSchema.safeParse(metadata.value)
   if (!parsed.success || parsed.data.id !== fileId) {
     return yield* unexpectedResponse()
   }
-  const { name, mimeType, modifiedTime, trashed } = parsed.data
-  if (trashed || !isCopyableDriveMimeType(mimeType)) {
+  const { name, mimeType, version, size, driveId, trashed } = parsed.data
+  if (trashed || driveId !== undefined || !isCopyableDriveMimeType(mimeType)) {
     return { kind: 'skip' } as const
   }
-  if (previousVersion !== undefined && modifiedTime === previousVersion) {
+  if (previousVersion !== undefined && version === previousVersion) {
     return { kind: 'skip' } as const
   }
 
@@ -292,36 +326,43 @@ const readConnection = Effect.fn('GoogleDriveSync.readConnection')(function* (
       connection,
       exportTool,
       { fileId, mimeType: textMimeType },
+      previousVersion,
     )
     if (exported.kind !== 'ok') return exported
     const bytes = decodeToolFileBytes(exported.value, exportedFileSchema)
-    if (bytes === undefined) return yield* unexpectedResponse()
-    text = yield* Effect.try({
-      try: () => new TextDecoder('utf-8', { fatal: true }).decode(bytes),
-      catch: () =>
-        new GoogleDriveSyncError({
-          message: 'Google Drive returned invalid plain text.',
-        }),
-    })
+    if (bytes === undefined) return { kind: 'failed' } as const
+    const decoded = yield* Effect.result(
+      Effect.try({
+        try: () => new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+        catch: () =>
+          new GoogleDriveSyncError({
+            message: 'Google Drive returned invalid plain text.',
+          }),
+      }),
+    )
+    if (Result.isFailure(decoded)) return { kind: 'failed' } as const
+    text = decoded.success
   } else {
+    const bytesLength = size === undefined ? undefined : Number(size)
+    if (bytesLength === undefined || bytesLength > maxDocxBytes) {
+      return { kind: 'failed' } as const
+    }
     const downloaded = yield* callDriveTool(
       executor,
       tools,
       connection,
       metadataTool,
-      { fileId, alt: 'media', supportsAllDrives: true },
+      { fileId, alt: 'media' },
+      previousVersion,
     )
     if (downloaded.kind !== 'ok') return downloaded
     const bytes = decodeToolFileBytes(downloaded.value, toolFileSchema)
-    if (bytes === undefined) return yield* unexpectedResponse()
-    text = yield* extractText(`${fileId}.docx`, bytes, FileFormat.Docx).pipe(
-      Effect.mapError(
-        () =>
-          new GoogleDriveSyncError({
-            message: 'Google Drive returned unreadable Word text.',
-          }),
-      ),
+    if (bytes === undefined) return { kind: 'failed' } as const
+    const extracted = yield* Effect.result(
+      extractText(`${fileId}.docx`, bytes, FileFormat.Docx),
     )
+    if (Result.isFailure(extracted)) return { kind: 'failed' } as const
+    text = extracted.success
   }
   const after = yield* callDriveTool(
     executor,
@@ -330,24 +371,149 @@ const readConnection = Effect.fn('GoogleDriveSync.readConnection')(function* (
     metadataTool,
     {
       fileId,
-      fields: 'id,modifiedTime',
-      supportsAllDrives: true,
+      fields: 'id,version',
     },
+    previousVersion,
   )
   if (after.kind !== 'ok') return after
-  const version = versionSchema.safeParse(after.value)
-  if (!version.success || version.data.id !== fileId) {
+  const next = versionSchema.safeParse(after.value)
+  if (!next.success || next.data.id !== fileId) {
     return yield* unexpectedResponse()
   }
-  if (version.data.modifiedTime !== modifiedTime) {
+  if (next.data.version !== version) {
     return { kind: 'changed' } as const
   }
   return {
     kind: 'document' as const,
-    label: removeEmails(name),
+    label: name,
     body: removeEmails(text),
-    version: modifiedTime,
+    version,
   }
+})
+
+const maxParentWalk = 50
+
+const retainConnection = Effect.fn('GoogleDriveSync.retainConnection')(
+  function* (
+    executor: GoogleDriveExecutor,
+    tools: readonly Tool[],
+    connection: ConnectionName,
+    fileId: string,
+    sourceIds: readonly string[],
+  ) {
+    const metadata = yield* callDriveTool(
+      executor,
+      tools,
+      connection,
+      metadataTool,
+      {
+        fileId,
+        fields: 'id,mimeType,version,driveId,parents,trashed',
+        supportsAllDrives: true,
+      },
+    )
+    if (metadata.kind === 'skip') {
+      return { kind: 'retention' as const, retention: 'drop' as const }
+    }
+    if (metadata.kind !== 'ok') return metadata
+    const parsed = metadataSchema
+      .pick({
+        id: true,
+        mimeType: true,
+        version: true,
+        driveId: true,
+        parents: true,
+        trashed: true,
+      })
+      .safeParse(metadata.value)
+    if (!parsed.success || parsed.data.id !== fileId) {
+      return yield* unexpectedResponse()
+    }
+    if (parsed.data.trashed || parsed.data.driveId !== undefined) {
+      return { kind: 'retention' as const, retention: 'drop' as const }
+    }
+
+    const selected = new Set(sourceIds)
+    let parents = parsed.data.parents ?? []
+    const seen = new Set<string>([fileId])
+    for (let depth = 0; depth < maxParentWalk; depth += 1) {
+      if (parents.some((parentId) => selected.has(parentId))) {
+        return { kind: 'retention' as const, retention: 'keep' as const }
+      }
+      if (selected.has('root') && parents.includes('root')) {
+        return { kind: 'retention' as const, retention: 'keep' as const }
+      }
+      const parentId = parents[0]
+      if (parentId === undefined || seen.has(parentId)) {
+        return { kind: 'retention' as const, retention: 'drop' as const }
+      }
+      seen.add(parentId)
+      const parent = yield* callDriveTool(
+        executor,
+        tools,
+        connection,
+        metadataTool,
+        {
+          fileId: parentId,
+          fields: 'id,mimeType,version,driveId,parents,trashed',
+          supportsAllDrives: true,
+        },
+      )
+      if (parent.kind === 'skip') {
+        return { kind: 'retention' as const, retention: 'drop' as const }
+      }
+      if (parent.kind !== 'ok') return parent
+      const parentParsed = metadataSchema
+        .pick({
+          id: true,
+          mimeType: true,
+          version: true,
+          driveId: true,
+          parents: true,
+          trashed: true,
+        })
+        .safeParse(parent.value)
+      if (!parentParsed.success || parentParsed.data.id !== parentId) {
+        return yield* unexpectedResponse()
+      }
+      if (parentParsed.data.driveId !== undefined) {
+        return { kind: 'retention' as const, retention: 'drop' as const }
+      }
+      parents = parentParsed.data.parents ?? []
+    }
+    return { kind: 'retention' as const, retention: 'unknown' as const }
+  },
+)
+
+/** True when a previously copied file still sits under the chosen folders. */
+export const retainsGoogleDriveSyncItem = Effect.fn(
+  'GoogleDriveSync.retainsItem',
+)(function* (
+  executor: GoogleDriveExecutor,
+  input: { readonly fileId: string; readonly sourceIds: readonly string[] },
+) {
+  const tools = yield* listTools(executor)
+  let failure: GoogleDriveSyncError | undefined
+  for (const connection of personalGoogleDriveConnections(
+    tools,
+    metadataTool,
+  )) {
+    const result = yield* Effect.result(
+      retainConnection(
+        executor,
+        tools,
+        connection,
+        input.fileId,
+        input.sourceIds,
+      ),
+    )
+    if (Result.isFailure(result)) {
+      failure ??= result.failure
+    } else if (result.success.kind !== 'unavailable') {
+      return result.success
+    }
+  }
+  return failure ? yield* failure : googleDriveUnavailable
 })
 
 /** Reads one Google Doc or Word `.docx` as text through the member's personal Drive. */

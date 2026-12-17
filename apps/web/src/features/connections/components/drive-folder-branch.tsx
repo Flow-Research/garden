@@ -1,8 +1,8 @@
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import { Button } from '@garden/ui/components/ui/button'
 import type { DriveSyncFolder } from '@/lib/api/drive-sync'
-import { driveFolderContentsOptions } from './drive-folder-query'
+import { driveFolderContentsOptions, driveSyncKeys } from './drive-folder-query'
 import {
   DriveFolderFileRow,
   DriveFolderRow,
@@ -25,9 +25,14 @@ export function DriveFolderBranch({
   onToggle: FolderToggle
 }) {
   const wsId = useWorkspaceId()
+  const queryClient = useQueryClient()
   const query = useInfiniteQuery(driveFolderContentsOptions(wsId, parentId))
   const folders = query.data?.pages.flatMap((page) => page.folders) ?? []
   const files = query.data?.pages.flatMap((page) => page.files) ?? []
+  const restartListing = () =>
+    void queryClient.resetQueries({
+      queryKey: driveSyncKeys.folders(wsId, parentId),
+    })
 
   if (query.isPending) {
     return <p className="text-sm text-muted-foreground">Loading folders…</p>
@@ -36,17 +41,18 @@ export function DriveFolderBranch({
     return (
       <p className="text-sm text-muted-foreground">
         Garden could not list Drive folders.{' '}
-        <button
-          type="button"
-          className="underline"
-          onClick={() => void query.refetch()}
-        >
+        <button type="button" className="underline" onClick={restartListing}>
           Retry
         </button>
       </p>
     )
   }
-  if (folders.length === 0 && files.length === 0) {
+  if (
+    folders.length === 0 &&
+    files.length === 0 &&
+    !query.hasNextPage &&
+    !query.isError
+  ) {
     return (
       <p className="text-sm text-muted-foreground">
         {parentId === 'root' ? 'Nothing in My Drive.' : 'This folder is empty.'}
@@ -79,7 +85,15 @@ export function DriveFolderBranch({
       {files.map((file) => (
         <DriveFolderFileRow key={file.id} file={file} />
       ))}
-      {query.hasNextPage ? (
+      {query.isError ? (
+        <li className="text-sm text-muted-foreground">
+          Garden could not load more Drive folders.{' '}
+          <button type="button" className="underline" onClick={restartListing}>
+            Reload
+          </button>
+        </li>
+      ) : null}
+      {query.hasNextPage && !query.isError ? (
         <li>
           <Button
             size="sm"

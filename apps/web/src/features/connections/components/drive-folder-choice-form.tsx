@@ -117,6 +117,35 @@ export function DriveFolderChoiceForm({
           onToggle={toggleFolder}
         />
       </div>
+      {[...selected.values()].some((folder) => folder.folderId !== 'root') ? (
+        <ul className="mt-3 space-y-1">
+          {[...selected.values()]
+            .filter((folder) => folder.folderId !== 'root')
+            .map((folder) => (
+              <li
+                key={folder.folderId}
+                className="flex items-center justify-between gap-2 text-sm text-foreground"
+              >
+                <span>{folder.name}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs"
+                  onClick={() =>
+                    toggleFolder(
+                      { id: folder.folderId, name: folder.name },
+                      false,
+                      folder.topLevelFolderId ?? folder.folderId,
+                    )
+                  }
+                >
+                  Remove {folder.name}
+                </Button>
+              </li>
+            ))}
+        </ul>
+      ) : null}
       <Button
         className="mt-4"
         size="sm"

@@ -41,7 +41,7 @@ Out of scope:
 
 1. Connect personal Google Drive under Connections and open Manage.
 2. Open the **My Drive** tab next to **OpenAPI**. Under **What Garden knows from it**, pick My Drive or folders in the tree. Opening a folder shows its files. Google Docs and Word `.docx` files say Copies. Other files say Skipped.
-3. Save folder choice. Reloading Manage shows the same choice. A top-level folder with a nested choice shows a small circle. Garden starts the copy.
+3. Save folder choice. Reloading Manage shows the same choice. A top-level folder with a nested choice shows a small circle. Garden starts the copy. A saved folder that is gone from Drive can still be removed from the saved list.
 4. Saving with nothing selected stores an empty choice and copies nothing.
 5. If Drive is disconnected or needs a new login, listing folders asks them to connect personal Drive.
 

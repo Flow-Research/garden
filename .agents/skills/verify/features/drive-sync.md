@@ -8,6 +8,7 @@
 - Opening a folder shows its files. Google Docs and Word `.docx` files say Copies. Other files say Skipped.
 - A nested choice marks the matching top-level folder with a small circle.
 - Saving with nothing selected stores an empty choice.
+- A saved folder that Drive no longer lists can still be removed.
 - Disconnecting Drive clears the saved rows.
 - Workspace Drive does not show the picker.
 

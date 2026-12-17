@@ -4,9 +4,14 @@ import { runExecutorForEnv } from '@/lib/server/executor-runtime'
 import {
   listGoogleDriveSyncItems,
   readGoogleDriveSyncItem,
+  retainsGoogleDriveSyncItem,
 } from '@/lib/server/google-drive-sync-reader'
 import { ConnectorSyncError } from './errors'
-import type { ConnectorItemRead, ConnectorSyncAdapter } from './types'
+import type {
+  ConnectorItemRead,
+  ConnectorItemRetention,
+  ConnectorSyncAdapter,
+} from './types'
 
 export const GOOGLE_DRIVE_CONNECTOR = 'google_drive'
 
@@ -79,6 +84,32 @@ export function googleDriveSyncAdapter(
           return Result.ok(result)
         },
       )
+    },
+    retainsItem: async ({ owner, itemId, sources }) => {
+      const retained = await Result.tryPromise({
+        try: () =>
+          runExecutorForEnv(
+            env,
+            { tenant: owner.workspaceId, subject: owner.userId },
+            (executor) =>
+              retainsGoogleDriveSyncItem(executor, {
+                fileId: itemId,
+                sourceIds: sources.map((source) => source.sourceId),
+              }),
+          ),
+        catch: () =>
+          new ConnectorSyncError({
+            message: 'Google Drive retain check failed.',
+            code: 'unavailable',
+          }),
+      })
+      return retained.match({
+        ok: (result): Result<ConnectorItemRetention, ConnectorSyncError> => {
+          if (result.kind === 'retention') return Result.ok(result.retention)
+          return Result.ok('unknown')
+        },
+        err: () => Result.ok('unknown'),
+      })
     },
   }
 }

@@ -4,12 +4,21 @@ import type { Db } from '@/lib/server/db'
 import type { ConnectorSyncAdapter } from './types'
 
 const queries = vi.hoisted(() => ({
+  CONNECTOR_SYNC_PENDING_VERSION: 'pending',
   claimConnectorRun: vi.fn(),
   listConnectorChoices: vi.fn(),
   listConnectorItems: vi.fn(),
   upsertConnectorItem: vi.fn(),
   deleteConnectorItem: vi.fn(),
   finishConnectorRun: vi.fn(),
+  withConnectorOwnerLock: vi.fn(
+    async (
+      db: unknown,
+      _owner: unknown,
+      run: (tx: unknown) => Promise<unknown>,
+    ) => run(db),
+  ),
+  connectorRunIsCurrent: vi.fn(async () => true),
 }))
 
 vi.mock('./queries', () => queries)
@@ -36,6 +45,7 @@ function adapter(
     listItems: async () => Result.ok(items),
     readItem: async ({ itemId }) =>
       Result.ok(reads[itemId] ?? { kind: 'skip' as const }),
+    retainsItem: async () => Result.ok('drop' as const),
   }
 }
 
@@ -183,6 +193,7 @@ describe('runConnectorSync', () => {
         connector: owner.connector,
         listItems: async () => Result.ok([{ itemId: 'doc-1', version: 'v1' }]),
         readItem: async () => Result.ok({ kind: 'unavailable' as const }),
+        retainsItem: async () => Result.ok('drop' as const),
       },
       brain: { writeDocument, deleteDocument },
     })
@@ -212,6 +223,7 @@ describe('runConnectorSync', () => {
         connector: owner.connector,
         listItems: async () => Result.ok([{ itemId: 'doc-1', version: 'v1' }]),
         readItem: async () => Result.ok({ kind: 'changed' as const }),
+        retainsItem: async () => Result.ok('drop' as const),
       },
       brain: { writeDocument, deleteDocument },
     })
@@ -242,6 +254,7 @@ describe('runConnectorSync', () => {
             body: 'Body',
             version: 'h1',
           }),
+        retainsItem: async () => Result.ok('drop' as const),
       },
       brain: { writeDocument, deleteDocument },
     })
@@ -255,5 +268,84 @@ describe('runConnectorSync', () => {
       label: 'Hello',
       body: 'Body',
     })
+  })
+
+  it('keeps copying after one file fails', async () => {
+    queries.listConnectorChoices.mockResolvedValue([
+      { sourceId: 'folder-1', name: 'Plans' },
+    ])
+    queries.listConnectorItems.mockResolvedValue([])
+
+    const result = await runConnectorSync({
+      db,
+      owner,
+      runId: 'run-1',
+      adapter: {
+        connector: owner.connector,
+        listItems: async () =>
+          Result.ok([
+            { itemId: 'bad-1', version: 'v1' },
+            { itemId: 'doc-2', version: 'v2' },
+          ]),
+        readItem: async ({ itemId }) =>
+          itemId === 'bad-1'
+            ? Result.ok({ kind: 'failed' as const })
+            : Result.ok({
+                kind: 'document' as const,
+                label: 'Notes',
+                body: 'Hello',
+                version: 'v2',
+              }),
+        retainsItem: async () => Result.ok('drop' as const),
+      },
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isOk() && result.value).toEqual({
+      kind: 'synced',
+      copied: 1,
+      skipped: 0,
+      deleted: 0,
+      failed: 1,
+    })
+    expect(writeDocument).toHaveBeenCalledOnce()
+    expect(queries.finishConnectorRun).toHaveBeenCalledWith(
+      db,
+      owner,
+      'run-1',
+      'failed',
+      'item_failed',
+    )
+  })
+
+  it('keeps a copy that moved between chosen folders', async () => {
+    queries.listConnectorChoices.mockResolvedValue([
+      { sourceId: 'folder-1', name: 'Plans' },
+      { sourceId: 'folder-2', name: 'Notes' },
+    ])
+    queries.listConnectorItems.mockResolvedValue([
+      {
+        itemId: 'doc-moved',
+        version: 'v1',
+        brainKey: 'c6:google_drive:member:doc-moved',
+      },
+    ])
+
+    const result = await runConnectorSync({
+      db,
+      owner,
+      runId: 'run-1',
+      adapter: {
+        ...adapter([], {}),
+        retainsItem: async () => Result.ok('keep' as const),
+      },
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isOk() && result.value).toMatchObject({
+      kind: 'synced',
+      deleted: 0,
+    })
+    expect(deleteDocument).not.toHaveBeenCalled()
   })
 })

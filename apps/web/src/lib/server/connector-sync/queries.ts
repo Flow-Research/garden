@@ -1,6 +1,47 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { schema, type Db } from '@/lib/server/db'
 import type { ConnectorChoice, ConnectorSyncOwner } from './types'
+
+type ConnectorSyncStore = Pick<Db, 'select' | 'insert' | 'update' | 'delete'>
+
+/** Ledger version written before Brain so cleanup can find an interrupted copy. */
+export const CONNECTOR_SYNC_PENDING_VERSION = 'pending'
+
+/** Same key fences sync mutations, disconnect cleanup, and Drive choice saves. */
+export const connectorOwnerLockKey = (owner: ConnectorSyncOwner) =>
+  JSON.stringify([
+    'garden.connector-sync',
+    owner.workspaceId,
+    owner.userId,
+    owner.connector,
+  ])
+
+/** Holds one member/connector lock for the mutation that follows. */
+export async function withConnectorOwnerLock<T>(
+  db: Db,
+  owner: ConnectorSyncOwner,
+  run: (tx: ConnectorSyncStore) => Promise<T>,
+): Promise<T> {
+  return await db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${connectorOwnerLockKey(owner)}, 0))`,
+    )
+    return await run(tx)
+  })
+}
+
+/** True when this run still owns the member's connector sync row. */
+export async function connectorRunIsCurrent(
+  db: ConnectorSyncStore,
+  owner: ConnectorSyncOwner,
+  runId: string,
+): Promise<boolean> {
+  const [row] = await db
+    .select({ runId: schema.connectorSyncRun.runId })
+    .from(schema.connectorSyncRun)
+    .where(ownerFilter(schema.connectorSyncRun, owner))
+  return row?.runId === runId
+}
 
 const ownerFilter = (
   table:
@@ -16,7 +57,7 @@ const ownerFilter = (
   )
 
 export async function listConnectorChoices(
-  db: Db,
+  db: ConnectorSyncStore,
   owner: ConnectorSyncOwner,
 ): Promise<ConnectorChoice[]> {
   return await db
@@ -28,7 +69,10 @@ export async function listConnectorChoices(
     .where(ownerFilter(schema.connectorSyncChoice, owner))
 }
 
-export async function listConnectorItems(db: Db, owner: ConnectorSyncOwner) {
+export async function listConnectorItems(
+  db: ConnectorSyncStore,
+  owner: ConnectorSyncOwner,
+) {
   return await db
     .select({
       itemId: schema.connectorSyncItem.itemId,
@@ -40,7 +84,7 @@ export async function listConnectorItems(db: Db, owner: ConnectorSyncOwner) {
 }
 
 export async function upsertConnectorItem(
-  db: Db,
+  db: ConnectorSyncStore,
   owner: ConnectorSyncOwner,
   item: { itemId: string; version: string; brainKey: string },
 ) {
@@ -68,7 +112,7 @@ export async function upsertConnectorItem(
 }
 
 export async function deleteConnectorItem(
-  db: Db,
+  db: ConnectorSyncStore,
   owner: ConnectorSyncOwner,
   itemId: string,
 ) {
@@ -83,7 +127,7 @@ export async function deleteConnectorItem(
 }
 
 export async function claimConnectorRun(
-  db: Db,
+  db: ConnectorSyncStore,
   owner: ConnectorSyncOwner,
   runId: string,
 ): Promise<'claimed' | 'superseded'> {
@@ -112,7 +156,7 @@ export async function claimConnectorRun(
 }
 
 export async function finishConnectorRun(
-  db: Db,
+  db: ConnectorSyncStore,
   owner: ConnectorSyncOwner,
   runId: string,
   status: 'idle' | 'failed' | 'needs_reconnect',
@@ -134,7 +178,10 @@ export async function finishConnectorRun(
     )
 }
 
-export async function clearConnectorSync(db: Db, owner: ConnectorSyncOwner) {
+export async function clearConnectorSync(
+  db: ConnectorSyncStore,
+  owner: ConnectorSyncOwner,
+) {
   await db
     .delete(schema.connectorSyncItem)
     .where(ownerFilter(schema.connectorSyncItem, owner))

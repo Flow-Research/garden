@@ -41,9 +41,13 @@ diff --git a/dist/chunk-NP6YKXHV.js b/dist/chunk-NP6YKXHV.js
 index 1111111..2222222 100644
 --- a/dist/chunk-NP6YKXHV.js
 +++ b/dist/chunk-NP6YKXHV.js
-@@ -1100,6 +1100,17 @@ var isXmlContentType = (ct) => {
+@@ -1100,6 +1100,20 @@ var isXmlContentType = (ct) => {
  };
- var isTextContentType = (ct) => normalizeContentType(ct).startsWith("text/");
+-var isTextContentType = (ct) => normalizeContentType(ct).startsWith("text/");
++var isTextContentType = (ct) => {
++  const normalized = normalizeContentType(ct);
++  return normalized.startsWith("text/") || normalized === "application/javascript" || normalized === "application/ecmascript" || normalized === "application/x-javascript";
++};
  var isOctetStream = (ct) => normalizeContentType(ct) === "application/octet-stream";
 +var isBinaryResponseContentType = (ct) => {
 +  if (!ct) return false;
@@ -59,7 +63,7 @@ index 1111111..2222222 100644
  var decodeJsonLine = Schema3.decodeUnknownExit(Schema3.fromJsonString(Schema3.Unknown));
  var parseStreamingJsonLines = (text, truncated) => {
    const lines = text.split(/\r?\n/);
-@@ -1781,8 +1792,8 @@ var invoke = (operation, args, credentials, runtime) => Effect3.gen(function* () 
+@@ -1781,8 +1795,8 @@ var invoke = (operation, args, credentials, runtime) => Effect3.gen(function* ()
      Object.assign(responseHeaders, streamingBody.headers);
    }
    const bufferedBody = Effect3.suspend(

@@ -48,6 +48,14 @@ export async function listDriveFoldersForMember(input: {
       }),
     )
   }
+  if (page.kind !== 'page') {
+    return Result.err(
+      new DriveSyncError({
+        message: 'That Drive folder is no longer available.',
+        status: 404,
+      }),
+    )
+  }
 
   return Result.ok({
     folders: page.page.folders.map((folder) => ({

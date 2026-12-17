@@ -177,6 +177,56 @@ describe('Google Drive folder reader', () => {
     expect(executor.execute).not.toHaveBeenCalled()
   })
 
+  it('keeps other folder markers when one saved folder is gone', async () => {
+    const executor = driveExecutor({
+      metadata: {
+        root: { id: 'mydrive', mimeType: folderMimeType },
+        'folder-1': {
+          id: 'folder-1',
+          mimeType: folderMimeType,
+          parents: ['mydrive'],
+        },
+      },
+    })
+    executor.execute.mockImplementation(
+      (address: ToolAddress, args: unknown) => {
+        if (address === getTool.address) {
+          const fileId = String((args as { fileId?: string }).fileId ?? '')
+          if (fileId === 'gone-1') {
+            return Effect.succeed(
+              ToolResult.fail({
+                code: 'upstream_http_error',
+                status: 404,
+                message: 'missing',
+              }),
+            )
+          }
+          return Effect.succeed(
+            ToolResult.ok(
+              fileId === 'root'
+                ? { id: 'mydrive', mimeType: folderMimeType }
+                : {
+                    id: fileId,
+                    mimeType: folderMimeType,
+                    parents: ['mydrive'],
+                  },
+            ),
+          )
+        }
+        return Effect.succeed(ToolResult.ok({ files: [] }))
+      },
+    )
+
+    await expect(
+      Effect.runPromise(
+        resolveGoogleDriveTopLevelFolders(executor, ['folder-1', 'gone-1']),
+      ),
+    ).resolves.toEqual({
+      kind: 'resolved',
+      folders: [{ folderId: 'folder-1', topLevelFolderId: 'folder-1' }],
+    })
+  })
+
   it('rejects a folder id that could break the Drive query', async () => {
     const executor = driveExecutor()
     await expect(

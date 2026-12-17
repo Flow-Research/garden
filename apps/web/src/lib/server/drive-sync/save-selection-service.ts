@@ -1,5 +1,7 @@
 import { Result, type Result as ResultValue } from 'better-result'
 import type { Db } from '@/lib/server/db'
+import { confirmGoogleDriveMyDriveFolders } from '@/lib/server/google-drive-folder-reader'
+import { runExecutor } from '@/lib/server/executor-runtime'
 import { replaceDriveSyncFolders } from '@/lib/server/queries/drive-sync'
 import { DriveSyncError } from './errors'
 
@@ -25,6 +27,45 @@ export async function saveDriveSyncSelection(
         folderId: folder.folderId,
         name: folder.name,
       }))
+
+  if (folders.length > 0) {
+    const confirmed = await Result.tryPromise({
+      try: async () =>
+        await runExecutor(
+          { tenant: input.workspaceId, subject: input.userId },
+          (executor) =>
+            confirmGoogleDriveMyDriveFolders(
+              executor,
+              folders.map((folder) => folder.folderId),
+            ),
+        ),
+      catch: () =>
+        new DriveSyncError({
+          message: 'Could not check the Drive folder choice.',
+          status: 502,
+        }),
+    })
+    if (confirmed.isErr()) return Result.err(confirmed.error)
+    if (confirmed.value.kind === 'unavailable') {
+      return Result.err(
+        new DriveSyncError({
+          message: 'Connect personal Google Drive to choose folders.',
+          status: 409,
+        }),
+      )
+    }
+    if (
+      confirmed.value.kind !== 'confirmed' ||
+      confirmed.value.folderIds.length !== folders.length
+    ) {
+      return Result.err(
+        new DriveSyncError({
+          message: 'Choose folders from My Drive.',
+          status: 400,
+        }),
+      )
+    }
+  }
 
   const saved = await Result.tryPromise({
     try: async () => {

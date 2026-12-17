@@ -26,7 +26,10 @@ export type ConnectorItemRead =
       readonly version: string
     }
   | { readonly kind: 'changed' }
+  | { readonly kind: 'failed' }
   | { readonly kind: 'unavailable' }
+
+export type ConnectorItemRetention = 'keep' | 'drop' | 'unknown'
 
 export type ConnectorSyncCounts = {
   readonly copied: number
@@ -53,4 +56,9 @@ export type ConnectorSyncAdapter = {
     readonly itemId: string
     readonly previousVersion?: string
   }) => Promise<Result<ConnectorItemRead, ConnectorSyncError>>
+  retainsItem: (input: {
+    readonly owner: ConnectorSyncOwner
+    readonly itemId: string
+    readonly sources: readonly ConnectorChoice[]
+  }) => Promise<Result<ConnectorItemRetention, ConnectorSyncError>>
 }

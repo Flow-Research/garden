@@ -35,7 +35,9 @@ Word `.docx` files download as stored bytes and extract through the Brain
 Word reader. PDFs, legacy `.doc` files, and other Drive files are skipped.
 Incremental Drive change tokens wait until those OpenAPI tools are on the
 personal connection. Until then each run lists the chosen folders and
-skips items whose `modifiedTime` matches the ledger.
+skips items whose Drive `version` matches the ledger. A missing or
+unreadable file is a per-file failure or skip; it does not mark the
+connection for reconnect.
 
 ## Scope
 
@@ -60,7 +62,8 @@ Out of scope:
    copy finishes.
 3. An empty choice copies nothing and deletes earlier copies for that
    connector.
-4. Disconnect deletes that member's C6 Drive copies and ledger.
+4. Disconnect deletes that member's C6 Drive copies and ledger. If that
+   cleanup fails, the ledger stays so a later disconnect can finish it.
 
 ## Where it lives
 

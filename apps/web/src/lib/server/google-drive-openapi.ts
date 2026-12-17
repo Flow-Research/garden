@@ -67,11 +67,14 @@ export function isGoogleDriveQuotaError(error: ToolError) {
   )
 }
 
+export function isGoogleDriveNotFoundError(error: ToolError) {
+  return error.status === 404
+}
+
 export function isGoogleDriveUnavailableError(error: ToolError) {
   return (
     error.status === 401 ||
     error.status === 403 ||
-    error.status === 404 ||
     error.code === 'oauth_connection_missing' ||
     error.code === 'oauth_reauth_required' ||
     error.code === 'oauth_scope_insufficient'

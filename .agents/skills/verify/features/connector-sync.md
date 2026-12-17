@@ -5,7 +5,7 @@
 - Saving a Drive folder choice starts a C6 copy of Google Docs and Word `.docx` files in those folders.
 - An empty choice copies nothing.
 - An unchanged Doc is skipped on the next run.
-- Disconnect deletes that member's C6 copies.
+- Disconnect deletes that member's C6 copies. A failed cleanup can be retried after the Drive connection is gone.
 
 ## How to get to it (user POV)
 

@@ -5,7 +5,12 @@ import { Effect } from 'effect'
 import type { AppEnv } from '@/lib/server/env'
 import type { Db } from '@/lib/server/db'
 import { ConnectorSyncError } from './errors'
-import { clearConnectorSync, listConnectorItems } from './queries'
+import {
+  claimConnectorRun,
+  clearConnectorSync,
+  listConnectorItems,
+  withConnectorOwnerLock,
+} from './queries'
 import type { ConnectorSyncOwner } from './types'
 import { deleteConnectorDocument } from './write'
 
@@ -15,56 +20,39 @@ export async function disconnectConnectorSync(
   db: Db,
   owner: ConnectorSyncOwner,
 ): Promise<ResultValue<void, ConnectorSyncError>> {
-  const items = await Result.tryPromise({
-    try: () => listConnectorItems(db, owner),
-    catch: () =>
-      new ConnectorSyncError({
-        message: 'Could not load connector copies to delete.',
-        code: 'persistence',
-      }),
-  })
-  if (items.isErr()) return Result.err(items.error)
-
-  if (items.value.length > 0) {
-    if (env.HELIX_URL === undefined) {
-      return Result.err(
-        new ConnectorSyncError({
-          message: 'Brain is missing HELIX_URL.',
-          code: 'brain',
-        }),
-      )
-    }
-    const brainLive = makeWebBrainLive({
-      baseUrl: env.HELIX_URL,
-      apiKey: env.HELIX_API_KEY,
-      ai: env.AI,
-      files: env.BRAIN_FILES,
-    })
-    const deleted = await Result.tryPromise({
-      try: () =>
-        Effect.runPromise(
-          Effect.gen(function* () {
-            const brain = yield* Brain
-            for (const item of items.value) {
-              yield* deleteConnectorDocument(brain, owner, item.brainKey)
-            }
-          }).pipe(Effect.provide(brainLive)),
-        ),
-      catch: () =>
-        new ConnectorSyncError({
-          message: 'Could not delete connector Brain copies.',
-          code: 'brain',
-        }),
-    })
-    if (deleted.isErr()) return deleted
-  }
-
   return await Result.tryPromise({
-    try: () => clearConnectorSync(db, owner),
+    try: () =>
+      withConnectorOwnerLock(db, owner, async (tx) => {
+        await claimConnectorRun(tx, owner, `disconnect:${crypto.randomUUID()}`)
+        const items = await listConnectorItems(tx, owner)
+        if (items.length > 0) {
+          if (env.HELIX_URL === undefined) {
+            throw new ConnectorSyncError({
+              message: 'Brain is missing HELIX_URL.',
+              code: 'brain',
+            })
+          }
+          const brainLive = makeWebBrainLive({
+            baseUrl: env.HELIX_URL,
+            apiKey: env.HELIX_API_KEY,
+            ai: env.AI,
+            files: env.BRAIN_FILES,
+          })
+          await Effect.runPromise(
+            Effect.gen(function* () {
+              const brain = yield* Brain
+              for (const item of items) {
+                yield* deleteConnectorDocument(brain, owner, item.brainKey)
+              }
+            }).pipe(Effect.provide(brainLive)),
+          )
+        }
+        await clearConnectorSync(tx, owner)
+      }),
     catch: () =>
       new ConnectorSyncError({
-        message: 'Could not clear connector sync rows.',
-        code: 'persistence',
+        message: 'Could not delete connector Brain copies.',
+        code: 'brain',
       }),
   })
 }

@@ -392,8 +392,26 @@ const scheduledJobs: Record<
     }
   },
   [CALENDAR_SYNC_CRON]: async (env, scheduledTime) => {
-    await scheduleCalendarSyncs(env, scheduledTime)
-    await scheduleConnectorSyncs(env, scheduledTime)
+    const calendar = await Result.tryPromise({
+      try: () => scheduleCalendarSyncs(env, scheduledTime),
+      catch: (cause) => cause,
+    })
+    const connector = await Result.tryPromise({
+      try: () => scheduleConnectorSyncs(env, scheduledTime),
+      catch: (cause) => cause,
+    })
+    if (calendar.isErr()) {
+      webLogger.error('calendar_sync.schedule_failed', {
+        ...errorFields(calendar.error),
+      })
+    }
+    if (connector.isErr()) {
+      webLogger.error('connector_sync.schedule_failed', {
+        ...errorFields(connector.error),
+      })
+    }
+    if (calendar.isErr()) throw calendar.error
+    if (connector.isErr()) throw connector.error
   },
   [MODEL_HEALTH_CHECK_CRON]: async (env) => {
     await runModelHealthCheck(env)

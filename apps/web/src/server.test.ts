@@ -474,6 +474,8 @@ describe('scheduled', () => {
       report: { status: 'healthy' },
       alert: 'not_needed',
     })
+    harness.calendarSync.mockResolvedValue(undefined)
+    harness.connectorSync.mockResolvedValue(undefined)
   })
 
   it('runs only the reconciler on its cron', async () => {
@@ -501,6 +503,19 @@ describe('scheduled', () => {
       expect.anything(),
       scheduledTime,
     )
+  })
+
+  it('still dispatches connector sync when Calendar scheduling fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    harness.calendarSync.mockRejectedValue(new Error('calendar'))
+
+    await fire(CALENDAR_SYNC_CRON)
+
+    expect(harness.connectorSync).toHaveBeenCalledWith(
+      expect.anything(),
+      scheduledTime,
+    )
+    expect(error).toHaveBeenCalled()
     expect(harness.reconcile).not.toHaveBeenCalled()
     expect(harness.modelHealthCheck).not.toHaveBeenCalled()
   })

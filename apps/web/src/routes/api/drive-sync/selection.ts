@@ -51,24 +51,38 @@ export const Route = createFileRoute('/api/drive-sync/selection')({
           'Invalid Drive folder choice',
         )
         if (body.isErr()) return badRequest(body.error.message)
+        if (appEnv.CONNECTOR_SYNC_WORKFLOW === undefined) {
+          return json(
+            {
+              error: 'Drive folder choice is not available on this deployment.',
+            },
+            503,
+          )
+        }
 
         const result = await saveDriveSyncSelection(await appContext.db(), {
           workspaceId: workspace.workspaceId,
           userId: workspace.session.user.id,
           folders: body.value.folders,
         })
-        if (result.isOk()) {
-          await startConnectorSync(
-            appEnv,
+        if (result.isErr()) return driveSyncErrorResponse(result.error)
+        const started = await startConnectorSync(
+          appEnv,
+          {
+            workspaceId: workspace.workspaceId,
+            userId: workspace.session.user.id,
+            connector: GOOGLE_DRIVE_CONNECTOR,
+          },
+          { kind: 'save', savedAt: Date.now() },
+        )
+        if (started.isErr()) {
+          return json(
             {
-              workspaceId: workspace.workspaceId,
-              userId: workspace.session.user.id,
-              connector: GOOGLE_DRIVE_CONNECTOR,
+              error: 'Drive folder choice saved, but the copy could not start.',
             },
-            { kind: 'save', savedAt: Date.now() },
+            502,
           )
         }
-        if (result.isErr()) return driveSyncErrorResponse(result.error)
         return json({
           folders: await attachDriveTopLevelFolders({
             workspaceId: workspace.workspaceId,

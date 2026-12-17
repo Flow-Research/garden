@@ -96,4 +96,40 @@ describe('DriveFolderPicker', () => {
     expect(screen.getByText('Notes')).toBeTruthy()
     expect(screen.getByText('Copies')).toBeTruthy()
   })
+
+  it('keeps Load more after an empty Drive page', async () => {
+    getDriveSyncSelection.mockResolvedValue({ folders: [] })
+    listDriveFolders.mockResolvedValue({
+      folders: [],
+      files: [],
+      nextPageToken: 'page-2',
+    })
+
+    renderPicker()
+
+    expect(
+      await screen.findByRole('button', { name: 'Load more' }),
+    ).toBeTruthy()
+  })
+
+  it('lets a member remove a saved folder that is not in the tree', async () => {
+    getDriveSyncSelection.mockResolvedValue({
+      folders: [{ folderId: 'gone-1', name: 'Archived' }],
+    })
+    listDriveFolders.mockResolvedValue({
+      folders: [{ id: 'folder-1', name: 'Plans' }],
+      files: [],
+    })
+
+    renderPicker()
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Remove Archived' }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Save folder choice' }))
+
+    await waitFor(() => {
+      expect(saveDriveSyncSelection).toHaveBeenCalledWith([])
+    })
+  })
 })

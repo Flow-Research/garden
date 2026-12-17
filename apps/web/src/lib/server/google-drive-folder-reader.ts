@@ -4,6 +4,7 @@ import { z } from 'zod'
 import {
   callPersonalGoogleDriveTool,
   googleDriveUnavailable,
+  isGoogleDriveNotFoundError,
   isGoogleDriveQuotaError,
   isGoogleDriveUnavailableError,
   listPersonalGoogleDriveTools,
@@ -56,8 +57,11 @@ const metadataSchema = z.object({
   id: z.string().regex(folderIdPattern),
   mimeType: z.string().min(1),
   trashed: z.boolean().optional(),
+  driveId: z.string().min(1).optional(),
   parents: z.array(z.string().regex(folderIdPattern)).optional(),
 })
+
+const googleDriveMissing = { kind: 'missing' } as const
 
 /** A failed Drive folder list that the caller may retry. */
 export class GoogleDriveFolderListError extends Schema.TaggedError<GoogleDriveFolderListError>()(
@@ -96,6 +100,9 @@ const unexpectedResponse = () =>
 const mapProviderError = (error: ToolError) => {
   if (isGoogleDriveQuotaError(error)) {
     return failed('Google Drive quota exceeded.')
+  }
+  if (isGoogleDriveNotFoundError(error)) {
+    return Effect.succeed(googleDriveMissing)
   }
   if (isGoogleDriveUnavailableError(error)) {
     return Effect.succeed(googleDriveUnavailable)
@@ -136,9 +143,10 @@ const listPage = Effect.fn('GoogleDrive.listConnectionPage')(function* <
     pageSize: 100,
     spaces: 'drive',
     corpora: 'user',
+    includeItemsFromAllDrives: false,
     ...(pageToken === undefined ? {} : { pageToken }),
   })
-  if (listed.kind === 'unavailable') return listed
+  if (listed.kind !== 'ok') return listed
   const parsed = schema.safeParse(listed.value)
   if (!parsed.success) return yield* unexpectedResponse()
   return { kind: 'page' as const, page: parsed.data }
@@ -153,7 +161,7 @@ const firstReady = Effect.fn('GoogleDrive.firstReady')(function* <
     tools: readonly Tool[],
     connection: ConnectionName,
   ) => Effect.Effect<
-    A | typeof googleDriveUnavailable,
+    A | typeof googleDriveUnavailable | typeof googleDriveMissing,
     GoogleDriveFolderListError
   >,
 ) {
@@ -181,10 +189,10 @@ const readMetadata = Effect.fn('GoogleDrive.readMetadata')(function* (
 ) {
   const read = yield* callDriveTool(executor, tools, connection, metadataTool, {
     fileId,
-    fields: 'id,mimeType,parents,trashed',
+    fields: 'id,mimeType,parents,trashed,driveId',
     supportsAllDrives: true,
   })
-  if (read.kind === 'unavailable') return read
+  if (read.kind !== 'ok') return read
   const parsed = metadataSchema.safeParse(read.value)
   if (!parsed.success || (fileId !== 'root' && parsed.data.id !== fileId)) {
     return yield* unexpectedResponse()
@@ -208,7 +216,10 @@ const resolveTopLevelFolder = Effect.fn('GoogleDrive.resolveTopLevel')(
       }
       seen.add(currentId)
       const read = yield* readMetadata(executor, tools, connection, currentId)
-      if (read.kind === 'unavailable') return read
+      if (read.kind !== 'metadata') return read
+      if (read.metadata.driveId !== undefined) {
+        return { kind: 'outside' as const }
+      }
       const parents = read.metadata.parents ?? []
       if (parents.includes('root') || parents.includes(myDriveId)) {
         return { kind: 'resolved' as const, topLevelFolderId: currentId }
@@ -245,7 +256,7 @@ export const listGoogleDriveFolders = Effect.fn('GoogleDrive.listFolderPage')(
         input.pageToken,
       ).pipe(
         Effect.map((listed) =>
-          listed.kind === 'unavailable'
+          listed.kind !== 'page'
             ? listed
             : {
                 kind: 'page' as const,
@@ -287,7 +298,7 @@ export const listGoogleDriveFolderContents = Effect.fn(
       input.pageToken,
     ).pipe(
       Effect.map((listed) => {
-        if (listed.kind === 'unavailable') return listed
+        if (listed.kind !== 'page') return listed
         const folders: DriveFolder[] = []
         const files: DriveFolderFile[] = []
         for (const child of listed.page.files) {
@@ -335,7 +346,7 @@ export const resolveGoogleDriveTopLevelFolders = Effect.fn(
   return yield* firstReady(executor, metadataTool, (tools, connection) =>
     Effect.gen(function* () {
       const myDrive = yield* readMetadata(executor, tools, connection, 'root')
-      if (myDrive.kind === 'unavailable') return myDrive
+      if (myDrive.kind !== 'metadata') return myDrive
       const folders: DriveTopLevelFolder[] = []
       for (const folderId of uniqueIds) {
         const topLevel = yield* resolveTopLevelFolder(
@@ -346,12 +357,63 @@ export const resolveGoogleDriveTopLevelFolders = Effect.fn(
           myDrive.metadata.id,
         )
         if (topLevel.kind === 'unavailable') return topLevel
+        if (topLevel.kind !== 'resolved') continue
         folders.push({
           folderId,
           topLevelFolderId: topLevel.topLevelFolderId,
         })
       }
       return { kind: 'resolved' as const, folders }
+    }),
+  )
+})
+
+/**
+ * Keeps folder ids that sit under My Drive. Shared-drive folders and missing
+ * ids are dropped so a save cannot copy outside the picker scope.
+ */
+export const confirmGoogleDriveMyDriveFolders = Effect.fn(
+  'GoogleDrive.confirmMyDriveFolders',
+)(function* (executor: GoogleDriveExecutor, folderIds: readonly string[]) {
+  const uniqueIds = [...new Set(folderIds)]
+  if (uniqueIds.some((id) => !isDriveFolderId(id))) {
+    return yield* failed('Drive folder id is invalid.')
+  }
+  if (uniqueIds.length === 0) {
+    return { kind: 'confirmed' as const, folderIds: [] as string[] }
+  }
+
+  return yield* firstReady(executor, metadataTool, (tools, connection) =>
+    Effect.gen(function* () {
+      const myDrive = yield* readMetadata(executor, tools, connection, 'root')
+      if (myDrive.kind !== 'metadata') return myDrive
+      const confirmed: string[] = []
+      for (const folderId of uniqueIds) {
+        if (folderId === 'root') {
+          confirmed.push(folderId)
+          continue
+        }
+        const read = yield* readMetadata(executor, tools, connection, folderId)
+        if (read.kind === 'unavailable') return read
+        if (read.kind !== 'metadata') continue
+        if (
+          read.metadata.trashed === true ||
+          read.metadata.driveId !== undefined ||
+          read.metadata.mimeType !== folderMimeType
+        ) {
+          continue
+        }
+        const topLevel = yield* resolveTopLevelFolder(
+          executor,
+          tools,
+          connection,
+          folderId,
+          myDrive.metadata.id,
+        )
+        if (topLevel.kind === 'unavailable') return topLevel
+        if (topLevel.kind === 'resolved') confirmed.push(folderId)
+      }
+      return { kind: 'confirmed' as const, folderIds: confirmed }
     }),
   )
 })
