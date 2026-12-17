@@ -1,5 +1,5 @@
 {
-  "id": "34e006ed-1d2f-4827-b042-3e0cb8e80e01",
+  "id": "5034575d-846b-4260-81bd-30916c095e85",
   "prevId": "3966e0bd-09bc-47ed-8c55-d0a05a4a82f1",
   "version": "7",
   "dialect": "postgresql",
@@ -9063,12 +9063,31 @@
           "primaryKey": false,
           "notNull": true
         },
+        "organizer_member_ids": {
+          "name": "organizer_member_ids",
+          "type": "uuid[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "consented_member_ids": {
+          "name": "consented_member_ids",
+          "type": "uuid[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::uuid[]"
+        },
+        "requested_at": {
+          "name": "requested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "status": {
           "name": "status",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "default": "'pending'"
+          "default": "'awaiting_organizer'"
         },
         "decided_by": {
           "name": "decided_by",
@@ -9131,7 +9150,7 @@
             }
           ],
           "isUnique": true,
-          "where": "\"meeting_approval\".\"status\" = 'pending'",
+          "where": "\"meeting_approval\".\"status\" in ('awaiting_organizer', 'pending')",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -9158,7 +9177,11 @@
       "checkConstraints": {
         "meeting_approval_status_check": {
           "name": "meeting_approval_status_check",
-          "value": "\"meeting_approval\".\"status\" in ('pending', 'approved', 'rejected', 'superseded')"
+          "value": "\"meeting_approval\".\"status\" in ('awaiting_organizer', 'kept_private', 'pending', 'approved', 'rejected', 'superseded')"
+        },
+        "meeting_approval_consent_check": {
+          "name": "meeting_approval_consent_check",
+          "value": "\"meeting_approval\".\"consented_member_ids\" <@ \"meeting_approval\".\"organizer_member_ids\"\n        and (\"meeting_approval\".\"requested_at\" is not null) = (cardinality(\"meeting_approval\".\"organizer_member_ids\") > 0 and \"meeting_approval\".\"organizer_member_ids\" <@ \"meeting_approval\".\"consented_member_ids\")\n        and (\"meeting_approval\".\"status\" = 'superseded' or\n          (\"meeting_approval\".\"status\" in ('pending', 'approved', 'rejected')) = (\"meeting_approval\".\"requested_at\" is not null))"
         }
       },
       "isRLSEnabled": false
@@ -9184,6 +9207,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "organizer_user_id": {
+          "name": "organizer_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         },
         "lead_user_id": {
           "name": "lead_user_id",

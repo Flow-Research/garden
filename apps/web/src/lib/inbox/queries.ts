@@ -35,6 +35,7 @@ export function meetingApprovalOptions(item: InboxItem, approvalId: string) {
       ...inboxKeys.all(item.workspace_id),
       'meeting-approval',
       item.recipient_id,
+      item.id,
       approvalId,
     ],
     queryFn: ({ signal }) => api.getMeetingApproval(approvalId, signal),

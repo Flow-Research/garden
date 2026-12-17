@@ -420,13 +420,16 @@ function rowToInboxItem(row: InboxItemRow): InboxItem {
   }
 }
 
+const meetingCardKey = sql<string>`(case when ${schema.meetingApproval.status} = 'awaiting_organizer'
+  then 'meeting_consent:' else 'meeting_approval:' end) || ${schema.meetingApproval.id}`
+
 function pendingMeetingApprovals(
   db: Db,
   args: { workspaceId: string; userId: string },
 ) {
   return and(
     reviewableMeetingApproval({ ...args, db }),
-    eq(schema.meetingApproval.status, 'pending'),
+    inArray(schema.meetingApproval.status, ['awaiting_organizer', 'pending']),
   )
 }
 
@@ -446,7 +449,7 @@ function visibleInboxItems(
         schema.inboxItem.itemKey,
         db
           .select({
-            key: sql<string>`'meeting_approval:' || ${schema.meetingApproval.id}`,
+            key: meetingCardKey,
           })
           .from(schema.meetingApproval)
           .where(pendingMeetingApprovals(db, args)),
@@ -586,7 +589,9 @@ async function computeInboxSourceItems(args: {
     db
       .select({
         id: schema.meetingApproval.id,
+        key: meetingCardKey,
         createdAt: schema.meetingApproval.createdAt,
+        requestedAt: schema.meetingApproval.requestedAt,
       })
       .from(schema.meetingApproval)
       .where(pendingMeetingApprovals(db, args)),
@@ -881,16 +886,18 @@ async function computeInboxSourceItems(args: {
 
   for (const approval of meetingApprovals) {
     sources.push({
-      key: `meeting_approval:${approval.id}`,
+      key: approval.key,
       type: 'meeting_approval',
       severity: 'action_required',
       issueId: null,
-      title: 'Meeting notes ready to share',
+      title: approval.requestedAt
+        ? 'Meeting notes ready to share'
+        : 'Request workspace sharing for meeting notes?',
       body: null,
       issueStatus: null,
       actorType: null,
       actorId: null,
-      activityAt: approval.createdAt,
+      activityAt: approval.requestedAt ?? approval.createdAt,
       details: { approval_id: approval.id },
     })
   }
@@ -1084,13 +1091,16 @@ async function persistInboxSourceItems(args: {
           schema.inboxItem.itemKey,
           db
             .select({
-              key: sql<string>`'meeting_approval:' || ${schema.meetingApproval.id}`,
+              key: meetingCardKey,
             })
             .from(schema.meetingApproval)
             .where(
               and(
                 eq(schema.meetingApproval.workspaceId, args.workspaceId),
-                eq(schema.meetingApproval.status, 'pending'),
+                inArray(schema.meetingApproval.status, [
+                  'awaiting_organizer',
+                  'pending',
+                ]),
               ),
             ),
         ),

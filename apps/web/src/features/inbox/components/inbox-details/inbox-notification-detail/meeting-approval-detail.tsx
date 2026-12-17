@@ -13,7 +13,15 @@ function reviewUnavailable(error: unknown) {
   )
 }
 
-/** Reviews the exact version returned by the owner/admin endpoint. */
+const confirmation = {
+  awaiting_organizer: 'Waiting for the other organizers',
+  pending: 'Sent to workspace owners and admins for review',
+  kept_private: 'This version will stay private',
+  approved: 'Meeting notes approved',
+  rejected: 'Meeting notes rejected',
+}
+
+/** Each stage acts on the exact version returned by the review endpoint. */
 export function MeetingApprovalDetail({
   item,
   approvalId,
@@ -37,12 +45,7 @@ export function MeetingApprovalDetail({
         toast.warning(
           'Approved. Sharing failed and will be retried on the next Calendar sync.',
         )
-      else
-        toast.success(
-          result.status === 'approved'
-            ? 'Meeting notes approved'
-            : 'Meeting notes rejected',
-        )
+      else toast.success(confirmation[result.status])
     },
     onError: (error) => {
       if (reviewUnavailable(error))
@@ -99,6 +102,7 @@ export function MeetingApprovalDetail({
     )
   }
   const { meetings, syncing, label, body, modifiedTime } = review.data
+  const organizing = review.data.stage === 'organizer'
   const decide = (action: MeetingApprovalDecision['action']) =>
     decision.mutate({
       action,
@@ -129,12 +133,22 @@ export function MeetingApprovalDetail({
         <h3 className="font-semibold">{label}</h3>
         <div className="leading-relaxed whitespace-pre-wrap">{body}</div>
       </section>
-      <p className="text-muted-foreground">
-        Approving shares{' '}
-        {meetings.length === 1 ? 'this meeting' : 'the meetings listed above'}{' '}
-        and this version of the notes with everyone in the workspace. Later
-        edits to the notes need a new approval.
-      </p>
+      {organizing ? (
+        <p className="text-muted-foreground">
+          {review.data.organizerCount > 1
+            ? 'All organizers must agree before workspace owners and admins can review these notes. '
+            : 'Requesting sharing lets workspace owners and admins review these notes. '}
+          If approved, everyone in the workspace can see the listed meetings and
+          this version of the notes. Later edits need a new request.
+        </p>
+      ) : (
+        <p className="text-muted-foreground">
+          Approving shares{' '}
+          {meetings.length === 1 ? 'this meeting' : 'the meetings listed above'}{' '}
+          and this version of the notes with everyone in the workspace. Later
+          edits to the notes need a new request.
+        </p>
+      )}
       {syncing > 0 && (
         <p className="text-muted-foreground">
           {syncing === 1
@@ -144,21 +158,21 @@ export function MeetingApprovalDetail({
           {syncing === 1 ? 'it' : 'them'}. You will get a separate request.
         </p>
       )}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button
           size="sm"
           disabled={decision.isPending}
-          onClick={() => decide('approve')}
+          onClick={() => decide(organizing ? 'request' : 'approve')}
         >
-          Approve
+          {organizing ? 'Request workspace sharing' : 'Approve'}
         </Button>
         <Button
           size="sm"
           variant="outline"
           disabled={decision.isPending}
-          onClick={() => decide('reject')}
+          onClick={() => decide(organizing ? 'keep_private' : 'reject')}
         >
-          Reject
+          {organizing ? 'Keep private' : 'Reject'}
         </Button>
       </div>
     </article>

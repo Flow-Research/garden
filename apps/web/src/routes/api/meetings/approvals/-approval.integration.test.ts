@@ -36,6 +36,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     let owner: Actor
     let admin: Actor
     let guest: Actor
+    let organizer: Actor
+    let second: Actor
 
     beforeAll(async () => {
       db = await startTestDb()
@@ -43,19 +45,48 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       owner = await seedWorkspaceActor(db.db, env, 'owner')
       admin = await seedWorkspaceActor(db.db, env, 'admin')
       guest = await seedWorkspaceActor(db.db, env, 'member')
+      organizer = await seedWorkspaceActor(db.db, env, 'member')
+      second = await seedWorkspaceActor(db.db, env, 'member')
     })
 
     afterAll(async () => db?.cleanup())
 
-    async function fixture({ sharedFile = false, syncing = false } = {}) {
-      const source = await setup(db.db)
+    async function fixture({
+      sharedFile = false,
+      syncing = false,
+      requestSharing = true,
+      twoOrganizers = false,
+      guestLead = false,
+      external = false,
+    } = {}) {
+      const source = await setup(db.db, {
+        ada: organizer.userId,
+        tunde: second.userId,
+      })
       const { workspaceId, ada, fileId } = source
       await db.db.insert(member).values([
         { organizationId: workspaceId, userId: owner.userId, role: 'owner' },
         { organizationId: workspaceId, userId: admin.userId, role: 'admin' },
         { organizationId: workspaceId, userId: guest.userId, role: 'member' },
       ])
-      await source.write(ada.id)
+      const lead = guestLead ? source.tunde.id : ada.id
+      await source.write(
+        lead,
+        source.event(
+          lead,
+          external ? { organizer: { email: 'external@example.test' } } : {},
+        ),
+      )
+      if (twoOrganizers) {
+        await source.write(
+          source.tunde.id,
+          source.event(source.tunde.id, {
+            iCalUID: randomUUID(),
+            summary: 'Second meeting',
+            organizer: { email: source.tunde.email, self: true },
+          }),
+        )
+      }
       if (sharedFile) {
         await source.write(
           ada.id,
@@ -103,7 +134,12 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(requests).toHaveLength(1)
       const [row] = requests
       if (!row) throw new Error('Expected a meeting approval')
-      expect(row).toMatchObject({ status: 'pending', modifiedTime })
+      expect(row).toMatchObject({
+        status: 'awaiting_organizer',
+        requestedAt: null,
+        consentedMemberIds: [],
+        modifiedTime,
+      })
       const invoke = async (
         actor: Actor | null,
         body?: unknown,
@@ -134,7 +170,13 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         ).finally(() => context.close())
       }
       const snapshots = () => documentCount(workspaceId, `${fileId}#approved`)
-      const { meetingKeys } = row
+      const meetingKeys = syncing ? [source.key] : row.meetingKeys
+      const request = { action: 'request', modifiedTime, meetingKeys }
+      if (requestSharing) {
+        const consent = await invoke(organizer, request)
+        expect(consent.status).toBe(200)
+        expect(await consent.json()).toEqual({ status: 'pending' })
+      }
       const approve = { action: 'approve', modifiedTime, meetingKeys }
       const reject = { action: 'reject', modifiedTime, meetingKeys }
       return {
@@ -144,10 +186,183 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         invoke,
         snapshots,
         approve,
+        request,
         reject,
         syncingEvent,
       }
     }
+
+    it('keeps a guest-synced 1:1 private until the actual organizer requests sharing', async () => {
+      const { invoke, request, approve, rows, source } = await fixture({
+        requestSharing: false,
+        guestLead: true,
+      })
+      expect(await source.row()).toMatchObject({
+        leadUserId: second.userId,
+        organizerUserId: organizer.userId,
+      })
+      for (const actor of [owner, admin, guest, second]) {
+        for (const action of [undefined, request, approve])
+          expect((await invoke(actor, action)).status).toBe(404)
+      }
+      expect(await (await invoke(organizer)).json()).toMatchObject({
+        stage: 'organizer',
+        organizerCount: 1,
+      })
+      expect((await invoke(organizer, approve)).status).toBe(409)
+      expect(await (await invoke(organizer, request)).json()).toEqual({
+        status: 'pending',
+      })
+      expect(await rows()).toMatchObject([
+        { requestedAt: expect.any(Date), decidedAt: null, publishedAt: null },
+      ])
+      expect((await invoke(admin, request)).status).toBe(409)
+      expect((await invoke(admin)).status).toBe(200)
+    })
+
+    it('invalidates consent on an organizer transfer even if the text is unchanged', async () => {
+      const { invoke, approve, source, rows } = await fixture()
+      await source.write(
+        source.ada.id,
+        source.event(source.ada.id, {
+          organizer: { email: source.tunde.email },
+        }),
+      )
+      expect((await source.row()).organizerUserId).toBe(second.userId)
+      expect((await invoke(admin, approve)).status).toBe(404)
+      const fresh = (await rows()).find(
+        (row) => row.status === 'awaiting_organizer',
+      )
+      expect(fresh).toMatchObject({
+        modifiedTime,
+        requestedAt: null,
+        consentedMemberIds: [],
+      })
+      expect(fresh?.organizerMemberIds).toHaveLength(1)
+    })
+
+    it('requires a separate approval when the organizer is also an admin', async () => {
+      const { invoke, request, approve, source, snapshots } = await fixture({
+        requestSharing: false,
+      })
+      await db.db
+        .update(member)
+        .set({ role: 'admin' })
+        .where(
+          and(
+            eq(member.organizationId, source.workspaceId),
+            eq(member.userId, organizer.userId),
+          ),
+        )
+      expect((await invoke(organizer, approve)).status).toBe(409)
+      expect(await (await invoke(organizer, request)).json()).toEqual({
+        status: 'pending',
+      })
+      expect(await snapshots()).toBe(0)
+      expect(await (await invoke(organizer)).json()).toMatchObject({
+        stage: 'admin',
+      })
+      expect(await (await invoke(organizer, approve)).json()).toEqual({
+        status: 'approved',
+      })
+    })
+
+    it('requires every organizer once and lets any one keep the version private', async () => {
+      const { invoke, request, rows, source, snapshots } = await fixture({
+        requestSharing: false,
+        twoOrganizers: true,
+      })
+      expect(await (await invoke(organizer)).json()).toMatchObject({
+        organizerCount: 2,
+      })
+      expect(await (await invoke(organizer, request)).json()).toEqual({
+        status: 'awaiting_organizer',
+      })
+      expect((await invoke(organizer, request)).status).toBe(404)
+      expect((await invoke(admin)).status).toBe(404)
+      expect(
+        await (
+          await invoke(second, { ...request, action: 'keep_private' })
+        ).json(),
+      ).toEqual({ status: 'kept_private' })
+      await source.save()
+      expect(await rows()).toMatchObject([
+        { status: 'kept_private', requestedAt: null, decidedBy: second.userId },
+      ])
+      expect((await invoke(owner)).status).toBe(404)
+      expect(await snapshots()).toBe(0)
+    })
+
+    it('serializes simultaneous consents and requires new consent after an edit', async () => {
+      const { invoke, request, rows, source } = await fixture({
+        requestSharing: false,
+        twoOrganizers: true,
+      })
+      const results = await Promise.all([
+        invoke(organizer, request),
+        invoke(second, request),
+      ])
+      const decisions = await Promise.all(
+        results.map(
+          (response) => response.json() as Promise<{ status: string }>,
+        ),
+      )
+      expect(decisions.map(({ status }) => status).sort()).toEqual([
+        'awaiting_organizer',
+        'pending',
+      ])
+      expect(await (await invoke(owner)).json()).toMatchObject({
+        stage: 'admin',
+        organizerCount: 2,
+      })
+      await source.save({
+        modifiedTime: editedModifiedTime,
+        text: 'New private edit',
+      })
+      expect((await invoke(owner)).status).toBe(409)
+      expect(
+        (await rows()).find((row) => row.modifiedTime !== modifiedTime),
+      ).toMatchObject({
+        status: 'awaiting_organizer',
+        consentedMemberIds: [],
+        requestedAt: null,
+      })
+    })
+
+    it.each([false, true])(
+      'blocks an external organizer’s file even when an internal organizer also uses it (shared: %s)',
+      async (twoOrganizers) => {
+        const { invoke, request, row } = await fixture({
+          twoOrganizers,
+          external: true,
+          requestSharing: false,
+        })
+        expect(row.organizerMemberIds).toEqual([])
+        for (const actor of [owner, admin, organizer, second]) {
+          expect((await invoke(actor)).status).toBe(404)
+          expect((await invoke(actor, request)).status).toBe(404)
+        }
+      },
+    )
+
+    it('revokes a pending review when one organizer leaves, even if they rejoin', async () => {
+      const { invoke, approve, source, snapshots } = await fixture()
+      const organizationId = source.workspaceId
+      await db.db
+        .delete(member)
+        .where(
+          and(
+            eq(member.organizationId, organizationId),
+            eq(member.userId, organizer.userId),
+          ),
+        )
+      expect((await invoke(owner)).status).toBe(404)
+      await db.db
+        .insert(member)
+        .values({ organizationId, userId: organizer.userId })
+      expect((await invoke(admin, approve)).status).toBe(404)
+      expect(await snapshots()).toBe(0)
+    })
 
     it('exposes Brain content only for a pending request in a workspace the reviewer administers', async () => {
       const { source, invoke, row, approve } = await fixture({
@@ -162,6 +377,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         expect(response.headers.get('cache-control')).toContain('no-store')
         const review: MeetingApprovalReview = await response.json()
         expect(review).toEqual({
+          stage: 'admin',
+          organizerCount: 1,
           label: live.label,
           body: live.body,
           modifiedTime,
@@ -306,7 +523,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const review = await invoke(admin)
       expect(review.status).toBe(200)
       expect(await review.json()).toMatchObject({
-        syncing: 1,
+        syncing: 0,
         meetings: [{ key: source.key, title: 'Notes integration meeting' }],
       })
       const response = await invoke(admin, {
@@ -327,7 +544,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await source.write(source.ada.id, syncingEvent)
       expect((await source.meeting(syncingKey))?.scope?.kind).toBe('members')
       const pending = (await rows()).filter(
-        (request) => request.status === 'pending',
+        (request) => request.status === 'awaiting_organizer',
       )
       expect(pending.map((request) => [...request.meetingKeys].sort())).toEqual(
         [[source.key, syncingKey].sort()],
@@ -335,20 +552,25 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
 
     it('refuses a decision that leaves out a Meeting which landed after the review', async () => {
-      const { source, invoke, rows, approve, syncingEvent } = await fixture({
+      const { source, invoke, rows, request, syncingEvent } = await fixture({
         syncing: true,
+        requestSharing: false,
       })
-      expect(await (await invoke(admin)).json()).toMatchObject({ syncing: 1 })
+      expect(await (await invoke(organizer)).json()).toMatchObject({
+        syncing: 1,
+      })
       await source.write(source.ada.id, syncingEvent)
-      const response = await invoke(admin, {
-        ...approve,
+      const response = await invoke(organizer, {
+        ...request,
         meetingKeys: [source.key],
       })
       expect(response.status).toBe(409)
       expect(await rows()).toMatchObject([
-        { status: 'pending', decidedBy: null },
+        { status: 'awaiting_organizer', decidedBy: null },
       ])
-      expect(await (await invoke(admin)).json()).toMatchObject({ syncing: 0 })
+      expect(await (await invoke(organizer)).json()).toMatchObject({
+        syncing: 0,
+      })
     })
 
     it('leaves the review pending when Brain cannot verify the content', async () => {

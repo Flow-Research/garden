@@ -122,6 +122,7 @@ type MeetingChange = {
   notes?: {
     fileIds: readonly string[]
     leadUserId: string
+    organizerUserId: string | null
     calendarKey: string
     googleEventId: string
     occurredAt: Date
@@ -537,13 +538,15 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
     const reserved = new Set(
       notesRows.filter((row) => !row.detaching).map((row) => row.fileId),
     )
-    // Only a changed attachment set moves shared notes access.
-    const reservesNotes =
-      change.notes !== undefined &&
-      (notesRows.some((row) => row.detaching) ||
-        reserved.size !== new Set(change.notes.fileIds).size ||
-        change.notes.fileIds.some((fileId) => !reserved.has(fileId)))
     const notesLead = change.notes
+    const reservesNotes =
+      notesLead !== undefined &&
+      (notesRows.some(
+        (row) =>
+          row.detaching || row.organizerUserId !== notesLead.organizerUserId,
+      ) ||
+        reserved.size !== new Set(notesLead.fileIds).size ||
+        notesLead.fileIds.some((fileId) => !reserved.has(fileId)))
     const movesLead =
       notesLead !== undefined &&
       notesRows.some(
@@ -648,7 +651,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
                 .map((row) => row.fileId)
                 .filter((fileId) => gone || !keeps?.includes(fileId))
             : []
-        await lockNotesFiles(tx, workspaceId, detaching)
+        await lockNotesFiles(tx, workspaceId, [...detaching, ...(keeps ?? [])])
         // Reservations are visible before any Brain write can narrow shared
         // notes, and a detach commits before reconciliation widens them.
         if (change.notes !== undefined && reservesNotes) {
@@ -675,6 +678,7 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
                 // requests that review only through a newer checkpoint.
                 set: {
                   detaching: false,
+                  organizerUserId: lead.organizerUserId,
                   modifiedTime: sql`case when ${meetingNotes.detaching} then null else ${meetingNotes.modifiedTime} end`,
                 },
               })
@@ -1158,6 +1162,11 @@ export const writeMeeting = Effect.fn('BrainMeeting.write')(function* (
         notes: {
           fileIds: details.notesFileIds,
           leadUserId: userId,
+          organizerUserId:
+            details.organizerUserId &&
+            audience.includes(details.organizerUserId)
+              ? details.organizerUserId
+              : null,
           calendarKey: cursor.calendarKey,
           googleEventId,
           occurredAt: new Date(details.occurredAt),

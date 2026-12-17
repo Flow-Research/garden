@@ -519,6 +519,18 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       })
       return
     }
+    // Only a guarded Calendar save can transfer the attachment. A refresh
+    // must not send the new organizer's notes to the previous organizer.
+    if (
+      row.organizerUserId !== null &&
+      row.organizerUserId !== plan.organizerUserId
+    ) {
+      logger.info('meeting_notes.skipped', {
+        ...owner,
+        reason: 'organizer_changed',
+      })
+      return
+    }
     const live = this.brainLayer()
     const env = this.env
     await Effect.runPromise(

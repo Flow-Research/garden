@@ -15,6 +15,7 @@ type MeetingDetails = {
   readonly hasGeminiNotes: boolean
   readonly notesFileIds: readonly string[]
   readonly isOrganizer: boolean
+  readonly organizerUserId: string | null
   readonly guestsHidden: boolean
   readonly attendeesIncomplete: boolean
   readonly body: string
@@ -123,10 +124,11 @@ export function planMeeting(
   let selfDeclined = false
   const organizerEmail = event.organizer?.email?.toLowerCase()
   const ownsOrganizerCopy = event.organizer?.self === true
-  const isOrganizer =
-    ownsOrganizerCopy &&
-    organizerEmail !== undefined &&
-    membersByEmail.get(organizerEmail)?.id === syncingUserId
+  const organizerUserId =
+    organizerEmail === undefined
+      ? null
+      : (membersByEmail.get(organizerEmail)?.id ?? null)
+  const isOrganizer = ownsOrganizerCopy && organizerUserId === syncingUserId
   const guestsHidden = event.guestsCanSeeOtherGuests === false
   const attendeesIncomplete =
     event.attendeesOmitted === true || (guestsHidden && !ownsOrganizerCopy)
@@ -213,6 +215,7 @@ export function planMeeting(
     hasGeminiNotes,
     notesFileIds,
     isOrganizer,
+    organizerUserId,
     guestsHidden,
     attendeesIncomplete,
     body:

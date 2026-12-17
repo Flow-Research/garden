@@ -15,7 +15,7 @@ import { Brain } from '@garden/brain/services/brain'
 import { BrainItem, ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { GoogleDriveReadError } from '@/lib/server/google-drive-reader'
 import type { readMeetingNotes as readMeetingNotesEffect } from '@/lib/server/meeting-source/read-notes'
-import type { saveMeetingNotes as saveMeetingNotesEffect } from '@/lib/server/meeting-source/notes'
+import type * as MeetingNotes from '@/lib/server/meeting-source/notes'
 import {
   afterAll,
   beforeAll,
@@ -63,7 +63,9 @@ const writeMeeting = vi.hoisted(() =>
 )
 const expireMeetingAccess = vi.hoisted(() => vi.fn(() => Effect.void))
 const notesReader = vi.hoisted(() => vi.fn<typeof readMeetingNotesEffect>())
-const notesWriter = vi.hoisted(() => vi.fn<typeof saveMeetingNotesEffect>())
+const notesWriter = vi.hoisted(() =>
+  vi.fn<typeof MeetingNotes.saveMeetingNotes>(),
+)
 const readMeeting = vi.hoisted(() =>
   vi.fn<typeof Brain.Service.readNoteByCanonicalKey>(),
 )
@@ -109,9 +111,7 @@ vi.mock('@/lib/server/meeting-source/read-notes', () => ({
   readMeetingNotes: notesReader,
 }))
 vi.mock('@/lib/server/meeting-source/notes', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('@/lib/server/meeting-source/notes')
-  >()),
+  ...(await importOriginal<typeof MeetingNotes>()),
   saveMeetingNotes: notesWriter,
 }))
 vi.mock(
@@ -238,6 +238,7 @@ const notesRows = (fileIds: readonly string[], occurredAt = new Date()) =>
     meetingKey: `gcal:${fileId}`,
     fileId,
     leadUserId: userId,
+    organizerUserId: userId,
     calendarKey: primary.key,
     googleEventId: fileId,
     occurredAt,
@@ -481,6 +482,30 @@ describe('Calendar sync', () => {
           Effect.succeed({ kind: 'skipped', reason: 'reader_ineligible' }),
         )
       },
+    },
+    {
+      reason: 'organizer_changed',
+      level: 'info',
+      arrange: () =>
+        getEvent.mockImplementation((_calendar, id) =>
+          Effect.succeed({
+            kind: 'ok',
+            value: {
+              id,
+              iCalUID: id,
+              start: { date: '2026-12-10' },
+              organizer: { email: 'another@example.test' },
+              attendees: [{ email: `${userId}@example.test`, self: true }],
+              attachments: [
+                {
+                  fileId: id,
+                  title: 'Test - Notes by Gemini',
+                  mimeType: 'application/vnd.google-apps.document',
+                },
+              ],
+            },
+          }),
+        ),
     },
     {
       reason: 'attachment_removed',

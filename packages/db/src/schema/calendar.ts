@@ -126,6 +126,8 @@ export const meetingNotes = pgTable(
       .references(() => organization.id, { onDelete: 'cascade' }),
     meetingKey: text('meeting_key').notNull(),
     fileId: text('file_id').notNull(),
+    /** The confirmed event's organizer may differ from the lead syncing this file. */
+    organizerUserId: uuid('organizer_user_id'),
     leadUserId: uuid('lead_user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
@@ -161,11 +163,25 @@ export const meetingApproval = pgTable(
     meetingKeys: text('meeting_keys').array().notNull(),
     modifiedTime: text('modified_time').notNull(),
     contentHash: text('content_hash').notNull(),
+    /** Membership IDs prevent a rejoin from restoring an earlier request. */
+    organizerMemberIds: uuid('organizer_member_ids').array().notNull(),
+    consentedMemberIds: uuid('consented_member_ids')
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    requestedAt: timestamp('requested_at', { withTimezone: true }),
     status: text('status', {
-      enum: ['pending', 'approved', 'rejected', 'superseded'],
+      enum: [
+        'awaiting_organizer',
+        'kept_private',
+        'pending',
+        'approved',
+        'rejected',
+        'superseded',
+      ],
     })
       .notNull()
-      .default('pending'),
+      .default('awaiting_organizer'),
     decidedBy: uuid('decided_by'),
     decidedAt: timestamp('decided_at', { withTimezone: true }),
     publishedAt: timestamp('published_at', { withTimezone: true }),
@@ -184,10 +200,17 @@ export const meetingApproval = pgTable(
   (table) => [
     check(
       'meeting_approval_status_check',
-      sql`${table.status} in ('pending', 'approved', 'rejected', 'superseded')`,
+      sql`${table.status} in ('awaiting_organizer', 'kept_private', 'pending', 'approved', 'rejected', 'superseded')`,
+    ),
+    check(
+      'meeting_approval_consent_check',
+      sql`${table.consentedMemberIds} <@ ${table.organizerMemberIds}
+        and (${table.requestedAt} is not null) = (cardinality(${table.organizerMemberIds}) > 0 and ${table.organizerMemberIds} <@ ${table.consentedMemberIds})
+        and (${table.status} = 'superseded' or
+          (${table.status} in ('pending', 'approved', 'rejected')) = (${table.requestedAt} is not null))`,
     ),
     uniqueIndex('meeting_approval_pending_idx')
       .on(table.workspaceId, table.fileId)
-      .where(sql`${table.status} = 'pending'`),
+      .where(sql`${table.status} in ('awaiting_organizer', 'pending')`),
   ],
 )

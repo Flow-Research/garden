@@ -128,15 +128,15 @@ export async function forgetAttendees(
 }
 
 /** Creates an isolated workspace with real Calendar and Drive writers backed by Postgres and Helix. */
-export async function setup(db: Db) {
+export async function setup(db: Db, actors?: { ada: string; tunde: string }) {
   const workspaceId = WorkspaceId.make(randomUUID())
   const ada = {
-    id: randomUUID(),
+    id: actors?.ada ?? randomUUID(),
     name: 'Ada',
     email: `ada-${workspaceId}@example.test`,
   }
   const tunde = {
-    id: randomUUID(),
+    id: actors?.tunde ?? randomUUID(),
     name: 'Tunde',
     email: `tunde-${workspaceId}@example.test`,
   }
@@ -152,7 +152,7 @@ export async function setup(db: Db) {
   await db
     .insert(organization)
     .values({ id: workspaceId, name: 'Workspace', slug: workspaceId })
-  await db.insert(user).values(members)
+  await db.insert(user).values(actors ? [third] : members)
   await db
     .insert(member)
     .values(

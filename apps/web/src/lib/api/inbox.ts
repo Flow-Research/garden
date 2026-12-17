@@ -105,7 +105,15 @@ export function getMeetingApproval(
 export function resolveMeetingApproval(
   id: string,
   decision: MeetingApprovalDecision,
-): Promise<{ status: 'approved' | 'rejected'; deferred?: true }> {
+): Promise<{
+  status:
+    | 'awaiting_organizer'
+    | 'pending'
+    | 'kept_private'
+    | 'approved'
+    | 'rejected'
+  deferred?: true
+}> {
   return getApiTransport().request(
     `/api/meetings/approvals/${encodeURIComponent(id)}/resolve`,
     { method: 'POST', body: JSON.stringify(decision) },

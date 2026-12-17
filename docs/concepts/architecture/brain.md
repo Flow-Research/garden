@@ -3,7 +3,7 @@ title: Brain keeps HelixDB private behind a gateway and Garden's server
 description: How Garden's Brain reaches HelixDB through an authenticated Caddy gateway, and why workspace isolation lives in Garden's server code rather than the gateway.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-17
 ---
 
 Brain is Garden's graph and vector memory. It stores workspace knowledge in HelixDB. HelixDB accepts query payloads that the caller builds, so whoever can reach it can read or write any record. The whole design follows from that fact: HelixDB is never public, and only Garden's server builds queries.
@@ -71,7 +71,7 @@ The C2 field mapping and open implementation choices are in [Brain item types](.
 
 ![Brain flow](../../diagrams/brain-flow.drawio.svg)
 
-Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) stores attendance separately from Meeting visibility. Revision checks keep the live [Gemini notes](../features/meeting-notes.md) at `gdrive:<fileId>` readable in the Brain only by attendees common to all linked Meetings. An owner or admin's approval alone changes no access. Publishing the approved version creates a snapshot at `gdrive:<fileId>#approved` with `org` scope, and gives `org` scope to each covered Meeting still attached to the file. Each Document has its own `HAS_NOTES` link. Agents read back what their workspace and scope allow.
+Files, finished runs and personal calendars add knowledge to the Brain. Write-back rules send uncertain or personal claims to a member for review. The [meeting source](../features/meeting-source.md) stores attendance separately from Meeting visibility. Revision checks keep the live [Gemini notes](../features/meeting-notes.md) at `gdrive:<fileId>` readable in the Brain only by attendees common to all linked Meetings. Only after all organizers agree can an owner or admin review that version in Inbox. The decision alone leaves Brain access unchanged. Publishing the approved version creates a snapshot at `gdrive:<fileId>#approved` with `org` scope, and gives `org` scope to each covered Meeting still attached to the file. Each Document has its own `HAS_NOTES` link. Agents read back what their workspace and scope allow.
 
 ## When a run is written back
 

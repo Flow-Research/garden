@@ -1,9 +1,14 @@
-import { meetingApproval as approval, meetingNotes } from '@garden/db/schema'
+import {
+  meetingApproval as approval,
+  meetingNotes,
+  member,
+} from '@garden/db/schema'
 import {
   and,
   desc,
   eq,
   exists,
+  inArray,
   isNotNull,
   isNull,
   ne,
@@ -80,6 +85,38 @@ export async function attachedMeetingKeys(
 
 const approvalFile = (workspaceId: string, fileId: string) =>
   and(eq(approval.workspaceId, workspaceId), eq(approval.fileId, fileId))
+
+// A missing organizer contributes NULL, so the whole file stays private.
+const organizerMembers = (
+  db: Db,
+  workspaceId: string,
+  fileId: string | typeof approval.fileId,
+) =>
+  db
+    .selectDistinct({ id: member.id })
+    .from(meetingNotes)
+    .leftJoin(
+      member,
+      and(
+        eq(member.organizationId, meetingNotes.workspaceId),
+        eq(member.userId, meetingNotes.organizerUserId),
+      ),
+    )
+    .where(
+      and(
+        eq(meetingNotes.workspaceId, workspaceId),
+        eq(meetingNotes.fileId, fileId),
+        eq(meetingNotes.detaching, false),
+      ),
+    )
+    .orderBy(member.id)
+
+/** A transfer, a missing organizer, or a new membership invalidates the entire request. */
+export const currentOrganizers = (db: Db, workspaceId: string) =>
+  and(
+    sql`cardinality(${approval.organizerMemberIds}) > 0`,
+    sql`${approval.organizerMemberIds} = array(${organizerMembers(db, workspaceId, approval.fileId)})`,
+  )
 
 const publishedParents = (
   db: Db,
@@ -205,7 +242,7 @@ const reviewChange: Handler = async (tx, event) => {
           and(
             approvalFile(workspaceId, fileId),
             or(
-              eq(approval.status, 'pending'),
+              inArray(approval.status, ['awaiting_organizer', 'pending']),
               and(
                 eq(approval.status, 'approved'),
                 isNull(approval.publishedAt),
@@ -238,7 +275,7 @@ export async function leavePendingReview(
     .where(
       and(
         approvalFile(workspaceId, fileId),
-        eq(approval.status, 'pending'),
+        inArray(approval.status, ['awaiting_organizer', 'pending']),
         sql`${key} = any(${approval.meetingKeys})`,
       ),
     )
@@ -276,6 +313,11 @@ async function requestReview(
   )
     return
   if (latest && latest.modifiedTime > modifiedTime) return
+  const members = await organizerMembers(tx, workspaceId, fileId)
+  // Preserve the version checkpoint even when nobody can request sharing.
+  const organizerMemberIds = members.some(({ id }) => id === null)
+    ? []
+    : members.flatMap(({ id }) => id ?? [])
   // A request or decision on this version covers only the Meetings it listed.
   // It need not be the latest row: a detach supersedes the request that added
   // a Meeting, which leaves an earlier decision for the rest in effect.
@@ -288,6 +330,7 @@ async function requestReview(
         eq(approval.modifiedTime, modifiedTime),
         eq(approval.contentHash, contentHash),
         ne(approval.status, 'superseded'),
+        eq(approval.organizerMemberIds, organizerMemberIds),
         sql`${approval.meetingKeys} @> array[${sql.join(
           meetingKeys.map((key) => sql`${key}`),
           sql`, `,
@@ -304,13 +347,14 @@ async function requestReview(
       and(
         file,
         or(
-          eq(approval.status, 'pending'),
+          inArray(approval.status, ['awaiting_organizer', 'pending']),
           and(
             eq(approval.status, 'approved'),
             isNull(approval.publishedAt),
             or(
               ne(approval.modifiedTime, modifiedTime),
               ne(approval.contentHash, contentHash),
+              ne(approval.organizerMemberIds, organizerMemberIds),
             ),
           ),
         ),
@@ -320,6 +364,7 @@ async function requestReview(
     workspaceId,
     fileId,
     meetingKeys: [...meetingKeys],
+    organizerMemberIds,
     modifiedTime,
     contentHash,
   })

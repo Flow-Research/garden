@@ -40,7 +40,8 @@ export async function requireMeetingApproval(
     err: () => serviceUnavailable(),
     ok: (row) => {
       if (row === undefined) return notFound()
-      if (row.status !== 'pending') return staleReview(row.status)
+      if (row.status !== 'pending' && row.status !== 'awaiting_organizer')
+        return staleReview(row.status)
       const { env } = app
       const live = env.HELIX_URL
         ? makeWebBrainLive({

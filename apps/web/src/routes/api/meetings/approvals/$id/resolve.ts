@@ -8,7 +8,7 @@ import {
   notFound,
   serviceUnavailable,
 } from '@/lib/server/control-plane'
-import { readNotesVersion } from '@/lib/server/meeting-source/notes'
+import { readMeetingApproval } from '@/lib/server/meeting-source/review-approval'
 import { publishMeetingApproval } from '@/lib/server/meeting-source/publish-approval'
 import { claimMeetingApproval } from '@/lib/server/queries/meetings/approval'
 import { parseJsonBody } from '@/lib/server/validation/common'
@@ -33,16 +33,31 @@ export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
         if (body.isErr()) return badRequest(body.error.message)
         if (body.value.modifiedTime !== input.row.modifiedTime)
           return staleReview()
-        // Brain saves a newer body before its checkpoint supersedes this row.
-        // Refuse a decision on text the reviewer can no longer load.
+        const organizing =
+          body.value.action === 'request' ||
+          body.value.action === 'keep_private'
+        if (organizing !== (input.row.status === 'awaiting_organizer'))
+          return staleReview()
+        // A direct POST must cover exactly the same readable Meetings as GET.
         if (input.live === null) return serviceUnavailable()
         const live = await Effect.runPromise(
-          Effect.flatMap(Brain, (brain) =>
-            readNotesVersion(brain, input.workspaceId, input.row),
-          ).pipe(Effect.provide(input.live), Effect.result),
+          readMeetingApproval(input).pipe(
+            Effect.provide(input.live),
+            Effect.result,
+          ),
         )
         if (EffectResult.isFailure(live)) return serviceUnavailable()
-        if (live.success === null) return staleReview()
+        if (live.success.kind === 'forbidden') return notFound()
+        if (live.success.kind === 'unavailable') return serviceUnavailable()
+        if (live.success.kind === 'stale')
+          return staleReview(live.success.status)
+        const seen = new Set(body.value.meetingKeys)
+        const { meetings } = live.success.review
+        if (
+          seen.size !== meetings.length ||
+          meetings.some(({ key }) => !seen.has(key))
+        )
+          return staleReview()
 
         const decision = await Result.tryPromise(() =>
           claimMeetingApproval(
@@ -57,7 +72,8 @@ export const Route = createFileRoute('/api/meetings/approvals/$id/resolve')({
           const { status } = decision.value
           return status === undefined ? notFound() : staleReview(status)
         }
-        if (body.value.action === 'reject') return json({ status: 'rejected' })
+        if (decision.value.status !== 'approved')
+          return json({ status: decision.value.status })
         const published = await Effect.runPromise(
           Effect.flatMap(Brain, (brain) =>
             publishMeetingApproval({ ...input, brain }, input.id),

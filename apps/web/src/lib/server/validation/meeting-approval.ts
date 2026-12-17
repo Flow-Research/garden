@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 /** A decision names the Drive version and the Meetings the reviewer actually saw. */
 export const meetingApprovalDecisionSchema = z.strictObject({
-  action: z.enum(['approve', 'reject']),
+  action: z.enum(['request', 'keep_private', 'approve', 'reject']),
   modifiedTime: z.iso.datetime({ offset: true }),
   meetingKeys: z.array(z.string().min(1)).min(1),
 })
@@ -17,6 +17,8 @@ export type MeetingApprovalDecision = z.infer<
  * written yet. A decision does not cover them; each gets its own review.
  */
 export type MeetingApprovalReview = {
+  stage: 'organizer' | 'admin'
+  organizerCount: number
   meetings: { key: string; title: string; occurredAt: string | null }[]
   syncing: number
   label: string

@@ -278,6 +278,8 @@ describe('Inbox meeting approvals', () => {
     details: { approval_id: 'review-id' },
   })
   const review = {
+    stage: 'admin' as const,
+    organizerCount: 1,
     meetings: [
       {
         key: 'gcal:first',
@@ -302,6 +304,37 @@ describe('Inbox meeting approvals', () => {
     nav.setSearch('')
     vi.mocked(api.getMeetingApproval).mockResolvedValue(review)
   })
+
+  it.each([
+    ['Request workspace sharing', 'request', 'awaiting_organizer'],
+    ['Keep private', 'keep_private', 'kept_private'],
+  ] as const)(
+    'offers organizers %s without admin actions',
+    async (label, action, status) => {
+      vi.mocked(api.getMeetingApproval).mockResolvedValueOnce({
+        ...review,
+        stage: 'organizer',
+        organizerCount: 2,
+      })
+      vi.mocked(api.resolveMeetingApproval).mockResolvedValueOnce({ status })
+      nav.setSearch(`item=${item.id}`)
+      renderInbox([item])
+      const button = await screen.findByRole('button', { name: label })
+      expect(screen.getByText(/all organizers must agree/i)).toBeInTheDocument()
+      expect(
+        screen.queryByRole('button', { name: /^(Approve|Reject)$/ }),
+      ).toBeNull()
+      fireEvent.click(button)
+      await waitFor(() =>
+        expect(api.resolveMeetingApproval).toHaveBeenCalledWith('review-id', {
+          action,
+          modifiedTime: review.modifiedTime,
+          meetingKeys: ['gcal:first', 'gcal:second'],
+        }),
+      )
+      await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
+    },
+  )
 
   it.each(['approve', 'reject'] as const)(
     'preloads only on intent and sends %s with the displayed version',

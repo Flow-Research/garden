@@ -344,7 +344,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
         .limit(1),
     )
     if (
-      sourceIndex < 0 ||
+      attached[sourceIndex]?.organizerUserId !== text.row.organizerUserId ||
       !membership ||
       !sourceAudience.includes(text.memberId)
     ) {

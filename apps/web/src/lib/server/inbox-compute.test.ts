@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { and, eq } from 'drizzle-orm'
 import * as schema from '@garden/db/schema'
+import type * as ServerDb from '@/lib/server/db'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import {
   computeInboxItems,
@@ -12,7 +13,7 @@ import {
 const mockGetDb = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/server/db', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/server/db')>()
+  const actual = await importOriginal<typeof ServerDb>()
   return { ...actual, getDb: mockGetDb }
 })
 
@@ -23,6 +24,7 @@ describe('inbox recipient scoping (integration)', () => {
   let workspaceId: string
   let ownerUserId: string
   let otherUserId: string
+  const otherMemberId = randomUUID()
   let agentId: string
   let issueId: string
   let runId: string
@@ -57,7 +59,7 @@ describe('inbox recipient scoping (integration)', () => {
         role: 'owner',
       },
       {
-        id: randomUUID(),
+        id: otherMemberId,
         organizationId: workspaceId,
         userId: otherUserId,
         role: 'member',
@@ -132,8 +134,18 @@ describe('inbox recipient scoping (integration)', () => {
       userId: adminId,
       role: 'admin',
     })
+    await testDb.db.insert(schema.meetingNotes).values({
+      workspaceId,
+      fileId: 'file-id',
+      meetingKey: 'gcal:meeting-id',
+      organizerUserId: otherUserId,
+      leadUserId: ownerUserId,
+      calendarKey: 'cal',
+      googleEventId: 'meeting-id',
+    })
     await testDb.db.insert(schema.meetingApproval).values({
       id: approvalId,
+      organizerMemberIds: [otherMemberId],
       workspaceId,
       fileId: 'file-id',
       meetingKeys: ['gcal:meeting-id'],
@@ -144,6 +156,42 @@ describe('inbox recipient scoping (integration)', () => {
     const owner = { workspaceId, userId: ownerUserId }
     const admin = { workspaceId, userId: adminId }
     const member = { workspaceId, userId: otherUserId }
+    await expect(
+      testDb.db
+        .update(schema.meetingApproval)
+        .set({ status: 'pending', requestedAt: new Date() })
+        .where(eq(schema.meetingApproval.id, approvalId)),
+    ).rejects.toMatchObject({
+      cause: { constraint: 'meeting_approval_consent_check' },
+    })
+    const consentKey = `meeting_consent:${approvalId}`
+    for (const reviewer of [owner, admin]) {
+      expect(
+        (await reconcileInboxItems(reviewer)).filter(
+          (item) => item.type === 'meeting_approval',
+        ),
+      ).toEqual([])
+    }
+    expect(
+      (await reconcileInboxItems(member)).find(
+        (item) => item.id === consentKey,
+      ),
+    ).toMatchObject({
+      type: 'meeting_approval',
+      body: null,
+      details: { approval_id: approvalId },
+    })
+    await testDb.db
+      .update(schema.meetingApproval)
+      .set({
+        status: 'pending',
+        consentedMemberIds: [otherMemberId],
+        requestedAt: new Date(),
+      })
+      .where(eq(schema.meetingApproval.id, approvalId))
+    expect(
+      (await computeInboxItems(member)).some((item) => item.id === consentKey),
+    ).toBe(false)
     for (const reviewer of [owner, admin]) {
       const items = await reconcileInboxItems(reviewer)
       expect(items.find((item) => item.id === key)).toMatchObject({
@@ -205,18 +253,32 @@ describe('inbox recipient scoping (integration)', () => {
     await testDb.db
       .insert(schema.organization)
       .values({ id: workspaceId, name: 'Backfill', slug: workspaceId })
+    const ownerMemberId = randomUUID()
     await testDb.db.insert(schema.member).values({
+      id: ownerMemberId,
       organizationId: workspaceId,
       userId: ownerUserId,
       role: 'owner',
     })
     const requests = Array.from({ length: 4400 }, (_, index) => ({
       workspaceId,
+      organizerMemberIds: [ownerMemberId],
       fileId: `file-${index}`,
       meetingKeys: [`gcal:${index}`],
       modifiedTime: '2026-12-14T09:00:00.000Z',
       contentHash: 'a'.repeat(64),
     }))
+    await testDb.db.insert(schema.meetingNotes).values(
+      requests.map(({ fileId }, index) => ({
+        workspaceId,
+        fileId,
+        meetingKey: `gcal:${index}`,
+        organizerUserId: ownerUserId,
+        leadUserId: ownerUserId,
+        calendarKey: 'cal',
+        googleEventId: String(index),
+      })),
+    )
     await testDb.db.insert(schema.meetingApproval).values(requests)
     const connectorKey = `connector_needed:${randomUUID()}:slack`
     await testDb.db.insert(schema.inboxItem).values({
@@ -245,12 +307,24 @@ describe('inbox recipient scoping (integration)', () => {
     await testDb.db
       .insert(schema.organization)
       .values({ id: workspaceId, name: 'Repeat', slug: workspaceId })
+    const ownerMemberId = randomUUID()
     await testDb.db.insert(schema.member).values({
+      id: ownerMemberId,
       organizationId: workspaceId,
       userId: ownerUserId,
       role: 'owner',
     })
+    await testDb.db.insert(schema.meetingNotes).values({
+      workspaceId,
+      fileId: 'file-id',
+      meetingKey: 'gcal:meeting-id',
+      organizerUserId: ownerUserId,
+      leadUserId: ownerUserId,
+      calendarKey: 'cal',
+      googleEventId: 'meeting-id',
+    })
     await testDb.db.insert(schema.meetingApproval).values({
+      organizerMemberIds: [ownerMemberId],
       workspaceId,
       fileId: 'file-id',
       meetingKeys: ['gcal:meeting-id'],

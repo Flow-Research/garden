@@ -3,7 +3,7 @@ title: Google Calendar meeting source
 description: Who can read a Google Calendar Meeting in the Brain before and after a workspace owner or admin approves sharing.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-17
 ---
 
 Related issue [#512](https://github.com/Flow-Research/garden/issues/512).
@@ -12,7 +12,7 @@ Related issue [#512](https://github.com/Flow-Research/garden/issues/512).
 
 Connect your Google Calendar under **Connections** to bring qualifying events from your primary calendar into the Brain. In Chat, ask an agent with Brain access to search by the meeting title or attendee names. When Garden can read the full invite, every matched workspace member who has not declined can find the same Meeting, even if only one guest has connected Calendar. When its lead invitation has Gemini notes attached, Garden also saves a linked Document through an invited member’s personal Drive connection. Only eligible attendees common to all Meetings that use a file can read its live notes in the Brain.
 
-A workspace owner or admin can share the Meeting and a snapshot of the notes from **Inbox**. The workspace keeps the last approved snapshot while attendees see later edits in the live Document. Owners and admins can review pending notes even if nobody invited them.
+A workspace owner or admin can share the Meeting and a snapshot of the notes from **Inbox**. The workspace keeps the last approved snapshot while attendees see later edits in the live Document. Only after every organizer requests sharing can an owner or admin review notes from a Meeting they did not attend.
 
 ## Why it works this way
 
@@ -37,11 +37,11 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 7. With several Google Calendar connections, Garden syncs one calendar and stays on it. **Disconnect** removes all of them, so to sync another calendar, disconnect and then connect only that one.
 8. With Calendar connected and no personal Drive connection, the Calendar card shows **Connect Google Drive to bring in meeting notes**. The action starts the existing personal Drive connection flow. Garden waits for connection data before showing it. A Workspace Drive connection, or a personal connection on another Drive integration, does not replace a personal `google_drive` one.
 9. After Calendar sync saves its token and returns to idle, separate Workflow steps check the lead’s attached notes for Meetings in the sync window for edits. A failed notes read leaves Calendar idle with that token. Other notes can still refresh. See [Meeting notes](./meeting-notes.md).
-10. Owners and admins see a request for each new notes version in **Inbox**. **Approve** shares the listed Meetings and the reviewed notes with the workspace. **Reject** leaves existing access unchanged. Both actions close the request for all reviewers.
+10. In **Inbox**, each organizer can choose **Request workspace sharing** or **Keep private** for the new version. Owners and admins get a review only after every organizer agrees. **Approve** shares the listed Meetings and the reviewed notes with the workspace. **Reject** leaves existing access unchanged. Both actions close the request for all reviewers.
 
 ## Where it lives
 
-`apps/web/src/calendar-sync-workflow.ts` runs the sync after OAuth or a scheduled trigger. `apps/web/src/lib/server/meeting-source/expire-access.ts` expires access on the same schedule. The reader calls Executor under the member's workspace and user identity. Postgres stores the active run ID, window and sync token in `calendar_sync_state`, event-to-Meeting mappings in `calendar_event_link`, each Meeting's version in `calendar_meeting`, confirmed lead attachment identities and modification times in `meeting_notes`, and review decisions in `meeting_approval`. These tables contain no notes text, Meeting titles, or invite emails. If the Workflow retries after saving a new calendar binding, it reuses the saved window and token for that calendar while it still owns the row. A decline can reconcile an existing Meeting by its canonical key when the event links are missing. A Meeting save checks the active run ID and cursor before it changes the Brain. A Workflow claims a member's row only when the previous run has ended. The claim is one conditional write, so when two Workflows start together, one gets the row and the other stops. When another Workflow claims that row, the old run can no longer start a Meeting save or update the cursor. See [Connectors](../architecture/connectors.md) and [Brain](../architecture/brain.md).
+`apps/web/src/calendar-sync-workflow.ts` runs the sync after OAuth or a scheduled trigger. `apps/web/src/lib/server/meeting-source/expire-access.ts` expires access on the same schedule. The reader calls Executor under the member's workspace and user identity. Postgres stores the active run ID, window and sync token in `calendar_sync_state`, event-to-Meeting mappings in `calendar_event_link`, each Meeting's version in `calendar_meeting`, confirmed attachments, organizers and modification times in `meeting_notes`, and organizer consent and review decisions in `meeting_approval`. These tables contain no notes text, Meeting titles, or invite emails. If the Workflow retries after saving a new calendar binding, it reuses the saved window and token for that calendar while it still owns the row. A decline can reconcile an existing Meeting by its canonical key when the event links are missing. A Meeting save checks the active run ID and cursor before it changes the Brain. A Workflow claims a member's row only when the previous run has ended. The claim is one conditional write, so when two Workflows start together, one gets the row and the other stops. When another Workflow claims that row, the old run can no longer start a Meeting save or update the cursor. See [Connectors](../architecture/connectors.md) and [Brain](../architecture/brain.md).
 
 Calendar sync is off on the preview target, which shares staging's Postgres but has its own Executor credentials. A sync that cannot start logs `calendar_sync.start_failed` with the error. Each failed attempt logs `calendar_sync.attempt_failed`, and a sync that runs out of retries logs `calendar_sync.failed`. A Meeting whose access could not be expired logs `calendar_access.expire_failed`, and the next run tries again. These three include error types and codes, without Calendar content.
 
@@ -105,7 +105,7 @@ Whole-Meeting cancellation keeps the notes, links and sharing. Removing an attac
 
 ## How to verify it
 
-Follow the [Calendar meeting verification path](../../../.agents/skills/verify/features/meeting-source.md). It covers invitees, an uninvited member, owner and admin review, edits after approval, and revocation.
+Follow the [Calendar meeting verification path](../../../.agents/skills/verify/features/meeting-source.md). It covers invitees, an uninvited member, organizer consent, owner and admin review, edits after approval, and revocation.
 
 ## Gaps and follow-up
 
@@ -113,7 +113,6 @@ Follow the [Calendar meeting verification path](../../../.agents/skills/verify/f
 - Notes refresh depends on the lead’s Calendar staying connected. A later sync of another member’s active copy can choose a replacement lead.
 - Shared-drive notes are not imported because Drive does not expose an individual owner to match to the event organizer.
 - Calendars synced before notes storage was added need a one-time full resync to discover attachments on older Meetings. Before [PR #530](https://github.com/Flow-Research/garden/pull/530), the attachment title check did not detect real Gemini notes.
-- Every owner and admin can review pending notes, including those from one-on-one Meetings. Whether to limit that access remains an open question in [#512](https://github.com/Flow-Research/garden/issues/512).
 - Meetings match by keyword. Semantic search needs Meeting embeddings.
 - Brain checks scope after ranking. A restricted Meeting can use a ranked result slot even when the viewer cannot see that Meeting.
 - A Calendar address that differs from a Garden email does not match that member, even on the member's own copy. Support for extra member emails is separate work.

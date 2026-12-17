@@ -6,7 +6,11 @@ import { and, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
 import { Cause, DateTime, Effect, Exit } from 'effect'
 import type { Db } from '../db'
 import { notesQuery, readNotesVersion } from './notes'
-import { attachedMeetingKeys, lockNotesFile } from './notes-change'
+import {
+  attachedMeetingKeys,
+  currentOrganizers,
+  lockNotesFile,
+} from './notes-change'
 import { updateMeeting } from './write-meeting'
 
 type Store = { db: Db; brain: BrainShape; workspaceId: WorkspaceId }
@@ -55,9 +59,14 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
         if (row?.status !== 'approved' || !row.decidedBy || !row.decidedAt)
           return 'stale' as const
         if (row.publishedAt) return 'published' as const
-        const live = await Effect.runPromise(
-          readNotesVersion(brain, workspaceId, row),
-        )
+        const [consent] = await tx
+          .select({ id: approval.id })
+          .from(approval)
+          .where(and(match, currentOrganizers(tx, workspaceId)))
+        const live =
+          consent && row.requestedAt
+            ? await Effect.runPromise(readNotesVersion(brain, workspaceId, row))
+            : null
         const attached = (
           await attachedMeetingKeys(tx, workspaceId, fileId)
         ).filter((key) => row.meetingKeys.includes(key))
