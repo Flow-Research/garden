@@ -277,10 +277,26 @@ it.effect.skipIf(skipHelixIntegration)(
         },
         { ifRevision: null },
       )
+      const reservedKey = yield* Effect.flip(
+        brain.addItem(
+          {
+            ...input,
+            canonical: { type: 'file', value: `gdrive:${crypto.randomUUID()}` },
+          },
+          { ifRevision: null },
+        ),
+      )
+      expect(reservedKey).toMatchObject({
+        _tag: 'HelixError',
+        message: 'invalid brain item',
+      })
+      expect(String(reservedKey.cause)).toContain(
+        'canonical value prefix gdrive: is reserved for canonical type gdrive',
+      )
       const differentSource = yield* brain.addItem(
         {
           ...input,
-          canonical: { type: 'file', value: `gdrive:${crypto.randomUUID()}` },
+          canonical: { type: 'file', value: `upload:${crypto.randomUUID()}` },
         },
         { ifRevision: null },
       )
