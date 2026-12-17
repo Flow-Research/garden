@@ -45,6 +45,13 @@
      missing. Do not claim that a typecheck proves a user flow. For long or
      unattended work, include the decision log location. -->
 
+## Blast radius
+
+<!-- Name what this change can affect outside the diff: callers of changed
+     functions or routes, permissions, data writes or migrations, and
+     deployment targets. Write "None" with the reason when nothing outside the
+     diff is affected. -->
+
 ## Risk and follow-up
 
 <!-- Name migrations, permissions, external calls, deployment effects, or
