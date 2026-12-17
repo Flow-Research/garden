@@ -310,6 +310,41 @@ assert.match(
 assert.doesNotMatch(alchemySource, /GOOGLE_AUTH_CLIENT_SECRET:\s*plainEnv/)
 assert.match(alchemySource, /BETTER_AUTH_URL:\s*Cloudflare\.Worker\.URL/)
 
+const optionalBindingNames = (helperName) =>
+  [
+    ...alchemySource.matchAll(
+      new RegExp(`${helperName}\\(\\[([\\s\\S]*?)\\]\\)`, 'g'),
+    ),
+  ].flatMap((match) =>
+    [...match[1].matchAll(/'([A-Z0-9_]+)'/g)].map((name) => name[1]),
+  )
+const optionalPlainBindingNames = optionalBindingNames('optionalPlainBindings')
+const optionalSecretBindingNames = optionalBindingNames(
+  'optionalSecretBindings',
+)
+assert.equal(
+  optionalPlainBindingNames.includes('DISCORD_CLIENT_ID'),
+  true,
+  'Alchemy must bind DISCORD_CLIENT_ID as an optional plain var',
+)
+assert.equal(
+  optionalSecretBindingNames.includes('DISCORD_CLIENT_ID'),
+  false,
+  'DISCORD_CLIENT_ID must not be bound as a secret',
+)
+for (const secret of ['DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN']) {
+  assert.equal(
+    optionalSecretBindingNames.includes(secret),
+    true,
+    `Alchemy must bind ${secret} as an optional secret`,
+  )
+  assert.equal(
+    optionalPlainBindingNames.includes(secret),
+    false,
+    `${secret} must not be bound as a plain var`,
+  )
+}
+
 assert.equal(
   optionalCredentialPairIsConfigured(
     {},
