@@ -1,6 +1,6 @@
 {
-  "id": "6327e287-d424-4eec-9397-abca4bde326a",
-  "prevId": "58508cc5-0a54-4944-9235-fa423188b403",
+  "id": "179d3668-48a8-4099-b6e8-cd81c5be5950",
+  "prevId": "0d8b192b-14da-4537-9568-55dbeb3ad350",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1863,6 +1863,110 @@
         "agent_proposal_request_status_check": {
           "name": "agent_proposal_request_status_check",
           "value": "\"agent_proposal_request\".\"status\" in ('pending', 'approved', 'denied')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.chat_message_rating": {
+      "name": "chat_message_rating",
+      "schema": "",
+      "columns": {
+        "thread_id": {
+          "name": "thread_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "message_id": {
+          "name": "message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rating": {
+          "name": "rating",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "model_id": {
+          "name": "model_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "trace_id": {
+          "name": "trace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "chat_message_rating_thread_id_chat_thread_id_fk": {
+          "name": "chat_message_rating_thread_id_chat_thread_id_fk",
+          "tableFrom": "chat_message_rating",
+          "tableTo": "chat_thread",
+          "columnsFrom": [
+            "thread_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "chat_message_rating_user_id_user_id_fk": {
+          "name": "chat_message_rating_user_id_user_id_fk",
+          "tableFrom": "chat_message_rating",
+          "tableTo": "user",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "chat_message_rating_thread_id_user_id_message_id_pk": {
+          "name": "chat_message_rating_thread_id_user_id_message_id_pk",
+          "columns": [
+            "thread_id",
+            "user_id",
+            "message_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "chat_message_rating_value_check": {
+          "name": "chat_message_rating_value_check",
+          "value": "\"chat_message_rating\".\"rating\" in ('up', 'down')"
         }
       },
       "isRLSEnabled": false

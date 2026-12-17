@@ -3,6 +3,8 @@ import {
   buildMcpAiToolKey,
   canonicalJsonString,
   defaultTrustLevelForRisk,
+  extractExecutorToolRefs,
+  extractExecutorToolRefsForCopy,
   guardedMcpToolDescription,
   resolveEffectiveTrust,
 } from './capabilities'
@@ -54,6 +56,85 @@ describe('connector capability helpers', () => {
     expect(
       resolveEffectiveTrust({ connectionTrust: 'allow', riskClass: 'read' }),
     ).toEqual({ trust: 'allow', visible: true })
+  })
+
+  it('extracts direct Executor tool calls', () => {
+    expect(
+      extractExecutorToolRefs(
+        'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+      ),
+    ).toEqual([
+      {
+        executorSlug: 'google_calendar',
+        owner: 'user',
+        connection: 'calendar',
+        tool: 'calendar.events.insert',
+      },
+    ])
+  })
+
+  it('extracts the target path from a describe.tool discovery call for copy', () => {
+    expect(
+      extractExecutorToolRefsForCopy(
+        `await tools.describe.tool({ path: 'google_calendar.user.calendar.calendar.events.insert' })`,
+      ),
+    ).toEqual([
+      {
+        executorSlug: 'google_calendar',
+        owner: 'user',
+        connection: 'calendar',
+        tool: 'calendar.events.insert',
+      },
+    ])
+  })
+
+  it('reads a backtick-quoted discovery path', () => {
+    expect(
+      extractExecutorToolRefsForCopy(
+        'await tools.describe.tool({ path: `google_calendar.user.calendar.calendar.events.insert` })',
+      ),
+    ).toEqual([
+      {
+        executorSlug: 'google_calendar',
+        owner: 'user',
+        connection: 'calendar',
+        tool: 'calendar.events.insert',
+      },
+    ])
+  })
+
+  it('reads a discovery path held in a string variable', () => {
+    expect(
+      extractExecutorToolRefsForCopy(
+        [
+          "const path = 'google_calendar.user.calendar.calendar.events.insert'",
+          'await tools.describe.tool({ path })',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      {
+        executorSlug: 'google_calendar',
+        owner: 'user',
+        connection: 'calendar',
+        tool: 'calendar.events.insert',
+      },
+    ])
+  })
+
+  it('ignores describe.tool paths that are not direct tool addresses', () => {
+    expect(
+      extractExecutorToolRefsForCopy(
+        `await tools.describe.tool({ path: 'describe.tool' })`,
+      ),
+    ).toEqual([])
+  })
+
+  it('keeps discovery paths out of execution approval refs', () => {
+    expect(
+      extractExecutorToolRefs(
+        `await tools.describe.tool({ path: 'google_calendar.user.calendar.calendar.events.insert' })`,
+      ),
+    ).toEqual([])
   })
 
   it('derives visibility last from the resolved trust', () => {

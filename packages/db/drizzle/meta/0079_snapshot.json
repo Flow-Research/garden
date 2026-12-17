@@ -1,5 +1,5 @@
 {
-  "id": "58508cc5-0a54-4944-9235-fa423188b403",
+  "id": "0d8b192b-14da-4537-9568-55dbeb3ad350",
   "prevId": "3966e0bd-09bc-47ed-8c55-d0a05a4a82f1",
   "version": "7",
   "dialect": "postgresql",
@@ -1867,6 +1867,110 @@
       },
       "isRLSEnabled": false
     },
+    "public.chat_message_rating": {
+      "name": "chat_message_rating",
+      "schema": "",
+      "columns": {
+        "thread_id": {
+          "name": "thread_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "message_id": {
+          "name": "message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rating": {
+          "name": "rating",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "model_id": {
+          "name": "model_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "trace_id": {
+          "name": "trace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "chat_message_rating_thread_id_chat_thread_id_fk": {
+          "name": "chat_message_rating_thread_id_chat_thread_id_fk",
+          "tableFrom": "chat_message_rating",
+          "tableTo": "chat_thread",
+          "columnsFrom": [
+            "thread_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "chat_message_rating_user_id_user_id_fk": {
+          "name": "chat_message_rating_user_id_user_id_fk",
+          "tableFrom": "chat_message_rating",
+          "tableTo": "user",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "chat_message_rating_thread_id_user_id_message_id_pk": {
+          "name": "chat_message_rating_thread_id_user_id_message_id_pk",
+          "columns": [
+            "thread_id",
+            "user_id",
+            "message_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "chat_message_rating_value_check": {
+          "name": "chat_message_rating_value_check",
+          "value": "\"chat_message_rating\".\"rating\" in ('up', 'down')"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.chat_thread": {
       "name": "chat_thread",
       "schema": "",
@@ -3291,13 +3395,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "proposal_type": {
-          "name": "proposal_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'knowledge'"
-        },
         "confidence": {
           "name": "confidence",
           "type": "double precision",
@@ -3315,50 +3412,6 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": false
-        },
-        "source_meeting_item_id": {
-          "name": "source_meeting_item_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "supporting_passage": {
-          "name": "supporting_passage",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "links": {
-          "name": "links",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "assigned_reviewer_id": {
-          "name": "assigned_reviewer_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "review_version": {
-          "name": "review_version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "approved_version": {
-          "name": "approved_version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "publish_status": {
-          "name": "publish_status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'not_required'"
         },
         "status": {
           "name": "status",
@@ -3466,19 +3519,6 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "brain_write_proposal_assigned_reviewer_id_user_id_fk": {
-          "name": "brain_write_proposal_assigned_reviewer_id_user_id_fk",
-          "tableFrom": "brain_write_proposal",
-          "tableTo": "user",
-          "columnsFrom": [
-            "assigned_reviewer_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
         "brain_write_proposal_decided_by_user_id_fk": {
           "name": "brain_write_proposal_decided_by_user_id_fk",
           "tableFrom": "brain_write_proposal",
@@ -3504,18 +3544,6 @@
         "brain_write_proposal_confidence_check": {
           "name": "brain_write_proposal_confidence_check",
           "value": "\"brain_write_proposal\".\"confidence\" >= 0 and \"brain_write_proposal\".\"confidence\" <= 1"
-        },
-        "brain_write_proposal_type_check": {
-          "name": "brain_write_proposal_type_check",
-          "value": "\"brain_write_proposal\".\"proposal_type\" in ('knowledge', 'decision')"
-        },
-        "brain_write_proposal_publish_status_check": {
-          "name": "brain_write_proposal_publish_status_check",
-          "value": "\"brain_write_proposal\".\"publish_status\" in ('not_required', 'pending', 'published', 'failed')"
-        },
-        "brain_write_proposal_review_version_check": {
-          "name": "brain_write_proposal_review_version_check",
-          "value": "\"brain_write_proposal\".\"review_version\" >= 0 and (\"brain_write_proposal\".\"approved_version\" is null or \"brain_write_proposal\".\"approved_version\" >= 0)"
         }
       },
       "isRLSEnabled": false

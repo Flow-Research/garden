@@ -166,6 +166,7 @@ import { Route as ApiBrainProposalsIdEditRouteImport } from './routes/api/brain/
 import { Route as ApiChatThreadsIdDocumentsRouteImport } from './routes/api/chat/threads/$id/documents'
 import { Route as ApiChatThreadsIdPermissionRequestsRouteImport } from './routes/api/chat/threads/$id/permission-requests'
 import { Route as ApiChatThreadsIdPrimaryIssueRouteImport } from './routes/api/chat/threads/$id/primary-issue'
+import { Route as ApiChatThreadsIdRatingsRouteImport } from './routes/api/chat/threads/$id/ratings'
 import { Route as ApiChatThreadsIdToolApprovalRouteImport } from './routes/api/chat/threads/$id/tool-approval'
 import { Route as ApiChatThreadsThreadIdDecideAnalysesRouteImport } from './routes/api/chat/threads/$threadId/decide-analyses'
 import { Route as ApiIssuesIdSourceBindingsBindingIdRouteImport } from './routes/api/issues/$id/source-bindings/$bindingId'
@@ -1010,6 +1011,11 @@ const ApiChatThreadsIdPrimaryIssueRoute =
     path: '/primary-issue',
     getParentRoute: () => ApiChatThreadsIdRoute,
   } as any)
+const ApiChatThreadsIdRatingsRoute = ApiChatThreadsIdRatingsRouteImport.update({
+  id: '/ratings',
+  path: '/ratings',
+  getParentRoute: () => ApiChatThreadsIdRoute,
+} as any)
 const ApiChatThreadsIdToolApprovalRoute =
   ApiChatThreadsIdToolApprovalRouteImport.update({
     id: '/tool-approval',
@@ -1244,6 +1250,7 @@ export interface FileRoutesByFullPath {
   '/api/chat/threads/$id/documents': typeof ApiChatThreadsIdDocumentsRoute
   '/api/chat/threads/$id/permission-requests': typeof ApiChatThreadsIdPermissionRequestsRoute
   '/api/chat/threads/$id/primary-issue': typeof ApiChatThreadsIdPrimaryIssueRoute
+  '/api/chat/threads/$id/ratings': typeof ApiChatThreadsIdRatingsRoute
   '/api/chat/threads/$id/tool-approval': typeof ApiChatThreadsIdToolApprovalRoute
   '/api/chat/threads/$threadId/decide-analyses': typeof ApiChatThreadsThreadIdDecideAnalysesRoute
   '/api/issues/$id/source-bindings/$bindingId': typeof ApiIssuesIdSourceBindingsBindingIdRoute
@@ -1408,6 +1415,7 @@ export interface FileRoutesByTo {
   '/api/chat/threads/$id/documents': typeof ApiChatThreadsIdDocumentsRoute
   '/api/chat/threads/$id/permission-requests': typeof ApiChatThreadsIdPermissionRequestsRoute
   '/api/chat/threads/$id/primary-issue': typeof ApiChatThreadsIdPrimaryIssueRoute
+  '/api/chat/threads/$id/ratings': typeof ApiChatThreadsIdRatingsRoute
   '/api/chat/threads/$id/tool-approval': typeof ApiChatThreadsIdToolApprovalRoute
   '/api/chat/threads/$threadId/decide-analyses': typeof ApiChatThreadsThreadIdDecideAnalysesRoute
   '/api/issues/$id/source-bindings/$bindingId': typeof ApiIssuesIdSourceBindingsBindingIdRoute
@@ -1581,6 +1589,7 @@ export interface FileRoutesById {
   '/api/chat/threads/$id/documents': typeof ApiChatThreadsIdDocumentsRoute
   '/api/chat/threads/$id/permission-requests': typeof ApiChatThreadsIdPermissionRequestsRoute
   '/api/chat/threads/$id/primary-issue': typeof ApiChatThreadsIdPrimaryIssueRoute
+  '/api/chat/threads/$id/ratings': typeof ApiChatThreadsIdRatingsRoute
   '/api/chat/threads/$id/tool-approval': typeof ApiChatThreadsIdToolApprovalRoute
   '/api/chat/threads/$threadId/decide-analyses': typeof ApiChatThreadsThreadIdDecideAnalysesRoute
   '/api/issues/$id/source-bindings/$bindingId': typeof ApiIssuesIdSourceBindingsBindingIdRoute
@@ -1752,6 +1761,7 @@ export interface FileRouteTypes {
     | '/api/chat/threads/$id/documents'
     | '/api/chat/threads/$id/permission-requests'
     | '/api/chat/threads/$id/primary-issue'
+    | '/api/chat/threads/$id/ratings'
     | '/api/chat/threads/$id/tool-approval'
     | '/api/chat/threads/$threadId/decide-analyses'
     | '/api/issues/$id/source-bindings/$bindingId'
@@ -1915,6 +1925,7 @@ export interface FileRouteTypes {
     | '/api/chat/threads/$id/documents'
     | '/api/chat/threads/$id/permission-requests'
     | '/api/chat/threads/$id/primary-issue'
+    | '/api/chat/threads/$id/ratings'
     | '/api/chat/threads/$id/tool-approval'
     | '/api/chat/threads/$threadId/decide-analyses'
     | '/api/issues/$id/source-bindings/$bindingId'
@@ -2086,6 +2097,7 @@ export interface FileRouteTypes {
     | '/api/chat/threads/$id/documents'
     | '/api/chat/threads/$id/permission-requests'
     | '/api/chat/threads/$id/primary-issue'
+    | '/api/chat/threads/$id/ratings'
     | '/api/chat/threads/$id/tool-approval'
     | '/api/chat/threads/$threadId/decide-analyses'
     | '/api/issues/$id/source-bindings/$bindingId'
@@ -3268,6 +3280,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiChatThreadsIdPrimaryIssueRouteImport
       parentRoute: typeof ApiChatThreadsIdRoute
     }
+    '/api/chat/threads/$id/ratings': {
+      id: '/api/chat/threads/$id/ratings'
+      path: '/ratings'
+      fullPath: '/api/chat/threads/$id/ratings'
+      preLoaderRoute: typeof ApiChatThreadsIdRatingsRouteImport
+      parentRoute: typeof ApiChatThreadsIdRoute
+    }
     '/api/chat/threads/$id/tool-approval': {
       id: '/api/chat/threads/$id/tool-approval'
       path: '/tool-approval'
@@ -3943,6 +3962,7 @@ interface ApiChatThreadsIdRouteChildren {
   ApiChatThreadsIdDocumentsRoute: typeof ApiChatThreadsIdDocumentsRoute
   ApiChatThreadsIdPermissionRequestsRoute: typeof ApiChatThreadsIdPermissionRequestsRoute
   ApiChatThreadsIdPrimaryIssueRoute: typeof ApiChatThreadsIdPrimaryIssueRoute
+  ApiChatThreadsIdRatingsRoute: typeof ApiChatThreadsIdRatingsRoute
   ApiChatThreadsIdToolApprovalRoute: typeof ApiChatThreadsIdToolApprovalRoute
 }
 
@@ -3951,6 +3971,7 @@ const ApiChatThreadsIdRouteChildren: ApiChatThreadsIdRouteChildren = {
   ApiChatThreadsIdPermissionRequestsRoute:
     ApiChatThreadsIdPermissionRequestsRoute,
   ApiChatThreadsIdPrimaryIssueRoute: ApiChatThreadsIdPrimaryIssueRoute,
+  ApiChatThreadsIdRatingsRoute: ApiChatThreadsIdRatingsRoute,
   ApiChatThreadsIdToolApprovalRoute: ApiChatThreadsIdToolApprovalRoute,
 }
 

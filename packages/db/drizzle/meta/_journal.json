@@ -558,15 +558,15 @@
     {
       "idx": 79,
       "version": "7",
-      "when": 1797441598363,
-      "tag": "0079_new_zarek",
+      "when": 1797257035847,
+      "tag": "0079_chat_message_ratings",
       "breakpoints": true
     },
     {
       "idx": 80,
       "version": "7",
-      "when": 1797468188005,
-      "tag": "0080_chunky_dagger",
+      "when": 1797497237890,
+      "tag": "0080_yielding_sage",
       "breakpoints": true
     }
   ]

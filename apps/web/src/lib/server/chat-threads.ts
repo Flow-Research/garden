@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm'
+import { uuidSchema } from '@garden/db/validation'
 import { schema } from '@/lib/server/db'
 import type { AppRequestContext } from '@/lib/server/context'
 import {
@@ -14,6 +15,9 @@ export async function getThreadAccess(
 ) {
   const session = await requireSession(appContext)
   if (!session) return unauthorized()
+  if (!uuidSchema.safeParse(threadId).success) {
+    return notFound('Chat thread not found')
+  }
 
   const db = await appContext.db()
   const [row] = await db
