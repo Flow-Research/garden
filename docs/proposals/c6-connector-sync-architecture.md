@@ -9,8 +9,9 @@ last_reviewed: 2026-12-16
 This page records the reusable C6 runtime. Product rules stay in
 [Syncing from connectors](./c6-syncing-from-connectors.md). Drive folder
 choice already stores a member's pick in
-[Drive folder choice](../concepts/features/drive-sync.md). The Brain copy
-is not built. Calendar stays on [C7](../concepts/features/meeting-source.md).
+[Drive folder choice](../concepts/features/drive-sync.md). The Drive copy
+runtime is in [Connector sync](../concepts/features/connector-sync.md).
+Calendar stays on [C7](../concepts/features/meeting-source.md).
 Garden rows stay on [Brain sync](../concepts/features/brain-sync.md).
 
 ## What this architecture does
@@ -54,8 +55,8 @@ These answers were agreed on 2026-12-16.
   `c6:<connector>:<userId>:<itemId>`. Agent tools cannot write the `c6:`
   prefix. The earlier Drive-only key `gdrive-sync:<userId>:<fileId>` is
   replaced by the Drive case of this family.
-- When the copy runtime lands, Drive folder choice moves onto the shared
-  choice table. The Drive picker stays.
+- Drive folder choice lives on the shared choice table. The Drive picker
+  stays.
 
 Rejected alternatives:
 

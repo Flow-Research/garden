@@ -20,4 +20,4 @@ export * from './discord.js'
 
 export * from './calendar.js'
 export * from './brain-sync.js'
-export * from './drive-sync.js'
+export * from './connector-sync.js'

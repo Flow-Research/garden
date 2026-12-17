@@ -46,6 +46,7 @@ Read in this order, and stop when you have what you need:
 | How will connected apps copy content into the Brain? | [Syncing from connectors](./proposals/c6-syncing-from-connectors.md) |
 | How can that copy runtime stay reusable across apps? | [Reusable connector sync](./proposals/c6-connector-sync-architecture.md) |
 | How does a member choose Drive folders for that copy? | [Drive folder choice](./concepts/features/drive-sync.md) |
+| How does Garden copy chosen connector content into the Brain? | [Connector sync](./concepts/features/connector-sync.md) |
 | What must not be claimed yet? | [Known gaps](./reference/known-gaps.md) |
 | How do I prove the change? | [`.agents/skills/verify/SKILL.md`](../.agents/skills/verify/SKILL.md) |
 

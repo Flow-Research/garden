@@ -28,7 +28,7 @@ Then drive steps 1 to 5 in a browser against `pnpm dev`. Live folder listing nee
 
 - Listing folders uses the member's personal Drive tools. A workspace Drive connection cannot set this choice.
 - Choosing My Drive stores only `root`. Nested checks no longer apply.
-- Phase 1 stores the choice only. Garden does not copy files into the Brain yet.
-- Preview stays off later, matching Calendar sync. This slice has no Workflow.
+- Saving a choice starts the C6 copy. An empty choice copies nothing.
+- Preview stays off for the copy Workflow, matching Calendar sync.
 
 Report `PASS`, `FAIL`, or `INCONCLUSIVE` for the scenario. A missing OAuth connection or unavailable local stack prevents a complete user-flow check.

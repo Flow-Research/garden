@@ -1,0 +1,259 @@
+import { Result } from 'better-result'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Db } from '@/lib/server/db'
+import type { ConnectorSyncAdapter } from './types'
+
+const queries = vi.hoisted(() => ({
+  claimConnectorRun: vi.fn(),
+  listConnectorChoices: vi.fn(),
+  listConnectorItems: vi.fn(),
+  upsertConnectorItem: vi.fn(),
+  deleteConnectorItem: vi.fn(),
+  finishConnectorRun: vi.fn(),
+}))
+
+vi.mock('./queries', () => queries)
+
+const { runConnectorSync } = await import('./run')
+
+const db = {} as Db
+const owner = {
+  workspaceId: 'ws',
+  userId: 'member',
+  connector: 'google_drive',
+}
+
+function adapter(
+  items: { itemId: string; version: string }[],
+  reads: Record<
+    string,
+    | { kind: 'skip' }
+    | { kind: 'document'; label: string; body: string; version: string }
+  >,
+): ConnectorSyncAdapter {
+  return {
+    connector: owner.connector,
+    listItems: async () => Result.ok(items),
+    readItem: async ({ itemId }) =>
+      Result.ok(reads[itemId] ?? { kind: 'skip' as const }),
+  }
+}
+
+describe('runConnectorSync', () => {
+  const writeDocument = vi.fn()
+  const deleteDocument = vi.fn()
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    queries.claimConnectorRun.mockResolvedValue('claimed')
+    queries.finishConnectorRun.mockResolvedValue(undefined)
+    queries.upsertConnectorItem.mockResolvedValue(undefined)
+    queries.deleteConnectorItem.mockResolvedValue(undefined)
+    writeDocument.mockResolvedValue(Result.ok('c6:google_drive:member:doc-1'))
+    deleteDocument.mockResolvedValue(Result.ok())
+  })
+
+  it('writes nothing when the choice is empty', async () => {
+    queries.listConnectorChoices.mockResolvedValue([])
+    queries.listConnectorItems.mockResolvedValue([])
+
+    const result = await runConnectorSync({
+      db,
+      owner,
+      runId: 'run-1',
+      adapter: adapter([], {}),
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isOk() && result.value).toEqual({ kind: 'empty' })
+    expect(writeDocument).not.toHaveBeenCalled()
+  })
+
+  it('skips an unchanged item and copies a new one', async () => {
+    queries.listConnectorChoices.mockResolvedValue([
+      { sourceId: 'folder-1', name: 'Plans' },
+    ])
+    queries.listConnectorItems.mockResolvedValue([
+      {
+        itemId: 'doc-1',
+        version: 'v1',
+        brainKey: 'c6:google_drive:member:doc-1',
+      },
+    ])
+
+    const result = await runConnectorSync({
+      db,
+      owner,
+      runId: 'run-1',
+      adapter: adapter(
+        [
+          { itemId: 'doc-1', version: 'v1' },
+          { itemId: 'doc-2', version: 'v2' },
+        ],
+        {
+          'doc-2': {
+            kind: 'document',
+            label: 'Notes',
+            body: 'Hello',
+            version: 'v2',
+          },
+        },
+      ),
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isOk() && result.value).toEqual({
+      kind: 'synced',
+      copied: 1,
+      skipped: 1,
+      deleted: 0,
+      failed: 0,
+    })
+    expect(writeDocument).toHaveBeenCalledOnce()
+    expect(writeDocument).toHaveBeenCalledWith({
+      itemId: 'doc-2',
+      label: 'Notes',
+      body: 'Hello',
+    })
+  })
+
+  it('deletes copies that left the chosen sources', async () => {
+    queries.listConnectorChoices.mockResolvedValue([
+      { sourceId: 'folder-1', name: 'Plans' },
+    ])
+    queries.listConnectorItems.mockResolvedValue([
+      {
+        itemId: 'doc-gone',
+        version: 'v1',
+        brainKey: 'c6:google_drive:member:doc-gone',
+      },
+    ])
+
+    const result = await runConnectorSync({
+      db,
+      owner,
+      runId: 'run-1',
+      adapter: adapter([], {}),
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isOk() && result.value).toMatchObject({
+      kind: 'synced',
+      deleted: 1,
+    })
+    expect(deleteDocument).toHaveBeenCalledWith(
+      'c6:google_drive:member:doc-gone',
+    )
+  })
+
+  it('deletes earlier copies when the choice becomes empty', async () => {
+    queries.listConnectorChoices.mockResolvedValue([])
+    queries.listConnectorItems.mockResolvedValue([
+      {
+        itemId: 'doc-1',
+        version: 'v1',
+        brainKey: 'c6:google_drive:member:doc-1',
+      },
+    ])
+
+    const result = await runConnectorSync({
+      db,
+      owner,
+      runId: 'run-1',
+      adapter: adapter([], {}),
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isOk() && result.value).toEqual({ kind: 'empty' })
+    expect(deleteDocument).toHaveBeenCalledWith('c6:google_drive:member:doc-1')
+    expect(writeDocument).not.toHaveBeenCalled()
+  })
+
+  it('stops when Drive needs a new personal connection', async () => {
+    queries.listConnectorChoices.mockResolvedValue([
+      { sourceId: 'folder-1', name: 'Plans' },
+    ])
+    queries.listConnectorItems.mockResolvedValue([])
+
+    const result = await runConnectorSync({
+      db,
+      owner,
+      runId: 'run-1',
+      adapter: {
+        connector: owner.connector,
+        listItems: async () => Result.ok([{ itemId: 'doc-1', version: 'v1' }]),
+        readItem: async () => Result.ok({ kind: 'unavailable' as const }),
+      },
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isOk() && result.value).toEqual({ kind: 'needs_reconnect' })
+    expect(writeDocument).not.toHaveBeenCalled()
+    expect(queries.finishConnectorRun).toHaveBeenCalledWith(
+      db,
+      owner,
+      'run-1',
+      'needs_reconnect',
+      'needs_reconnect',
+    )
+  })
+
+  it('fails the run when a source changes during the read', async () => {
+    queries.listConnectorChoices.mockResolvedValue([
+      { sourceId: 'folder-1', name: 'Plans' },
+    ])
+    queries.listConnectorItems.mockResolvedValue([])
+
+    const result = await runConnectorSync({
+      db,
+      owner,
+      runId: 'run-1',
+      adapter: {
+        connector: owner.connector,
+        listItems: async () => Result.ok([{ itemId: 'doc-1', version: 'v1' }]),
+        readItem: async () => Result.ok({ kind: 'changed' as const }),
+      },
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isErr() && result.error.code).toBe('changed')
+    expect(writeDocument).not.toHaveBeenCalled()
+  })
+
+  it('runs a second connector through the same core', async () => {
+    queries.listConnectorChoices.mockResolvedValue([
+      { sourceId: 'INBOX', name: 'Inbox' },
+    ])
+    queries.listConnectorItems.mockResolvedValue([])
+    const gmailOwner = { ...owner, connector: 'gmail' }
+
+    const result = await runConnectorSync({
+      db,
+      owner: gmailOwner,
+      runId: 'run-2',
+      adapter: {
+        connector: 'gmail',
+        listItems: async () =>
+          Result.ok([{ itemId: 'thread-1', version: 'h1' }]),
+        readItem: async () =>
+          Result.ok({
+            kind: 'document' as const,
+            label: 'Hello',
+            body: 'Body',
+            version: 'h1',
+          }),
+      },
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isOk() && result.value).toMatchObject({
+      kind: 'synced',
+      copied: 1,
+    })
+    expect(writeDocument).toHaveBeenCalledWith({
+      itemId: 'thread-1',
+      label: 'Hello',
+      body: 'Body',
+    })
+  })
+})

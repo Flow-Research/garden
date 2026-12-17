@@ -8,8 +8,9 @@ last_reviewed: 2026-12-16
 
 This page records the C6 design. Drive folder choice is built and
 documented in [Drive folder choice](../concepts/features/drive-sync.md).
-The Brain copy is not built yet. A reusable runtime for Drive and later
-apps is drafted in
+The Drive copy runtime is in
+[Connector sync](../concepts/features/connector-sync.md). A reusable
+runtime for Drive and later apps is drafted in
 [Reusable connector sync](./c6-connector-sync-architecture.md). Calendar events
 and attached Gemini notes already reach the Brain through
 [C7](../concepts/features/meeting-source.md). People, teams, tasks and
@@ -198,11 +199,11 @@ inside Garden. They do not invent a second write path.
 ## Delivery order
 
 1. This proposal.
-2. Drive folder choice. Built: Manage drawer, `drive_sync_folder`, list
+2. Drive folder choice. Built: Manage drawer, `connector_sync_choice`, list
    and save APIs. See [Drive folder choice](../concepts/features/drive-sync.md).
 3. Shared connector sync core plus the Drive adapter: ledger, Workflow,
-   private Document copies, skip unchanged, updates and deletes. See
-   [Reusable connector sync](./c6-connector-sync-architecture.md).
+   private Document copies, skip unchanged, updates and deletes. Built.
+   See [Connector sync](../concepts/features/connector-sync.md).
 4. Gmail, then GitHub content that is not already a Brain Task, as
    adapters on that core.
 5. Open-path contract and one outside app, on the same core.

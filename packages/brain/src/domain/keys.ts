@@ -9,6 +9,8 @@ export const RESERVED_NOTE_KEY_PREFIXES = {
   'team:': 'team',
   'task:': 'task',
   'project:': 'project',
+  'gdrive:': 'gdrive',
+  'c6:': 'c6',
 } as const satisfies Record<string, string>
 
 /** Returns why a Note canonical key breaks the reserved-prefix rule, if it does. */

@@ -11,6 +11,7 @@
     "src/lib/posthog-server.ts",
     "src/lib/inbox/threads.ts",
     "src/calendar-sync-workflow.ts",
+    "src/connector-sync-workflow.ts",
     "src/decide-analysis-workflow.ts",
     "src/github-repo-import-workflow.ts",
     "src/features/dashboard/dashboard.queries.ts",

@@ -10,10 +10,13 @@ import { saveDriveSyncSelection } from '@/lib/server/drive-sync/save-selection-s
 import { driveSyncErrorResponse } from '@/lib/server/drive-sync/http'
 import { driveSyncSelectionBodySchema } from '@/lib/server/validation/drive-sync'
 import { parseJsonBody } from '@/lib/server/validation/common'
+import { appEnv } from '@/lib/server/env'
+import { GOOGLE_DRIVE_CONNECTOR } from '@/lib/server/connector-sync/drive-adapter'
+import { startConnectorSync } from '@/lib/server/connector-sync/schedule'
 
 /**
  * GET/PUT /api/drive-sync/selection — reads or replaces the folders this
- * member chose. Saving does not copy files into the Brain.
+ * member chose. Saving starts a C6 copy of those folders.
  */
 export const Route = createFileRoute('/api/drive-sync/selection')({
   server: {
@@ -47,6 +50,17 @@ export const Route = createFileRoute('/api/drive-sync/selection')({
           userId: workspace.session.user.id,
           folders: body.value.folders,
         })
+        if (result.isOk()) {
+          await startConnectorSync(
+            appEnv,
+            {
+              workspaceId: workspace.workspaceId,
+              userId: workspace.session.user.id,
+              connector: GOOGLE_DRIVE_CONNECTOR,
+            },
+            { kind: 'save', savedAt: Date.now() },
+          )
+        }
         return result.match({
           ok: (selection) => json(selection),
           err: driveSyncErrorResponse,

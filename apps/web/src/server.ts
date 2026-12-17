@@ -13,10 +13,12 @@ import {
   WorkspaceRealtimeDO,
 } from '@garden/agent-runtime'
 import { CalendarSyncWorkflow } from './calendar-sync-workflow'
+import { ConnectorSyncWorkflow } from './connector-sync-workflow'
 import {
   CALENDAR_SYNC_CRON,
   scheduleCalendarSyncs,
 } from '@/lib/server/meeting-source/schedule'
+import { scheduleConnectorSyncs } from '@/lib/server/connector-sync/schedule'
 import { DecideAnalysisWorkflow } from './decide-analysis-workflow'
 import { GitHubRepoImportWorkflow } from './github-repo-import-workflow'
 import { proxyToSandbox, Sandbox } from '@cloudflare/sandbox'
@@ -83,6 +85,7 @@ export { RunWorkflow }
 export { Sandbox }
 export { WorkspaceRealtimeDO }
 export { CalendarSyncWorkflow }
+export { ConnectorSyncWorkflow }
 export { DecideAnalysisWorkflow }
 export { GitHubRepoImportWorkflow }
 export { ExecutorMcpExecutionOwnerDirectory, ExecutorMcpSession }
@@ -388,7 +391,10 @@ const scheduledJobs: Record<
       })
     }
   },
-  [CALENDAR_SYNC_CRON]: scheduleCalendarSyncs,
+  [CALENDAR_SYNC_CRON]: async (env, scheduledTime) => {
+    await scheduleCalendarSyncs(env, scheduledTime)
+    await scheduleConnectorSyncs(env, scheduledTime)
+  },
   [MODEL_HEALTH_CHECK_CRON]: async (env) => {
     await runModelHealthCheck(env)
   },

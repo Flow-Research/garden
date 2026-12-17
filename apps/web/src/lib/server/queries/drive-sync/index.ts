@@ -1,5 +1,4 @@
 export {
-  deleteDriveSyncFolders,
   listDriveSyncFolders,
   replaceDriveSyncFolders,
   type DriveSyncFolderRow,

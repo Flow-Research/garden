@@ -1,0 +1,177 @@
+import { and, eq } from 'drizzle-orm'
+import { schema, type Db } from '@/lib/server/db'
+import type { ConnectorChoice, ConnectorSyncOwner } from './types'
+
+const ownerFilter = (
+  table:
+    | typeof schema.connectorSyncChoice
+    | typeof schema.connectorSyncRun
+    | typeof schema.connectorSyncItem,
+  owner: ConnectorSyncOwner,
+) =>
+  and(
+    eq(table.workspaceId, owner.workspaceId),
+    eq(table.userId, owner.userId),
+    eq(table.connector, owner.connector),
+  )
+
+export async function listConnectorChoices(
+  db: Db,
+  owner: ConnectorSyncOwner,
+): Promise<ConnectorChoice[]> {
+  return await db
+    .select({
+      sourceId: schema.connectorSyncChoice.sourceId,
+      name: schema.connectorSyncChoice.name,
+    })
+    .from(schema.connectorSyncChoice)
+    .where(ownerFilter(schema.connectorSyncChoice, owner))
+}
+
+export async function listConnectorItems(db: Db, owner: ConnectorSyncOwner) {
+  return await db
+    .select({
+      itemId: schema.connectorSyncItem.itemId,
+      version: schema.connectorSyncItem.version,
+      brainKey: schema.connectorSyncItem.brainKey,
+    })
+    .from(schema.connectorSyncItem)
+    .where(ownerFilter(schema.connectorSyncItem, owner))
+}
+
+export async function upsertConnectorItem(
+  db: Db,
+  owner: ConnectorSyncOwner,
+  item: { itemId: string; version: string; brainKey: string },
+) {
+  await db
+    .insert(schema.connectorSyncItem)
+    .values({
+      ...owner,
+      itemId: item.itemId,
+      version: item.version,
+      brainKey: item.brainKey,
+    })
+    .onConflictDoUpdate({
+      target: [
+        schema.connectorSyncItem.workspaceId,
+        schema.connectorSyncItem.userId,
+        schema.connectorSyncItem.connector,
+        schema.connectorSyncItem.itemId,
+      ],
+      set: {
+        version: item.version,
+        brainKey: item.brainKey,
+        updatedAt: new Date(),
+      },
+    })
+}
+
+export async function deleteConnectorItem(
+  db: Db,
+  owner: ConnectorSyncOwner,
+  itemId: string,
+) {
+  await db
+    .delete(schema.connectorSyncItem)
+    .where(
+      and(
+        ownerFilter(schema.connectorSyncItem, owner),
+        eq(schema.connectorSyncItem.itemId, itemId),
+      ),
+    )
+}
+
+export async function claimConnectorRun(
+  db: Db,
+  owner: ConnectorSyncOwner,
+  runId: string,
+): Promise<'claimed' | 'superseded'> {
+  await db
+    .insert(schema.connectorSyncRun)
+    .values({
+      ...owner,
+      runId,
+      status: 'syncing',
+      lastError: null,
+    })
+    .onConflictDoUpdate({
+      target: [
+        schema.connectorSyncRun.workspaceId,
+        schema.connectorSyncRun.userId,
+        schema.connectorSyncRun.connector,
+      ],
+      set: {
+        runId,
+        status: 'syncing',
+        lastError: null,
+        updatedAt: new Date(),
+      },
+    })
+  return 'claimed'
+}
+
+export async function finishConnectorRun(
+  db: Db,
+  owner: ConnectorSyncOwner,
+  runId: string,
+  status: 'idle' | 'failed' | 'needs_reconnect',
+  lastError: string | null,
+) {
+  await db
+    .update(schema.connectorSyncRun)
+    .set({
+      status,
+      lastError,
+      lastSyncedAt: status === 'idle' ? new Date() : undefined,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        ownerFilter(schema.connectorSyncRun, owner),
+        eq(schema.connectorSyncRun.runId, runId),
+      ),
+    )
+}
+
+export async function clearConnectorSync(db: Db, owner: ConnectorSyncOwner) {
+  await db
+    .delete(schema.connectorSyncItem)
+    .where(ownerFilter(schema.connectorSyncItem, owner))
+  await db
+    .delete(schema.connectorSyncRun)
+    .where(ownerFilter(schema.connectorSyncRun, owner))
+  await db
+    .delete(schema.connectorSyncChoice)
+    .where(ownerFilter(schema.connectorSyncChoice, owner))
+}
+
+export async function listConnectorSyncOwners(
+  db: Db,
+  connector: string,
+): Promise<ConnectorSyncOwner[]> {
+  const ownerColumns = {
+    workspaceId: schema.connectorSyncChoice.workspaceId,
+    userId: schema.connectorSyncChoice.userId,
+    connector: schema.connectorSyncChoice.connector,
+  }
+  const [choices, items] = await Promise.all([
+    db
+      .selectDistinct(ownerColumns)
+      .from(schema.connectorSyncChoice)
+      .where(eq(schema.connectorSyncChoice.connector, connector)),
+    db
+      .selectDistinct({
+        workspaceId: schema.connectorSyncItem.workspaceId,
+        userId: schema.connectorSyncItem.userId,
+        connector: schema.connectorSyncItem.connector,
+      })
+      .from(schema.connectorSyncItem)
+      .where(eq(schema.connectorSyncItem.connector, connector)),
+  ])
+  const owners = new Map<string, ConnectorSyncOwner>()
+  for (const row of [...choices, ...items]) {
+    owners.set(`${row.workspaceId}:${row.userId}:${row.connector}`, row)
+  }
+  return [...owners.values()]
+}

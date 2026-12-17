@@ -1,0 +1,91 @@
+---
+title: Connector sync into the Brain
+description: How Garden copies chosen personal connector content into private Brain Documents and keeps those copies current.
+status: current
+owner: Tunji
+last_reviewed: 2026-12-16
+---
+
+Design: [Reusable connector sync](../../proposals/c6-connector-sync-architecture.md).
+Product rules: [Syncing from connectors](../../proposals/c6-syncing-from-connectors.md).
+Drive folder choice: [Drive folder choice](./drive-sync.md).
+
+## What the feature does
+
+A member who chose sources on a personal connector gets private Brain
+Documents of the items Garden can turn into text. Later syncs skip
+unchanged items, refresh changed items, and delete copies that left the
+choice or the connection. Drive is the first adapter. Agents still read
+live connector tools during a run. C6 is the save path.
+
+## Why it works this way
+
+One Workflow owns every C6 run. The payload is workspace, member, and
+connector. A typed adapter registry loads Drive. Later apps add an
+adapter, not a second Workflow or Brain write path.
+
+Copies use canonical type `c6` and value
+`c6:<connector>:<userId>:<itemId>`. A C6 Drive copy does not overwrite a
+C7 notes Document keyed `gdrive:<fileId>`. Agent tools cannot write the
+`c6:` or `gdrive:` prefixes.
+
+The Drive adapter lists Google Docs in the chosen folders, including
+nested folders, and exports them as plain text. Other Drive files are
+skipped. Incremental Drive change tokens wait until those OpenAPI tools
+are on the personal connection. Until then each run lists the chosen
+folders and skips items whose `modifiedTime` matches the ledger.
+
+## Scope
+
+In scope:
+
+- Shared choice, run-state, and item ledger tables.
+- One connector sync Workflow and adapter registry.
+- Drive list, export, skip, update, delete, and disconnect cleanup.
+- Drive picker kept. Choice storage moved onto `connector_sync_choice`.
+
+Out of scope:
+
+- Gmail, GitHub content copy, and the open path.
+- Team or workspace sharing.
+- Changing C7 or Brain sync.
+
+## What the user sees
+
+1. They save a Drive folder choice. Garden starts a copy of Google Docs
+   in those folders.
+2. Chat search for that member can find the private Documents after the
+   copy finishes.
+3. An empty choice copies nothing and deletes earlier copies for that
+   connector.
+4. Disconnect deletes that member's C6 Drive copies and ledger.
+
+## Where it lives
+
+- Tables `connector_sync_choice`, `connector_sync_run`, and
+  `connector_sync_item` in `packages/db/src/schema/connector-sync.ts`.
+- Core `apps/web/src/lib/server/connector-sync/run.ts`.
+- Drive adapter `apps/web/src/lib/server/connector-sync/drive-adapter.ts`.
+- Workflow `apps/web/src/connector-sync-workflow.ts`.
+
+## Data and permissions
+
+Postgres stores choice ids, names, cursors, run ids, item ids, and
+versions. It stores no file text, titles, or emails. Only the signed-in
+member can read or write their rows. The Workflow reads Drive as that
+member. C6 writes `user` scope only. Preview stays off.
+
+## How to verify it
+
+Run the core and Drive reader tests. Save no folders and confirm search
+finds no C6 Document. Choose a folder with a Google Doc, wait for sync,
+and confirm that member can find it. Edit the Doc and confirm the next
+sync updates the copy. Disconnect Drive and confirm the copies are gone.
+Live Google proof needs a personal Drive connection.
+
+## Gaps and follow-up
+
+- Drive change-feed pulls.
+- Other text files besides Google Docs.
+- Gmail and GitHub adapters.
+- Shared drives in the folder picker.

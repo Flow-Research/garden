@@ -10,6 +10,8 @@ import { syncCapabilities } from '@/lib/server/capability-sync'
 import { mirrorExecutorConnection } from '@/lib/server/executor-engine/connection-mirror'
 import { appEnv } from '@/lib/server/env'
 import { startCalendarSync } from '@/lib/server/meeting-source/schedule'
+import { GOOGLE_DRIVE_CONNECTOR } from '@/lib/server/connector-sync/drive-adapter'
+import { startConnectorSync } from '@/lib/server/connector-sync/schedule'
 import { executorProgram } from '@/lib/server/executor-runtime'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 
@@ -108,6 +110,26 @@ export const settleOAuthCallback = Effect.fn('ExecutorOAuth.settleCallback')(
               ok: true,
               warning:
                 'Google Calendar is connected, but its first sync could not start. Garden will try again within an hour.',
+            }
+          }
+        }
+        if (String(connection.integration) === GOOGLE_DRIVE_CONNECTOR) {
+          const started = yield* Effect.promise(() =>
+            startConnectorSync(
+              appEnv,
+              {
+                workspaceId: input.identity.tenant,
+                userId: input.identity.subject,
+                connector: GOOGLE_DRIVE_CONNECTOR,
+              },
+              { kind: 'connect', mirroredAt },
+            ),
+          )
+          if (started.isErr()) {
+            connected = {
+              ok: true,
+              warning:
+                'Google Drive is connected, but its first copy could not start. Garden will try again within an hour.',
             }
           }
         }

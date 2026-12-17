@@ -16,6 +16,7 @@ const harness = vi.hoisted(() => ({
   reconcile: vi.fn(),
   modelHealthCheck: vi.fn(),
   calendarSync: vi.fn(),
+  connectorSync: vi.fn(),
 }))
 
 vi.mock('@tanstack/react-start/server-entry', () => ({ default: {} }))
@@ -42,9 +43,15 @@ vi.mock('@garden/agent-runtime', () => ({
 vi.mock('./calendar-sync-workflow', () => ({
   CalendarSyncWorkflow: class {},
 }))
+vi.mock('./connector-sync-workflow', () => ({
+  ConnectorSyncWorkflow: class {},
+}))
 vi.mock('@/lib/server/meeting-source/schedule', async (importOriginal) => ({
   ...(await importOriginal<typeof CalendarSchedule>()),
   scheduleCalendarSyncs: harness.calendarSync,
+}))
+vi.mock('@/lib/server/connector-sync/schedule', () => ({
+  scheduleConnectorSyncs: harness.connectorSync,
 }))
 vi.mock('./decide-analysis-workflow', () => ({
   DecideAnalysisWorkflow: class {},
@@ -487,6 +494,10 @@ describe('scheduled', () => {
     await fire(CALENDAR_SYNC_CRON)
 
     expect(harness.calendarSync).toHaveBeenCalledWith(
+      expect.anything(),
+      scheduledTime,
+    )
+    expect(harness.connectorSync).toHaveBeenCalledWith(
       expect.anything(),
       scheduledTime,
     )

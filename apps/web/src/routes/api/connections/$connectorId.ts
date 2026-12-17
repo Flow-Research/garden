@@ -50,7 +50,8 @@ import {
   connectionOwnershipLayer,
 } from '@/lib/server/executor-engine/connection-ownership'
 import { runExecutor, type GardenExecutor } from '@/lib/server/executor-runtime'
-import { clearDriveSyncSelection } from '@/lib/server/drive-sync/clear-selection-service'
+import { disconnectConnectorSync } from '@/lib/server/connector-sync/disconnect'
+import { GOOGLE_DRIVE_CONNECTOR } from '@/lib/server/connector-sync/drive-adapter'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 
 const logger = createGardenLogger({
@@ -705,13 +706,19 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
           (bodyResult.value.action === 'disconnect' ||
             bodyResult.value.action === 'delete')
         ) {
-          const cleared = await clearDriveSyncSelection(await appContext.db(), {
-            workspaceId: workspaceContext.workspaceId,
-            userId: workspaceContext.session.user.id,
-          })
-          if (cleared.isErr()) {
-            logger.warn('drive_sync.choice_clear_failed', {
+          const cleared = await disconnectConnectorSync(
+            appEnv,
+            await appContext.db(),
+            {
               workspaceId: workspaceContext.workspaceId,
+              userId: workspaceContext.session.user.id,
+              connector: GOOGLE_DRIVE_CONNECTOR,
+            },
+          )
+          if (cleared.isErr()) {
+            logger.warn('connector_sync.disconnect_failed', {
+              workspaceId: workspaceContext.workspaceId,
+              connector: GOOGLE_DRIVE_CONNECTOR,
               ...errorFields(cleared.error),
             })
           }

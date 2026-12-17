@@ -3,7 +3,7 @@ title: Environment variables and Worker bindings
 description: Every binding and environment variable the Garden web Worker uses, with its type, purpose, and where the code reads it.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-16
 ---
 
 The Garden web Worker is declared twice. `apps/web/wrangler.jsonc` configures local development. `alchemy.run.ts` provisions the deployed Worker for each target in `deploy-targets.mjs`. The runtime type for both is `AppEnv` in `apps/web/src/lib/server/env.ts`. Node tooling validates a subset through `parseServerEnv` and `getServerEnv` in `packages/env/src/index.ts`.
@@ -31,8 +31,9 @@ Durable Object migrations run from tag `v1` to `v11` in `apps/web/wrangler.jsonc
 | `DECIDE_ANALYSIS_WORKFLOW` | `DecideAnalysisWorkflow` | `garden-decide-analysis-workflow-local`  | Durable Decide analysis runs.                   | `apps/web/src/lib/server/decide-analysis/service.ts`                             |
 | `GITHUB_REPO_IMPORT_WORKFLOW` | `GitHubRepoImportWorkflow` | `garden-github-repo-import-workflow-local` | Imports a linked repository's open GitHub issues onto a Team board. | `apps/web/src/lib/server/team-repositories.ts` |
 | `CALENDAR_SYNC_WORKFLOW` | `CalendarSyncWorkflow` | `garden-calendar-sync-workflow-local` | Reads a member's primary Google Calendar and writes Meetings to the Brain. | `apps/web/src/lib/server/meeting-source/schedule.ts` |
+| `CONNECTOR_SYNC_WORKFLOW` | `ConnectorSyncWorkflow` | `garden-connector-sync-workflow-local` | Copies a member's chosen connector sources into private Brain Documents. | `apps/web/src/lib/server/connector-sync/schedule.ts` |
 
-Deployed Workflow names come from `workflowName`, `decideAnalysisWorkflowName`, `githubRepoImportWorkflowName`, and `calendarSyncWorkflowName` in `deploy-targets.mjs`.
+Deployed Workflow names come from `workflowName`, `decideAnalysisWorkflowName`, `githubRepoImportWorkflowName`, `calendarSyncWorkflowName`, and `connectorSyncWorkflowName` in `deploy-targets.mjs`.
 
 ## Storage
 
@@ -62,7 +63,7 @@ Deployed resource names come from `deploy-targets.mjs`. See [Deploy targets](./d
 | `0 8 * * *`     | `scheduledJobs` in `apps/web/src/server.ts` | Calls `runModelHealthCheck(env)`. See [Model health check](../concepts/features/model-health-check.md). |
 | `0 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Starts Calendar sync for members with a connected account, then expires Meeting access that Calendar no longer confirms. See [Google Calendar meeting source](../concepts/features/meeting-source.md). |
 
-The base schedules in `apps/web/wrangler.jsonc` and `alchemy.run.ts` match `scheduledJobs`, as checked by `apps/web/src/server.test.ts`. Alchemy omits the Calendar schedule and `CALENDAR_SYNC_WORKFLOW` on preview because preview shares staging's Postgres but has its own Executor credentials. A Cron pattern with no job logs `scheduled.unknown_cron` and runs nothing.
+The base schedules in `apps/web/wrangler.jsonc` and `alchemy.run.ts` match `scheduledJobs`, as checked by `apps/web/src/server.test.ts`. Alchemy omits the Calendar schedule, `CALENDAR_SYNC_WORKFLOW`, and `CONNECTOR_SYNC_WORKFLOW` on preview because preview shares staging's Postgres but has its own Executor credentials. A Cron pattern with no job logs `scheduled.unknown_cron` and runs nothing.
 
 ## Runtime variables and secrets
 
