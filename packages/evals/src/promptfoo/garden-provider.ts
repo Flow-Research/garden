@@ -1,111 +1,168 @@
+import { existsSync } from 'node:fs'
+import { unlink, writeFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { Result } from 'better-result'
 import { z } from 'zod'
 import { chatEvalTasks } from '../examples/chat-tasks.ts'
+import { issueRunTaskExample } from '../examples/issue-run-task.ts'
 import { evalConfigurationSchema } from '../index.ts'
 import {
   createInvalidChatTrialReport,
   runChatTask,
 } from '../runner/chat-task.ts'
-import { createTrialIdentity } from '../runner/issue-run.ts'
+import {
+  createInvalidTrialReport,
+  createTrialIdentity,
+  runIssueRunTask,
+} from '../runner/issue-run.ts'
+import { nightlyBudgetSchema, resetReceiptSchema } from './nightly-config.ts'
 
-const positiveMillisecondsSchema = z
-  .string()
-  .regex(/^\d+$/)
-  .transform(Number)
-  .pipe(evalConfigurationSchema.shape.deadlineMs)
+const contextSchema = z.object({ vars: z.record(z.string(), z.unknown()) })
 
-const providerEnvironmentSchema = z.object({
-  GARDEN_EVAL_BASE_URL: evalConfigurationSchema.shape.baseUrl,
-  GARDEN_EVAL_WORKSPACE_ID: evalConfigurationSchema.shape.workspaceId,
-  GARDEN_EVAL_AGENT_ID: evalConfigurationSchema.shape.agentId,
-  GARDEN_EVAL_SESSION_COOKIE: z
-    .string()
-    .min(1)
-    .refine((value) => !/[\r\n]/.test(value)),
-  GARDEN_EVAL_DEADLINE_MS: positiveMillisecondsSchema,
-  GARDEN_EVAL_POLL_INTERVAL_MS: positiveMillisecondsSchema,
-})
+function invalid(message: string, taskId?: string) {
+  return {
+    output: '',
+    metadata: {
+      garden: {
+        taskId,
+        outcome: 'invalid',
+        invalidReason: 'fixture_setup_failed',
+        diagnostic: { message },
+        checks: [],
+      },
+    },
+  }
+}
 
-const providerContextSchema = z.object({
-  vars: z.record(z.string(), z.unknown()),
-})
-
-/**
- * Adapts versioned Garden chat tasks to Promptfoo's provider API. Promptfoo
- * owns case execution and reports. Garden owns task fixtures, public runtime
- * calls, evidence, and the three trial outcomes. References: Promptfoo's
- * JavaScript provider contract and `packages/evals/src/runner/chat-task.ts`.
- */
+/** Exercises each Garden task with the setup created by its own reset. */
 export default class GardenProvider {
   id() {
-    return 'garden-chat'
+    return 'garden'
   }
 
-  /**
-   * Runs a registered Garden task and returns its safe report as metadata.
-   * Before this adapter, Promptfoo could not exercise Garden's chat runtime.
-   * References: Promptfoo's JavaScript provider contract and Garden's chat API.
-   */
   async callApi(
     _prompt: string,
     context: unknown,
-  ): Promise<Record<string, unknown>> {
-    const parsedContext = providerContextSchema.safeParse(context)
-    const taskId = parsedContext.success
-      ? z.string().min(1).safeParse(parsedContext.data.vars.taskId)
-      : null
-    const task =
-      taskId?.success === true ? chatEvalTasks.get(taskId.data) : undefined
-    if (!task) {
-      return { error: 'Promptfoo named an unknown Garden chat task.' }
+    options?: { abortSignal?: AbortSignal },
+  ) {
+    const parsed = contextSchema.safeParse(context)
+    if (!parsed.success)
+      return invalid('Promptfoo did not supply Garden trial variables.')
+    const vars = parsed.data.vars
+    const taskId = typeof vars.taskId === 'string' ? vars.taskId : undefined
+    if (typeof vars.resetError === 'string')
+      return invalid(vars.resetError, taskId)
+    const chat = taskId ? chatEvalTasks.get(taskId) : undefined
+    const issue =
+      taskId === issueRunTaskExample.taskId ? issueRunTaskExample : undefined
+    const task = chat?.definition ?? issue
+    if (!task) return invalid('Promptfoo named an unknown Garden task.')
+    const receipt = resetReceiptSchema.safeParse({
+      agentId: vars.agentId,
+      workspaceId: vars.workspaceId,
+      resetStartedAt: vars.resetStartedAt,
+      resetMs: vars.resetMs,
+    })
+    const repeat = z.number().int().positive().safeParse(vars.repeat)
+    const budget = nightlyBudgetSchema.safeParse(process.env)
+    const runDir = process.env.EVAL_NIGHTLY_RUN_DIRECTORY
+    const sessionCookie = process.env.GARDEN_EVAL_SESSION_COOKIE
+    const signal = options?.abortSignal
+    if (
+      !receipt.success ||
+      !repeat.success ||
+      !budget.success ||
+      !runDir ||
+      !sessionCookie ||
+      /[\r\n]/.test(sessionCookie) ||
+      signal?.aborted
+    ) {
+      return invalid(
+        'Nightly provider setup, reset receipt, or step signal is invalid.',
+        taskId,
+      )
     }
-
-    const environment = providerEnvironmentSchema.safeParse(process.env)
-    if (!environment.success) {
-      return {
-        error:
-          'Set valid GARDEN_EVAL_BASE_URL, workspace, agent, session cookie, deadline, and poll interval values.',
-      }
-    }
-
     const configuration = evalConfigurationSchema.safeParse({
-      baseUrl: environment.data.GARDEN_EVAL_BASE_URL,
-      workspaceId: environment.data.GARDEN_EVAL_WORKSPACE_ID,
-      agentId: environment.data.GARDEN_EVAL_AGENT_ID,
-      deadlineMs: environment.data.GARDEN_EVAL_DEADLINE_MS,
-      pollIntervalMs: environment.data.GARDEN_EVAL_POLL_INTERVAL_MS,
+      baseUrl: process.env.GARDEN_EVAL_BASE_URL,
+      workspaceId: receipt.data.workspaceId,
+      agentId: receipt.data.agentId,
+      deadlineMs: budget.data.GARDEN_EVAL_DEADLINE_MS,
+      pollIntervalMs: budget.data.GARDEN_EVAL_POLL_INTERVAL_MS,
     })
-    if (!configuration.success) {
-      return { error: 'The Garden chat eval configuration is invalid.' }
-    }
-
+    if (!configuration.success)
+      return invalid('Garden provider configuration was refused.', taskId)
+    const config = { ...configuration.data, sessionCookie, signal }
     const identity = createTrialIdentity({
-      taskId: task.definition.taskId,
-      taskVersion: task.definition.version,
-    })
-    const execution = await runChatTask({
-      task,
-      identity,
-      config: {
-        ...configuration.data,
-        sessionCookie: environment.data.GARDEN_EVAL_SESSION_COOKIE,
-      },
-    })
-    const providerResult = execution.match({
-      ok: (value) => ({ report: value.report, response: value.response }),
-      err: (error) => ({
-        report: createInvalidChatTrialReport({
-          task,
-          identity,
-          configuration: configuration.data,
-          error,
-        }),
-        response: '',
-      }),
+      taskId: task.taskId,
+      taskVersion: task.version,
+      repetition: repeat.data,
     })
 
-    return {
-      output: providerResult.response,
-      metadata: { garden: providerResult.report },
-    }
+    const active = resolve(runDir, 'provider-active')
+    const poison = resolve(runDir, 'reset-poisoned')
+    const resetActive = resolve(runDir, 'reset-active')
+    const result = await Result.tryPromise({
+      try: async () => {
+        if (existsSync(poison) || existsSync(resetActive)) {
+          return invalid('Earlier eval work was not confirmed stopped.', taskId)
+        }
+        await writeFile(active, task.taskId, { flag: 'wx' })
+        if (signal?.aborted || existsSync(poison) || existsSync(resetActive)) {
+          await unlink(active)
+          return invalid(
+            'The step was aborted or earlier eval work is active.',
+            taskId,
+          )
+        }
+        const outcome = chat
+          ? (await runChatTask({ task: chat, identity, config })).match({
+              ok: ({ report, response }) => ({
+                report,
+                output: response,
+                unconfirmed: false,
+              }),
+              err: (error) => ({
+                report: createInvalidChatTrialReport({
+                  task: chat,
+                  identity,
+                  configuration: configuration.data,
+                  error,
+                }),
+                output: '',
+                unconfirmed: error.cleanupUnconfirmed === true,
+              }),
+            })
+          : (await runIssueRunTask({ task, identity, config })).match({
+              ok: (report) => ({ report, output: '', unconfirmed: false }),
+              err: (error) => ({
+                report: createInvalidTrialReport({
+                  identity,
+                  configuration: configuration.data,
+                  error,
+                }),
+                output: '',
+                unconfirmed: error.cleanupUnconfirmed === true,
+              }),
+            })
+
+        if (outcome.unconfirmed) {
+          await writeFile(
+            poison,
+            'Garden trial cleanup could not be confirmed.\n',
+          )
+        }
+        await unlink(active)
+        return {
+          output: outcome.output,
+          metadata: { garden: { ...outcome.report, ...receipt.data } },
+        }
+      },
+      // An unexpected failure after claiming the provider keeps the marker.
+      catch: () => 'Garden provider stopped before cleanup could be confirmed.',
+    })
+    return result.match({
+      ok: (report) => report,
+      err: (message) => invalid(message, taskId),
+    })
   }
 }

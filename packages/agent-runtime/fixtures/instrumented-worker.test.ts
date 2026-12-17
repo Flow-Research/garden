@@ -1,5 +1,12 @@
+import { access, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { missingNativeBoundaries, tempFolderPlan } from './instrumented-worker'
+import {
+  finishCaseDirectory,
+  missingNativeBoundaries,
+  tempFolderPlan,
+} from './instrumented-worker'
 
 describe('native coverage receipt integrity', () => {
   const expected = [
@@ -123,3 +130,18 @@ describe('temp folder plan', () => {
     })
   })
 })
+
+describe.skipIf(process.env.GARDEN_ITEST_KEEP_TMP === '1')(
+  'case folder on disk',
+  () => {
+    it('removes a failed case folder and its contents', async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'garden-g06-case-'))
+      await mkdir(join(directory, 'nested'))
+      await writeFile(join(directory, 'nested', 'log.txt'), 'case output')
+
+      await finishCaseDirectory(directory, true)
+
+      await expect(access(directory)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+  },
+)
