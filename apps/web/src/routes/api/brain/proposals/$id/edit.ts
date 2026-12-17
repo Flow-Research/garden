@@ -73,7 +73,10 @@ export const editBrainProposal = async ({
 
   const [proposal] = updated
   if (proposal === undefined) {
-    return json({ error: 'Proposal is unavailable or review version is stale' }, 409)
+    return json(
+      { error: 'Proposal is unavailable or review version is stale' },
+      409,
+    )
   }
 
   return json({ ok: true, proposal })

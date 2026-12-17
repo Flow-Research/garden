@@ -319,7 +319,9 @@ describe('createBrainWriteBackTools user scope without user context', () => {
     const values = vi.fn().mockReturnValue({
       onConflictDoNothing: vi.fn().mockReturnValue({ returning }),
     })
-    mockGetPooledDb.mockReturnValue({ insert: vi.fn().mockReturnValue({ values }) })
+    mockGetPooledDb.mockReturnValue({
+      insert: vi.fn().mockReturnValue({ values }),
+    })
     const tools = createBrainWriteBackTools({
       env: {},
       ai: { run: async () => ({ data: [] }) },

@@ -133,7 +133,9 @@ const proposeInputSchema = z
     proposalType: z
       .enum(['knowledge', 'decision'])
       .optional()
-      .describe('Use decision for a meeting decision; otherwise use knowledge.'),
+      .describe(
+        'Use decision for a meeting decision; otherwise use knowledge.',
+      ),
     sourceMeetingItemId: z.string().trim().min(1).optional(),
     supportingPassage: z.string().trim().min(1).max(10000).optional(),
     links: z
@@ -289,7 +291,10 @@ export function createBrainWriteBackTools(
                     hit.item.type === 'meeting',
                 )
           if (sourceMeeting === undefined)
-            return { ok: false, error: 'Decision source meeting is not readable.' }
+            return {
+              ok: false,
+              error: 'Decision source meeting is not readable.',
+            }
         }
         const duplicateCheck = await Effect.runPromise(
           Effect.flatMap(Brain, (brain) =>

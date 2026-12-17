@@ -36,4 +36,3 @@ export const brainWriteProposalPayloadSchema = z.discriminatedUnion(
 export type BrainWriteProposalPayload = z.infer<
   typeof brainWriteProposalPayloadSchema
 >
-

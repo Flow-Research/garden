@@ -76,7 +76,7 @@ const proposalRow = () => ({
   claim: 'Alice prefers short replies.',
   kind: 'preference',
   confidence: 0.9,
-    scope: { kind: 'user' as const, userId: ownerId },
+  scope: { kind: 'user' as const, userId: ownerId },
   assignedReviewerId: ownerId,
   status: 'pending',
 })
