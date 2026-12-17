@@ -36,7 +36,10 @@ export function foldersById(folders: readonly DriveSyncFolder[]) {
   return new Map(folders.map((folder) => [folder.folderId, folder]))
 }
 
-/** Keeps unsaved checks and applies the latest saved ancestry for markers. */
+/**
+ * Fills missing marker ancestry from the saved choice. Leaves branch-supplied
+ * `topLevelFolderId` alone so a recheck is not overwritten.
+ */
 export function withSavedAncestry(
   selected: ReadonlyMap<string, DriveSyncFolder>,
   savedFolders: readonly DriveSyncFolder[],
@@ -44,6 +47,7 @@ export function withSavedAncestry(
   const saved = foldersById(savedFolders)
   const next = new Map(selected)
   for (const [folderId, folder] of selected) {
+    if (folder.topLevelFolderId !== undefined) continue
     const latest = saved.get(folderId)
     if (latest?.topLevelFolderId === undefined) continue
     next.set(folderId, {

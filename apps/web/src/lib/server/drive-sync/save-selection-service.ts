@@ -136,7 +136,6 @@ export async function saveDriveSyncSelection(
       await withConnectorOwnerLock(db, owner, async (tx) => {
         const current = await readChoiceEpoch(tx, input)
         if (
-          current.runId?.startsWith('disconnect:') ||
           current.runId !== epoch.value.runId ||
           current.choiceKey !== epoch.value.choiceKey
         ) {

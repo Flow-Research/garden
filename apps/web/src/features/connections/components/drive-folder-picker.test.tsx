@@ -205,12 +205,11 @@ describe('DriveFolderPicker', () => {
     expect(await screen.findByText('Later')).toBeTruthy()
   })
 
-  it('applies saved ancestry without dropping unsaved checks', () => {
+  it('fills missing saved ancestry without dropping unsaved checks', () => {
     const selected = foldersById([
       {
         folderId: 'nested-1',
         name: '05-market',
-        topLevelFolderId: 'folder-a',
       },
       { folderId: 'unsaved', name: 'New', topLevelFolderId: 'folder-a' },
     ])
@@ -223,5 +222,23 @@ describe('DriveFolderPicker', () => {
     ])
     expect(merged.get('nested-1')?.topLevelFolderId).toBe('folder-b')
     expect(merged.get('unsaved')?.topLevelFolderId).toBe('folder-a')
+  })
+
+  it('keeps branch ancestry over saved ancestry', () => {
+    const selected = foldersById([
+      {
+        folderId: 'nested-1',
+        name: '05-market',
+        topLevelFolderId: 'folder-a',
+      },
+    ])
+    const merged = withSavedAncestry(selected, [
+      {
+        folderId: 'nested-1',
+        name: '05-market',
+        topLevelFolderId: 'folder-b',
+      },
+    ])
+    expect(merged.get('nested-1')?.topLevelFolderId).toBe('folder-a')
   })
 })

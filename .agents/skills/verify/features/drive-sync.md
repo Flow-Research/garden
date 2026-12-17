@@ -12,7 +12,9 @@
 - Reopening a folder lists its current Drive children.
 - Checks stay locked while Save folder choice is in flight.
 - A save started before disconnect cannot restore the cleared choice.
-- Disconnecting Drive clears the saved rows.
+- An empty save started before disconnect still fails after the disconnect tombstone lands.
+- Disconnecting Drive clears the saved rows and keeps the disconnect run tombstone.
+- Nested marker circles keep branch ancestry when saved ancestry also refreshes.
 - Workspace Drive does not show the picker.
 
 ## How to get to it (user POV)

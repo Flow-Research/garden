@@ -114,7 +114,8 @@ describe('saveDriveSyncSelection', () => {
       // Epoch before confirm: empty run row, then one saved folder.
       if (reads === 1) return []
       if (reads === 2) return [{ folderId: 'folder-1' }]
-      // Under the owner lock after disconnect: empty run and empty choice.
+      // Under the owner lock after disconnect: tombstone run, empty choice.
+      if (reads === 3) return [{ runId: 'disconnect:abc' }]
       return []
     }
     withConnectorOwnerLock.mockImplementation(
@@ -133,5 +134,58 @@ describe('saveDriveSyncSelection', () => {
 
     expect(result.isErr() && result.error.status).toBe(409)
     expect(result.isErr() && result.error.message).toContain('changed')
+  })
+
+  it('rejects a stale empty save after disconnect leaves a run tombstone', async () => {
+    let reads = 0
+    const where = async () => {
+      reads += 1
+      // Epoch before confirm: never synced, empty choice.
+      if (reads <= 2) return []
+      // Under the lock: disconnect tombstone still present, choice still empty.
+      if (reads === 3) return [{ runId: 'disconnect:abc' }]
+      return []
+    }
+    withConnectorOwnerLock.mockImplementation(
+      async (
+        _db: unknown,
+        _owner: unknown,
+        run: (tx: unknown) => Promise<unknown>,
+      ) => run(selectDb(where)),
+    )
+
+    const result = await saveDriveSyncSelection(selectDb(where) as Db, {
+      workspaceId: 'ws',
+      userId: 'user',
+      folders: [],
+    })
+
+    expect(result.isErr() && result.error.status).toBe(409)
+    expect(result.isErr() && result.error.message).toContain('changed')
+  })
+
+  it('allows a fresh save that already sees the disconnect tombstone', async () => {
+    let reads = 0
+    const where = async () => {
+      reads += 1
+      // Odd reads are run rows; even reads are choice rows.
+      if (reads % 2 === 1) return [{ runId: 'disconnect:abc' }]
+      return []
+    }
+    withConnectorOwnerLock.mockImplementation(
+      async (
+        _db: unknown,
+        _owner: unknown,
+        run: (tx: unknown) => Promise<unknown>,
+      ) => run(selectDb(where)),
+    )
+
+    const result = await saveDriveSyncSelection(selectDb(where) as Db, {
+      workspaceId: 'ws',
+      userId: 'user',
+      folders: [],
+    })
+
+    expect(result.isOk()).toBe(true)
   })
 })

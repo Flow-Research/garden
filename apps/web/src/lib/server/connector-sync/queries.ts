@@ -182,6 +182,10 @@ export async function finishConnectorRun(
     )
 }
 
+/**
+ * Clears choice and item ledger. Keeps the run row so a disconnect
+ * tombstone (`disconnect:…`) still fences a stale folder save.
+ */
 export async function clearConnectorSync(
   db: ConnectorSyncStore,
   owner: ConnectorSyncOwner,
@@ -189,9 +193,6 @@ export async function clearConnectorSync(
   await db
     .delete(schema.connectorSyncItem)
     .where(ownerFilter(schema.connectorSyncItem, owner))
-  await db
-    .delete(schema.connectorSyncRun)
-    .where(ownerFilter(schema.connectorSyncRun, owner))
   await db
     .delete(schema.connectorSyncChoice)
     .where(ownerFilter(schema.connectorSyncChoice, owner))
