@@ -157,7 +157,11 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
   })
   const resolveMutation = useMutation({
     mutationFn: (action: 'approve' | 'reject') =>
-      api.resolveBrainProposal({ id: proposalId ?? '', action }),
+      api.resolveBrainProposal({
+        id: proposalId ?? '',
+        action,
+        ...(proposalType === 'decision' ? { reviewVersion } : {}),
+      }),
     onSuccess: invalidate,
     onError: () => toast.error('Failed to update knowledge proposal'),
   })
@@ -176,7 +180,10 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
       )}
       {editing ? (
         <div className="space-y-2">
-          <Textarea value={claim} onChange={(event) => setClaim(event.target.value)} />
+          <Textarea
+            value={claim}
+            onChange={(event) => setClaim(event.target.value)}
+          />
           {proposalType === 'decision' && (
             <>
               <Input
@@ -193,7 +200,9 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
           )}
         </div>
       ) : (
-        <p className="whitespace-pre-wrap text-sm text-foreground">{item.body}</p>
+        <p className="whitespace-pre-wrap text-sm text-foreground">
+          {item.body}
+        </p>
       )}
       <div className="flex items-center gap-2">
         {proposalType === 'decision' && !editing && (
@@ -213,7 +222,9 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
         <Button
           size="sm"
           onClick={() => resolveMutation.mutate('approve')}
-          disabled={resolveMutation.isPending || editMutation.isPending || editing}
+          disabled={
+            resolveMutation.isPending || editMutation.isPending || editing
+          }
         >
           Approve
         </Button>
@@ -221,7 +232,9 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
           size="sm"
           variant="outline"
           onClick={() => resolveMutation.mutate('reject')}
-          disabled={resolveMutation.isPending || editMutation.isPending || editing}
+          disabled={
+            resolveMutation.isPending || editMutation.isPending || editing
+          }
         >
           Reject
         </Button>

@@ -31,7 +31,9 @@ export function markAllInboxRead(): Promise<{ count: number }> {
 }
 
 export function archiveAllInbox(): Promise<{ count: number }> {
-  return getApiTransport().request('/api/inbox/archive-all', { method: 'POST' })
+  return getApiTransport().request('/api/inbox/archive-all', {
+    method: 'POST',
+  })
 }
 
 export function archiveAllReadInbox(): Promise<{ count: number }> {
@@ -54,6 +56,7 @@ export function archiveCompletedInbox(): Promise<{ count: number }> {
 export function resolveBrainProposal(args: {
   id: string
   action: 'approve' | 'reject'
+  reviewVersion?: number
 }): Promise<{
   ok: true
   status: string
@@ -62,7 +65,12 @@ export function resolveBrainProposal(args: {
     `/api/brain/proposals/${encodeURIComponent(args.id)}/resolve`,
     {
       method: 'POST',
-      body: JSON.stringify({ action: args.action }),
+      body: JSON.stringify({
+        action: args.action,
+        ...(args.reviewVersion === undefined
+          ? {}
+          : { reviewVersion: args.reviewVersion }),
+      }),
     },
   )
 }
