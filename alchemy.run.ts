@@ -192,9 +192,9 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
   // The Brain sync drain cron is per target and never runs locally.
   // Cloudflare replaces a Worker's crons with the full list it is given.
   crons: [
-    ...['0 */12 * * *', '0 8 * * *', '0 * * * *'].filter(
-      (cron) => calendarSyncEnabled || cron !== '0 * * * *',
-    ),
+    '0 */12 * * *',
+    '0 8 * * *',
+    ...(calendarSyncEnabled ? ['*/5 * * * *', '0 * * * *'] : []),
     ...(deployTarget.brainSyncCron === null
       ? []
       : [deployTarget.brainSyncCron]),
