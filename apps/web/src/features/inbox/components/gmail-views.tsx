@@ -1,4 +1,5 @@
 import { ApiError } from '@/lib/api'
+import { useWorkspaceId } from '@garden/app-state/hooks'
 import { executorOAuthStartUrl } from '@/lib/api/executor'
 import type {
   GmailDraftSummary,
@@ -138,6 +139,7 @@ export function GmailDetail({
 }
 
 export function GmailConnectPrompt() {
+  const wsId = useWorkspaceId()
   return (
     <div className="flex h-full w-full items-center justify-center px-6">
       <div className="flex max-w-sm flex-col items-center text-center">
@@ -152,7 +154,7 @@ export function GmailConnectPrompt() {
           className="mt-4"
           onClick={() => {
             window.location.assign(
-              executorOAuthStartUrl('google_gmail', 'user'),
+              executorOAuthStartUrl('google_gmail', 'user', wsId),
             )
           }}
         >

@@ -6,10 +6,8 @@ import {
 } from '@/lib/server/validation/issues'
 import {
   badRequest,
-  requireSession,
   requireWorkspaceAccess,
-  resolveWorkspaceId,
-  unauthorized,
+  requireWorkspaceContext,
 } from '@/lib/server/control-plane'
 import { isWorkspaceManager } from '@/lib/server/team-access'
 import { searchWorkspaceIssues } from '@/lib/server/issues/search-service'
@@ -20,14 +18,12 @@ export const Route = createFileRoute('/api/issues/search')({
     handlers: {
       GET: async ({ context, request }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) return Response.json({ issues: [], total: 0 })
+        const workspaceContext = await requireWorkspaceContext(appContext, {
+          missingWorkspaceResponse: () =>
+            Response.json({ issues: [], total: 0 }),
+        })
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const workspaceAccess = await requireWorkspaceAccess(
           appContext,

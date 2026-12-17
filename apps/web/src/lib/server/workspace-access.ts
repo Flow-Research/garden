@@ -22,11 +22,14 @@ export type SkillWorkspaceContext = {
 export interface WorkspaceAccessService {
   readonly currentOptional: () => Effect.Effect<
     SkillWorkspaceContext | null,
-    SkillUnauthorizedError | SkillOperationError
+    SkillUnauthorizedError | SkillForbiddenError | SkillOperationError
   >
   readonly current: () => Effect.Effect<
     SkillWorkspaceContext,
-    SkillUnauthorizedError | SkillNotFoundError | SkillOperationError
+    | SkillUnauthorizedError
+    | SkillNotFoundError
+    | SkillForbiddenError
+    | SkillOperationError
   >
   readonly require: (
     workspaceId: string,
@@ -113,12 +116,18 @@ export const workspaceAccessLayer = Layer.effect(
       function* () {
         const activeSession = yield* session()
         const userId = activeSession.user.id
-        const query = request.request.url.split('?', 2)[1] ?? ''
+        // `||`, not `??`: a blank header reads as '' and must not hide `workspace_id`.
         const explicit =
-          request.request.headers.get('X-Workspace-ID') ??
-          new URLSearchParams(query).get('workspace_id')
+          request.request.headers.get('X-Workspace-ID') ||
+          new URL(request.request.url).searchParams.get('workspace_id')
 
-        if (explicit && (yield* membership(explicit, userId))) {
+        // A named workspace is binding, matching `requireWorkspaceContext`.
+        if (explicit) {
+          if (!(yield* membership(explicit, userId))) {
+            return yield* new SkillForbiddenError({
+              message: 'Workspace access denied',
+            })
+          }
           return { workspaceId: explicit, userId }
         }
 

@@ -138,7 +138,7 @@ export function ComposerConnectApps(): ReactElement | null {
   const authorizeInPopup = (slug: string, name: string) => {
     endOAuthAttempt()
     const popup = window.open(
-      executorOAuthStartUrl(slug, 'user'),
+      executorOAuthStartUrl(slug, 'user', wsId),
       'executor-oauth',
       'popup=yes,width=620,height=760',
     )

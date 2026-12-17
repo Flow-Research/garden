@@ -1,11 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
-import {
-  badRequest,
-  requireSession,
-  resolveWorkspaceId,
-  unauthorized,
-} from '@/lib/server/control-plane'
+import { badRequest, requireWorkspaceContext } from '@/lib/server/control-plane'
 import { appEnv } from '@/lib/server/env'
 import { createGitHubSetupState } from '@/lib/server/github-app'
 import {
@@ -24,14 +19,11 @@ export const Route = createFileRoute('/api/github/identity/start')({
     handlers: {
       GET: async ({ context, request }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) return badRequest('Workspace not found')
+        const workspaceContext = await requireWorkspaceContext(appContext, {
+          missingWorkspaceResponse: () => badRequest('Workspace not found'),
+        })
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const clientId = appEnv.GITHUB_CLIENT_ID?.trim()
         if (!clientId || !appEnv.GITHUB_CLIENT_SECRET?.trim()) {
