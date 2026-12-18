@@ -259,6 +259,7 @@ const notesRows = (fileIds: readonly string[], occurredAt = new Date()) =>
     meetingKey: `gcal:${fileId}`,
     fileId,
     leadUserId: userId,
+    organizerUserId: userId,
     calendarKey: primary.key,
     googleEventId: fileId,
     occurredAt,
@@ -294,7 +295,8 @@ function mockNotesSources(audience = [userId]) {
         type: 'meeting',
         label: 'Test',
         indexed: false,
-        scope: { kind: 'members', userIds: audience },
+        scope: { kind: 'org' },
+        attendeeUserIds: audience,
         origin: {
           actor: { _tag: 'Human', userId },
           at: DateTime.makeUnsafe('2026-12-10'),
@@ -441,7 +443,8 @@ describe('Calendar sync', () => {
     await expect(
       runWorkflow(
         (name, result) => {
-          if (name.startsWith('notes-')) steps.set(name, result)
+          if (name.startsWith('notes-') || name === 'publish-meeting-approvals')
+            steps.set(name, result)
         },
         { notes: 'fresh' },
       ),
@@ -457,6 +460,7 @@ describe('Calendar sync', () => {
     expect(steps.get('notes-page-1-keys')).toEqual([
       { meetingKey: 'gcal:good-49', fileId: 'good-49' },
     ])
+    expect(steps.has('publish-meeting-approvals')).toBe(true)
     expect(JSON.stringify([...steps])).not.toMatch(/Private|@example/)
   })
 
@@ -588,6 +592,30 @@ describe('Calendar sync', () => {
           Effect.succeed({ kind: 'skipped', reason: 'reader_ineligible' }),
         )
       },
+    },
+    {
+      reason: 'organizer_changed',
+      level: 'info',
+      arrange: () =>
+        getEvent.mockImplementation((_calendar, id) =>
+          Effect.succeed({
+            kind: 'ok',
+            value: {
+              id,
+              iCalUID: id,
+              start: { date: '2026-12-10' },
+              organizer: { email: 'another@example.test' },
+              attendees: [{ email: `${userId}@example.test`, self: true }],
+              attachments: [
+                {
+                  fileId: id,
+                  title: 'Test - Notes by Gemini',
+                  mimeType: 'application/vnd.google-apps.document',
+                },
+              ],
+            },
+          }),
+        ),
     },
     {
       reason: 'attachment_removed',
