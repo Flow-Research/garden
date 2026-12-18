@@ -168,19 +168,6 @@ export function resolveMeetingExtraction(input: {
     if (!members.some((candidate) => candidate.userId === readerUserId))
       return Result.ok(unavailable)
 
-    const notes = yield* Result.await(
-      Result.tryPromise({
-        try: () =>
-          Effect.runPromise(readLinkedNotes(brain, source, readerUserId)),
-        catch: () =>
-          new MeetingResolutionError({
-            service: 'brain',
-            message: 'Could not read linked meeting notes.',
-          }),
-      }),
-    )
-    if (notes.kind === 'ineligible') return Result.ok(notes)
-
     // Count attachments in the ledger, including ones hidden from this reader.
     // A visible edge alone cannot establish which Meeting a passage belongs to.
     const attachments = yield* Result.await(
@@ -216,6 +203,22 @@ export function resolveMeetingExtraction(input: {
       )
     )
       return Result.ok(unavailable)
+
+    // A narrowing save clears its pending audience only after updating Brain.
+    // Read scopes after the ledger so a cleared restriction is already visible.
+    const notes = yield* Result.await(
+      Result.tryPromise({
+        try: () =>
+          Effect.runPromise(readLinkedNotes(brain, source, readerUserId)),
+        catch: () =>
+          new MeetingResolutionError({
+            service: 'brain',
+            message: 'Could not read linked meeting notes.',
+          }),
+      }),
+    )
+    if (notes.kind === 'ineligible') return Result.ok(notes)
+
     if (attachments.length > 1)
       return Result.ok({
         kind: 'ineligible',

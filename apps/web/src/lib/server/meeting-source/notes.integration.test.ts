@@ -1783,6 +1783,38 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         expect(await resolve({ readerUserId: tunde.id })).toEqual(unavailable)
       })
 
+      it('keeps a pending restriction when the save finishes during the graph read', async () => {
+        const { context, resolve } = await prepare()
+        const { db, brain, ada, workspaceId, write, event } = context
+        await db
+          .update(calendarMeeting)
+          .set({ pendingUserIds: [ada.id] })
+          .where(eq(calendarMeeting.workspaceId, workspaceId))
+
+        const result = await resolve({
+          brain: {
+            ...brain,
+            neighborhood: (args) =>
+              brain.neighborhood(args).pipe(
+                Effect.tap(() =>
+                  Effect.promise(() =>
+                    write(
+                      ada.id,
+                      event(ada.id, {
+                        attendees: [{ email: ada.email, self: true }],
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+          },
+        })
+        expect(result).toMatchObject({
+          kind: 'validated',
+          actionItems: [{ sourceAccess: 'denied' }],
+        })
+      })
+
       it('holds shared findings for both Meetings and never widens the private audience', async () => {
         const { context, input, resolve } = await prepare()
         const { ada, tunde, third, event, write } = context

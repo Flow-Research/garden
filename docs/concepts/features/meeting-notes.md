@@ -165,7 +165,7 @@ Garden compares full display names and the first word of each name across all cu
 
 `resolveMeetingExtraction` in `apps/web/src/lib/server/meeting-source/resolution.ts` takes a current reader, workspace, Meeting key, live Document key, expected Drive modification time and the extraction. Calendar sync does not call it. Each call checks current membership and Brain access to both ends of the `HAS_NOTES` link. A workspace-visible Meeting or approved snapshot cannot grant access to the live text.
 
-Garden checks the attachment in `meeting_notes`, including any pending audience restriction. It rejects missing, detached, cancelled or empty sources. With several current attachments, the Meeting key alone cannot tie a passage to one Meeting. The result is `ambiguous_meeting` even if only one Meeting is visible. Ineligible results contain no passages.
+Garden checks the attachment in `meeting_notes` before reading Brain scopes. It applies any pending audience restriction it read, even if the save finishes during the Brain read. It rejects missing, detached, cancelled or empty sources. With several current attachments, the Meeting key alone cannot tie a passage to one Meeting. The result is `ambiguous_meeting` even if only one Meeting is visible. Ineligible results contain no passages.
 
 The supplied time must match both the attachment checkpoint and the Document’s `occurredAt`. Garden checks every quote and owner phrase again against that body. This check cannot detect a same-time replacement that retains all quoted text. It does not consume change events or use Brain revisions as content versions.
 
