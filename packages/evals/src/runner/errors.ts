@@ -1,5 +1,5 @@
 import { TaggedError } from 'better-result'
-import type { TrialInvalidReason } from '../index.ts'
+import type { IssueRunStatus, TrialInvalidReason } from '../index.ts'
 
 export type GardenEvalStage =
   | 'fixture_setup'
@@ -21,6 +21,8 @@ export class GardenEvalError extends TaggedError('GardenEvalError')<{
   issueId?: string
   threadId?: string
   runId?: string
+  /** The last issue-run status Garden returned before the runner stopped. */
+  runStatus?: IssueRunStatus
   cleanupUnconfirmed?: boolean
   cause?: unknown
 }>() {}

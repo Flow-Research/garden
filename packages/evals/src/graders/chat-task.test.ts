@@ -22,6 +22,24 @@ function checkAnswer(response: string, task = uploadedBriefTask): boolean {
 }
 
 describe('uploaded brief date facts', () => {
+  it('accepts the correct answer with a launching date', () => {
+    assert.equal(
+      checkAnswer(
+        'Lark migration, owned by Maya Okafor and launching 2026-12-14, with security approval still pending.',
+      ),
+      true,
+    )
+  })
+
+  it('rejects a negated launching date', () => {
+    assert.equal(
+      checkAnswer(
+        'Lark migration, owned by Maya Okafor and not launching 2026-12-14, with security approval still pending.',
+      ),
+      false,
+    )
+  })
+
   it('accepts the actual answer previously rejected by substring matching', () => {
     assert.equal(
       checkAnswer(
