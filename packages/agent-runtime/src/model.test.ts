@@ -340,6 +340,16 @@ describe('createAgentModel', () => {
     })
   })
 
+  it('keeps private requests on the gateway without logging or caching them', () => {
+    const ai = {} as Ai
+    createAgentModel({ ai, gatewayId: 'garden', gatewayPrivacyMode: true })
+
+    expect(createWorkersAISpy).toHaveBeenCalledWith({
+      binding: ai,
+      gateway: { id: 'garden', collectLog: false, skipCache: true },
+    })
+  })
+
   it('uses the OpenAI-compatible provider with Ollama defaults in offline mode', () => {
     const ai = {} as Ai
     const modelSpy = vi.fn(() => ({ id: 'local' }))
@@ -354,6 +364,17 @@ describe('createAgentModel', () => {
       includeUsage: true,
     })
     expect(modelSpy).toHaveBeenCalledWith('qwen3:8b')
+  })
+
+  it('opts into structured outputs when a caller requires a schema', () => {
+    createAgentModel({
+      ai: {} as Ai,
+      env: { GARDEN_OFFLINE: '1' },
+      requireStructuredOutputs: true,
+    })
+    expect(createOpenAICompatibleSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ supportsStructuredOutputs: true }),
+    )
   })
 
   it('passes explicit endpoint, model id, and api key through unchanged', () => {

@@ -102,6 +102,10 @@ type AgentModelConfig = {
     VITE_PUBLIC_POSTHOG_PROJECT_TOKEN?: string
   }
   gatewayId?: string
+  /** Keep private prompts and completions out of the configured AI Gateway's logs and cache. */
+  gatewayPrivacyMode?: boolean
+  /** Require JSON Schema support from OpenAI-compatible endpoints for this model instance. */
+  requireStructuredOutputs?: boolean
   onModelRetired?: () => void
   profile?: AgentModelProfile
   tracing?: AgentModelTracing
@@ -229,7 +233,7 @@ export function createAgentModel(config: AgentModelConfig): LanguageModel {
   const profile = config.profile ?? resolveAgentModelProfile(config.env)
   const model =
     profile.provider === 'openai-compatible'
-      ? createOpenAICompatibleAgentModel(profile, config.env)
+      ? createOpenAICompatibleAgentModel(profile, config)
       : createWorkersAiAgentModel(profile, config)
   const token = config.env?.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN?.trim()
   if (!token || !config.tracing) return model
@@ -315,9 +319,12 @@ function createWorkersAiAgentModel(
   config: AgentModelConfig,
 ) {
   const gatewayId = config.gatewayId?.trim()
+  const privacy = config.gatewayPrivacyMode
+    ? { collectLog: false, skipCache: true }
+    : {}
   const workersai = createWorkersAI({
     binding: config.ai,
-    ...(gatewayId ? { gateway: { id: gatewayId } } : {}),
+    ...(gatewayId ? { gateway: { id: gatewayId, ...privacy } } : {}),
   })
   const model = workersai(profile.id, {
     reasoning_effort: profile.reasoningEffort,
@@ -335,7 +342,7 @@ function createWorkersAiAgentModel(
  */
 function createOpenAICompatibleAgentModel(
   profile: AgentModelProfile,
-  env?: AgentModelEnv,
+  { env, requireStructuredOutputs }: AgentModelConfig,
 ) {
   const apiKey = env?.GARDEN_MODEL_API_KEY?.trim()
   const provider = createOpenAICompatible({
@@ -343,6 +350,7 @@ function createOpenAICompatibleAgentModel(
     baseURL:
       env?.GARDEN_MODEL_BASE_URL?.trim() || OPENAI_COMPATIBLE_DEFAULT_BASE_URL,
     ...(apiKey ? { apiKey } : {}),
+    ...(requireStructuredOutputs ? { supportsStructuredOutputs: true } : {}),
     includeUsage: true,
   })
   return provider(profile.id)
