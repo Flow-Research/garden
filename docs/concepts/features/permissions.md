@@ -2,8 +2,8 @@
 title: One permission story covers direct tools, codemode, and connectors
 description: How agent permissions, capability risk classes, and trust levels decide whether a tool call runs, asks for approval, or is blocked, and the rules that keep approvals out of codemode.
 status: current
-owner: "@Flow-Research/security"
-last_reviewed: 2026-12-17
+owner: '@Flow-Research/security'
+last_reviewed: 2026-12-18
 ---
 
 An agent can act through direct tools, through codemode, and through connector tools that Executor serves over MCP. Approval behavior should not depend on which of those paths a call took. Garden is not fully there yet, but every path already reads the same two inputs: the agent's permissions and the capability's trust level.
@@ -95,7 +95,9 @@ Open policy gaps are tracked in [known gaps](../../reference/known-gaps.md).
 
 The chat agent uses the chat owner's [Team issue access](teams.md#team-members-work-the-whole-team-board) for `list_issues`, `read_issue`, `read_run`, `post_issue_comment`, `assign_issue`, and `update_issue_status`. Workspace members can see workspace issues and the boards of Teams they belong to. Workspace owners and admins can see every Team issue.
 
-`read_run` checks the owner's access to the underlying issue on every call. An issue identifier selects the latest run. A run UUID selects that specific run. Both lookups return `Issue not found.` for a hidden or missing target, even in a chat opened before the owner left the Team.
+Once the chat owner leaves the workspace, these tools can no longer see any of its issues, even if a Team membership remains. This applies to new calls in chats that are already open.
+
+`read_run` checks the owner's access to the underlying issue on every call. An issue identifier selects the latest run. A run UUID selects that specific run. Both lookups return `Issue not found.` for a hidden or missing target, including after the owner leaves the Team or workspace.
 
 `issueVisibilityFor` in `packages/server/src/issues/server.ts` reads the owner's workspace role and builds `teamIssueVisibilityCondition`. The issue tools apply it through `listIssues`, `readIssue`, and `resolveVisibleIssue`.
 

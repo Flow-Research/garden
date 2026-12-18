@@ -228,6 +228,33 @@ describe('chat read_run Team visibility', () => {
     expect(getRunPlan).toHaveBeenCalledTimes(2)
   })
 
+  it('denies both lookups after workspace removal even with a retained Team membership', async () => {
+    const userId = await addUser('member')
+    await testDb.db.insert(schema.teamMember).values({
+      id: randomUUID(),
+      teamId,
+      workspaceId,
+      userId,
+      createdBy: userId,
+    })
+    const read = await openChat(userId)
+    expect(await read('ISS-1')).toMatchObject({ status: 'ok' })
+    expect(await read('ISS-2')).toMatchObject({ status: 'ok' })
+
+    await testDb.db
+      .delete(schema.member)
+      .where(eq(schema.member.userId, userId))
+    getRunPlan.mockClear()
+    const queries = vi.spyOn(testDb.pool, 'query')
+    for (const target of ['ISS-1', latestRunId, 'ISS-2', workspaceRunId]) {
+      expect(await read(target)).toEqual(notFound)
+    }
+    expect(getRunPlan).not.toHaveBeenCalled()
+    expect(JSON.stringify(queries.mock.calls)).not.toMatch(
+      /issue_run_event|issue_work_product/i,
+    )
+  })
+
   it.each(['owner', 'admin'] as const)(
     'allows a workspace %s outside the Team',
     async (role) => {
