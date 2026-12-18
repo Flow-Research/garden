@@ -9,6 +9,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -17,6 +18,7 @@ import {
 import { user } from './users.js'
 import { organization } from './workspaces.js'
 import { team } from './teams.js'
+import { project } from './projects.js'
 import { agent } from './agents.js'
 import {
   activeIssueRunStatusValues,
@@ -101,6 +103,11 @@ export const issue = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [
+    foreignKey({
+      name: 'issue_project_workspace_fk',
+      columns: [table.projectId, table.workspaceId],
+      foreignColumns: [project.id, project.workspaceId],
+    }).onDelete('restrict'),
     index('issue_parent_id_idx').on(table.parentId),
     index('issue_workspace_team_status_idx').on(
       table.workspaceId,
@@ -122,6 +129,7 @@ export const issue = pgTable(
       table.workspaceId,
       table.activeRunId,
     ),
+    index('issue_workspace_project_idx').on(table.workspaceId, table.projectId),
     index('issue_workspace_position_idx').on(
       table.workspaceId,
       table.status,
@@ -145,6 +153,28 @@ export const issue = pgTable(
       sql`${table.assigneeType} is null or ${table.assigneeType} in (${sqlValueList(issueDbAssigneeTypeValues)})`,
     ),
   ],
+)
+
+/**
+ * Generation of one agent's issue-run context facet on one issue. Each
+ * `AgentDO` holds its own facets, so the generation is per (issue, agent): one
+ * agent moving to a fresh context leaves other agents' contexts in place. A
+ * missing row means generation 0. A run that finds history it cannot verify
+ * under current Brain permissions moves to the next generation; the earlier
+ * facet stays retained, never rewritten.
+ */
+export const issueAgentContext = pgTable(
+  'issue_agent_context',
+  {
+    issueId: uuid('issue_id')
+      .notNull()
+      .references(() => issue.id, { onDelete: 'cascade' }),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agent.id, { onDelete: 'cascade' }),
+    generation: integer('generation').notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.issueId, table.agentId] })],
 )
 
 /**

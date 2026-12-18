@@ -1,5 +1,7 @@
-import { Schema } from 'effect'
-import { BrainScope, orgScope } from './scope.ts'
+import { Option, Schema } from 'effect'
+import { LABELS } from '../helix/constants.ts'
+import { reservedNoteKeyViolation } from './keys.ts'
+import { BrainScope, MAX_MEMBERS_SCOPE_USER_IDS, orgScope } from './scope.ts'
 
 export const WorkspaceId = Schema.String.pipe(Schema.brand('WorkspaceId'))
 export type WorkspaceId = typeof WorkspaceId.Type
@@ -9,6 +11,18 @@ export type ItemId = typeof ItemId.Type
 
 export const Kind = Schema.String.pipe(Schema.brand('Kind'))
 export type Kind = typeof Kind.Type
+
+export const CORE_ITEM_TYPES = [
+  'person',
+  'team',
+  'project',
+  'task',
+  'meeting',
+  'document',
+  'decision',
+] as const
+export const BrainItemType = Schema.Literals(CORE_ITEM_TYPES)
+export type BrainItemType = typeof BrainItemType.Type
 
 export const BrainIndexStatus = Schema.Literals([
   'processing',
@@ -22,6 +36,15 @@ export const MentionSpan = Schema.Struct({
   end: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 })
 export type MentionSpan = typeof MentionSpan.Type
+
+/**
+ * A Meeting's eligible workspace attendees. Kept apart from scope so an
+ * approved Meeting can be visible to the workspace without losing who
+ * attended.
+ */
+export const MeetingAttendeeUserIds = Schema.Array(
+  Schema.String.check(Schema.isMinLength(1)),
+).check(Schema.isMaxLength(MAX_MEMBERS_SCOPE_USER_IDS))
 
 export class AgentActor extends Schema.Class<AgentActor>('AgentActor')({
   _tag: Schema.tag('Agent'),
@@ -52,13 +75,84 @@ export class BrainItem extends Schema.Class<BrainItem>('BrainItem')({
   id: ItemId,
   tenantId: WorkspaceId,
   kind: Kind,
+  type: Schema.optional(BrainItemType),
   label: Schema.String,
   summary: Schema.optional(Schema.String),
   r2Key: Schema.optional(Schema.String),
-  /** Byte size of the staged upload; feeds the Files & Folders size column. */
+  /** Byte size of the stored bytes; feeds the Files & Folders size column. */
   sizeBytes: Schema.optional(Schema.Number),
+  /** Last time the stored bytes were replaced in place; unset until then. */
+  updatedAt: Schema.optional(Schema.DateTimeUtc),
   canonical: Schema.optional(Canonical),
+  taskStatus: Schema.optional(Schema.String),
+  assigneeAgentId: Schema.optional(Schema.String),
+  attendeeUserIds: Schema.optional(MeetingAttendeeUserIds),
   indexed: Schema.Boolean,
+  indexStatus: Schema.optional(BrainIndexStatus),
+  indexError: Schema.optional(Schema.String),
+  origin: Origin,
+  body: Schema.optional(Schema.String),
+  scope: Schema.optional(BrainScope),
+  occurredAt: Schema.optional(Schema.DateTimeUtc),
+  /** Identifies the last conditional save of an item that writers share. */
+  revision: Schema.optional(Schema.String),
+}) {}
+
+/** Decodes semantic type fields without making old or malformed rows unreadable. */
+export const readBrainItemTypeFields = (raw: {
+  readonly type?: unknown
+  readonly taskStatus?: unknown
+  readonly assigneeAgentId?: unknown
+  readonly attendeeUserIds?: unknown
+}): Pick<
+  BrainItem,
+  'type' | 'taskStatus' | 'assigneeAgentId' | 'attendeeUserIds'
+> => {
+  const type = Option.getOrUndefined(
+    Schema.decodeUnknownOption(BrainItemType)(raw.type),
+  )
+  const taskStatus =
+    type === 'task'
+      ? Option.getOrUndefined(
+          Schema.decodeUnknownOption(Schema.String)(raw.taskStatus),
+        )
+      : undefined
+  const assigneeAgentId =
+    type === 'task'
+      ? Option.getOrUndefined(
+          Schema.decodeUnknownOption(Schema.String)(raw.assigneeAgentId),
+        )
+      : undefined
+  const attendeeUserIds =
+    type === 'meeting'
+      ? Option.getOrUndefined(
+          Schema.decodeUnknownOption(MeetingAttendeeUserIds)(
+            raw.attendeeUserIds,
+          ),
+        )
+      : undefined
+
+  return {
+    ...(type === undefined ? {} : { type }),
+    ...(attendeeUserIds === undefined ? {} : { attendeeUserIds }),
+    ...(taskStatus === undefined ? {} : { taskStatus }),
+    ...(assigneeAgentId === undefined ? {} : { assigneeAgentId }),
+  }
+}
+
+export class NewBrainItem extends Schema.Class<NewBrainItem>('NewBrainItem')({
+  tenantId: WorkspaceId,
+  kind: Kind,
+  type: Schema.optional(BrainItemType),
+  label: Schema.String,
+  summary: Schema.optional(Schema.String),
+  r2Key: Schema.optional(Schema.String),
+  sizeBytes: Schema.optional(Schema.Number),
+  updatedAt: Schema.optional(Schema.DateTimeUtc),
+  canonical: Schema.optional(Canonical),
+  taskStatus: Schema.optional(Schema.String),
+  assigneeAgentId: Schema.optional(Schema.String),
+  attendeeUserIds: Schema.optional(MeetingAttendeeUserIds),
   indexStatus: Schema.optional(BrainIndexStatus),
   indexError: Schema.optional(Schema.String),
   origin: Origin,
@@ -67,21 +161,27 @@ export class BrainItem extends Schema.Class<BrainItem>('BrainItem')({
   occurredAt: Schema.optional(Schema.DateTimeUtc),
 }) {}
 
-export class NewBrainItem extends Schema.Class<NewBrainItem>('NewBrainItem')({
-  tenantId: WorkspaceId,
-  kind: Kind,
-  label: Schema.String,
-  summary: Schema.optional(Schema.String),
-  r2Key: Schema.optional(Schema.String),
-  sizeBytes: Schema.optional(Schema.Number),
-  canonical: Schema.optional(Canonical),
-  indexStatus: Schema.optional(BrainIndexStatus),
-  indexError: Schema.optional(Schema.String),
-  origin: Origin,
-  body: Schema.optional(Schema.String),
-  scope: Schema.optional(BrainScope),
-  occurredAt: Schema.optional(Schema.DateTimeUtc),
-}) {}
+/** Validates type-only properties and reserved Note key prefixes before Garden writes an item. */
+export const NewBrainItemForWrite = NewBrainItem.check(
+  Schema.makeFilter((item) =>
+    item.type === 'task' ||
+    (item.taskStatus === undefined && item.assigneeAgentId === undefined)
+      ? undefined
+      : 'taskStatus and assigneeAgentId require type task',
+  ),
+  Schema.makeFilter((item) =>
+    item.type === 'meeting' || item.attendeeUserIds === undefined
+      ? undefined
+      : 'attendeeUserIds requires type meeting',
+  ),
+  Schema.makeFilter((item) =>
+    item.canonical === undefined ||
+    item.kind === LABELS.File ||
+    item.kind === LABELS.Section
+      ? undefined
+      : reservedNoteKeyViolation(item.canonical),
+  ),
+)
 
 export class SearchHit extends Schema.Class<SearchHit>('SearchHit')({
   item: BrainItem,

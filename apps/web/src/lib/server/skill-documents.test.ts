@@ -1,5 +1,3 @@
-// @vitest-environment node
-
 import { Effect } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { SkillDocuments, skillDocumentsLayer } from './skill-documents'
