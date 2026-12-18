@@ -36,6 +36,8 @@ import { SearchCommand } from '@/features/search'
 import { ChatRuntimeProvider } from '@/features/chat/chat-runtime-provider'
 import { CreateWorkspaceModal } from '@/features/modals/create-workspace'
 import { ProductTour } from '@/features/product-tour/product-tour'
+import { OnboardingModal } from '@/features/onboarding/onboarding-modal'
+import { useOnboardingStore } from '@/features/onboarding/onboarding-store'
 import {
   EMPTY_SURFACE_TABS,
   useSurfaceTabsStore,
@@ -148,6 +150,7 @@ export function AppShell() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [drawerOpen])
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false)
+  const onboardingOpen = useOnboardingStore((state) => state.open)
   const [inviteOpening, setInviteOpening] = useState<{
     workspaceId: string
   } | null>(null)
@@ -441,7 +444,8 @@ export function AppShell() {
               </main>
             </div>
             <SearchCommand />
-            <ProductTour />
+            {/* The tour waits until onboarding closes so the two don't stack. */}
+            {onboardingOpen ? null : <ProductTour />}
             {inviteOpen ? (
               <InviteMembersDialog
                 workspaceId={inviteOpening.workspaceId}
@@ -468,6 +472,7 @@ export function AppShell() {
       {createWorkspaceOpen ? (
         <CreateWorkspaceModal onClose={() => setCreateWorkspaceOpen(false)} />
       ) : null}
+      <OnboardingModal />
     </div>
   )
 }
