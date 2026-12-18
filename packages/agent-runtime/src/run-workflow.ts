@@ -123,6 +123,9 @@ export type BrainWriteBackFinishResult = {
   status: 'completed' | 'failed' | 'unsettled'
 }
 
+/** Why a run's Brain write-back ended without filing its knowledge. */
+export type BrainWriteBackFailureReason = 'error' | 'failed' | 'unsettled'
+
 export type RunWorkflowTurnCompleteEvent = {
   failure?: PublicRunFailure
   status: string
@@ -334,8 +337,9 @@ export class RunWorkflow extends AgentWorkflow<
    * for it the way a run turn is waited for. A failed turn starts the next
    * attempt; a turn that never settled ends the write-back, because releasing
    * its facet is not proven to stop it and a second turn could run beside it.
-   * The run's ledger row is already terminal, so a write-back that fails is
-   * logged and does not change the run's status.
+   * The run's ledger row is already terminal, so a write-back that fails keeps
+   * the run's status; its failure is recorded on the run before the Workflow
+   * reports terminal completion.
    */
   private async writeBackBrain(input: {
     params: RunWorkflowParams
@@ -353,22 +357,27 @@ export class RunWorkflow extends AgentWorkflow<
       const outcome = await Result.tryPromise(() =>
         this.writeBackBrainAttempt({ ...input, attempt }),
       )
-      const retry = outcome.match({
-        ok: (result) => {
+      const next = outcome.match({
+        ok: (
+          result,
+        ):
+          | { attempts: number; reason: BrainWriteBackFailureReason }
+          | 'retry'
+          | null => {
           if ('kind' in result) {
             workflowLogger.info('run_workflow.brain_write_back_skipped', {
               ...logFields,
               attempt,
               reason: result.reason,
             })
-            return false
+            return null
           }
           if (result.status === 'completed') {
             workflowLogger.info('run_workflow.brain_write_back', {
               ...logFields,
               attempt,
             })
-            return false
+            return null
           }
           if (
             result.status === 'failed' &&
@@ -378,14 +387,14 @@ export class RunWorkflow extends AgentWorkflow<
               ...logFields,
               attempt,
             })
-            return true
+            return 'retry'
           }
           workflowLogger.error('run_workflow.brain_write_back_failed', {
             ...logFields,
             attempts: attempt,
             status: result.status,
           })
-          return false
+          return { attempts: attempt, reason: result.status }
         },
         err: (failure) => {
           workflowLogger.error('run_workflow.brain_write_back_failed', {
@@ -393,10 +402,24 @@ export class RunWorkflow extends AgentWorkflow<
             attempts: attempt,
             message: failure.message,
           })
-          return false
+          return { attempts: attempt, reason: 'error' as const }
         },
       })
-      if (!retry) return
+      if (next === 'retry') continue
+      if (next === null) return
+      await input.step.do(
+        'brain-write-back-record-failure',
+        { retries: TURN_RETRIES },
+        async () => {
+          disposeRpcResult(
+            await this.agent.recordBrainWriteBackFailure({
+              params: input.params,
+              ...next,
+            }),
+          )
+        },
+      )
+      return
     }
   }
 
