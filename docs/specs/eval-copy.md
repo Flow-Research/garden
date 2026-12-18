@@ -609,6 +609,15 @@ Report the stage and a classified reason such as timeout, authentication failure
 **18. When to retry the store safety checks. Decided: two retries for transient failures.**
 The read-only Neon safety check retries transient connection failures. The read-only Helix marker check retries network failures and HTTP 429 or 5xx responses. Each check makes up to two retries, 500 ms apart. The Neon delay follows [Neon’s documented cold-start latency](https://neon.com/faster#cold-starts). A safety refusal or authentication failure stops at once. Once deletion begins there is no retry loop.
 
+**19. How to grade the uploaded brief answer. Decided: a code gate followed by Jev with two thresholds.**
+The code gate requires the expected owner and date in an accepted format. It rejects any other written date. If the gate fails, the criterion fails without a model call. If it passes, Jev decides whether both facts are plainly stated, the date is the launch date, and the launch was not cancelled or moved. The question calls out go-live and release as names for launch.
+
+Jev must report model version `jev-1.13.0`. A missing response, error, unexpected response shape, or different model version makes the trial invalid with `grader_unavailable`. A score of `0.7` or higher passes. A score of `0.1` or lower fails. A score between those thresholds makes the trial invalid with `grader_unsure`. The check details record the score and model version for every Jev score, including unsure trials. They record a safe reason for code-gate rejections and unavailable calls.
+
+The two thresholds follow a 14-answer simulation. Every wrong answer scored at most `0.03`. Every right answer scored at least `0.77`, except the right go-live answer, which scored between `0.34` and `0.43`. The middle band keeps an unsure grade out of agent failure counts. Revisit the thresholds after a few weeks of nightly runs.
+
+The nightly workflow reads `EVAL_CLOUDFLARE_AI_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The token needs Workers AI Read access. The live check runs with `node --env-file=.env --experimental-strip-types packages/evals/scripts/check-jev-grader.ts` and prints one verdict per case.
+
 ## Handover to the evals team
 
 This section is for someone who has not read the discussion behind this spec. Read it first, then the parts it points to.
@@ -638,6 +647,7 @@ Garden's evals give Garden real tasks through its public APIs and score the resu
 - **Decisions 1, 2 and 4:** deploy at the start of the run, sign in once per run, and restrict the runner to the eval Worker and loopback.
 - **Decisions 6, 7 and 9:** disable PostHog, keep the scheduled jobs for now, and share the workspace slug rule in the deploy target module.
 - **Decisions 17 and 18:** report safe causes and retry only connection failures during the read-only Neon check.
+- **Decision 19:** the uploaded brief uses a code gate and Jev with pass, fail, and unsure thresholds.
 - **Decision 8:** a new agent ID for every trial.
 - **Decision 10:** reset before every trial.
 - **Decision 11:** the reset runs in a promptfoo `beforeEach` hook that never throws. A failed reset marks only its own trial `invalid`.
