@@ -306,6 +306,7 @@ const ItemRow = Schema.Struct({
   canonical_value: Schema.optional(Schema.String),
   task_status: Schema.optional(Schema.Unknown),
   assignee_agent_id: Schema.optional(Schema.Unknown),
+  attendee_user_ids: Schema.optional(Schema.Unknown),
   indexed: Schema.optional(Schema.Boolean),
   index_status: Schema.optional(BrainIndexStatus),
   index_error: Schema.optional(Schema.String),
@@ -483,6 +484,7 @@ const decodeRow = (row: Row): Effect.Effect<BrainItem, HelixError> =>
       type: item.type,
       taskStatus: item.task_status,
       assigneeAgentId: item.assignee_agent_id,
+      attendeeUserIds: item.attendee_user_ids,
     })
 
     return {
@@ -664,6 +666,11 @@ const propsOf = (item: NewBrainItem): Record<string, PropertyValueInput> => {
   if (item.assigneeAgentId !== undefined) {
     props[PROPS.assigneeAgentId] = item.assigneeAgentId
   }
+  if (item.attendeeUserIds !== undefined) {
+    props[PROPS.attendeeUserIds] = PropertyValue.stringArray([
+      ...new Set(item.attendeeUserIds),
+    ])
+  }
   if (item.body !== undefined) props[PROPS.body] = item.body
   if (item.indexStatus !== undefined) {
     props[PROPS.indexStatus] = item.indexStatus
@@ -703,6 +710,7 @@ const itemProjection = () => [
   PropertyProjection.new('canonical_value'),
   PropertyProjection.new(PROPS.taskStatus),
   PropertyProjection.new(PROPS.assigneeAgentId),
+  PropertyProjection.new(PROPS.attendeeUserIds),
   PropertyProjection.new('indexed'),
   PropertyProjection.new(PROPS.indexStatus),
   PropertyProjection.new(PROPS.indexError),
@@ -1949,16 +1957,17 @@ export const makeBrain = Effect.gen(function* () {
                 stored.where(Predicate.eq(PROPS.revision, ifRevision)),
               )
         const existingNode = g().n(NodeRef.var('existing'))
-        const existingNodeWithFreshTaskFields =
+        const existingNodeWithFreshTypeFields =
           item.type === undefined
             ? existingNode
             : existingNode
                 .removeProperty(PROPS.taskStatus)
                 .removeProperty(PROPS.assigneeAgentId)
+                .removeProperty(PROPS.attendeeUserIds)
         const existingNodeWithFreshFields =
           item.scope === undefined
-            ? existingNodeWithFreshTaskFields
-            : existingNodeWithFreshTaskFields
+            ? existingNodeWithFreshTypeFields
+            : existingNodeWithFreshTypeFields
                 .removeProperty(PROPS.scopeId)
                 .removeProperty(PROPS.scopeUserIds)
         let updateBatch = batch.varAsIf(

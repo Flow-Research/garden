@@ -11,6 +11,7 @@ import {
   notInArray,
   or,
   sql,
+  type SQLWrapper,
 } from 'drizzle-orm'
 import {
   isWorkspaceManagerRole,
@@ -19,6 +20,7 @@ import {
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
 import { appEnv } from '@/lib/server/env'
+import { reviewableMeetingApprovals } from '@/lib/server/queries/meetings/approval'
 import type {
   InboxItem,
   InboxItemType,
@@ -424,6 +426,26 @@ function rowToInboxItem(row: InboxItemRow): InboxItem {
   }
 }
 
+const meetingCardKey = (id: SQLWrapper) =>
+  sql<string>`'meeting_approval:' || ${id}`
+
+function pendingMeetingApprovals(
+  db: Db,
+  args: { workspaceId: string; userId: string },
+) {
+  const requests = reviewableMeetingApprovals({ ...args, db })
+  return db
+    .select({
+      id: requests.id,
+      key: meetingCardKey(requests.id).as('card_key'),
+      createdAt: requests.createdAt,
+      requestedAt: requests.requestedAt,
+      reviewer: requests.reviewer,
+    })
+    .from(requests)
+    .where(eq(requests.status, 'pending'))
+}
+
 async function loadInboxScope(args: {
   db?: Db
   workspaceId: string
@@ -450,15 +472,26 @@ async function loadInboxScope(args: {
     .select({ id: schema.issue.id })
     .from(schema.issue)
     .where(issueFilter)
-  // A saved notification can outlive Team membership or an issue move.
-  const itemFilter = and(
+  const recipientFilter = and(
     eq(schema.inboxItem.workspaceId, workspaceId),
     eq(schema.inboxItem.recipientType, 'member'),
     eq(schema.inboxItem.recipientId, userId),
     eq(schema.inboxItem.archived, false),
+  )
+  const pending = pendingMeetingApprovals(db, args).as('pending_meetings')
+  // A saved notification can outlive Team access or eligibility to review a meeting.
+  const itemFilter = and(
+    recipientFilter,
     or(
       isNull(schema.inboxItem.issueId),
       inArray(schema.inboxItem.issueId, visibleIssueIds),
+    ),
+    or(
+      ne(schema.inboxItem.type, 'meeting_approval'),
+      inArray(
+        schema.inboxItem.itemKey,
+        db.select({ key: pending.key }).from(pending),
+      ),
     ),
   )
   return {
@@ -468,6 +501,7 @@ async function loadInboxScope(args: {
     manager,
     issueFilter,
     visibleIssueIds,
+    recipientFilter,
     itemFilter,
   }
 }
@@ -487,6 +521,7 @@ async function computeInboxSourceItems(
     agentProposalRows,
     pendingWorkProducts,
     pendingBrainProposals,
+    meetingApprovals,
     pausedRuns,
     failedRuns,
     succeededRuns,
@@ -603,6 +638,7 @@ async function computeInboxSourceItems(
       )
       .orderBy(desc(schema.brainWriteProposal.createdAt))
       .limit(100),
+    pendingMeetingApprovals(db, scope),
     db
       .select()
       .from(schema.issueRun)
@@ -861,6 +897,24 @@ async function computeInboxSourceItems(
     })
   }
 
+  for (const approval of meetingApprovals) {
+    sources.push({
+      key: approval.key,
+      type: 'meeting_approval',
+      severity: 'action_required',
+      issueId: null,
+      title: approval.reviewer
+        ? 'Meeting notes ready to share'
+        : 'Request workspace sharing for meeting notes?',
+      body: null,
+      issueStatus: null,
+      actorType: null,
+      actorId: null,
+      activityAt: approval.requestedAt ?? approval.createdAt,
+      details: { approval_id: approval.id },
+    })
+  }
+
   for (const run of pausedRuns) {
     if (!run.issueId) continue
     const issue = issuesById.get(run.issueId)
@@ -915,11 +969,15 @@ async function persistInboxSourceItems(
   const now = new Date()
   const sourceKeys = sources.map((source) => source.key)
 
-  if (sources.length > 0) {
+  // A Calendar backfill can exceed Postgres's 65,535 bind parameters in one
+  // INSERT. Keep the full set of source keys for the archive pass.
+  const batchSize = 1000
+  for (let start = 0; start < sources.length; start += batchSize) {
+    const batch = sources.slice(start, start + batchSize)
     await db
       .insert(schema.inboxItem)
       .values(
-        sources.map((source) => ({
+        batch.map((source) => ({
           id: randomUUID(),
           workspaceId,
           recipientType: 'member',
@@ -956,10 +1014,16 @@ async function persistInboxSourceItems(
           body: sql`excluded.body`,
           details: sql`excluded.details`,
           read: sql`case when excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.read} end`,
-          archived: sql`case when excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.archived} end`,
+          archived: sql`case when excluded.type = 'meeting_approval' or excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.archived} end`,
           activityAt: sql`greatest(${schema.inboxItem.activityAt}, excluded.activity_at)`,
           updatedAt: now,
         },
+        // Every reconcile resends each pending approval, so an unchanged
+        // card must not cost a row write.
+        setWhere: sql`excluded.activity_at > ${schema.inboxItem.activityAt}
+          or (excluded.type = 'meeting_approval' and ${schema.inboxItem.archived})
+          or (${schema.inboxItem.actorType}, ${schema.inboxItem.actorId}, ${schema.inboxItem.type}, ${schema.inboxItem.severity}, ${schema.inboxItem.issueId}, ${schema.inboxItem.issueStatus}, ${schema.inboxItem.title}, ${schema.inboxItem.body}, ${schema.inboxItem.details})
+            is distinct from (excluded.actor_type, excluded.actor_id, excluded.type, excluded.severity, excluded.issue_id, excluded.issue_status, excluded.title, excluded.body, excluded.details)`,
       })
   }
 
@@ -1009,28 +1073,66 @@ async function persistInboxSourceItems(
         like(schema.inboxItem.itemKey, `${prefix}%`),
       ),
     ),
-    keepKeys.length > 0
-      ? notInArray(schema.inboxItem.itemKey, keepKeys)
-      : undefined,
+    sql`${schema.inboxItem.itemKey} <> all(${sql.param(keepKeys)}::text[])`,
   )
 
   await db
     .update(schema.inboxItem)
     .set({ archived: true, read: true, updatedAt: now })
     .where(staleFilter)
+  // Losing the reviewer role only hides a card, so promotion restores it. A
+  // request that is no longer pending retires this recipient's card; claiming
+  // a decision archives every recipient's card at once.
+  await db
+    .update(schema.inboxItem)
+    .set({ archived: true, read: true, updatedAt: now })
+    .where(
+      and(
+        scope.recipientFilter,
+        eq(schema.inboxItem.type, 'meeting_approval'),
+        notInArray(
+          schema.inboxItem.itemKey,
+          db
+            .select({
+              key: meetingCardKey(schema.meetingApproval.id),
+            })
+            .from(schema.meetingApproval)
+            .where(
+              and(
+                eq(schema.meetingApproval.workspaceId, workspaceId),
+                eq(schema.meetingApproval.status, 'pending'),
+              ),
+            ),
+        ),
+      ),
+    )
 }
 
 async function readInboxItems(
   { db, itemFilter }: InboxScope,
   limit = 100,
 ): Promise<InboxItem[]> {
-  const rows = await db
-    .select()
-    .from(schema.inboxItem)
-    .where(itemFilter)
-    .orderBy(desc(schema.inboxItem.activityAt))
-    .limit(limit)
-  return rows.map(rowToInboxItem)
+  const newest = (approvals: boolean) =>
+    db
+      .select()
+      .from(schema.inboxItem)
+      .where(
+        and(
+          itemFilter,
+          approvals
+            ? eq(schema.inboxItem.type, 'meeting_approval')
+            : ne(schema.inboxItem.type, 'meeting_approval'),
+        ),
+      )
+      .orderBy(desc(schema.inboxItem.activityAt))
+      .limit(limit)
+  // Meeting approvals get their own budget, so a Calendar backfill cannot
+  // push every other notification out of the list.
+  const [approvals, others] = await Promise.all([newest(true), newest(false)])
+
+  return [...approvals, ...others]
+    .sort((a, b) => b.activityAt.getTime() - a.activityAt.getTime())
+    .map(rowToInboxItem)
 }
 
 /** Reads saved notifications with the recipient's current Team access. */
