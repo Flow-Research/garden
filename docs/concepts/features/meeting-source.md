@@ -3,7 +3,7 @@ title: Google Calendar meeting source
 description: Who can read a Google Calendar Meeting in the Brain before and after a workspace owner or admin approves sharing.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 ---
 
 Related issue [#512](https://github.com/Flow-Research/garden/issues/512).
@@ -104,6 +104,8 @@ Every Meeting save attempt reconciles its live notes after writing the Meeting a
 Declines, invite removals, single-copy cancellations and access expiry narrow live notes before the Meeting write. A shared file’s live Document requires an attendee common to all linked Meetings. An empty intersection deletes the live Document.
 
 Whole-Meeting cancellation preserves historical notes, attendee permissions, links and any published snapshot. Explicit permission changes and deletion still apply. Removing an attachment or deleting a Meeting removes its notes links. A surviving Meeting returns to `members` scope when it loses its last attachment with a published approval. Garden removes an unused live Document and deletes the snapshot when the last approved Meeting drops the file.
+
+The [source check for extracted findings](./meeting-notes.md#checking-the-source-of-a-finding) requires a readable live Document on one active Meeting. A cancelled Meeting can retain its notes link for history. A file attached to several Meetings can still be readable, but the attachment alone cannot identify which Meeting a finding came from.
 
 ## How to verify it
 
