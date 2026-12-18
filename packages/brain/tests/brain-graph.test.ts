@@ -642,7 +642,7 @@ it.effect(
     }),
 )
 
-it.effect('replaces task-only properties on typed canonical updates', () =>
+it.effect('replaces type-specific properties on typed canonical updates', () =>
   Effect.gen(function* () {
     const calls: HelixCall[] = []
     const updatedRow = {
@@ -675,7 +675,8 @@ it.effect('replaces task-only properties on typed canonical updates', () =>
     expect(updated.taskStatus).toBe('done')
     expect(updated.assigneeAgentId).toBeUndefined()
     const request = calls[0]?.request.toJsonString() ?? ''
-    expect(request.match(/"remove_property"/g)).toHaveLength(2)
+    expect(request.match(/"remove_property"/g)).toHaveLength(3)
+    expect(request).toContain('"name":"attendee_user_ids"')
     expect(request).toContain('"name":"task_status"')
     expect(request).toContain('"name":"assignee_agent_id"')
   }),

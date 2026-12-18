@@ -1,0 +1,867 @@
+import { randomUUID } from 'node:crypto'
+import { membersScope, orgScope } from '@garden/brain/domain/scope'
+import { HelixError } from '@garden/brain/errors'
+import type { BrainShape } from '@garden/brain/services/brain'
+import { meetingApproval, member } from '@garden/db/schema'
+import { startTestDb, type TestDb } from '@garden/db/testing'
+import { and, eq } from 'drizzle-orm'
+import { DateTime, Effect } from 'effect'
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
+import * as changes from './notes-change'
+import { saveMeetingNotes } from './notes'
+import { documentCount, editedModifiedTime, setup } from '@/test/meeting-notes'
+import {
+  publishMeetingApproval,
+  publishPendingMeetingApprovals,
+} from './publish-approval'
+
+async function ready(db: TestDb['db']) {
+  const fixture = await setup(db)
+  const { ada, third, write, save, brain, workspaceId, fileId } = fixture
+  await write(ada.id)
+  const workspace = eq(meetingApproval.workspaceId, workspaceId)
+  const requests = () =>
+    db
+      .select()
+      .from(meetingApproval)
+      .where(workspace)
+      .orderBy(meetingApproval.seq)
+  expect(await requests()).toEqual([])
+  await save()
+  const snapshot = () =>
+    Effect.runPromise(
+      brain.readNoteByCanonicalKey({
+        tenantId: workspaceId,
+        type: 'document',
+        key: `gdrive:${fileId}#approved`,
+        canonicalType: 'gdrive_approved',
+      }),
+    )
+  const [submitter] = await db
+    .select()
+    .from(member)
+    .where(
+      and(eq(member.organizationId, workspaceId), eq(member.userId, ada.id)),
+    )
+  if (!submitter) throw new Error('Expected attendee membership')
+  const claim = async () => {
+    const [row] = await db
+      .update(meetingApproval)
+      .set({
+        status: 'approved',
+        requestedAt: new Date(),
+        submittedByMemberId: submitter.id,
+        decidedBy: third.id,
+        decidedAt: new Date(),
+      })
+      .where(and(workspace, eq(meetingApproval.status, 'pending')))
+      .returning()
+    if (!row) throw new Error('No pending request')
+    return row
+  }
+  const publish = (id: string, writer = brain) =>
+    Effect.runPromise(publishMeetingApproval({ ...fixture, brain: writer }, id))
+  return { ...fixture, requests, snapshot, claim, publish, submitter }
+}
+
+describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
+  'Meeting publication',
+  () => {
+    let database: TestDb
+    beforeAll(async () => {
+      database = await startTestDb()
+    })
+    afterAll(async () => {
+      await database?.cleanup()
+    })
+
+    it('commits delivery with the checkpoint and retries without losing the reviewed version', async () => {
+      const f = await setup(database.db)
+      await f.write(f.ada.id)
+      const delivery = vi.spyOn(changes, 'notifyNotesChange')
+      onTestFinished(() => delivery.mockRestore())
+      delivery.mockImplementationOnce(async (tx, event) => {
+        await changes.meetingNotesChangeHandlers[0]?.(tx, event)
+        return Promise.reject(new Error('Injected consumer failure'))
+      })
+      await expect(f.save()).rejects.toThrow()
+      const rows = () =>
+        database.db
+          .select()
+          .from(meetingApproval)
+          .where(eq(meetingApproval.workspaceId, f.workspaceId))
+      expect((await f.row()).modifiedTime).toBeNull()
+      expect(await rows()).toEqual([])
+      await f.save()
+      await f.write(f.ada.id, f.decline(f.ada.id))
+      await f.save()
+      expect(delivery).toHaveBeenCalledTimes(2)
+      expect(delivery.mock.calls[1]?.[1]).toEqual({
+        workspaceId: f.workspaceId,
+        meetingKeys: [f.key],
+        fileKey: `gdrive:${f.fileId}`,
+        change: 'saved',
+        contentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+        modifiedTime: '2026-12-01T15:00:00.000Z',
+      })
+      expect(await rows()).toHaveLength(1)
+    })
+
+    it('preserves the last approved text and visibility across sync, edits, decline and cancellation', async () => {
+      const f = await ready(database.db)
+      const { ada, third, tunde } = f
+      const live = await f.document()
+      if (!live) throw new Error('Missing live notes')
+      expect(await f.read(live.id, third.id)).toBeNull()
+      await f.save()
+      expect(await f.requests()).toHaveLength(1)
+      const row = await f.claim()
+      expect(await f.publish(row.id)).toBe('published')
+      const snapshot = await f.snapshot()
+      if (!snapshot || !row.decidedAt) throw new Error('Missing snapshot')
+      expect(snapshot).toMatchObject({
+        label: live.label,
+        body: live.body,
+        occurredAt: live.occurredAt,
+        scope: orgScope(),
+        origin: {
+          actor: { _tag: 'Human', userId: third.id },
+          at: DateTime.makeUnsafe(row.decidedAt),
+        },
+      })
+      expect(await f.read(snapshot.id, third.id)).toMatchObject({
+        body: live.body,
+      })
+      expect((await f.noteLinks()).sort()).toEqual(
+        [live.id, snapshot.id].sort(),
+      )
+      await f.write(ada.id)
+      expect(await f.meeting()).toMatchObject({
+        scope: orgScope(),
+        attendeeUserIds: [ada.id, tunde.id].sort(),
+      })
+      await f.save({ text: 'New version', modifiedTime: editedModifiedTime })
+      expect(await f.read(live.id, ada.id)).toMatchObject({
+        body: 'New version',
+      })
+      expect(await f.read(live.id, third.id)).toBeNull()
+      expect(await f.snapshot()).toMatchObject({
+        id: snapshot.id,
+        body: live.body,
+      })
+      await f.write(ada.id, f.decline(ada.id))
+      const meeting = await f.meeting()
+      if (!meeting) throw new Error('Missing Meeting')
+      expect(meeting).toMatchObject({
+        scope: orgScope(),
+        attendeeUserIds: [ada.id],
+      })
+      expect(await f.read(live.id, tunde.id)).toBeNull()
+      const graph = await Effect.runPromise(
+        f.brain.neighborhood({
+          tenantId: f.workspaceId,
+          itemId: meeting.id,
+          viewer: null,
+          edge: 'ATTENDED_BY',
+          direction: 'outgoing',
+        }),
+      )
+      expect(graph.edges).toHaveLength(1)
+      expect(graph.items.map((item) => item.canonical?.value)).not.toContain(
+        `user:${tunde.id}`,
+      )
+      await f.write(ada.id, { id: f.event(ada.id).id, status: 'cancelled' })
+      expect(await f.meeting()).toMatchObject({
+        scope: orgScope(),
+        summary: 'Cancelled',
+      })
+      expect(await f.read(live.id, ada.id)).toMatchObject({
+        body: 'New version',
+      })
+      expect(await f.read(live.id, tunde.id)).toBeNull()
+      expect(await f.read(snapshot.id, third.id)).toMatchObject({
+        body: live.body,
+      })
+      expect(await f.snapshot()).toMatchObject({
+        id: snapshot.id,
+        body: live.body,
+      })
+      expect((await f.noteLinks()).sort()).toEqual(
+        [live.id, snapshot.id].sort(),
+      )
+      expect((await f.requests()).map((r) => r.status)).toEqual([
+        'approved',
+        'pending',
+      ])
+    })
+
+    it('revokes a removed attendee’s live access while retaining the published snapshot', async () => {
+      const f = await ready(database.db)
+      await f.publish((await f.claim()).id)
+      const live = await f.document()
+      const snapshot = await f.snapshot()
+      if (!live || !snapshot) throw new Error('Expected both versions')
+      await f.write(
+        f.ada.id,
+        f.event(f.ada.id, {
+          attendees: [
+            { email: f.ada.email, self: true, responseStatus: 'accepted' },
+          ],
+        }),
+      )
+      await f.save({ text: 'Private edit', modifiedTime: editedModifiedTime })
+      expect(await f.read(live.id, f.tunde.id)).toBeNull()
+      expect(await f.read(snapshot.id, f.tunde.id)).toMatchObject({
+        body: live.body,
+      })
+      expect(await f.meeting()).toMatchObject({
+        scope: orgScope(),
+        attendeeUserIds: [f.ada.id],
+      })
+    })
+
+    it.each([0, 1])(
+      'repairs publication interrupted after %i snapshot links',
+      async (completed) => {
+        const f = await ready(database.db)
+        const uid = randomUUID()
+        await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: uid }))
+        const row = await f.claim()
+        expect(row.meetingKeys).toHaveLength(2)
+        let links = 0
+        const broken: BrainShape = {
+          ...f.brain,
+          linkItems: (input) =>
+            links++ === completed
+              ? Effect.fail(
+                  new HelixError({
+                    message: 'Injected link failure',
+                    status: 503,
+                  }),
+                )
+              : f.brain.linkItems(input),
+        }
+        await expect(f.publish(row.id, broken)).rejects.toThrow()
+        const snapshot = await f.snapshot()
+        if (!snapshot) throw new Error('Expected saved snapshot')
+        const linked = async () =>
+          (await Promise.all(row.meetingKeys.map((key) => f.noteLinks(key))))
+            .flat()
+            .filter((id) => id === snapshot.id)
+        expect(await linked()).toHaveLength(completed)
+        expect(
+          (await f.requests()).find((r) => r.id === row.id)?.publishedAt,
+        ).toBeNull()
+        await expect(
+          Effect.runPromise(publishPendingMeetingApprovals(f)),
+        ).resolves.toEqual([])
+        expect(await documentCount(f.workspaceId, `${f.fileId}#approved`)).toBe(
+          1,
+        )
+        for (const key of row.meetingKeys) {
+          expect((await f.meeting(key))?.scope).toEqual(orgScope())
+          expect(
+            (await f.noteLinks(key)).filter((id) => id === snapshot.id),
+          ).toHaveLength(1)
+        }
+        expect(
+          (await f.requests()).find((r) => r.id === row.id)?.publishedAt,
+        ).toBeInstanceOf(Date)
+      },
+    )
+
+    it.each(['snapshot', 'meeting'] as const)(
+      'retries a failed %s write once across concurrent calendar runs',
+      async (stage) => {
+        const f = await ready(database.db)
+        const row = await f.claim()
+        const broken: BrainShape = {
+          ...f.brain,
+          addItem: (item, condition) =>
+            (
+              stage === 'meeting'
+                ? item.type === 'meeting'
+                : item.canonical?.type === 'gdrive_approved'
+            )
+              ? Effect.fail(
+                  new HelixError({ message: 'Injected failure', status: 503 }),
+                )
+              : f.brain.addItem(item, condition),
+        }
+        await expect(f.publish(row.id, broken)).rejects.toThrow()
+        expect(
+          await Effect.runPromise(
+            publishPendingMeetingApprovals({ ...f, brain: broken }),
+          ),
+        ).toEqual([{ id: row.id, cause: expect.anything() }])
+        expect(await f.requests()).toMatchObject([
+          { status: 'approved', publishedAt: null },
+        ])
+        const retries = await Promise.all(
+          [1, 2].map(() =>
+            Effect.runPromise(publishPendingMeetingApprovals(f)),
+          ),
+        )
+        expect(retries).toEqual([[], []])
+        expect(await f.requests()).toMatchObject([
+          { id: row.id, publishedAt: expect.any(Date) },
+        ])
+        expect(await documentCount(f.workspaceId, `${f.fileId}#approved`)).toBe(
+          1,
+        )
+        expect(await f.noteLinks()).toHaveLength(2)
+        expect(await f.meeting()).toMatchObject({ scope: orgScope() })
+      },
+    )
+
+    it.each(['before-read', 'before-write'] as const)(
+      'retries stale Calendar decisions %s',
+      async (stage) => {
+        const f = await ready(database.db)
+        const row = await f.claim()
+        let published = false
+        const publish = Effect.promise(async () => {
+          if (published) return
+          published = true
+          await f.publish(row.id)
+        })
+        const writer: BrainShape = {
+          ...f.brain,
+          readNoteByCanonicalKey: (input) =>
+            input.type === 'meeting' && stage === 'before-read'
+              ? Effect.andThen(publish, () =>
+                  f.brain.readNoteByCanonicalKey(input),
+                )
+              : f.brain.readNoteByCanonicalKey(input),
+          addItem: (item, condition) =>
+            item.type === 'meeting' && stage === 'before-write'
+              ? Effect.andThen(publish, () => f.brain.addItem(item, condition))
+              : f.brain.addItem(item, condition),
+        }
+        await f.write(
+          f.ada.id,
+          f.event(f.ada.id, { summary: 'Rescheduled' }),
+          writer,
+        )
+        expect(published).toBe(true)
+        expect(await f.meeting()).toMatchObject({
+          scope: orgScope(),
+          label: 'Rescheduled',
+        })
+      },
+    )
+
+    it('discards an export fetched under a different organizer before the new checkpoint', async () => {
+      const f = await ready(database.db)
+      const row = await f.row()
+      await f.write(
+        f.ada.id,
+        f.event(f.ada.id, { organizer: { email: f.tunde.email } }),
+      )
+      const result = await Effect.runPromise(
+        saveMeetingNotes(f, {
+          row,
+          memberId: f.ada.id,
+          name: 'Planning - Notes by Gemini',
+          text: 'Stale export',
+          modifiedTime: editedModifiedTime,
+        }),
+      )
+      expect(result.kind).toBe('skipped')
+      expect((await f.document())?.body).not.toBe('Stale export')
+      expect((await f.row()).modifiedTime).toBe(row.modifiedTime)
+    })
+
+    it('retires a deferred publication after the submitter leaves the workspace', async () => {
+      const f = await ready(database.db)
+      const { id } = await f.claim()
+      await database.db
+        .delete(member)
+        .where(
+          and(
+            eq(member.organizationId, f.workspaceId),
+            eq(member.userId, f.ada.id),
+          ),
+        )
+      await expect(
+        Effect.runPromise(publishPendingMeetingApprovals(f)),
+      ).resolves.toEqual([])
+      expect(await f.requests()).toMatchObject([
+        { id, status: 'superseded', publishedAt: null },
+      ])
+      expect(await f.snapshot()).toBeNull()
+      expect((await f.meeting())?.scope?.kind).toBe('members')
+    })
+
+    it('supersedes pending and unpublished decisions at the next checkpoint', async () => {
+      const f = await ready(database.db)
+      await f.save({ modifiedTime: editedModifiedTime, text: 'Updated' })
+      expect((await f.requests()).map((r) => r.status)).toEqual([
+        'superseded',
+        'pending',
+      ])
+      const row = await f.claim()
+      await f.save({
+        modifiedTime: '2026-12-05T16:00:00Z',
+        text: 'Edited again',
+      })
+      expect(await f.publish(row.id)).toBe('stale')
+      expect((await f.requests()).map((r) => r.status)).toEqual([
+        'superseded',
+        'superseded',
+        'pending',
+      ])
+      expect(await f.snapshot()).toBeNull()
+    })
+
+    it.each([
+      { body: 'Edited' },
+      { label: 'Private - Notes by Gemini' },
+      { occurredAt: DateTime.makeUnsafe(editedModifiedTime) },
+    ])(
+      'retires an unpublished approval when the live Document changes (%j)',
+      async (change) => {
+        const f = await ready(database.db)
+        const row = await f.claim()
+        const live = await f.document()
+        if (!live) throw new Error('Expected live notes')
+        await Effect.runPromise(
+          f.brain.addItem(
+            {
+              ...live,
+              ...change,
+            },
+            { ifRevision: live.revision ?? '' },
+          ),
+        )
+        expect(await f.publish(row.id)).toBe('stale')
+        expect(await f.requests()).toMatchObject([
+          { id: row.id, status: 'superseded', publishedAt: null },
+        ])
+        expect(await f.snapshot()).toBeNull()
+      },
+    )
+
+    it('requires separate review for a later attachment and retires only detached links', async () => {
+      const f = await ready(database.db)
+      const { ada } = f
+      await f.publish((await f.claim()).id)
+      const uid = randomUUID()
+      const second = `gcal:${uid}`
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid }))
+      expect((await f.meeting(second))?.scope?.kind).toBe('members')
+      const row = await f.claim()
+      expect(row.meetingKeys.sort()).toEqual([second, f.key].sort())
+      await f.publish(row.id)
+      expect((await f.meeting(second))?.scope).toEqual(orgScope())
+      expect(await f.noteLinks(second)).toHaveLength(2)
+      await f.write(ada.id, f.event(ada.id, { attachments: [] }))
+      expect(await f.noteLinks()).toEqual([])
+      expect((await f.meeting())?.scope).toEqual(
+        membersScope([ada.id, f.tunde.id]),
+      )
+      expect(await f.snapshot()).not.toBeNull()
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid, attachments: [] }))
+      expect(await f.snapshot()).toBeNull()
+      expect((await f.meeting(second))?.scope?.kind).toBe('members')
+    })
+
+    it('keeps an unchanged version reviewable for the Meetings left after a partial detach', async () => {
+      const f = await ready(database.db)
+      const { ada } = f
+      const uid = randomUUID()
+      const second = `gcal:${uid}`
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid }))
+      await f.write(ada.id, f.event(ada.id, { attachments: [] }))
+      const pending = (await f.requests()).filter(
+        (row) => row.status === 'pending',
+      )
+      expect(pending.map((row) => row.meetingKeys)).toEqual([[second]])
+      expect(await f.publish((await f.claim()).id)).toBe('published')
+      expect((await f.meeting(second))?.scope).toEqual(orgScope())
+      expect((await f.meeting())?.scope?.kind).toBe('members')
+    })
+
+    it('does not let a claim made during a detach cover the Meeting once it is restored', async () => {
+      const f = await ready(database.db)
+      const { ada, brain } = f
+      const uid = randomUUID()
+      const second = `gcal:${uid}`
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid }))
+      const failing: BrainShape = {
+        ...brain,
+        addItem: (item, options) =>
+          item.type === 'meeting'
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected Meeting write failure',
+                  status: 503,
+                }),
+              )
+            : brain.addItem(item, options),
+      }
+      await expect(
+        f.write(
+          ada.id,
+          f.event(ada.id, { iCalUID: uid, attachments: [] }),
+          failing,
+        ),
+      ).rejects.toThrow()
+      expect(
+        (await f.rows()).find((row) => row.meetingKey === second)?.detaching,
+      ).toBe(true)
+      const row = await f.claim()
+      expect(row.meetingKeys).toEqual([f.key])
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid }))
+      expect(await f.publish(row.id)).toBe('published')
+      expect((await f.meeting())?.scope).toEqual(orgScope())
+      expect((await f.meeting(second))?.scope?.kind).toBe('members')
+      const pending = (await f.requests()).filter(
+        (request) => request.status === 'pending',
+      )
+      expect(pending.map((request) => [...request.meetingKeys].sort())).toEqual(
+        [[f.key, second].sort()],
+      )
+    })
+
+    it('does not reopen a review for Meetings an earlier decision still covers', async () => {
+      const f = await ready(database.db)
+      const { ada } = f
+      await f.publish((await f.claim()).id)
+      const uid = randomUUID()
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid }))
+      await f.write(ada.id, f.event(ada.id, { iCalUID: uid, attachments: [] }))
+      expect((await f.requests()).map((request) => request.status)).toEqual([
+        'approved',
+        'superseded',
+      ])
+    })
+
+    it('retires the request of an unsaved attachment when its notes are deleted', async () => {
+      const f = await ready(database.db)
+      const { ada, tunde, third } = f
+      const second = `gcal:${randomUUID()}`
+      await f.write(
+        ada.id,
+        f.event(ada.id, { iCalUID: second.slice('gcal:'.length) }),
+      )
+      await f.write(ada.id, f.event(ada.id, { attachments: [] }))
+      const pending = async () =>
+        (await f.requests()).filter((row) => row.status === 'pending')
+      expect((await pending()).map((row) => row.meetingKeys)).toEqual([
+        [second],
+      ])
+      await f.write(
+        third.id,
+        f.event(third.id, {
+          iCalUID: randomUUID(),
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'declined' }],
+        }),
+      )
+      expect(await f.document()).toBeNull()
+      expect((await f.rows()).map((row) => row.modifiedTime)).toEqual([
+        null,
+        null,
+      ])
+      expect(await pending()).toEqual([])
+    })
+
+    it('requests review for a new attachment when a retry finds its reservation committed', async () => {
+      const f = await ready(database.db)
+      const { ada, brain } = f
+      await f.publish((await f.claim()).id)
+      const uid = randomUUID()
+      const second = `gcal:${uid}`
+      const attach = f.event(ada.id, { iCalUID: uid })
+      const failing: BrainShape = {
+        ...brain,
+        addItem: (item, options) =>
+          item.type === 'meeting'
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected Meeting write failure',
+                  status: 503,
+                }),
+              )
+            : brain.addItem(item, options),
+      }
+      await expect(f.write(ada.id, attach, failing)).rejects.toThrow()
+      expect((await f.rows()).some((row) => row.meetingKey === second)).toBe(
+        true,
+      )
+      await f.write(ada.id, attach)
+      const pending = (await f.requests()).filter(
+        (row) => row.status === 'pending',
+      )
+      expect(pending.map((row) => [...row.meetingKeys].sort())).toEqual([
+        [f.key, second].sort(),
+      ])
+      await f.write(ada.id, attach)
+      expect(
+        (await f.requests()).filter((row) => row.status === 'pending'),
+      ).toHaveLength(1)
+    })
+
+    it('publishes and replaces a large escaped body on one canonical snapshot', async () => {
+      const f = await ready(database.db)
+      const text = '\u0000'.repeat(1536 * 1024)
+      await f.save({ text, modifiedTime: editedModifiedTime })
+      await f.publish((await f.claim()).id)
+      const first = await f.snapshot()
+      expect(first?.body === text).toBe(true)
+      await f.save({
+        text: text + 'edited',
+        modifiedTime: '2026-12-05T16:00:00Z',
+      })
+      await f.publish((await f.claim()).id)
+      const edited = await f.snapshot()
+      expect(edited?.id).toBe(first?.id)
+      expect(edited?.body === text + 'edited').toBe(true)
+      expect(await f.noteLinks()).toHaveLength(2)
+    })
+
+    it('retries snapshot cleanup after the attachment row has gone, then requires a fresh review', async () => {
+      const f = await ready(database.db)
+      await f.publish((await f.claim()).id)
+      const { ada, brain } = f
+      const detached = f.event(ada.id, { attachments: [] })
+      const failing: BrainShape = {
+        ...brain,
+        deleteItemByKey: () =>
+          Effect.fail(
+            new HelixError({
+              message: 'Injected cleanup failure',
+              status: 503,
+            }),
+          ),
+      }
+      await expect(f.write(ada.id, detached, failing)).rejects.toThrow()
+      expect(await f.rows()).toEqual([])
+      expect(await f.snapshot()).not.toBeNull()
+      await f.write(ada.id, detached)
+      expect(await f.snapshot()).toBeNull()
+      await f.write(ada.id)
+      await f.save()
+      expect((await f.meeting())?.scope?.kind).toBe('members')
+      expect((await f.requests()).map((row) => row.status)).toEqual([
+        'approved',
+        'pending',
+      ])
+    })
+
+    it('restores attendee-only visibility when a guest save finishes a failed detach', async () => {
+      const f = await ready(database.db)
+      const { ada, tunde, brain } = f
+      await f.publish((await f.claim()).id)
+      await f.write(tunde.id)
+      const failing: BrainShape = {
+        ...brain,
+        addItem: (item, options) =>
+          item.type === 'meeting'
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected Meeting write failure',
+                  status: 503,
+                }),
+              )
+            : brain.addItem(item, options),
+      }
+      await expect(
+        f.write(ada.id, f.event(ada.id, { attachments: [] }), failing),
+      ).rejects.toThrow()
+      expect((await f.meeting())?.scope).toEqual(orgScope())
+      await f.write(tunde.id)
+      expect(await f.snapshot()).toBeNull()
+      expect((await f.meeting())?.scope).toEqual(
+        membersScope([ada.id, tunde.id].sort()),
+      )
+    })
+
+    it('asks again when a rejected version gains a Meeting', async () => {
+      const f = await ready(database.db)
+      await database.db
+        .update(meetingApproval)
+        .set({
+          status: 'rejected',
+          requestedAt: new Date(),
+          submittedByMemberId: f.submitter.id,
+          decidedBy: f.third.id,
+          decidedAt: new Date(),
+        })
+        .where(eq(meetingApproval.workspaceId, f.workspaceId))
+      await f.save()
+      expect((await f.requests()).map((row) => row.status)).toEqual([
+        'rejected',
+      ])
+      const uid = randomUUID()
+      await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: uid }))
+      const [rejected, pending] = await f.requests()
+      expect(rejected).toMatchObject({
+        status: 'rejected',
+        meetingKeys: [f.key],
+      })
+      expect(pending?.status).toBe('pending')
+      expect(pending?.meetingKeys.sort()).toEqual([`gcal:${uid}`, f.key].sort())
+      expect((await f.meeting(`gcal:${uid}`))?.scope?.kind).toBe('members')
+    })
+
+    it('retires an unpublished decision after its last parent goes away', async () => {
+      const f = await ready(database.db)
+      await f.claim()
+      await f.write(f.ada.id, f.event(f.ada.id, { attachments: [] }))
+      expect(await f.requests()).toMatchObject([
+        { status: 'superseded', publishedAt: null },
+      ])
+      await Effect.runPromise(publishPendingMeetingApprovals(f))
+      expect(await f.snapshot()).toBeNull()
+    })
+
+    it('retires an unpublished decision when its live notes are deleted', async () => {
+      const f = await ready(database.db)
+      const { tunde, third } = f
+      const row = await f.claim()
+      const unrelated = randomUUID()
+      const stranger = (attachments?: []) =>
+        f.event(third.id, {
+          iCalUID: unrelated,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: tunde.email, responseStatus: 'declined' }],
+          ...(attachments && { attachments }),
+        })
+      await f.write(third.id, stranger())
+      expect(await f.document()).toBeNull()
+      await f.write(third.id, stranger([]))
+      // Drive lets an editor set modifiedTime, so other text can return at
+      // the reviewed version.
+      await f.save({ text: 'Text nobody reviewed' })
+      expect(await f.publish(row.id)).toBe('stale')
+      expect(await f.snapshot()).toBeNull()
+      expect((await f.requests()).map((request) => request.status)).toEqual([
+        'superseded',
+        'pending',
+      ])
+    })
+
+    it('keeps the approved snapshot when a recreated Document has different content at the same Drive time', async () => {
+      const f = await ready(database.db)
+      const approved = await f.claim()
+      await f.publish(approved.id)
+      const live = await f.document()
+      if (!live?.revision) throw new Error('Expected a saved Document')
+      await Effect.runPromise(
+        f.brain.deleteMeetingNotes({
+          tenantId: f.workspaceId,
+          itemId: live.id,
+          ifRevision: live.revision,
+        }),
+      )
+      await f.save({ text: 'Replacement' })
+      expect(await f.requests()).toMatchObject([
+        { id: approved.id, status: 'approved', publishedAt: expect.any(Date) },
+        { status: 'pending', modifiedTime: approved.modifiedTime },
+      ])
+      expect((await f.snapshot())?.body).toBe(live.body)
+    })
+
+    it('requires fresh review when a refresh races detachment after the deletion transaction failed', async () => {
+      const f = await ready(database.db)
+      const { tunde, third, brain } = f
+      const original = await f.claim()
+      const unrelated = f.event(third.id, {
+        iCalUID: randomUUID(),
+        organizer: { email: third.email, self: true },
+        attendees: [{ email: tunde.email, responseStatus: 'declined' }],
+      })
+      const delivery = vi.spyOn(changes, 'notifyNotesChange')
+      onTestFinished(() => delivery.mockRestore())
+      delivery.mockRejectedValueOnce(new Error('Injected reset failure'))
+      await expect(f.write(third.id, unrelated)).rejects.toThrow()
+      expect(delivery.mock.calls[0]?.[1].change).toBe('deleted')
+      expect(await f.document()).toBeNull()
+      expect((await f.row()).modifiedTime).not.toBeNull()
+
+      // The original lead can refresh as soon as the other attachment is
+      // marked detaching, before that Calendar save repairs the reset.
+      let refreshed = false
+      const writer: BrainShape = {
+        ...brain,
+        readNoteByCanonicalKey: (input) =>
+          Effect.gen(function* () {
+            if (input.type === 'document' && !refreshed) {
+              refreshed = true
+              yield* Effect.promise(() => f.save({ text: 'Replacement' }))
+            }
+            return yield* brain.readNoteByCanonicalKey(input)
+          }),
+      }
+      await f.write(third.id, { ...unrelated, attachments: [] }, writer)
+      expect(refreshed).toBe(true)
+      expect((await f.document())?.body).toBe('Replacement')
+      expect(await f.publish(original.id)).toBe('stale')
+      expect(await f.snapshot()).toBeNull()
+      await f.save({ text: 'Replacement' })
+      expect(await f.requests()).toMatchObject([
+        { id: original.id, status: 'superseded' },
+        {
+          status: 'pending',
+          modifiedTime: original.modifiedTime,
+          contentHash: expect.not.stringMatching(original.contentHash),
+        },
+      ])
+      expect(await f.publish((await f.claim()).id)).toBe('published')
+      expect((await f.snapshot())?.body).toBe('Replacement')
+    })
+
+    it('does not let an older retry overwrite the reviewer of a later attachment', async () => {
+      const f = await ready(database.db)
+      const original = await f.claim()
+      await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: randomUUID() }))
+      const latest = await f.claim()
+      // Creation times can repeat; only the insertion sequence orders them.
+      await database.db
+        .update(meetingApproval)
+        .set({ createdAt: original.createdAt })
+        .where(eq(meetingApproval.id, latest.id))
+      await f.publish(latest.id)
+      expect(await f.publish(original.id)).toBe('stale')
+      expect((await f.snapshot())?.origin.at).toEqual(
+        DateTime.makeUnsafe(latest.decidedAt ?? 0),
+      )
+      expect((await f.requests()).map((row) => row.status)).toEqual([
+        'superseded',
+        'approved',
+      ])
+    })
+
+    it('removes the snapshot on Meeting deletion and retires the pending edit', async () => {
+      const f = await ready(database.db)
+      await f.publish((await f.claim()).id)
+      await f.save({ modifiedTime: editedModifiedTime, text: 'Edit' })
+      await f.write(
+        f.ada.id,
+        f.event(f.ada.id, {
+          attendees: [f.ada, f.tunde].map(({ email }) => ({
+            email,
+            self: email === f.ada.email,
+            responseStatus: 'declined',
+          })),
+        }),
+      )
+      expect(await f.meeting()).toBeNull()
+      expect(await f.snapshot()).toBeNull()
+      expect((await f.requests()).map((r) => r.status)).toEqual([
+        'approved',
+        'superseded',
+      ])
+    })
+  },
+)
