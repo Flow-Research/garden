@@ -297,7 +297,7 @@ it.effect.skipIf(skipHelixIntegration)(
         message: 'invalid brain item',
       })
       expect(String(reservedKey.cause)).toContain(
-        'canonical value prefix gdrive: is reserved for canonical type gdrive',
+        'canonical value prefix gdrive: is reserved for canonical types gdrive, gdrive_approved',
       )
       const differentSource = yield* brain.addItem(
         {
