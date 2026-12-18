@@ -27,7 +27,7 @@ const normalize = (name: string) =>
   name.trim().replace(/\s+/gu, ' ').toLowerCase()
 
 const pronoun =
-  /^(?:i|me|myself|we|us|you|he|him|she|her|they|them|it|someone|anyone|everyone|everybody|all)$/u
+  /^(?:i|me|myself|we|us|ourselves|you|yourself|yourselves|he|him|himself|she|her|herself|they|them|themself|themselves|it|itself|someone|anyone|everyone|everybody|all)$/u
 const group = /(?:^| )(?:team|group|department|committee|staff)$| (?:and|&) /u
 
 /** Indexes one workspace's current members without using attendance or read access. */
@@ -57,7 +57,7 @@ export function createOwnerResolver(members: readonly Member[]) {
     if (ownerWording === null) return { kind: 'unassigned' }
     const name = normalize(ownerWording)
     if (pronoun.test(name) || group.test(name)) return { kind: 'unresolved' }
-    if (/ \((?:vendor|external)\)$/u.test(name)) return { kind: 'external' }
+    if (/\((?:vendor|external)\)$/u.test(name)) return { kind: 'external' }
     return names.get(name) ?? { kind: 'unmatched' }
   }
 }

@@ -41,6 +41,8 @@ describe('meeting owner attribution', () => {
       { kind: 'unassigned' },
     ])
     expect(resolve('Sam Lee')).toMatchObject({ userId: 'lee' })
+    expect(resolve('Jo(vendor)')).toEqual({ kind: 'external' })
+    expect(resolve('Jo(external)')).toEqual({ kind: 'external' })
     expect(resolve('Jo (EXTERNAL)')).toEqual({ kind: 'external' })
     expect(
       resolve(meetingExamples[1].expected.decisions[0].ownerWording),
@@ -70,6 +72,14 @@ describe('meeting owner attribution', () => {
   it.each([
     meetingExamples[3].expected.actionItems[0].ownerWording,
     'they',
+    'herself',
+    'himself',
+    'itself',
+    'ourselves',
+    'yourself',
+    'yourselves',
+    'themself',
+    'themselves',
     'We',
     'everyone',
     'the design team',
