@@ -514,168 +514,159 @@ async function computeInboxSourceItems(
   const { db, workspaceId, userId, manager, issueFilter, visibleIssueIds } =
     scope
 
-  const [
-    workspaceIssues,
-    workspaceComments,
-    connectorApprovalRows,
-    agentProposalRows,
-    pendingWorkProducts,
-    pendingBrainProposals,
-    meetingApprovals,
-    pausedRuns,
-    failedRuns,
-    succeededRuns,
-  ] = await Promise.all([
-    db.select().from(schema.issue).where(issueFilter),
-    db
-      .select({
-        id: schema.issueComment.id,
-        issueId: schema.issueComment.issueId,
-        authorType: schema.issueComment.authorType,
-        authorId: schema.issueComment.authorId,
-        body: schema.issueComment.body,
-        mentions: schema.issueComment.mentions,
-        createdAt: schema.issueComment.createdAt,
-      })
-      .from(schema.issueComment)
-      .innerJoin(schema.issue, eq(schema.issue.id, schema.issueComment.issueId))
-      .where(
-        and(
-          issueFilter,
-          or(
-            eq(schema.issueComment.authorType, 'agent'),
-            and(
-              eq(schema.issueComment.authorType, 'user'),
-              ne(schema.issueComment.authorId, userId),
-            ),
-          ),
-          or(
-            commentMentionsUserSql(userId),
-            eq(schema.issue.createdBy, userId),
-            and(
-              eq(schema.issue.assigneeType, 'user'),
-              eq(schema.issue.assigneeId, userId),
-            ),
+  // The transaction uses one Postgres connection, which runs one query at a time.
+  const workspaceIssues = await db
+    .select()
+    .from(schema.issue)
+    .where(issueFilter)
+  const workspaceComments = await db
+    .select({
+      id: schema.issueComment.id,
+      issueId: schema.issueComment.issueId,
+      authorType: schema.issueComment.authorType,
+      authorId: schema.issueComment.authorId,
+      body: schema.issueComment.body,
+      mentions: schema.issueComment.mentions,
+      createdAt: schema.issueComment.createdAt,
+    })
+    .from(schema.issueComment)
+    .innerJoin(schema.issue, eq(schema.issue.id, schema.issueComment.issueId))
+    .where(
+      and(
+        issueFilter,
+        or(
+          eq(schema.issueComment.authorType, 'agent'),
+          and(
+            eq(schema.issueComment.authorType, 'user'),
+            ne(schema.issueComment.authorId, userId),
           ),
         ),
-      )
-      .orderBy(desc(schema.issueComment.createdAt))
-      .limit(300),
-    db
-      .select({
-        id: schema.permissionRequest.id,
-        agentId: schema.permissionRequest.agentId,
-        issueId: schema.permissionRequest.issueId,
-        context: schema.permissionRequest.context,
-        requestedAt: schema.permissionRequest.requestedAt,
-        status: schema.permissionRequest.status,
-      })
-      .from(schema.permissionRequest)
-      .innerJoin(
-        schema.agent,
-        eq(schema.agent.id, schema.permissionRequest.agentId),
-      )
-      .where(
-        and(
-          eq(schema.permissionRequest.kind, 'connector_write'),
-          eq(schema.permissionRequest.status, 'pending'),
-          or(
-            isNull(schema.permissionRequest.issueId),
-            inArray(schema.permissionRequest.issueId, visibleIssueIds),
+        or(
+          commentMentionsUserSql(userId),
+          eq(schema.issue.createdBy, userId),
+          and(
+            eq(schema.issue.assigneeType, 'user'),
+            eq(schema.issue.assigneeId, userId),
           ),
-          eq(schema.agent.workspaceId, workspaceId),
         ),
-      )
-      .orderBy(desc(schema.permissionRequest.requestedAt))
-      .limit(50),
-    db
-      .select({
-        id: schema.agentProposalRequest.id,
-        agentId: schema.agentProposalRequest.agentId,
-        issueId: schema.agentProposalRequest.issueId,
-        argsJson: schema.agentProposalRequest.argsJson,
-        requestedAt: schema.agentProposalRequest.requestedAt,
-        status: schema.agentProposalRequest.status,
-      })
-      .from(schema.agentProposalRequest)
-      .innerJoin(
-        schema.agent,
-        eq(schema.agent.id, schema.agentProposalRequest.agentId),
-      )
-      .where(
-        and(
-          eq(schema.agentProposalRequest.status, 'pending'),
-          or(
-            isNull(schema.agentProposalRequest.issueId),
-            inArray(schema.agentProposalRequest.issueId, visibleIssueIds),
-          ),
-          eq(schema.agent.workspaceId, workspaceId),
+      ),
+    )
+    .orderBy(desc(schema.issueComment.createdAt))
+    .limit(300)
+  const connectorApprovalRows = await db
+    .select({
+      id: schema.permissionRequest.id,
+      agentId: schema.permissionRequest.agentId,
+      issueId: schema.permissionRequest.issueId,
+      context: schema.permissionRequest.context,
+      requestedAt: schema.permissionRequest.requestedAt,
+      status: schema.permissionRequest.status,
+    })
+    .from(schema.permissionRequest)
+    .innerJoin(
+      schema.agent,
+      eq(schema.agent.id, schema.permissionRequest.agentId),
+    )
+    .where(
+      and(
+        eq(schema.permissionRequest.kind, 'connector_write'),
+        eq(schema.permissionRequest.status, 'pending'),
+        or(
+          isNull(schema.permissionRequest.issueId),
+          inArray(schema.permissionRequest.issueId, visibleIssueIds),
         ),
-      )
-      .orderBy(desc(schema.agentProposalRequest.requestedAt))
-      .limit(50),
-    db
-      .select()
-      .from(schema.issueWorkProduct)
-      .where(
-        and(
-          eq(schema.issueWorkProduct.workspaceId, workspaceId),
-          inArray(schema.issueWorkProduct.issueId, visibleIssueIds),
-          eq(schema.issueWorkProduct.status, 'review'),
-          eq(schema.issueWorkProduct.reviewState, 'pending'),
+        eq(schema.agent.workspaceId, workspaceId),
+      ),
+    )
+    .orderBy(desc(schema.permissionRequest.requestedAt))
+    .limit(50)
+  const agentProposalRows = await db
+    .select({
+      id: schema.agentProposalRequest.id,
+      agentId: schema.agentProposalRequest.agentId,
+      issueId: schema.agentProposalRequest.issueId,
+      argsJson: schema.agentProposalRequest.argsJson,
+      requestedAt: schema.agentProposalRequest.requestedAt,
+      status: schema.agentProposalRequest.status,
+    })
+    .from(schema.agentProposalRequest)
+    .innerJoin(
+      schema.agent,
+      eq(schema.agent.id, schema.agentProposalRequest.agentId),
+    )
+    .where(
+      and(
+        eq(schema.agentProposalRequest.status, 'pending'),
+        or(
+          isNull(schema.agentProposalRequest.issueId),
+          inArray(schema.agentProposalRequest.issueId, visibleIssueIds),
         ),
-      )
-      .orderBy(desc(schema.issueWorkProduct.updatedAt))
-      .limit(100),
-    db
-      .select()
-      .from(schema.brainWriteProposal)
-      .where(
-        and(
-          eq(schema.brainWriteProposal.workspaceId, workspaceId),
-          eq(schema.brainWriteProposal.status, 'pending'),
-        ),
-      )
-      .orderBy(desc(schema.brainWriteProposal.createdAt))
-      .limit(100),
-    pendingMeetingApprovals(db, scope),
-    db
-      .select()
-      .from(schema.issueRun)
-      .where(
-        and(
-          eq(schema.issueRun.workspaceId, workspaceId),
-          inArray(schema.issueRun.issueId, visibleIssueIds),
-          eq(schema.issueRun.status, 'waiting_for_input'),
-        ),
-      )
-      .orderBy(desc(schema.issueRun.updatedAt))
-      .limit(100),
-    db
-      .select()
-      .from(schema.issueRun)
-      .where(
-        and(
-          eq(schema.issueRun.workspaceId, workspaceId),
-          inArray(schema.issueRun.issueId, visibleIssueIds),
-          eq(schema.issueRun.status, 'failed'),
-        ),
-      )
-      .orderBy(desc(schema.issueRun.finishedAt))
-      .limit(100),
-    db
-      .select()
-      .from(schema.issueRun)
-      .where(
-        and(
-          eq(schema.issueRun.workspaceId, workspaceId),
-          inArray(schema.issueRun.issueId, visibleIssueIds),
-          eq(schema.issueRun.status, 'succeeded'),
-        ),
-      )
-      .orderBy(desc(schema.issueRun.finishedAt))
-      .limit(100),
-  ])
+        eq(schema.agent.workspaceId, workspaceId),
+      ),
+    )
+    .orderBy(desc(schema.agentProposalRequest.requestedAt))
+    .limit(50)
+  const pendingWorkProducts = await db
+    .select()
+    .from(schema.issueWorkProduct)
+    .where(
+      and(
+        eq(schema.issueWorkProduct.workspaceId, workspaceId),
+        inArray(schema.issueWorkProduct.issueId, visibleIssueIds),
+        eq(schema.issueWorkProduct.status, 'review'),
+        eq(schema.issueWorkProduct.reviewState, 'pending'),
+      ),
+    )
+    .orderBy(desc(schema.issueWorkProduct.updatedAt))
+    .limit(100)
+  const pendingBrainProposals = await db
+    .select()
+    .from(schema.brainWriteProposal)
+    .where(
+      and(
+        eq(schema.brainWriteProposal.workspaceId, workspaceId),
+        eq(schema.brainWriteProposal.status, 'pending'),
+      ),
+    )
+    .orderBy(desc(schema.brainWriteProposal.createdAt))
+    .limit(100)
+  const meetingApprovals = await pendingMeetingApprovals(db, scope)
+  const pausedRuns = await db
+    .select()
+    .from(schema.issueRun)
+    .where(
+      and(
+        eq(schema.issueRun.workspaceId, workspaceId),
+        inArray(schema.issueRun.issueId, visibleIssueIds),
+        eq(schema.issueRun.status, 'waiting_for_input'),
+      ),
+    )
+    .orderBy(desc(schema.issueRun.updatedAt))
+    .limit(100)
+  const failedRuns = await db
+    .select()
+    .from(schema.issueRun)
+    .where(
+      and(
+        eq(schema.issueRun.workspaceId, workspaceId),
+        inArray(schema.issueRun.issueId, visibleIssueIds),
+        eq(schema.issueRun.status, 'failed'),
+      ),
+    )
+    .orderBy(desc(schema.issueRun.finishedAt))
+    .limit(100)
+  const succeededRuns = await db
+    .select()
+    .from(schema.issueRun)
+    .where(
+      and(
+        eq(schema.issueRun.workspaceId, workspaceId),
+        inArray(schema.issueRun.issueId, visibleIssueIds),
+        eq(schema.issueRun.status, 'succeeded'),
+      ),
+    )
+    .orderBy(desc(schema.issueRun.finishedAt))
+    .limit(100)
 
   const approvalRows: ApprovalRow[] = [
     ...connectorApprovalRows.map((row) => ({
@@ -841,10 +832,10 @@ async function computeInboxSourceItems(
   const automationRunIds = runRefs
     .filter((ref) => ref.kind === 'automation')
     .map((ref) => ref.id)
-  const [issueOwners, automationOwners] = await Promise.all([
+  const issueOwners =
     issueRunIds.length === 0
-      ? Promise.resolve([])
-      : db
+      ? []
+      : await db
           .select({
             id: schema.issueRun.id,
             agentId: schema.issueRun.agentId,
@@ -852,10 +843,11 @@ async function computeInboxSourceItems(
           })
           .from(schema.issueRun)
           .innerJoin(schema.agent, eq(schema.agent.id, schema.issueRun.agentId))
-          .where(inArray(schema.issueRun.id, issueRunIds)),
+          .where(inArray(schema.issueRun.id, issueRunIds))
+  const automationOwners =
     automationRunIds.length === 0
-      ? Promise.resolve([])
-      : db
+      ? []
+      : await db
           .select({
             id: schema.automationRun.id,
             agentId: schema.automationRun.agentId,
@@ -866,8 +858,7 @@ async function computeInboxSourceItems(
             schema.agent,
             eq(schema.agent.id, schema.automationRun.agentId),
           )
-          .where(inArray(schema.automationRun.id, automationRunIds)),
-  ])
+          .where(inArray(schema.automationRun.id, automationRunIds))
   const runOwnerById = new Map(
     [...issueOwners, ...automationOwners].map((run) => [run.id, run]),
   )
@@ -1151,10 +1142,18 @@ export async function reconcileInboxItems(args: {
   userId: string
   limit?: number
 }): Promise<InboxItem[]> {
-  const scope = await loadInboxScope(args)
-  const sources = await computeInboxSourceItems(scope)
-  await persistInboxSourceItems(scope, sources)
-  return readInboxItems(scope, args.limit)
+  const db = await getDb(appEnv)
+  // Archival must see the same Team access as discovery, or a restored
+  // membership can make a hidden, unread card look stale.
+  await db.transaction(
+    async (tx) => {
+      const scope = await loadInboxScope({ ...args, db: tx })
+      const sources = await computeInboxSourceItems(scope)
+      await persistInboxSourceItems(scope, sources)
+    },
+    { isolationLevel: 'repeatable read' },
+  )
+  return computeInboxItems({ ...args, db })
 }
 
 export async function computeVisibleInboxItemKeys(args: {

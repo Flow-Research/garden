@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getDashboardActivitySnapshot } from '@/features/dashboard/dashboard.server'
 import { getInbox } from '@/routes/api/inbox'
@@ -15,7 +15,11 @@ import {
   seedTeamRow,
   seedWorkspace,
 } from '@/routes/api/teams/-fixtures'
-import { computeInboxItems, reconcileInboxItems } from './inbox-compute'
+import {
+  computeInboxItems,
+  computeInboxUnreadCount,
+  reconcileInboxItems,
+} from './inbox-compute'
 
 const mockGetDb = vi.hoisted(() => vi.fn())
 vi.mock(import('@/lib/server/db'), async (importOriginal) => {
@@ -157,6 +161,53 @@ describe('Inbox Team issue visibility', () => {
       expect(await response.json()).toMatchObject([{ id: 'standalone' }])
     },
   )
+
+  it('keeps a mention unread when Team access returns during reconciliation', async () => {
+    const { workspaceId, memberId, ownerId, issueId } = await scenario()
+    const viewer = { workspaceId, userId: memberId }
+    const commentId = randomUUID()
+    await testDb.db.insert(schema.issueComment).values({
+      id: commentId,
+      issueId,
+      authorType: 'user',
+      authorId: ownerId,
+      body: 'Please review',
+      mentions: { users: [memberId] },
+    })
+    const unread = [
+      { id: `mention:${commentId}`, read: false, archived: false },
+    ]
+    expect(await reconcileInboxItems(viewer)).toMatchObject(unread)
+    const memberships = await testDb.db
+      .delete(schema.teamMember)
+      .where(eq(schema.teamMember.userId, memberId))
+      .returning()
+    expect(await computeInboxItems(viewer)).toEqual([])
+
+    const { refresh } = await testDb.db.transaction(async (tx) => {
+      // Block the first Inbox query after source discovery until access returns.
+      await tx.execute(
+        sql`lock table ${schema.inboxItem} in access exclusive mode`,
+      )
+      const refresh = reconcileInboxItems(viewer)
+      await expect
+        .poll(async () => {
+          const waiting = await tx.execute(sql`
+            select 1 from pg_locks
+            where relation = 'inbox_item'::regclass and not granted
+              and pg_backend_pid() = any(pg_blocking_pids(pid))
+          `)
+          return waiting.rowCount
+        })
+        .toBe(1)
+      await tx.insert(schema.teamMember).values(memberships)
+      return { refresh }
+    })
+
+    expect(await refresh).toMatchObject(unread)
+    expect(await reconcileInboxItems(viewer)).toMatchObject(unread)
+    expect(await computeInboxUnreadCount(viewer)).toBe(1)
+  })
 
   it('only generates mentions for Team members and workspace managers', async () => {
     const { issueId, memberId, otherId, adminId, ownerId, contextFor } =
