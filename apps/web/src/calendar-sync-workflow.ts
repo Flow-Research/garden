@@ -19,10 +19,12 @@ import {
   type GoogleCalendarEvent,
 } from '@/lib/server/google-calendar-reader'
 import { failureFields } from '@/lib/server/meeting-source/failure-fields'
+import { publishPendingMeetingApprovals } from '@/lib/server/meeting-source/publish-approval'
 import { planMeeting } from '@/lib/server/meeting-source/plan'
 import { writeMeeting } from '@/lib/server/meeting-source/write-meeting'
 import { readMeetingNotes } from '@/lib/server/meeting-source/read-notes'
 import {
+  meetingAudience,
   readNotesDocument,
   saveMeetingNotes,
   type NotesRow,
@@ -347,6 +349,38 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             ...failureFields(error.cause),
           }),
         )
+        const result = await Result.tryPromise(() =>
+          step.do('publish-meeting-approvals', () =>
+            withDb(
+              this.env,
+              owner,
+              async (db) => {
+                const failures = await Effect.runPromise(
+                  Effect.flatMap(Brain, (brain) =>
+                    publishPendingMeetingApprovals({
+                      db,
+                      brain,
+                      workspaceId: WorkspaceId.make(owner.workspaceId),
+                    }),
+                  ).pipe(Effect.provide(this.brainLayer())),
+                )
+                for (const failure of failures)
+                  logger.error('meeting_approval.publish_failed', {
+                    ...owner,
+                    approvalId: failure.id,
+                    ...failureFields(failure.cause),
+                  })
+              },
+              'notes',
+            ),
+          ),
+        )
+        result.tapError((error) =>
+          logger.error('meeting_approval.publish_failed', {
+            ...owner,
+            ...failureFields(error.cause),
+          }),
+        )
       }
       return execution.value
     }
@@ -483,6 +517,18 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     )
   }
 
+  private brainLayer() {
+    const baseUrl = this.env.HELIX_URL
+    if (baseUrl === undefined)
+      throw new CalendarSyncError('Brain is missing HELIX_URL.')
+    return makeWebBrainLive({
+      baseUrl,
+      apiKey: this.env.HELIX_API_KEY,
+      ai: this.env.AI,
+      files: this.env.BRAIN_FILES,
+    })
+  }
+
   private async syncNote(
     db: Db,
     owner: CalendarSyncParams,
@@ -532,15 +578,19 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       })
       return
     }
-    const baseUrl = this.env.HELIX_URL
-    if (baseUrl === undefined)
-      throw new CalendarSyncError('Brain is missing HELIX_URL.')
-    const live = makeWebBrainLive({
-      baseUrl,
-      apiKey: this.env.HELIX_API_KEY,
-      ai: this.env.AI,
-      files: this.env.BRAIN_FILES,
-    })
+    // Only a guarded Calendar save can transfer the attachment. A refresh
+    // must not send the new organizer's notes to the previous organizer.
+    if (
+      row.organizerUserId !== null &&
+      row.organizerUserId !== plan.organizerUserId
+    ) {
+      logger.info('meeting_notes.skipped', {
+        ...owner,
+        reason: 'organizer_changed',
+      })
+      return
+    }
+    const live = this.brainLayer()
     const env = this.env
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -551,7 +601,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           key: row.meetingKey,
           type: 'meeting',
         })
-        if (meeting?.scope?.kind !== 'members') {
+        const attendees = meetingAudience(meeting)
+        if (!attendees.length) {
           logger.info('meeting_notes.skipped', {
             ...owner,
             reason: 'meeting_missing',
@@ -562,7 +613,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
         // narrowed the stored audience. Do not export under that stale scope.
         if (
           !plan.attendeesIncomplete &&
-          meeting.scope.userIds.some((id) => !plan.memberUserIds.includes(id))
+          attendees.some((id) => !plan.memberUserIds.includes(id))
         ) {
           logger.info('meeting_notes.skipped', {
             ...owner,
@@ -576,13 +627,8 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
           row.fileId,
         )
         const eligible = new Set(members.map(({ id }) => id))
-        const memberIds = [
-          ...new Set([row.leadUserId, ...meeting.scope.userIds]),
-        ].filter(
-          (id) =>
-            eligible.has(id) &&
-            meeting.scope?.kind === 'members' &&
-            meeting.scope.userIds.includes(id),
+        const memberIds = [...new Set([row.leadUserId, ...attendees])].filter(
+          (id) => eligible.has(id) && attendees.includes(id),
         )
         const outcome = yield* readMeetingNotes(env, {
           workspaceId,
@@ -807,15 +853,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     const membersByEmail = new Map(
       members.map((member) => [member.email.toLowerCase(), member]),
     )
-    const baseUrl = this.env.HELIX_URL
-    if (baseUrl === undefined)
-      throw new CalendarSyncError('Brain is missing HELIX_URL.')
-    const brainLive = makeWebBrainLive({
-      baseUrl,
-      apiKey: this.env.HELIX_API_KEY,
-      ai: this.env.AI,
-      files: this.env.BRAIN_FILES,
-    })
+    const brainLive = this.brainLayer()
     const workspaceId = WorkspaceId.make(owner.workspaceId)
     const env = this.env
     return Effect.runPromise(
