@@ -39,6 +39,8 @@ Each agent gets at most one live run per issue. `startIssueRun` takes a Postgres
 
 If the runtime start fails after the row is written, `markStartFailed` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed`. The timeline, active-run panel, Inbox, and chat transcript use the same failure cause and approved copy. They do not show raw runtime errors.
 
+A turn ends as soon as the agent calls `ask_question`, `create_work_product`, `revise_work_product`, or `mark_blocked`. Calling `create_child_issue` does not end the turn, so an agent can split the work into child issues and still deliver a work product in the same run. A run that only creates child issues ends when the model stops calling tools, and it then succeeds with resolution `create_child_issue`.
+
 ## Failed runs show a cause and a next step
 
 `@garden/core/runs/failure` defines each issue run failure cause, its title, and its next step. `issue_run.error` stores only the cause code. A failed event stores `{ failure: PublicRunFailure }`. The active-run API returns `failure` instead of the row's `error` text. Runtime diagnostics stay in server logs.
