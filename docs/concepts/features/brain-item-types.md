@@ -3,7 +3,7 @@ title: Brain item types
 description: How Brain uses semantic item types beside its storage labels.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-17
 ---
 
 ## What the feature does
@@ -79,7 +79,7 @@ Garden code validates types on write. Only a `task` can carry task fields, and o
 
 Team-scoped items follow the Team issue rule in `packages/db/src/team-issue-visibility.ts`. `loadBrainViewerTeamIds` in `packages/db/src/brain-viewer.ts` gives workspace owners and admins every Team in the workspace, gives other members the Teams they belong to, and gives a user without a workspace `member` row no Teams. Chat runs, automation runs, and their write-back read the Brain with the run owner's Teams. This covers search, neighborhood reads, the visibility check before an agent links or annotates an item, per-turn Brain injection, and the write-back duplicate search. Issue runs read with the org audience, so they see no user or Team items. File reads (`brain_read_file` and Decide analysis) still pass no Teams, because no Team-scoped files exist.
 
-Garden's database sync owns four Note key prefixes: `user:`, `team:`, `task:` and `project:`. Each prefix belongs to one canonical type with the same name. Garden rejects a Note write that uses one of these prefixes with any other canonical type. The rule covers Notes only, because File and Section keys live under other storage labels.
+Garden reserves six Note key prefixes: `user:`, `team:`, `task:`, `project:`, `gdrive:` and `c6:`. Garden rejects a Note write that uses one of these prefixes with a canonical type outside that prefix’s owners. The first four belong to database sync and each matches one same-named type. `gdrive:` belongs to attached Gemini notes (`gdrive`) and their published approval snapshots (`gdrive_approved`). `c6:` belongs to connector-sync copies. The rule covers Notes only, because File and Section keys live under other storage labels.
 
 `deleteItemByKey` deletes every Note in one workspace whose canonical value matches. It removes each Note's incoming and outgoing links, returns how many it deleted, and returns 0 when nothing matches, so a retry is safe. It never touches Files, Sections, or another workspace. It relies on Helix v0.0.21, where a Note without a vector can be dropped while the Brain indexes exist.
 
@@ -97,4 +97,4 @@ After the Garden-dev apply completes, set the production Helix values. Run the s
 ## Gaps and follow-up
 
 - Type-filtered search can use SDK 4.1.0 `textSearchWith`. It runs on Helix v0.0.21, locally and in the deployed Brain. Deployed Notes have no `type` yet, so filtering by type needs a backfill first. Track this as separate work.
-- Native thin-copy sync is specified in #528. `deleteItemByKey` and the reserved prefixes are its first part. Full Google Drive sync and approved decision extraction remain separate work. Attached Gemini notes are the narrow Drive source described above.
+- Native thin-copy sync is specified in #528. `deleteItemByKey` and the reserved prefixes are its first part. C6 copies chosen Drive Docs and Word files under `c6:` keys. Full Google Drive sync and approved decision extraction remain separate work. Attached Gemini notes are the narrow Drive source described above.

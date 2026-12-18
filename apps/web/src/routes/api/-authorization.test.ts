@@ -81,6 +81,8 @@ const MEMBER_LEVEL_ROUTES: Record<string, string> = {
   'gmail/drafts.ts': 'members create and list their own Gmail drafts',
   'gmail/drafts/$draftId.ts':
     'members update and delete their own Gmail drafts',
+  'drive-sync/selection.ts':
+    'the caller saves only their own personal Drive folder choice',
   'brain/proposals/$id/resolve.ts':
     'workspace members approve or reject shared brain proposals',
 }

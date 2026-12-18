@@ -48,6 +48,7 @@ import {
 } from './connection-helpers'
 import { ProviderIcon } from './provider-icon'
 import { PreviewToolList, PreviewToolSkeleton, ToolList } from './tool-list'
+import { DriveFolderPicker } from './drive-folder-picker'
 
 export function ManageDrawerBody({
   entry,
@@ -80,6 +81,7 @@ export function ManageDrawerBody({
   const installedSource = installedIntegrationSource(integration)
   const [source, setSource] =
     useState<ExecutorIntegrationSource>(installedSource)
+  const [driveTab, setDriveTab] = useState(false)
   const [methodId, setMethodId] = useState(initialMethod?.id ?? '')
   const [values, setValues] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
@@ -108,6 +110,11 @@ export function ManageDrawerBody({
   const githubNeedsRepair =
     activeIntegration.providerId === 'github.com' &&
     activeIntegration.status === 'degraded'
+  const showDriveTab =
+    integration.slug === 'google_drive' &&
+    owner === 'user' &&
+    connectedInScope &&
+    sourceInstalled
   const previewQuery = useQuery({
     queryKey: executorRegistryKeys.toolPreview(entry.providerId, source),
     queryFn: () => previewIntegrationTools({ entry, source }),
@@ -316,8 +323,12 @@ export function ManageDrawerBody({
           </section>
         ) : null}
         <Tabs
-          value={source}
+          value={showDriveTab && driveTab ? 'my-drive' : source}
           onValueChange={(value) => {
+            if (value === 'my-drive' && showDriveTab) {
+              setDriveTab(true)
+              return
+            }
             const decoded = Schema.decodeUnknownOption(
               ExecutorIntegrationSource,
             )(value)
@@ -325,6 +336,7 @@ export function ManageDrawerBody({
               Option.isSome(decoded) &&
               entry.sources.includes(decoded.value)
             ) {
+              setDriveTab(false)
               setSource(decoded.value)
             }
           }}
@@ -332,7 +344,7 @@ export function ManageDrawerBody({
           <TabsList
             variant="line"
             className="max-w-full justify-start overflow-x-auto"
-            aria-label="Tool source"
+            aria-label={showDriveTab ? 'Drive manage' : 'Tool source'}
           >
             {entry.sources.map((candidate) => (
               <TabsTrigger key={candidate} value={candidate}>
@@ -348,7 +360,16 @@ export function ManageDrawerBody({
                 ) : null}
               </TabsTrigger>
             ))}
+            {showDriveTab ? (
+              <TabsTrigger value="my-drive">My Drive</TabsTrigger>
+            ) : null}
           </TabsList>
+
+          {showDriveTab ? (
+            <TabsContent value="my-drive" className="pt-5">
+              <DriveFolderPicker />
+            </TabsContent>
+          ) : null}
 
           {entry.sources.map((candidate) => (
             <TabsContent key={candidate} value={candidate} className="pt-5">

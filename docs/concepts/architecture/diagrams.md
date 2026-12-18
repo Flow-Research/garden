@@ -3,7 +3,7 @@ title: Architecture diagrams show how Garden's parts connect
 description: Draw.io diagrams of Garden's components, runtime, runs, issues, automations, deployment, connector access, and host protocol, and how to edit them.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-17
 ---
 
 These diagrams show Garden's moving parts in one picture each. Each diagram lives in `docs/diagrams/` as a `.drawio.svg` file, so it renders on GitHub and here and still opens in draw.io. The date line on each diagram names the Garden commit it was last checked against.
@@ -100,7 +100,7 @@ This diagram follows file uploads, calendar events, attached Gemini notes and fi
 
 ## Connector call path
 
-This diagram shows how agent tools and Calendar sync reach outside services through Executor, including personal Drive reads after Calendar sync finishes. See [Connectors](./connectors.md).
+This diagram shows how agent tools, Calendar sync and Connector sync reach outside services through Executor, including personal Drive reads after Calendar sync or a Drive folder choice. See [Connectors](./connectors.md).
 
 ![Connector call path](../../diagrams/connectors.drawio.svg)
 

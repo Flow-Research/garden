@@ -1,5 +1,5 @@
 {
-  "id": "c8e5ac60-2c72-4ebc-8cad-784ad9e78f9e",
+  "id": "8a3aacc6-7187-451e-8f09-2276f45841b7",
   "prevId": "3484e1ad-386e-4b63-8c13-2c26029779bb",
   "version": "7",
   "dialect": "postgresql",
@@ -8960,12 +8960,6 @@
           "notNull": true,
           "default": 0
         },
-        "attendee_user_ids": {
-          "name": "attendee_user_ids",
-          "type": "uuid[]",
-          "primaryKey": false,
-          "notNull": false
-        },
         "attendees_incomplete": {
           "name": "attendees_incomplete",
           "type": "boolean",
@@ -9152,163 +9146,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.meeting_approval": {
-      "name": "meeting_approval",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "file_id": {
-          "name": "file_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "meeting_keys": {
-          "name": "meeting_keys",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "modified_time": {
-          "name": "modified_time",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "content_hash": {
-          "name": "content_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "submitted_by_member_id": {
-          "name": "submitted_by_member_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "requested_at": {
-          "name": "requested_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'pending'"
-        },
-        "decided_by": {
-          "name": "decided_by",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "decided_at": {
-          "name": "decided_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "published_at": {
-          "name": "published_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "seq": {
-          "name": "seq",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "identity": {
-            "type": "always",
-            "name": "meeting_approval_seq_seq",
-            "schema": "public",
-            "increment": "1",
-            "startWith": "1",
-            "minValue": "1",
-            "maxValue": "9223372036854775807",
-            "cache": "1",
-            "cycle": false
-          }
-        }
-      },
-      "indexes": {
-        "meeting_approval_pending_idx": {
-          "name": "meeting_approval_pending_idx",
-          "columns": [
-            {
-              "expression": "workspace_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "file_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"meeting_approval\".\"status\" = 'pending'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "meeting_approval_workspace_id_organization_id_fk": {
-          "name": "meeting_approval_workspace_id_organization_id_fk",
-          "tableFrom": "meeting_approval",
-          "tableTo": "organization",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "meeting_approval_status_check": {
-          "name": "meeting_approval_status_check",
-          "value": "\"meeting_approval\".\"status\" in ('kept_private', 'pending', 'approved', 'rejected', 'superseded')"
-        },
-        "meeting_approval_consent_check": {
-          "name": "meeting_approval_consent_check",
-          "value": "(\"meeting_approval\".\"submitted_by_member_id\" is null) = (\"meeting_approval\".\"requested_at\" is null)\n        and (\"meeting_approval\".\"status\" <> 'approved' or \"meeting_approval\".\"submitted_by_member_id\" is not null)"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "public.meeting_notes": {
       "name": "meeting_notes",
       "schema": "",
@@ -9330,12 +9167,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "organizer_user_id": {
-          "name": "organizer_user_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
         },
         "lead_user_id": {
           "name": "lead_user_id",
@@ -9567,6 +9398,93 @@
           "value": "\"brain_sync_outbox\".\"kind\" in ('person', 'team', 'task', 'project')"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.drive_sync_folder": {
+      "name": "drive_sync_folder",
+      "schema": "",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "folder_id": {
+          "name": "folder_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "drive_sync_folder_workspace_id_organization_id_fk": {
+          "name": "drive_sync_folder_workspace_id_organization_id_fk",
+          "tableFrom": "drive_sync_folder",
+          "tableTo": "organization",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "drive_sync_folder_user_id_user_id_fk": {
+          "name": "drive_sync_folder_user_id_user_id_fk",
+          "tableFrom": "drive_sync_folder",
+          "tableTo": "user",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "drive_sync_folder_workspace_id_user_id_folder_id_pk": {
+          "name": "drive_sync_folder_workspace_id_user_id_folder_id_pk",
+          "columns": [
+            "workspace_id",
+            "user_id",
+            "folder_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     }
   },
