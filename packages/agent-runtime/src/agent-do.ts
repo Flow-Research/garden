@@ -30,6 +30,7 @@ import {
   Think,
   type ChatResponseResult,
   type MessageConcurrency,
+  type PrepareStepContext,
   type StepContext,
   type ToolCallContext,
   type ToolCallResultContext,
@@ -42,6 +43,7 @@ import type { McpAgent } from 'agents/mcp'
 import {
   type LanguageModel,
   type ModelMessage,
+  type PrepareStepResult,
   type Tool,
   type ToolSet,
   type UIMessage,
@@ -102,6 +104,7 @@ import {
   extractExecutorToolRefsFromInput,
   type ExecutorToolFailure,
 } from './executor-codemode'
+import { redactSavedExecutorFailures } from './executor-failure-history'
 import {
   renderIntegrationRouteDirective,
   isIntegrationToolAllowed,
@@ -119,6 +122,7 @@ import {
   stopAfterDecideAnalysisStarts,
 } from './decide-analysis-chat'
 import { createChatSubAgentTools } from './chat-sub-agent-tools'
+import { gardenToolDenialMessage } from './tool-denial-reason'
 import {
   evaluateExecutorCallTeamPolicy,
   isChatToolAllowed,
@@ -173,19 +177,22 @@ import {
   makeBrainAuditRunnerLayer,
 } from './brain-audit-runner'
 import { BrainWriteBackSubAgent } from './brain-write-back-sub-agent'
-import type { BrainWriteBackRunInput } from './brain-write-back'
+import { type BrainWriteBackRunInput } from './brain-write-back'
 import {
   BrainWriteBackRunner,
   makeBrainWriteBackRunnerLayer,
 } from './brain-write-back-runner'
 import {
   RunWorkflowCreateError,
+  type BrainWriteBackFinishResult,
+  type BrainWriteBackSubmitResult,
   type RunWorkflowBinding,
+  type RunWorkflowParams,
   type RunWorkflowTurnCompletion,
   type RunWorkflowTurnStartResult,
 } from './run-workflow'
 import { logAgentSocketError } from './websocket-errors'
-import { agentSandboxId } from './runtime-utils'
+import { agentSandboxId, isTerminalSubmissionStatus } from './runtime-utils'
 
 type AgentRuntimeEnv = Cloudflare.Env &
   AgentModelEnv & {
@@ -616,6 +623,16 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     return thread.debugPrompt()
   }
 
+  /** Reads rating attribution for an assistant reply in the authorized chat. */
+  async getThreadAssistantReplyAttribution(
+    threadId: string,
+    messageId: string,
+  ) {
+    await this.requireThreadAccess(threadId)
+    const thread = await this.subAgent(ChatSubAgent, threadId)
+    return thread.getPersistedAssistantReplyAttribution(messageId)
+  }
+
   async runThreadFixtureTurn(
     threadId: string,
     input: { clear?: boolean; message: string },
@@ -935,26 +952,6 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     )
   }
 
-  /**
-   * Claims one write-back attempt per run. Durable Object SQL keeps the claim,
-   * so a retried workflow completion cannot file the same run's knowledge twice.
-   */
-  private claimBrainWriteBackRun(runId: string): boolean {
-    this.ctx.storage.sql.exec(
-      `create table if not exists brain_write_back_runs (run_id text primary key, fired_at text not null)`,
-    )
-    const existing = this.ctx.storage.sql
-      .exec(`select run_id from brain_write_back_runs where run_id = ?`, runId)
-      .toArray()
-    if (existing.length > 0) return false
-    this.ctx.storage.sql.exec(
-      `insert into brain_write_back_runs (run_id, fired_at) values (?, ?)`,
-      runId,
-      new Date().toISOString(),
-    )
-    return true
-  }
-
   /** Re-reads provenance on the real origin facet before a separate memory turn. */
   async validateBrainWriteBackOrigin(
     input: Pick<
@@ -986,10 +983,8 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     if (validated.isErr()) throw validated.error
   }
 
-  async startBrainWriteBack(
-    input: Omit<BrainWriteBackRunInput, 'agentId'>,
-  ): Promise<{ ok: true; status: 'completed' }> {
-    const layer = makeBrainWriteBackRunnerLayer({
+  private brainWriteBackRunner() {
+    return makeBrainWriteBackRunnerLayer({
       authorize: (workspaceId) => this.requireWorkspaceAccess(workspaceId),
       resolveAgentId: () => this.resolveRuntimeAgentId(),
       acquire: (facetName) => this.subAgent(BrainWriteBackSubAgent, facetName),
@@ -1002,41 +997,131 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
           workspaceId,
         })
       },
-      onCleanupFailure: ({ agentId, runId, workspaceId, cause }) => {
+      onCleanupFailure: ({ runId, cause }) => {
         agentRuntimeLogger.warn('agent_do.brain_write_back.cleanup_failed', {
-          agentId,
           runId,
           message: messageFromUnknown(cause),
-          workspaceId,
         })
       },
     })
-    return Effect.runPromise(
-      Effect.flatMap(BrainWriteBackRunner, (runner) => runner.run(input)).pipe(
-        Effect.tap(({ agentId }) =>
-          Effect.sync(() => {
-            agentRuntimeLogger.info('agent_do.brain_write_back.completed', {
-              agentId,
-              runId: input.runId,
-              workspaceId: input.workspaceId,
-            })
-          }),
-        ),
-        Effect.tapError((failure) =>
-          Effect.sync(() => {
-            agentRuntimeLogger.error('agent_do.brain_write_back.failed', {
-              agentId: failure.agentId,
-              message: messageFromUnknown(failure.cause),
-              operation: failure.operation,
-              runId: input.runId,
-              workspaceId: input.workspaceId,
-            })
-          }),
-        ),
-        Effect.map(({ status }) => ({ ok: true as const, status })),
-        Effect.provide(layer),
-      ),
+  }
+
+  /**
+   * Starts one write-back turn for a run's knowledge. `startBrainWriteBack`
+   * is its own method so tests can hold the handoff between the origin
+   * summary and the write-back facet.
+   */
+  async startBrainWriteBack(
+    input: Omit<BrainWriteBackRunInput, 'agentId'>,
+  ): Promise<{ submissionId: string; status: string }> {
+    const { submissionId, status } = await Effect.runPromise(
+      Effect.flatMap(BrainWriteBackRunner, (runner) =>
+        runner.submit(input),
+      ).pipe(Effect.provide(this.brainWriteBackRunner())),
     )
+    return { submissionId, status }
+  }
+
+  /**
+   * Workflow-facing RPC that submits one attempt of a finished run's Brain
+   * write-back. The summary is read from the issue facet of the context
+   * generation that finished the run, so a later reset cannot validate it
+   * against another context.
+   */
+  async submitBrainWriteBack(input: {
+    params: RunWorkflowParams
+    originGeneration: number
+    attempt: number
+  }): Promise<BrainWriteBackSubmitResult> {
+    const { params } = input
+    await this.requireRunWorkflowAccess(params)
+    const origin = await this.brainWriteBackOrigin(
+      params,
+      input.originGeneration,
+    )
+    const { source } = origin
+    const summary = source.summary.trim()
+    agentRuntimeLogger.info('agent_do.brain_write_back.check', {
+      runId: params.runId,
+      attempt: input.attempt,
+      status: source.status,
+      summaryLength: summary.length,
+      hasWorkspace: source.workspaceId !== null,
+    })
+    if (source.workspaceId === null)
+      return { kind: 'skipped', reason: 'no_workspace' }
+    if (summary === '') return { kind: 'skipped', reason: 'empty_summary' }
+    if (!origin.statuses.has(source.status))
+      return { kind: 'skipped', reason: 'status' }
+    const submitted = await this.startBrainWriteBack({
+      runId: params.runId,
+      workspaceId: source.workspaceId,
+      runKind: params.kind,
+      originObjectId: origin.originObjectId,
+      originGeneration: input.originGeneration,
+      ownerUserId: source.ownerUserId,
+      summary: summary.slice(0, 8000),
+      attempt: input.attempt,
+    })
+    return { kind: 'submitted', ...submitted }
+  }
+
+  /** Workflow-facing RPC: Think's status for one write-back attempt's turn. */
+  async readBrainWriteBackStatus(input: {
+    params: RunWorkflowParams
+    submissionId: string
+  }): Promise<{ status: string | null }> {
+    const { params } = input
+    await this.requireRunWorkflowAccess(params)
+    const facet = await this.subAgent(
+      BrainWriteBackSubAgent,
+      `${params.kind}:${params.runId}`,
+    )
+    return await facet.readWriteBackStatus(input.submissionId)
+  }
+
+  /**
+   * Workflow-facing RPC that reads how one write-back attempt's turn ended
+   * and releases the run's write-back facet.
+   */
+  async finishBrainWriteBack(input: {
+    params: RunWorkflowParams
+    submissionId: string
+  }): Promise<BrainWriteBackFinishResult> {
+    const { params } = input
+    await this.requireRunWorkflowAccess(params)
+    const { status } = await Effect.runPromise(
+      Effect.flatMap(BrainWriteBackRunner, (runner) =>
+        runner.finish({
+          runKind: params.kind,
+          runId: params.runId,
+          submissionId: input.submissionId,
+        }),
+      ).pipe(Effect.provide(this.brainWriteBackRunner())),
+    )
+    if (status === 'completed') {
+      agentRuntimeLogger.info('agent_do.brain_write_back.completed', {
+        runId: params.runId,
+        submissionId: input.submissionId,
+      })
+      return { status: 'completed' }
+    }
+    agentRuntimeLogger.error('agent_do.brain_write_back.failed', {
+      runId: params.runId,
+      submissionId: input.submissionId,
+      submissionStatus: status,
+    })
+    return {
+      status:
+        status !== null && isTerminalSubmissionStatus(status)
+          ? 'failed'
+          : 'unsettled',
+    }
+  }
+
+  private async requireRunWorkflowAccess(params: RunWorkflowParams) {
+    if (params.kind === 'issue') await this.requireIssueAccess(params.issueId)
+    else await this.requireAutomationRunAccess(params.runId)
   }
 
   async cancelIssueRun(input: {
@@ -1151,81 +1236,45 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     runId: string
     issueId: string
     submissionId: string
-  }): Promise<{ status: string }> {
+  }): Promise<RunWorkflowTurnCompletion> {
     await this.requireIssueAccess(input.issueId)
     const issueAgent = await this.issueRunFacet(input.issueId)
     const result = await issueAgent.facet.completeWorkflowTurn({
       runId: input.runId,
       submissionId: input.submissionId,
     })
-    this.triggerBrainWriteBack({
-      runId: input.runId,
-      workspaceId: result.workspaceId,
-      ownerUserId: result.ownerUserId,
-      summary: result.summary,
-      status: result.status,
-      runKind: 'issue',
-      originObjectId: input.issueId,
-      originGeneration: issueAgent.generation,
-      statuses: ISSUE_WRITE_BACK_STATUSES,
-    })
-    return { status: result.status }
+    return ISSUE_WRITE_BACK_STATUSES.has(result.status)
+      ? {
+          ...result,
+          brainWriteBack: { originGeneration: issueAgent.generation },
+        }
+      : result
   }
 
-  /**
-   * Fires an issue/automation Brain write-back once per run without blocking the
-   * Workflow RPC response. Empty summaries and non-product statuses are skipped.
-   */
-  private triggerBrainWriteBack(input: {
-    runId: string
-    workspaceId: string | null
-    ownerUserId: string | null
-    summary: string
-    status: string
-    runKind: 'issue' | 'automation'
-    originObjectId: string
-    originGeneration: number
-    statuses: ReadonlySet<string>
-  }) {
-    const summary = input.summary.trim()
-    agentRuntimeLogger.info('agent_do.brain_write_back.trigger_check', {
-      runId: input.runId,
-      status: input.status,
-      summaryLength: summary.length,
-      hasWorkspace: input.workspaceId !== null,
-    })
-    if (
-      input.workspaceId === null ||
-      summary === '' ||
-      !input.statuses.has(input.status) ||
-      !this.claimBrainWriteBackRun(input.runId)
-    ) {
-      return
+  private async brainWriteBackOrigin(
+    input: RunWorkflowParams,
+    originGeneration: number,
+  ) {
+    if (input.kind === 'issue') {
+      const facet = await this.subAgent(
+        IssueRunSubAgent,
+        issueRunFacetName(input.issueId, originGeneration),
+      )
+      return {
+        source: await facet.readBrainWriteBackSource(input.runId),
+        originObjectId: input.issueId,
+        statuses: ISSUE_WRITE_BACK_STATUSES,
+      }
     }
-    const bounded = summary.slice(0, 8000)
-    this.ctx.waitUntil(
-      (async () => {
-        const fired = await Result.tryPromise({
-          try: () =>
-            this.startBrainWriteBack({
-              runId: input.runId,
-              workspaceId: input.workspaceId as string,
-              runKind: input.runKind,
-              originObjectId: input.originObjectId,
-              originGeneration: input.originGeneration,
-              ownerUserId: input.ownerUserId,
-              summary: bounded,
-            }),
-          catch: (cause) => messageFromUnknown(cause),
-        })
-        if (fired.isErr()) {
-          agentRuntimeLogger.warn('agent_do.brain_write_back.trigger_failed', {
-            runId: input.runId,
-            message: fired.error,
-          })
-        }
-      })(),
+    const automationAgent = await this.subAgent(
+      AutomationRunSubAgent,
+      input.runId,
     )
+    return {
+      source: await automationAgent.readBrainWriteBackSource(input.runId),
+      originObjectId: input.runId,
+      statuses: AUTOMATION_WRITE_BACK_STATUSES,
+    }
   }
 
   /**
@@ -1270,20 +1319,9 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
       input.runId,
     )
     const result = await automationAgent.completeWorkflowTurn(input)
-    this.triggerBrainWriteBack({
-      runId: input.runId,
-      workspaceId: result.workspaceId,
-      ownerUserId: result.ownerUserId,
-      summary: result.summary,
-      status: result.status,
-      runKind: 'automation',
-      originObjectId: input.runId,
-      originGeneration: 0,
-      statuses: AUTOMATION_WRITE_BACK_STATUSES,
-    })
-    return result.waitingOn === undefined
-      ? { status: result.status }
-      : { status: result.status, waitingOn: result.waitingOn }
+    return AUTOMATION_WRITE_BACK_STATUSES.has(result.status)
+      ? { ...result, brainWriteBack: { originGeneration: 0 } }
+      : result
   }
 
   /**
@@ -2255,16 +2293,6 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     const integrationDirective = isDecideDelivery
       ? DECIDE_ANALYSIS_DELIVERY_INSTRUCTIONS
       : renderIntegrationRouteDirective(routeDecision)
-    // A selected Decide call is the requested source of truth for this turn.
-    // Stop the AI SDK loop after a failed tool result so the model cannot
-    // continue with a local analysis. The failed tool output remains in the
-    // UI, where the chat model renders its exact error and stage.
-    const stopAfterSelectedDecideFailure =
-      routeDecision.status === 'selected' &&
-      routeDecision.routes[0]?.slug === 'decide'
-        ? () => this.currentIntegrationFailure !== null
-        : undefined
-
     const mcpControllerResult = await Result.tryPromise({
       try: async () =>
         await this.mcpConnectionPreparer.ensureForTurn('chat-turn', {
@@ -2343,22 +2371,30 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       isDecideDelivery,
       isVisible: isToolVisible,
     })
-    const stopWhen = [
-      ...(visibleActiveTools.includes(DECIDE_ANALYZE_TOOL_KEY)
-        ? [stopAfterDecideAnalysisStarts]
-        : []),
-      ...(stopAfterSelectedDecideFailure
-        ? [stopAfterSelectedDecideFailure]
-        : []),
-    ]
+    const stopWhen = visibleActiveTools.includes(DECIDE_ANALYZE_TOOL_KEY)
+      ? [stopAfterDecideAnalysisStarts]
+      : []
 
+    const profile = resolveAgentModelProfile(this.env)
+    const tracing = this.aiObservation.modelTracing()
     return {
       model: createAgentModel({
         ai: this.env.AI,
         env: this.env,
         gatewayId: this.env.AI_GATEWAY_ID,
-        tracing: this.aiObservation.modelTracing(),
+        profile,
+        tracing,
       }),
+      // Think preserves this reserved metadata when clients send their transcript.
+      messageMetadata: ({ part }) =>
+        part.type === 'finish'
+          ? {
+              turnMetadata: {
+                modelId: profile.id,
+                traceId: tracing?.traceId ?? null,
+              },
+            }
+          : undefined,
       experimental_telemetry: thinkTurnTelemetry({
         functionId: THINK_TURN_TELEMETRY_FUNCTION_ID,
         metadata: {
@@ -2370,6 +2406,10 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       }),
       maxRetries: THINK_TURN_MAX_RETRIES,
       sendReasoning: true,
+      messages: redactSavedExecutorFailures({
+        modelMessages: ctx.messages,
+        uiMessages: this.messages,
+      }),
       ...(systemAdditions
         ? { system: `${ctx.system}\n\n${systemAdditions}` }
         : {}),
@@ -2377,6 +2417,34 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       tools: visibleTools,
       activeTools: visibleActiveTools,
     } satisfies TurnConfig
+  }
+
+  /**
+   * True when the selected integration failed in a way the model cannot fix, so
+   * the turn must not keep calling tools or substitute a local analysis. A
+   * rejected request or a retryable failure is the model's to correct, and it
+   * keeps its tools for that.
+   */
+  private integrationFailureStopsToolUse() {
+    const failure = this.currentIntegrationFailure
+    if (!failure || !this.currentIntegrationRoute?.routes[0]) return false
+    return !failure.actionable && !failure.retryable
+  }
+
+  /**
+   * Only Decide loses every tool for the step after a failure it cannot fix: a
+   * second call there would start another paid run. Other routes keep their
+   * tools and `beforeToolCall` answers a retry with the reason. The AI SDK type
+   * is used here because Think's `StepConfig` cannot express `activeTools`.
+   */
+  override async beforeStep(
+    _ctx: PrepareStepContext,
+  ): Promise<PrepareStepResult<ToolSet> | void> {
+    if (!this.integrationFailureStopsToolUse()) return undefined
+    if (this.currentIntegrationRoute?.routes[0]?.slug !== 'decide') {
+      return undefined
+    }
+    return { activeTools: [] }
   }
 
   override async beforeToolCall(ctx: ToolCallContext) {
@@ -2404,14 +2472,11 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       }
     }
     const selectedRoute = this.currentIntegrationRoute?.routes[0]
-    if (selectedRoute && this.currentIntegrationFailure) {
+    const integrationFailure = this.currentIntegrationFailure
+    if (integrationFailure && this.integrationFailureStopsToolUse()) {
       return {
         action: 'block',
-        reason: [
-          `The selected ${selectedRoute.name} call failed at ${this.currentIntegrationFailure.stage}.`,
-          this.currentIntegrationFailure.message,
-          'Do not retry the integration or replace it with local analysis. Report the failure to the user and ask for a narrower request or a smaller file.',
-        ].join(' '),
+        reason: `${integrationFailure.userMessage} Report the outcome plainly and give one useful next step. Do not retry the integration or replace it with local analysis.`,
       } as const
     }
     if (
@@ -2463,14 +2528,23 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     const isRouteTool =
       ctx.toolName.startsWith(EXECUTOR_TOOL_KEY_PREFIX) ||
       ctx.toolName === 'readDocument'
-    if (selectedRoute && isRouteTool && !this.currentIntegrationFailure) {
+    if (selectedRoute && isRouteTool) {
       const failure = extractExecutorToolFailure({
         error: ctx.success ? undefined : ctx.error,
         output: ctx.success ? ctx.output : undefined,
         toolName: ctx.toolName,
         toolInput: ctx.input,
       })
-      if (failure) {
+      // A corrected retry clears the earlier failure. A later failure does not
+      // replace the first one, so a blocked retry cannot overwrite the reason
+      // the turn is already carrying. A refusal Garden wrote itself is a policy
+      // answer, not an integration failure.
+      if (!failure && ctx.success) this.currentIntegrationFailure = null
+      if (
+        failure &&
+        !this.currentIntegrationFailure &&
+        !gardenToolDenialMessage(failure.message)
+      ) {
         this.currentIntegrationFailure = failure
         agentRuntimeLogger.error('chat.integration_call_failed', {
           agentName: this.name,
@@ -2660,6 +2734,34 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
         } satisfies UIMessage,
       ]
     })
+  }
+
+  /** Reads server-owned attribution from an assistant reply in durable history. */
+  async getPersistedAssistantReplyAttribution(messageId: string) {
+    const message = await this.sessions.session().getMessage(messageId)
+    if (message?.role !== 'assistant') return null
+
+    const metadata = message.metadata
+    const turn =
+      metadata && typeof metadata === 'object' && 'turnMetadata' in metadata
+        ? metadata.turnMetadata
+        : null
+    return {
+      modelId:
+        turn &&
+        typeof turn === 'object' &&
+        'modelId' in turn &&
+        typeof turn.modelId === 'string'
+          ? turn.modelId
+          : null,
+      traceId:
+        turn &&
+        typeof turn === 'object' &&
+        'traceId' in turn &&
+        typeof turn.traceId === 'string'
+          ? turn.traceId
+          : null,
+    }
   }
 
   async refreshPromptConfig() {

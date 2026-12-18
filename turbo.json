@@ -58,6 +58,10 @@
     "lint": {
       "dependsOn": ["transit"]
     },
+    "eval:nightly": {
+      "cache": false,
+      "passThroughEnv": ["EVAL_*", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "PG*"]
+    },
     "reset": {
       "cache": false,
       "passThroughEnv": ["EVAL_*", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "PG*"]

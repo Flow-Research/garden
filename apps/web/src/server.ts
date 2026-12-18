@@ -15,7 +15,9 @@ import {
 import { CalendarSyncWorkflow } from './calendar-sync-workflow'
 import {
   CALENDAR_SYNC_CRON,
+  MEETING_ACCESS_EXPIRY_CRON,
   scheduleCalendarSyncs,
+  scheduleMeetingAccessExpiry,
 } from '@/lib/server/meeting-source/schedule'
 import { DecideAnalysisWorkflow } from './decide-analysis-workflow'
 import { GitHubRepoImportWorkflow } from './github-repo-import-workflow'
@@ -389,6 +391,7 @@ const scheduledJobs: Record<
     }
   },
   [CALENDAR_SYNC_CRON]: scheduleCalendarSyncs,
+  [MEETING_ACCESS_EXPIRY_CRON]: scheduleMeetingAccessExpiry,
   [MODEL_HEALTH_CHECK_CRON]: async (env) => {
     await runModelHealthCheck(env)
   },

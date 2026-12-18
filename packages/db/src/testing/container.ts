@@ -24,6 +24,7 @@ const POSTGRES_IMAGE = 'postgres:16-alpine'
 declare module 'vitest' {
   interface ProvidedContext {
     testPostgresUrl?: string
+    testPostgresTemplate?: string
   }
 }
 
@@ -72,34 +73,74 @@ export async function startTestPostgres(): Promise<TestDatabaseTarget> {
   }
 }
 
-async function createTestDatabase(
-  adminUrl: string,
-): Promise<TestDatabaseTarget> {
-  const name = `test_${randomUUID().replaceAll('-', '')}`
+const TEMPLATE_DATABASE = 'garden_migrated_template'
+
+async function queryAdmin(adminUrl: string, sql: string) {
+  const admin = new Pool({ connectionString: adminUrl })
+  await admin.query(sql).finally(() => admin.end())
+}
+
+function databaseUrlFor(adminUrl: string, name: string) {
   const databaseUrl = new URL(adminUrl)
   databaseUrl.pathname = `/${name}`
+  return databaseUrl.href
+}
 
-  async function queryAdmin(sql: string) {
-    const admin = new Pool({ connectionString: adminUrl })
-    await admin.query(sql).finally(() => admin.end())
-  }
+/**
+ * Migrate one template database on a shared test Postgres server, so each
+ * `startTestDb()` clones it instead of running every migration again.
+ * Call once, before any test worker opens a database.
+ */
+export async function createMigratedTemplate(adminUrl: string) {
+  await queryAdmin(adminUrl, `CREATE DATABASE "${TEMPLATE_DATABASE}"`)
+  const pool = new Pool({
+    connectionString: databaseUrlFor(adminUrl, TEMPLATE_DATABASE),
+  })
+  await migrate(drizzle(pool, { schema }), {
+    migrationsFolder: MIGRATIONS_DIR,
+  }).finally(() => pool.end())
+  // Postgres refuses to clone a template while anything is connected to it.
+  await queryAdmin(
+    adminUrl,
+    `ALTER DATABASE "${TEMPLATE_DATABASE}" WITH IS_TEMPLATE true ALLOW_CONNECTIONS false`,
+  )
+  return TEMPLATE_DATABASE
+}
 
-  await queryAdmin(`CREATE DATABASE "${name}"`)
+async function createTestDatabase(
+  adminUrl: string,
+  template: string | undefined,
+): Promise<TestDatabaseTarget> {
+  const name = `test_${randomUUID().replaceAll('-', '')}`
+  await queryAdmin(
+    adminUrl,
+    template
+      ? `CREATE DATABASE "${name}" TEMPLATE "${template}"`
+      : `CREATE DATABASE "${name}"`,
+  )
   return {
-    databaseUrl: databaseUrl.href,
-    cleanup: () => queryAdmin(`DROP DATABASE "${name}" WITH (FORCE)`),
+    databaseUrl: databaseUrlFor(adminUrl, name),
+    cleanup: () => queryAdmin(adminUrl, `DROP DATABASE "${name}" WITH (FORCE)`),
   }
 }
 
-/** Open a fresh test database and migrate it. The caller owns `cleanup()`. */
+/**
+ * Open a fresh, fully migrated test database. On a shared server with a
+ * migrated template it is a clone of that template. The caller owns `cleanup()`.
+ */
 export async function startTestDb(
   options: StartTestDbOptions = {},
 ): Promise<TestDb> {
   const adminUrl = inject('testPostgresUrl')
+  // A partial migration needs an empty database, so it never uses the template.
+  const template =
+    options.migrationsUpTo === undefined
+      ? inject('testPostgresTemplate')
+      : undefined
   const target =
     adminUrl === undefined
       ? await startTestPostgres()
-      : await createTestDatabase(adminUrl)
+      : await createTestDatabase(adminUrl, template)
 
   const { databaseUrl } = target
   const pool = new Pool({ connectionString: databaseUrl })
@@ -114,6 +155,9 @@ export async function startTestDb(
     shutdown.started = true
     await pool.end().finally(() => target.cleanup())
   }
+
+  if (adminUrl !== undefined && template !== undefined)
+    return { db, pool, databaseUrl, cleanup }
 
   await migrateTestDb(db, options).catch(async (error: unknown) => {
     await cleanup()

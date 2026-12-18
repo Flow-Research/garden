@@ -1,0 +1,7 @@
+[
+  {
+    "file": "packages/agent-runtime/src/model.integration.test.ts",
+    "env": "GARDEN_ITEST_OLLAMA",
+    "reason": "Needs a local Ollama server with a pulled model. CI has no Ollama service, so this suite runs only on developer machines via `pnpm offline:up:ollama`."
+  }
+]

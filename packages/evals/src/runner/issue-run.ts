@@ -26,6 +26,7 @@ import {
 export type IssueRunRunnerConfig = EvalConfiguration & {
   sessionCookie: string
   fetch?: typeof fetch
+  signal?: AbortSignal
 }
 
 /**
@@ -65,14 +66,45 @@ async function waitForIssueRun(input: {
   deadlineAt: number
   pollIntervalMs: number
 }): Promise<Result<GardenIssueRunResponse, GardenEvalError>> {
-  return Result.gen(async function* () {
-    let observed = yield* Result.await(
-      input.api.getIssueRun({
+  const getRun = () =>
+    input.api
+      .getIssueRun({
         issueId: input.issueId,
         runId: input.runId,
         deadlineAt: input.deadlineAt,
-      }),
-    )
+      })
+      .then((result) => result.andThen(checkRunIdentity))
+  const checkRunIdentity = (
+    observed: GardenIssueRunResponse,
+  ): Result<GardenIssueRunResponse, GardenEvalError> =>
+    observed.run.id === input.runId &&
+    observed.run.issue_id === input.issueId &&
+    observed.run.workspace_id === input.workspaceId
+      ? Result.ok(observed)
+      : Result.err(
+          new GardenEvalError({
+            stage: 'evidence_collection',
+            code: 'identity_mismatch',
+            message:
+              'Garden returned a run from a different issue or workspace.',
+            invalidReason: 'required_evidence_unavailable',
+            issueId: input.issueId,
+            runId: input.runId,
+          }),
+        )
+  const deadlineReached = (status: IssueRunStatus) =>
+    new GardenEvalError({
+      stage: 'evidence_collection',
+      code: 'deadline_reached',
+      message: `The issue run did not reach a terminal state before the eval deadline; its last status was ${status}.`,
+      invalidReason: 'required_evidence_unavailable',
+      issueId: input.issueId,
+      runId: input.runId,
+      runStatus: status,
+    })
+
+  return Result.gen(async function* () {
+    let observed = yield* Result.await(getRun())
 
     while (
       !isTerminalRunStatus(observed.run.status) &&
@@ -85,42 +117,22 @@ async function waitForIssueRun(input: {
       await sleep(delayMs)
       if (Date.now() >= input.deadlineAt) break
 
+      // A poll still in flight at the deadline fails without a status, so the
+      // error carries the status from the last verified poll.
+      const lastStatus = observed.run.status
       observed = yield* Result.await(
-        input.api.getIssueRun({
-          issueId: input.issueId,
-          runId: input.runId,
-          deadlineAt: input.deadlineAt,
-        }),
+        getRun().then((result) =>
+          result.mapError((error) =>
+            error.code === 'deadline_reached'
+              ? deadlineReached(lastStatus)
+              : error,
+          ),
+        ),
       )
-    }
-
-    if (
-      observed.run.id !== input.runId ||
-      observed.run.issue_id !== input.issueId ||
-      observed.run.workspace_id !== input.workspaceId
-    ) {
-      yield* new GardenEvalError({
-        stage: 'evidence_collection',
-        code: 'identity_mismatch',
-        message: 'Garden returned a run from a different issue or workspace.',
-        invalidReason: 'required_evidence_unavailable',
-        issueId: input.issueId,
-        runId: input.runId,
-      })
     }
 
     if (!isTerminalRunStatus(observed.run.status)) {
-      return Result.err(
-        new GardenEvalError({
-          stage: 'evidence_collection',
-          code: 'deadline_reached',
-          message:
-            'The issue run did not reach a terminal state before the eval deadline.',
-          invalidReason: 'required_evidence_unavailable',
-          issueId: input.issueId,
-          runId: input.runId,
-        }),
-      )
+      return Result.err(deadlineReached(observed.run.status))
     }
 
     return Result.ok(observed)
@@ -180,6 +192,7 @@ export async function runIssueRunTask(input: {
     const {
       sessionCookie,
       fetch: fetchOverride,
+      signal,
       ...publicConfig
     } = input.config
     const configuration = evalConfigurationSchema.safeParse(publicConfig)
@@ -204,6 +217,7 @@ export async function runIssueRunTask(input: {
       ...safeConfiguration,
       sessionCookie,
       fetch: fetchOverride?.bind(input.config),
+      signal,
     })
     yield* Result.await(
       api.verifyEvalTarget({
@@ -255,6 +269,7 @@ export async function runIssueRunTask(input: {
           message: 'Garden did not start a new issue run for this trial.',
           invalidReason: 'garden_execution_failed',
           issueId: issue.id,
+          cleanupUnconfirmed: start.kind === 'resumed',
         }),
       )
     }
@@ -268,21 +283,44 @@ export async function runIssueRunTask(input: {
       pollIntervalMs: input.config.pollIntervalMs,
     })
     if (observedResult.isErr()) {
-      const cancelled = await api.cancelIssueRun({
-        issueId: issue.id,
-        deadlineAt: Date.now() + safeConfiguration.pollIntervalMs,
+      // Cleanup has its own short deadline even if the eval step has aborted.
+      const cleanupApi = createGardenApiClient({
+        ...safeConfiguration,
+        sessionCookie,
+        fetch: fetchOverride?.bind(input.config),
       })
-      if (cancelled.isErr()) {
+      const cleanupStarted = Date.now()
+      const cleanupBudget = safeConfiguration.pollIntervalMs
+      await cleanupApi.cancelIssueRun({
+        issueId: issue.id,
+        deadlineAt: cleanupStarted + Math.max(1, Math.floor(cleanupBudget / 2)),
+      })
+      // The cancel endpoint only sees live runs. A concurrent completion can
+      // return 404, so confirm the known run's terminal state independently.
+      const terminal = await waitForIssueRun({
+        api: cleanupApi,
+        issueId: issue.id,
+        runId: start.runId,
+        workspaceId: safeConfiguration.workspaceId,
+        deadlineAt: cleanupStarted + cleanupBudget,
+        pollIntervalMs: Math.max(1, Math.floor(cleanupBudget / 4)),
+      })
+      if (terminal.isErr()) {
+        const cleanupStatus = terminal.error.runStatus
         return Result.err(
           new GardenEvalError({
             stage: observedResult.error.stage,
             code: observedResult.error.code,
             message:
               observedResult.error.message +
-              ' Garden did not confirm the issue cancellation request.',
+              (cleanupStatus
+                ? ` Garden did not confirm the issue run had stopped; its last status after cancel was ${cleanupStatus}.`
+                : ' Garden did not confirm the issue run had stopped.'),
+            cleanupUnconfirmed: true,
             invalidReason: observedResult.error.invalidReason,
             issueId: issue.id,
             runId: start.runId,
+            runStatus: cleanupStatus ?? observedResult.error.runStatus,
           }),
         )
       }
