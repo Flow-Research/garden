@@ -95,6 +95,8 @@ Workers Builds reads `DATABASE_URL` and the other secrets from build secrets on 
 
 The `dev` branch builds on the non-production trigger and needs `DEV_DATABASE_URL`. In the Cloudflare dashboard, open Workers & Pages, select the `garden-staging` Worker, go to Settings > Build > Variables and secrets, and add `DEV_DATABASE_URL` as a secret for non-production branches, with the dev Neon branch connection string as its value.
 
+Discord installation needs `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` from the same Discord application as build secrets or variables on the trigger that builds the target. That Discord application must also register `https://<host>/api/discord/setup` as an OAuth2 redirect URI; for `garden-dev` it is `https://garden-dev.flow-research.workers.dev/api/discord/setup`.
+
 ## If the deploy fails
 
 - If typecheck or build fails, fix the error. Do not skip the check.
