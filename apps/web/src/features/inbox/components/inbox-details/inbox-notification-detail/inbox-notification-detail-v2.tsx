@@ -6,6 +6,7 @@ import { typeLabels } from '../../inbox-detail-label'
 import { InboxControlPlane } from '../../inbox-control-plane'
 import { InboxItemPreviewCard } from '../../inbox-item-preview'
 import { InboxReplyInput } from './inbox-reply-input'
+import { MeetingApprovalDetail } from './meeting-approval-detail'
 
 function formatThreadTime(dateStr: string): string {
   const date = new Date(dateStr)
@@ -132,12 +133,14 @@ export function InboxNotificationDetailV2({
             <h2 className="truncate text-lg font-semibold tracking-normal text-foreground sm:text-xl">
               {item.title}
             </h2>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {items.length} {items.length === 1 ? 'update' : 'updates'} in this
-              issue
-            </p>
+            {item.issue_id && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {items.length} {items.length === 1 ? 'update' : 'updates'} in
+                this issue
+              </p>
+            )}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          {item.type !== 'meeting_approval' && (
             <button
               type="button"
               onClick={onArchive}
@@ -146,17 +149,24 @@ export function InboxNotificationDetailV2({
               <Archive className="size-3.5 shrink-0" />
               Archive thread
             </button>
-          </div>
+          )}
         </div>
 
         <div className="space-y-4 py-4">
-          {items.map((event, index) => (
-            <InboxThreadEvent
-              key={event.id}
-              item={event}
-              latest={index === 0}
+          {item.type === 'meeting_approval' && item.details?.approval_id ? (
+            <MeetingApprovalDetail
+              item={item}
+              approvalId={item.details.approval_id}
             />
-          ))}
+          ) : (
+            items.map((event, index) => (
+              <InboxThreadEvent
+                key={event.id}
+                item={event}
+                latest={index === 0}
+              />
+            ))
+          )}
 
           {item.issue_id && (
             <Button type="button" size="sm" onClick={onOpenIssue}>

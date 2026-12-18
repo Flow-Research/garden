@@ -22,6 +22,7 @@ const PERMISSION_CHECKS = [
   'updateIssueSubscription(',
   'requireTeamManage(',
   'requireTeamOwnerTransfer(',
+  'requireMeetingApproval(',
 ]
 
 const MEMBER_LEVEL_ROUTES: Record<string, string> = {
