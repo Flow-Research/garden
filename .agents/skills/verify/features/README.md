@@ -14,7 +14,7 @@ file when a shipped user path needs repeatable proof.
 | [Decide integration](./decide.md) | Install Decide, diagnose the connection, and run a Decide-backed agent action | Documented; live environment check pending |
 | [Internal handbook](./handbook.md) | Sign in, open `/handbook`, browse the Diátaxis sections, follow links, scroll a long page | Documented; checked by hand on PR #262 |
 | [GitHub issue sync](./github-issue-sync.md) | Link a repository to a Team, see its open issues imported, see a new GitHub issue arrive assigned | Documented; route and UI tests pass; live check pending |
-| [Google Calendar meeting source](./meeting-source.md) | Connect one guest's calendar, find one Meeting for both invitees, refuse a third member, and revoke access after a decline | Browser proof pending local Google OAuth credentials |
+| [Google Calendar meeting source](./meeting-source.md) | Sync a Meeting, check attendee access, request sharing, review notes in Inbox, and verify sharing, edits and revocation | Browser proof pending local Google OAuth credentials |
 | [Drive folder choice](./drive-sync.md) | Connect personal Drive, choose folders in Manage, reload, and clear the choice on disconnect | Unit tests pass; live Google proof pending |
 | [Connector sync](./connector-sync.md) | Save a Drive folder choice, copy Google Docs and Word `.docx` files into private Brain Documents, skip unchanged files, delete on disconnect | Core unit tests; live Google proof pending |
 | [Shared skills client](./shared-client.md) | Read skills, refuse access and switch sessions without stale data | Automated portable/HTTP/UI fixtures; local-app check recorded separately |

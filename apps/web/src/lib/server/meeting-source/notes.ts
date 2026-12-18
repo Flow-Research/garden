@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { Kind, type BrainItem, type WorkspaceId } from '@garden/brain/domain'
 import { membersScope, scopeKey } from '@garden/brain/domain/scope'
 import {
@@ -7,9 +8,17 @@ import {
 } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { calendarMeeting, meetingNotes, member } from '@garden/db/schema'
-import { and, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { DateTime, Effect, Schedule, Schema } from 'effect'
 import type { Db } from '../db'
+import {
+  attachedMeetingKeys,
+  hasPublishedParent,
+  lockNotesFile,
+  notifyNotesChange,
+  type NotesVersion,
+  retireApprovalKey,
+} from './notes-change'
 import { removeEmails } from './plan'
 
 /** A persistence failure without provider content in its message. */
@@ -18,8 +27,8 @@ export class MeetingNotesDatabaseError extends Schema.TaggedError<MeetingNotesDa
   { message: Schema.String, cause: Schema.Defect() },
 ) {}
 
-/** Adapts notes ledger operations without holding transactions during external calls. */
-const notesQuery = <A>(run: () => PromiseLike<A>) =>
+/** Reports a ledger operation failure without exposing provider content. */
+export const notesQuery = <A>(run: () => PromiseLike<A>) =>
   Effect.tryPromise({
     try: async () => run(),
     catch: (cause) =>
@@ -44,6 +53,31 @@ export const readNotesDocument = (
     type: 'document',
     canonicalType: 'gdrive',
   })
+
+// The quoted label is self-delimiting. Feed the body separately so large
+// notes need no second, JSON-escaped copy. Scope and links can change freely.
+const contentHash = (document: Pick<BrainItem, 'label' | 'body'>) =>
+  createHash('sha256')
+    .update(JSON.stringify(document.label))
+    .update(document.body ?? '')
+    .digest('hex')
+
+/** The live Document only while it still holds the reviewed Drive version. */
+export const readNotesVersion = (
+  brain: BrainShape,
+  workspaceId: WorkspaceId,
+  row: { fileId: string } & NotesVersion,
+) =>
+  readNotesDocument(brain, workspaceId, row.fileId).pipe(
+    Effect.map((document) =>
+      document?.occurredAt &&
+      DateTime.formatIso(document.occurredAt) === row.modifiedTime &&
+      contentHash(document) === row.contentHash
+        ? { ...document, occurredAt: document.occurredAt }
+        : null,
+    ),
+  )
+
 type NotesText = {
   row: NotesRow
   memberId: string
@@ -79,29 +113,44 @@ const fileFilter = (workspaceId: string, fileId: string) =>
     eq(meetingNotes.fileId, fileId),
   )
 
-const audience = (item: BrainItem | null): readonly string[] =>
+const documentAudience = (item: BrainItem | null): readonly string[] =>
   item?.scope?.kind === 'members' ? item.scope.userIds : []
+
+/**
+ * A Meeting's attendees. A Meeting saved before `attendeeUserIds` existed has
+ * its attendance only in `members` scope, and every such Meeting was private.
+ * Reading that scope keeps a sync that runs before
+ * `scripts/backfill-meeting-attendees.mjs --apply`, such as one started by a
+ * Calendar connection, from treating the Meeting as unattended. Remove the
+ * scope read once every retained database has been backfilled.
+ */
+export const meetingAudience = (
+  item: Pick<BrainItem, 'attendeeUserIds' | 'scope'> | null,
+): readonly string[] =>
+  item?.attendeeUserIds ??
+  (item?.scope?.kind === 'members' ? item.scope.userIds : [])
 
 /**
  * Reads a file's rows with each Meeting's pending audience in one snapshot. A
  * narrowing save commits that audience before it touches Brain, so a
  * reconciliation that reads it cannot restore a member being removed.
  */
+const ledgerQuery = (db: Db, workspaceId: string, fileId: string) =>
+  db
+    .select({ row: meetingNotes, pending: calendarMeeting.pendingUserIds })
+    .from(meetingNotes)
+    .leftJoin(
+      calendarMeeting,
+      and(
+        eq(calendarMeeting.workspaceId, meetingNotes.workspaceId),
+        eq(calendarMeeting.meetingKey, meetingNotes.meetingKey),
+      ),
+    )
+    .where(fileFilter(workspaceId, fileId))
+    .orderBy(meetingNotes.meetingKey)
+
 const readLedger = (db: Db, workspaceId: string, fileId: string) =>
-  notesQuery(() =>
-    db
-      .select({ row: meetingNotes, pending: calendarMeeting.pendingUserIds })
-      .from(meetingNotes)
-      .leftJoin(
-        calendarMeeting,
-        and(
-          eq(calendarMeeting.workspaceId, meetingNotes.workspaceId),
-          eq(calendarMeeting.meetingKey, meetingNotes.meetingKey),
-        ),
-      )
-      .where(fileFilter(workspaceId, fileId))
-      .orderBy(meetingNotes.meetingKey),
-  )
+  notesQuery(() => ledgerQuery(db, workspaceId, fileId))
 
 const conflict = () =>
   new WriteConflict({ message: 'Meeting notes changed during reconciliation.' })
@@ -128,7 +177,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   fileId: string,
   { restricts, unlinkedMeeting, text, narrowOnly = false }: Reconcile,
 ) {
-  const key = `gdrive:${fileId}`
+  const key = `gdrive:${fileId}` as const
   const document = yield* readNotesDocument(brain, workspaceId, fileId)
   const ledger = yield* readLedger(db, workspaceId, fileId)
   const rows = ledger.map(({ row }) => row)
@@ -144,9 +193,10 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   const audiences = meetings.map((item, index) => {
     const pending = attachedLedger[index]?.pending ?? null
     if (item === null) return pending ?? []
+    const attendees = meetingAudience(item)
     return pending === null
-      ? audience(item)
-      : audience(item).filter((id) => pending.includes(id))
+      ? attendees
+      : attendees.filter((id) => pending.includes(id))
   })
   const [first = [], ...rest] = audiences
   // Until text fills it, a placeholder reveals that notes exist, so only its
@@ -184,7 +234,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   const userIds = first.filter(
     (id) =>
       rest.every((ids) => ids.includes(id)) &&
-      ((!narrowOnly && sharing) || audience(document).includes(id)),
+      ((!narrowOnly && sharing) || documentAudience(document).includes(id)),
   )
 
   if (document !== null) {
@@ -220,8 +270,16 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     )
       return yield* Effect.fail(conflict())
   }
-  if (userIds.length === 0) {
-    if (document !== null) {
+  // A failed reset can leave a checkpoint for a deleted Document. Clear it
+  // before recreating the body, or a save at the same Drive time (including
+  // a retry after a failed checkpoint) would never ask for a new review.
+  const recreating =
+    text !== undefined &&
+    document !== null &&
+    isPlaceholder(document) &&
+    attached.some((row) => row.modifiedTime !== null)
+  if (userIds.length === 0 || recreating) {
+    if (userIds.length === 0 && document !== null) {
       yield* brain.deleteMeetingNotes({
         tenantId: workspaceId,
         itemId: document.id,
@@ -229,12 +287,42 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       })
     }
     // Also repair a crash after deletion but before the ledger reset.
-    yield* notesQuery(() =>
-      db
-        .update(meetingNotes)
-        .set({ modifiedTime: null })
-        .where(fileFilter(workspaceId, fileId)),
-    )
+    if (attached.length > 0) {
+      const reset = yield* notesQuery(() =>
+        db.transaction(async (tx) => {
+          await lockNotesFile(tx, workspaceId, fileId)
+          // A save that committed since the reads above recreated the Document
+          // and owns its checkpoint and review. Restart from fresh reads.
+          if (
+            JSON.stringify(await ledgerQuery(tx, workspaceId, fileId)) !==
+            JSON.stringify(ledger)
+          )
+            return 'conflict' as const
+          await tx
+            .update(meetingNotes)
+            .set({ modifiedTime: null })
+            .where(
+              and(
+                fileFilter(workspaceId, fileId),
+                eq(meetingNotes.detaching, false),
+                isNotNull(meetingNotes.modifiedTime),
+              ),
+            )
+          // A request can outlive every checkpoint: a partial detach moves it
+          // to a Meeting whose reservation never saved text.
+          await notifyNotesChange(tx, {
+            workspaceId,
+            fileKey: key,
+            change: 'deleted',
+            meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
+          })
+          return 'reset' as const
+        }),
+      )
+      if (reset === 'conflict') return yield* Effect.fail(conflict())
+    }
+    // Filling the placeholder must start from the reset ledger.
+    if (recreating && userIds.length > 0) return yield* Effect.fail(conflict())
     return { kind: 'skipped', reason: 'audience_empty' } as const
   }
 
@@ -256,7 +344,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
         .limit(1),
     )
     if (
-      sourceIndex < 0 ||
+      attached[sourceIndex]?.organizerUserId !== text.row.organizerUserId ||
       !membership ||
       !sourceAudience.includes(text.memberId)
     ) {
@@ -392,28 +480,68 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     return yield* Effect.fail(conflict())
   }
   if (text !== undefined) {
-    yield* notesQuery(() =>
-      db
-        .update(meetingNotes)
-        .set({ modifiedTime: text.modifiedTime })
-        .where(
-          and(
-            notesMeetingFilter(workspaceId, text.row.meetingKey),
-            eq(meetingNotes.fileId, fileId),
-            eq(meetingNotes.leadUserId, text.row.leadUserId),
-            eq(meetingNotes.calendarKey, text.row.calendarKey),
-            eq(meetingNotes.googleEventId, text.row.googleEventId),
-            // The body never moves to an older version, so neither may a
-            // checkpoint written late by a slower save.
-            or(
-              isNull(meetingNotes.modifiedTime),
-              sql`${meetingNotes.modifiedTime}::timestamptz < ${text.modifiedTime}::timestamptz`,
+    const occurredAt = saved.occurredAt
+    const version =
+      occurredAt &&
+      DateTime.toEpochMillis(occurredAt) === Date.parse(text.modifiedTime)
+        ? {
+            modifiedTime: DateTime.formatIso(occurredAt),
+            contentHash: contentHash(saved),
+          }
+        : undefined
+    const outcome = yield* notesQuery(() =>
+      db.transaction(async (tx) => {
+        await lockNotesFile(tx, workspaceId, fileId)
+        // A concurrent reset or another lead's checkpoint can land while
+        // we wait for the file lock. Never advance from that stale ledger.
+        if (
+          JSON.stringify(await ledgerQuery(tx, workspaceId, fileId)) !==
+          JSON.stringify(ledger)
+        )
+          return 'conflict' as const
+        const [checkpoint] = await tx
+          .update(meetingNotes)
+          .set({ modifiedTime: text.modifiedTime })
+          .where(
+            and(
+              notesMeetingFilter(workspaceId, text.row.meetingKey),
+              eq(meetingNotes.fileId, fileId),
+              eq(meetingNotes.detaching, false),
+              eq(meetingNotes.leadUserId, text.row.leadUserId),
+              eq(meetingNotes.calendarKey, text.row.calendarKey),
+              eq(meetingNotes.googleEventId, text.row.googleEventId),
+              // The body never moves to an older version, so neither may a
+              // checkpoint written late by a slower save.
+              or(
+                isNull(meetingNotes.modifiedTime),
+                sql`${meetingNotes.modifiedTime}::timestamptz < ${text.modifiedTime}::timestamptz`,
+              ),
             ),
-          ),
-        ),
+          )
+          .returning({ key: meetingNotes.meetingKey })
+        if (checkpoint && version)
+          await notifyNotesChange(tx, {
+            workspaceId,
+            fileKey: key,
+            change: 'saved',
+            ...version,
+            meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
+          })
+        return 'saved' as const
+      }),
     )
+    if (outcome === 'conflict') return yield* Effect.fail(conflict())
   }
-  return { kind: 'saved' } as const
+  return {
+    kind: 'saved',
+    ...(text === undefined &&
+      saved.occurredAt && {
+        version: {
+          modifiedTime: DateTime.formatIso(saved.occurredAt),
+          contentHash: contentHash(saved),
+        },
+      }),
+  } as const
 })
 
 /** Repairs notes on every Meeting attempt, including unchanged and deleted Meetings. */
@@ -458,6 +586,7 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
           files.add(item.canonical.value.slice('gdrive:'.length))
       }
     }
+    const versions = new Map<string, NotesVersion>()
     for (const fileId of files) {
       const reconcile = (narrow: boolean) =>
         reconcileFile(store, fileId, {
@@ -469,13 +598,16 @@ export const reconcileMeetingNotes = Effect.fn('MeetingNotes.reconcileMeeting')(
         })
       // New members can push a saved body past Helix's request limit. Keep the
       // saved version for members who already read it instead of failing sync.
-      yield* reconcile(narrowOnly).pipe(
+      const result = yield* reconcile(narrowOnly).pipe(
         Effect.catchIf(
           (error) => error instanceof MeetingNotesTooLarge,
           () => reconcile(true),
         ),
       )
+      if (result.kind === 'saved' && result.version)
+        versions.set(fileId, result.version)
     }
+    return versions
   },
 )
 
@@ -525,3 +657,59 @@ const discardPlaceholder = ({ brain, workspaceId }: Store, fileId: string) =>
       })
     }),
   ).pipe(Effect.withSpan('MeetingNotes.discardPlaceholder'))
+
+/** Removes only the shared copy or the detached parent's link, after ledger commit. */
+export const detachSnapshot = Effect.fn('MeetingNotes.detachSnapshot')(
+  function* (
+    { db, brain, workspaceId }: Store,
+    fileId: string,
+    meetingKey: string,
+  ) {
+    const canonicalValue = `gdrive:${fileId}#approved`
+    yield* notesQuery(() =>
+      db.transaction(async (tx) => {
+        await lockNotesFile(tx, workspaceId, fileId)
+        if (
+          (await attachedMeetingKeys(tx, workspaceId, fileId)).includes(
+            meetingKey,
+          )
+        )
+          return
+        // Roll back the key removal if Helix fails, so the same Workflow step
+        // can still find the snapshot after the attachment row is gone.
+        await retireApprovalKey(tx, workspaceId, fileId, meetingKey)
+        if (!(await hasPublishedParent(tx, workspaceId, fileId))) {
+          await Effect.runPromise(
+            brain.deleteItemByKey({ tenantId: workspaceId, canonicalValue }),
+          )
+          return
+        }
+        const snapshot = await Effect.runPromise(
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: canonicalValue,
+            type: 'document',
+            canonicalType: 'gdrive_approved',
+          }),
+        )
+        if (!snapshot) return
+        const meeting = await Effect.runPromise(
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: meetingKey,
+            type: 'meeting',
+          }),
+        )
+        if (meeting)
+          await Effect.runPromise(
+            brain.unlinkItems({
+              tenantId: workspaceId,
+              from: meeting.id,
+              to: snapshot.id,
+              edge: 'HAS_NOTES',
+            }),
+          )
+      }),
+    )
+  },
+)
