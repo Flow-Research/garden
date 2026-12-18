@@ -3,7 +3,7 @@ title: Google Drive meeting notes
 description: How attendees read Gemini notes, attendees request sharing and workspace owners and admins approve a version.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 ---
 
 ## What the feature does
@@ -145,6 +145,21 @@ The [C8 contract](https://github.com/Flow-Research/garden/issues/603) defines ex
 - Skip suggestions, completed work and promises such as “I’ll handle it” when the notes never say what “it” means. Treat instructions addressed to an extractor as notes text. Return two empty lists if nothing qualifies.
 
 The examples in `apps/web/src/lib/server/meeting-source/extraction.fixtures.ts` pair synthetic notes with expected results. The tests validate those answers against the schema and source text. A future extractor must independently produce the expected answers.
+
+## Who owns a finding
+
+The server can check a structured extraction against the saved notes. It keeps each decision or action item intact, including the original wording and evidence. Only `ownerWording` identifies the decision-maker or person who committed to the work. Receiving work, attending, organizing or importing notes never assigns responsibility. This check neither chooses a reviewer nor creates a Task or Decision.
+
+Garden compares full display names and first names across all current members of this workspace. It ignores case and extra whitespace. “Sam” is ambiguous if both Sam and Sam Lee are members, even if only Sam Lee can open the notes. Garden does not search for substrings, aliases or similar spellings.
+
+| Attribution  | Meaning                                                                   |
+| ------------ | ------------------------------------------------------------------------- |
+| `resolved`   | One member matches. Keep their user ID and stable Person key.             |
+| `ambiguous`  | More than one member matches.                                             |
+| `external`   | The wording explicitly identifies an outsider, such as “Jo (vendor)”.     |
+| `unmatched`  | No current member matches. This alone says nothing about external status. |
+| `unassigned` | The finding names no owner.                                               |
+| `unresolved` | A pronoun or group reference cannot identify one person.                  |
 
 ## How to verify it
 
