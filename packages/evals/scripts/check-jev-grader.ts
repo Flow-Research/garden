@@ -1,9 +1,6 @@
 import { z } from 'zod'
 import { uploadedBriefAnswerCases } from '../src/graders/chat-task-cases.ts'
-import {
-  checkChatTaskCodeGate,
-  jevVerdict,
-} from '../src/graders/chat-task.ts'
+import { checkChatTaskCodeGate, jevVerdict } from '../src/graders/chat-task.ts'
 import { runJev } from '../src/graders/jev-client.ts'
 import { millisecondsSchema } from '../src/promptfoo/nightly-config.ts'
 

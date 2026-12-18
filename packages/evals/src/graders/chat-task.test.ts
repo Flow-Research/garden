@@ -9,6 +9,7 @@ import {
 import { uploadedBriefTask } from '../examples/chat-tasks.ts'
 import { createTrialIdentity } from '../runner/issue-run.ts'
 import { createInvalidChatTrialReport } from '../runner/chat-task.ts'
+import { jevResponseFixture } from './jev-response.fixture.ts'
 
 const owner = 'Maya Okafor'
 const date = '2026-12-14'
@@ -69,8 +70,8 @@ it('uses Jev only when the code gate passes and keeps the 14-case outcomes', asy
       'mayBeUnsure' in example && example.mayBeUnsure
         ? 0.4
         : example.expected === 'pass'
-        ? 0.9
-        : 0.02
+          ? 0.9
+          : 0.02
     const result = await gradeChatTask({
       task: uploadedBriefTask,
       threadId: '00000000-0000-4000-8000-000000000001',
@@ -120,14 +121,21 @@ it('uses Jev only when the code gate passes and keeps the 14-case outcomes', asy
     }
 
     assert.ok(result.isOk(), example.id)
-    assert.equal(result.unwrap()[0]?.passed, example.expected === 'pass', example.id)
+    assert.equal(
+      result.unwrap()[0]?.passed,
+      example.expected === 'pass',
+      example.id,
+    )
     if (!example.codeGate) {
       assert.equal(result.unwrap()[0]?.details?.kind, 'code_gate_rejected')
     } else {
       assert.equal(result.unwrap()[0]?.details?.kind, 'jev_scored')
     }
   }
-  assert.equal(jevCalls, uploadedBriefAnswerCases.filter((item) => item.codeGate).length)
+  assert.equal(
+    jevCalls,
+    uploadedBriefAnswerCases.filter((item) => item.codeGate).length,
+  )
 })
 
 it('uses separate pass, fail, and unsure thresholds', () => {
@@ -145,10 +153,19 @@ it('marks a Jev version mismatch invalid and keeps its details in the report', a
     credentials: { accountId: 'account-test', token: 'token-test' },
     fetch: async () =>
       Response.json({
+        ...jevResponseFixture,
         result: {
-          model: 'jev-1.14.0',
-          answers: {
-            states_both_facts: { type: 'noul', noul: 0.9 },
+          ...jevResponseFixture.result,
+          result: {
+            ...jevResponseFixture.result.result,
+            model: 'jev-1.14.0',
+            answers: {
+              ...jevResponseFixture.result.result.answers,
+              states_both_facts: {
+                ...jevResponseFixture.result.result.answers.states_both_facts,
+                noul: 0.9,
+              },
+            },
           },
         },
       }),
@@ -248,10 +265,18 @@ function assertUnavailableReason(
 
 function jevResponse(probability: number): Response {
   return Response.json({
+    ...jevResponseFixture,
     result: {
-      model: 'jev-1.13.0',
-      answers: {
-        states_both_facts: { type: 'noul', noul: probability },
+      ...jevResponseFixture.result,
+      result: {
+        ...jevResponseFixture.result.result,
+        answers: {
+          ...jevResponseFixture.result.result.answers,
+          states_both_facts: {
+            ...jevResponseFixture.result.result.answers.states_both_facts,
+            noul: probability,
+          },
+        },
       },
     },
   })

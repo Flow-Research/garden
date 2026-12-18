@@ -1,5 +1,9 @@
 import { TaggedError } from 'better-result'
-import type { IssueRunStatus, TrialCheck, TrialInvalidReason } from '../index.ts'
+import type {
+  IssueRunStatus,
+  TrialCheck,
+  TrialInvalidReason,
+} from '../index.ts'
 
 export type GardenEvalStage =
   | 'fixture_setup'

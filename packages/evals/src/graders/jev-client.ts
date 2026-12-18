@@ -5,11 +5,14 @@ const expectedJevModelVersion = 'jev-1.13.0'
 
 const jevResponseSchema = z.object({
   result: z.object({
-    model: z.string().min(1),
-    answers: z.object({
-      states_both_facts: z.object({
-        type: z.literal('noul'),
-        noul: z.number().min(0).max(1),
+    state: z.literal('Completed'),
+    result: z.object({
+      model: z.string().min(1),
+      answers: z.object({
+        states_both_facts: z.object({
+          type: z.literal('noul'),
+          noul: z.number().min(0).max(1),
+        }),
       }),
     }),
   }),
@@ -116,8 +119,8 @@ export function runJev(input: {
       )
     }
 
-    const modelVersion = parsed.data.result.model
-    const probability = parsed.data.result.answers.states_both_facts.noul
+    const modelVersion = parsed.data.result.result.model
+    const probability = parsed.data.result.result.answers.states_both_facts.noul
     if (modelVersion !== expectedJevModelVersion) {
       return Result.err(
         new JevClientError({
