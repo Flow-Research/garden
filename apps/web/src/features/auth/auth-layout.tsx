@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { cn } from '@garden/ui/lib/utils'
 import { CaretRightButtonIcon } from '@/features/onboarding/onboarding-icons'
 import {
@@ -6,20 +6,37 @@ import {
   OnboardingPage,
 } from '@/features/onboarding/onboarding-ui'
 
-/**
- * Photo for the left panel, served from `public/`. Until the file is added the
- * panel shows its dark fallback fill (it is a CSS background, so a missing
- * file never shows a broken image).
- */
+/** Photo served from `public/`; the panel's dark fill shows until it loads. */
 const AUTH_PHOTO_SRC = '/onboarding/auth-photo.webp'
 
+/**
+ * Slides of the photo panel. All three use the same photo and caption for now;
+ * swap in each slide's own image and copy here.
+ */
 const SLIDES = [
-  { title: "Let's make work, Work.", subtitle: 'Garden sets the tone' },
+  {
+    image: AUTH_PHOTO_SRC,
+    title: "Let's make work, Work.",
+    subtitle: 'Garden sets the tone',
+  },
+  {
+    image: AUTH_PHOTO_SRC,
+    title: "Let's make work, Work.",
+    subtitle: 'Garden sets the tone',
+  },
+  {
+    image: AUTH_PHOTO_SRC,
+    title: "Let's make work, Work.",
+    subtitle: 'Garden sets the tone',
+  },
 ] as const
+
+/** How long each slide stays before the next one fades in. */
+const SLIDE_INTERVAL_MS = 6000
 
 /**
  * Two-column auth screen from the Penpot "Onboarding" page (sign up and log
- * in): a photo panel with a caption carousel on the left, and on the right the
+ * in): a photo slideshow on the left, and on the right the
  * mode switch link at the top, the form centred, and the legal line at the
  * foot. The photo panel is hidden on narrow windows.
  */
@@ -44,46 +61,105 @@ export function AuthLayout({
   )
 }
 
+/**
+ * Photo slideshow: slides crossfade (photo and caption together) every few
+ * seconds, and the arrows step through them by hand. Auto-advance pauses while
+ * the pointer or keyboard focus is on the panel, restarts its timer after a
+ * manual step, and is off for people who prefer reduced motion.
+ */
 function AuthPhotoPanel() {
   const [index, setIndex] = useState(0)
-  const slide = SLIDES[index] ?? SLIDES[0]
-  const canCycle = SLIDES.length > 1
+  const [paused, setPaused] = useState(false)
+  const reducedMotion = usePrefersReducedMotion()
   const step = (direction: -1 | 1) =>
     setIndex((current) => (current + direction + SLIDES.length) % SLIDES.length)
 
+  useEffect(() => {
+    if (paused || reducedMotion) return
+    const timer = window.setTimeout(
+      () => setIndex((current) => (current + 1) % SLIDES.length),
+      SLIDE_INTERVAL_MS,
+    )
+    return () => window.clearTimeout(timer)
+  }, [index, paused, reducedMotion])
+
   return (
-    <aside className="sticky top-0 hidden h-dvh w-[629px] shrink-0 py-6 pl-6 lg:block">
-      <div
-        className="relative flex h-full flex-col justify-end overflow-hidden rounded-2xl bg-(--gray-1000) bg-cover bg-center px-10 pb-[81px]"
-        style={{ backgroundImage: `url(${AUTH_PHOTO_SRC})` }}
-      >
+    <aside
+      aria-roledescription="carousel"
+      aria-label="Garden highlights"
+      className="sticky top-0 hidden h-dvh w-[629px] shrink-0 py-6 pl-6 lg:block"
+      onPointerEnter={() => setPaused(true)}
+      onPointerLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setPaused(false)
+      }}
+    >
+      <div className="relative flex h-full flex-col justify-end overflow-hidden rounded-2xl bg-(--gray-1000) px-10 pb-[81px]">
+        {SLIDES.map((slide, slideIndex) => (
+          <div
+            // Fixed list; position is the identity.
+            // oxlint-disable-next-line react/no-array-index-key
+            key={slideIndex}
+            aria-hidden
+            className={cn(
+              'absolute inset-0 bg-cover bg-center transition-opacity duration-700 ease-out motion-reduce:transition-none',
+              slideIndex === index ? 'opacity-100' : 'opacity-0',
+            )}
+            style={{ backgroundImage: `url(${slide.image})` }}
+          />
+        ))}
         {/* Penpot darkens the photo with a 20% scrim. */}
         <div aria-hidden className="absolute inset-0 bg-[rgb(12_12_13/0.2)]" />
         <div className="relative flex items-end justify-between gap-[50px]">
           <div className="flex flex-col gap-(--space-7)">
-            <div className="flex flex-col gap-(--space-0)">
-              <p className="body-large text-(--brand-100)">{slide.title}</p>
-              <p className="body-main text-(--gray-400)">{slide.subtitle}</p>
+            <div className="grid">
+              {SLIDES.map((slide, slideIndex) => (
+                <div
+                  // oxlint-disable-next-line react/no-array-index-key
+                  key={slideIndex}
+                  role="group"
+                  aria-roledescription="slide"
+                  aria-label={`${slideIndex + 1} of ${SLIDES.length}`}
+                  aria-hidden={slideIndex !== index}
+                  className={cn(
+                    'col-start-1 row-start-1 flex flex-col gap-(--space-0) transition-opacity duration-700 ease-out motion-reduce:transition-none',
+                    slideIndex === index ? 'opacity-100' : 'opacity-0',
+                  )}
+                >
+                  <p className="body-large text-(--brand-100)">{slide.title}</p>
+                  <p className="body-main text-(--gray-400)">
+                    {slide.subtitle}
+                  </p>
+                </div>
+              ))}
             </div>
             <SlideProgress index={index} count={SLIDES.length} />
           </div>
           <div className="mb-[26px] flex gap-(--space-4)">
             <CarouselButton
               label="Previous slide"
-              disabled={!canCycle}
               onClick={() => step(-1)}
               flipped
             />
-            <CarouselButton
-              label="Next slide"
-              disabled={!canCycle}
-              onClick={() => step(1)}
-            />
+            <CarouselButton label="Next slide" onClick={() => step(1)} />
           </div>
         </div>
       </div>
     </aside>
   )
+}
+
+function usePrefersReducedMotion() {
+  const [reduced, setReduced] = useState(false)
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    setReduced(query.matches)
+    const onChange = () => setReduced(query.matches)
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
+  return reduced
 }
 
 /** 120px track: a 20px brand segment marks the current slide. */
@@ -92,7 +168,7 @@ function SlideProgress({ index, count }: { index: number; count: number }) {
   return (
     <div aria-hidden className="relative h-0.5 w-[120px] bg-border-default">
       <span
-        className="absolute inset-y-0 w-5 bg-(--brand-600) transition-[left]"
+        className="absolute inset-y-0 w-5 bg-(--brand-600) transition-[left] duration-700 ease-out motion-reduce:transition-none"
         style={{ left: offset }}
       />
     </div>
@@ -101,12 +177,10 @@ function SlideProgress({ index, count }: { index: number; count: number }) {
 
 function CarouselButton({
   label,
-  disabled,
   flipped = false,
   onClick,
 }: {
   label: string
-  disabled: boolean
   flipped?: boolean
   onClick: () => void
 }) {
@@ -114,9 +188,8 @@ function CarouselButton({
     <button
       type="button"
       aria-label={label}
-      disabled={disabled}
       onClick={onClick}
-      className="cursor-pointer rounded-pill border-[0.5px] border-(--gray-300) bg-background-utilities-overlay text-(--brand-100) outline-none transition-colors hover:bg-[rgb(12_12_13/0.6)] focus-visible:ring-3 focus-visible:ring-white/40 disabled:cursor-default disabled:hover:bg-background-utilities-overlay"
+      className="cursor-pointer rounded-pill border-[0.5px] border-(--gray-300) bg-background-utilities-overlay text-(--brand-100) outline-none transition-colors hover:bg-[rgb(12_12_13/0.6)] focus-visible:ring-3 focus-visible:ring-white/40"
     >
       <CaretRightButtonIcon
         className={cn('size-10', flipped && 'rotate-180')}
