@@ -151,6 +151,35 @@ export const resolveBrainProposal = async ({
     ) {
       return json({ error: 'The source meeting is no longer available' }, 403)
     }
+    const linkTargets = [
+      { id: row.links?.decidedByItemId, type: 'person' },
+      { id: row.links?.aboutProjectItemId, type: 'project' },
+    ] as const
+    for (const target of linkTargets) {
+      if (target.id === null || target.id === undefined) continue
+      const targetId = target.id
+      const targetResult = await Effect.runPromise(
+        Effect.result(
+          Effect.flatMap(Brain, (brain) =>
+            brain.read(
+              ItemId.make(targetId),
+              WorkspaceId.make(workspaceContext.workspaceId),
+              {
+                userId: workspaceContext.session.user.id,
+                teamIds: new Set(teamRows.map(({ teamId }) => teamId)),
+              },
+            ),
+          ).pipe(Effect.provide(activeApproveLayer)),
+        ),
+      )
+      if (
+        EffectResult.isFailure(targetResult) ||
+        targetResult.success === null ||
+        targetResult.success.type !== target.type
+      ) {
+        return json({ error: `The ${target.type} link target is invalid` }, 400)
+      }
+    }
   }
 
   const status = action === 'approve' ? 'approved' : 'rejected'
@@ -160,25 +189,53 @@ export const resolveBrainProposal = async ({
       row.status === 'approved' &&
       row.publishStatus === 'failed'
     ) {
-      await db.transaction(async (tx) => {
-        await tx
-          .update(schema.brainWriteProposal)
-          .set({ publishStatus: 'pending' })
-          .where(
-            and(
-              eq(schema.brainWriteProposal.id, row.id),
-              eq(schema.brainWriteProposal.approvedVersion, row.reviewVersion),
-            ),
-          )
-        await tx
+      const retried = await db.transaction(async (tx) => {
+        const [job] = await tx
           .update(schema.brainPublishJob)
           .set({
             status: 'pending',
             nextAttemptAt: new Date(),
             lastError: null,
           })
-          .where(eq(schema.brainPublishJob.proposalId, row.id))
+          .where(
+            and(
+              eq(schema.brainPublishJob.proposalId, row.id),
+              eq(schema.brainPublishJob.status, 'failed'),
+            ),
+          )
+          .returning({ id: schema.brainPublishJob.id })
+        if (job === undefined) return false
+        const [proposal] = await tx
+          .update(schema.brainWriteProposal)
+          .set({ publishStatus: 'pending' })
+          .where(
+            and(
+              eq(schema.brainWriteProposal.id, row.id),
+              eq(schema.brainWriteProposal.status, 'approved'),
+              eq(schema.brainWriteProposal.publishStatus, 'failed'),
+              eq(schema.brainWriteProposal.approvedVersion, row.reviewVersion),
+            ),
+          )
+          .returning({ id: schema.brainWriteProposal.id })
+        return proposal !== undefined
       })
+      if (!retried) {
+        const [current] = await db
+          .select({
+            status: schema.brainWriteProposal.status,
+            publishStatus: schema.brainWriteProposal.publishStatus,
+          })
+          .from(schema.brainWriteProposal)
+          .where(eq(schema.brainWriteProposal.id, row.id))
+          .limit(1)
+        return json({
+          ok: true,
+          status:
+            current?.publishStatus === 'published'
+              ? 'approved_published'
+              : (current?.status ?? row.status),
+        })
+      }
       return json({ ok: true, status: 'approved_pending_publish' })
     }
 

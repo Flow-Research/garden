@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { Effect, Exit, Cause, Result as EffectResult } from 'effect'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
@@ -14,6 +14,7 @@ type PublishInput = {
   db: Db
   brain: BrainShape
   jobId: string
+  leaseToken: string
 }
 
 /** Publishes one approved decision and its links; retries reuse its canonical item. */
@@ -21,6 +22,7 @@ export const publishBrainDecision = async ({
   db,
   brain,
   jobId,
+  leaseToken,
 }: PublishInput): Promise<'published' | 'skipped'> => {
   const [job] = await db
     .select({
@@ -42,6 +44,7 @@ export const publishBrainDecision = async ({
           schema.brainWriteProposal.approvedVersion,
           schema.brainPublishJob.approvedVersion,
         ),
+        eq(schema.brainPublishJob.leaseToken, leaseToken),
       ),
     )
     .limit(1)
@@ -74,8 +77,8 @@ export const publishBrainDecision = async ({
       }),
     ),
   )
-  const canCleanupCanonical =
-    EffectResult.isSuccess(existingResult) && existingResult.success === null
+  if (EffectResult.isFailure(existingResult)) return 'skipped'
+  const canCleanupCanonical = existingResult.success === null
   const exit = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const source = yield* brain.read(
@@ -95,11 +98,32 @@ export const publishBrainDecision = async ({
           new Error('approved decision source is unavailable'),
         )
       }
+      const linkTargets = [
+        { id: links?.decidedByItemId, type: 'person' },
+        { id: links?.aboutProjectItemId, type: 'project' },
+      ] as const
+      for (const target of linkTargets) {
+        if (target.id === null || target.id === undefined) continue
+        const item = yield* brain.read(
+          ItemId.make(target.id),
+          WorkspaceId.make(job.proposal.workspaceId),
+          {
+            userId: reviewerId,
+            teamIds: new Set(reviewerTeams.map(({ teamId }) => teamId)),
+          },
+        )
+        if (item === null || item.type !== target.type) {
+          return yield* Effect.fail(
+            new Error(`approved decision ${target.type} link is unavailable`),
+          )
+        }
+      }
       const decision = yield* brain.addText({
         tenantId: WorkspaceId.make(job.proposal.workspaceId),
         label: job.proposal.claim.slice(0, 80),
         body: job.proposal.claim,
         kind: Kind.make('decision'),
+        type: 'decision',
         scope: source.scope,
         canonical: {
           type: 'brain_write_proposal',
@@ -128,7 +152,18 @@ export const publishBrainDecision = async ({
 
   if (Exit.isFailure(exit)) {
     const message = Cause.squash(exit.cause)
-    if (canCleanupCanonical) {
+    const [heldJob] = await db
+      .select({ id: schema.brainPublishJob.id })
+      .from(schema.brainPublishJob)
+      .where(
+        and(
+          eq(schema.brainPublishJob.id, jobId),
+          eq(schema.brainPublishJob.leaseToken, leaseToken),
+          eq(schema.brainPublishJob.status, 'pending'),
+        ),
+      )
+      .limit(1)
+    if (canCleanupCanonical && heldJob !== undefined) {
       await Effect.runPromise(
         Effect.result(
           brain.deleteItemByKey({
@@ -138,26 +173,64 @@ export const publishBrainDecision = async ({
         ),
       )
     }
-    await db
+    const [failedJob] = await db
       .update(schema.brainPublishJob)
       .set({ status: 'failed', lastError: String(message) })
-      .where(eq(schema.brainPublishJob.id, jobId))
-    await db
-      .update(schema.brainWriteProposal)
-      .set({ publishStatus: 'failed' })
-      .where(eq(schema.brainWriteProposal.id, job.proposal.id))
+      .where(
+        and(
+          eq(schema.brainPublishJob.id, jobId),
+          eq(schema.brainPublishJob.leaseToken, leaseToken),
+          eq(schema.brainPublishJob.status, 'pending'),
+        ),
+      )
+      .returning({ id: schema.brainPublishJob.id })
+    if (failedJob !== undefined) {
+      await db
+        .update(schema.brainWriteProposal)
+        .set({ publishStatus: 'failed' })
+        .where(
+          and(
+            eq(schema.brainWriteProposal.id, job.proposal.id),
+            sql`exists (
+              select 1 from ${schema.brainPublishJob} as publish_job
+              where publish_job.id = ${jobId}
+                and publish_job.lease_token = ${leaseToken}
+                and publish_job.status = 'failed'
+            )`,
+          ),
+        )
+    }
     return 'skipped'
   }
 
-  await db.transaction(async (tx) => {
-    await tx
+  const published = await db.transaction(async (tx) => {
+    const [publishedJob] = await tx
       .update(schema.brainPublishJob)
       .set({ status: 'published', completedAt: new Date(), lastError: null })
-      .where(eq(schema.brainPublishJob.id, jobId))
+      .where(
+        and(
+          eq(schema.brainPublishJob.id, jobId),
+          eq(schema.brainPublishJob.leaseToken, leaseToken),
+          eq(schema.brainPublishJob.status, 'pending'),
+        ),
+      )
+      .returning({ id: schema.brainPublishJob.id })
+    if (publishedJob === undefined) return false
     await tx
       .update(schema.brainWriteProposal)
       .set({ publishStatus: 'published' })
-      .where(eq(schema.brainWriteProposal.id, job.proposal.id))
+      .where(
+        and(
+          eq(schema.brainWriteProposal.id, job.proposal.id),
+          sql`exists (
+            select 1 from ${schema.brainPublishJob} as publish_job
+            where publish_job.id = ${jobId}
+              and publish_job.lease_token = ${leaseToken}
+              and publish_job.status = 'published'
+          )`,
+        ),
+      )
+    return true
   })
-  return 'published'
+  return published ? 'published' : 'skipped'
 }

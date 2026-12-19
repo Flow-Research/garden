@@ -88,7 +88,11 @@ export function editBrainProposal(args: {
     `/api/brain/proposals/${encodeURIComponent(args.id)}/edit`,
     {
       method: 'PATCH',
-      body: JSON.stringify(args),
+      body: JSON.stringify({
+        claim: args.claim,
+        reviewVersion: args.reviewVersion,
+        ...(args.links === undefined ? {} : { links: args.links }),
+      }),
     },
   )
 }

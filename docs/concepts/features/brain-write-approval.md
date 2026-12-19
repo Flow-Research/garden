@@ -1,7 +1,7 @@
 ---
 title: Human approval for Brain write-back
 description: How Garden reviews, edits, and publishes decisions proposed by agent runs.
-status: implemented
+status: current
 owner: "@KolarDev"
 last_reviewed: 2026-12-16
 ---

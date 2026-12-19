@@ -106,6 +106,7 @@ export type BrainShape = {
     label: string
     body: string
     kind?: Kind
+    type?: BrainItemType
     summary?: string
     scope?: BrainScope
     canonical?: { readonly type: string; readonly value: string }
@@ -2044,6 +2045,7 @@ export const makeBrain = Effect.gen(function* () {
       label,
       body,
       kind,
+      type,
       summary,
       scope,
       canonical,
@@ -2053,6 +2055,7 @@ export const makeBrain = Effect.gen(function* () {
         const item = yield* Schema.decodeUnknownEffect(NewBrainItemForWrite)({
           tenantId,
           kind: kind ?? Kind.make(LABELS.Note),
+          ...(type === undefined ? {} : { type }),
           label,
           ...(summary === undefined ? {} : { summary }),
           ...(scope === undefined ? {} : { scope }),

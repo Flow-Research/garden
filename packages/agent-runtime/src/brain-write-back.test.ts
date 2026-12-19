@@ -140,7 +140,7 @@ describe('createBrainWriteBackTools user scope without user context', () => {
 
     const result = await execute(tools.propose_brain_item, {
       claim: 'The org chose D1 as the primary datastore.',
-      kind: 'decision',
+      kind: 'fact',
       confidence: 0.9,
       sensitive: false,
       scope: 'org',
@@ -290,7 +290,7 @@ describe('createBrainWriteBackTools user scope without user context', () => {
       })
     const input = {
       claim: 'Use D1 for durable workflow state.',
-      kind: 'decision',
+      kind: 'fact',
       confidence: 0.4,
       sensitive: false,
       scope: 'org' as const,
@@ -373,7 +373,7 @@ describe('createBrainWriteBackTools user scope without user context', () => {
 
     const result = await execute(tools.propose_brain_item, {
       claim: 'Use D1 for durable workflow state.',
-      kind: 'decision',
+      kind: 'fact',
       confidence: 0.4,
       sensitive: false,
       scope: 'org',
@@ -408,7 +408,7 @@ describe('createBrainWriteBackTools user scope without user context', () => {
     const propose = (claim: string) =>
       execute(tools.propose_brain_item, {
         claim,
-        kind: 'decision',
+        kind: 'fact',
         confidence: 0.4,
         sensitive: false,
         scope: 'org',

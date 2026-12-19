@@ -133,7 +133,26 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
     item.details?.about_project_item_id ?? '',
   )
   const [editing, setEditing] = useState(false)
-  const reviewVersion = Number(item.details?.review_version ?? '0')
+  const currentReviewVersion = Number(item.details?.review_version ?? '0')
+  const [draftReviewVersion, setDraftReviewVersion] = useState<number | null>(
+    null,
+  )
+  const resetDraft = () => {
+    setClaim(item.body ?? '')
+    setDecidedByItemId(item.details?.decided_by_item_id ?? '')
+    setAboutProjectItemId(item.details?.about_project_item_id ?? '')
+    setDraftReviewVersion(null)
+  }
+  const beginEditing = () => {
+    resetDraft()
+    setDraftReviewVersion(currentReviewVersion)
+    setEditing(true)
+  }
+  const cancelEditing = () => {
+    resetDraft()
+    setEditing(false)
+  }
+  const reviewVersion = draftReviewVersion ?? currentReviewVersion
   const isPublishing =
     proposalType === 'decision' && item.details?.publish_status === 'pending'
   const publishFailed =
@@ -218,18 +237,28 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
       )}
       <div className="flex items-center gap-2">
         {proposalType === 'decision' && !editing && (
-          <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+          <Button size="sm" variant="outline" onClick={beginEditing}>
             Edit
           </Button>
         )}
         {editing && (
-          <Button
-            size="sm"
-            onClick={() => editMutation.mutate()}
-            disabled={editMutation.isPending}
-          >
-            {editMutation.isPending ? 'Saving' : 'Save edit'}
-          </Button>
+          <>
+            <Button
+              size="sm"
+              onClick={() => editMutation.mutate()}
+              disabled={editMutation.isPending}
+            >
+              {editMutation.isPending ? 'Saving' : 'Save edit'}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={cancelEditing}
+              disabled={editMutation.isPending}
+            >
+              Cancel
+            </Button>
+          </>
         )}
         <Button
           size="sm"

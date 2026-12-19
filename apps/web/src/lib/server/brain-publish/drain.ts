@@ -49,7 +49,13 @@ export const drainBrainPublishJobs = async (input: {
   let published = 0
   for (const job of jobs) {
     const result = await Effect.runPromiseExit(
-      Effect.promise(() => publishBrainDecision({ ...input, jobId: job.id })),
+      Effect.promise(() =>
+        publishBrainDecision({
+          ...input,
+          jobId: job.id,
+          leaseToken: job.leaseToken,
+        }),
+      ),
     )
     const succeeded = Exit.isSuccess(result) && result.value === 'published'
     if (succeeded) published += 1

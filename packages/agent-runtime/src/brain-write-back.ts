@@ -2,7 +2,7 @@ import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { Effect } from 'effect'
 import { and, eq } from 'drizzle-orm'
-import { Kind, WorkspaceId } from '@garden/brain/domain'
+import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { orgScope, userScope } from '@garden/brain/domain/scope'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
@@ -215,12 +215,23 @@ export function createBrainWriteBackTools(
         return { ok: false, error: 'No active run context.' }
       }
       const scope = input.scope ?? 'org'
+      const isDecisionKind = input.kind.trim().toLowerCase() === 'decision'
+      const proposalType = isDecisionKind
+        ? 'decision'
+        : (input.proposalType ?? 'knowledge')
+      if (
+        input.proposalType !== undefined &&
+        input.proposalType !== proposalType
+      ) {
+        return { ok: false, error: 'Decision kind and proposal type disagree.' }
+      }
+      const proposalKind = isDecisionKind ? 'decision' : input.kind
       let decisionSourceMeetingItemId: string | undefined
-      if (input.proposalType === 'decision') {
+      if (proposalType === 'decision') {
         const payload = brainWriteProposalPayloadSchema.safeParse({
-          proposalType: input.proposalType,
+          proposalType,
           claim: input.claim,
-          kind: input.kind,
+          kind: proposalKind,
           sourceMeetingItemId: input.sourceMeetingItemId,
           supportingPassage: input.supportingPassage,
           links: input.links,
@@ -240,7 +251,7 @@ export function createBrainWriteBackTools(
       const candidate: WriteCandidate = {
         claimHash,
         claim: input.claim,
-        kind: input.kind,
+        kind: proposalKind,
         confidence: input.confidence,
         sensitive: input.sensitive,
         scope,
@@ -262,35 +273,26 @@ export function createBrainWriteBackTools(
         const searchContext = await dependencies.getContext('brain_search')
         if (searchContext === null)
           return { ok: false, error: 'Brain read is not permitted.' }
-        if (input.proposalType === 'decision') {
+        if (proposalType === 'decision') {
           const sourceMeetingItemId = decisionSourceMeetingItemId
           if (sourceMeetingItemId === undefined)
             return { ok: false, error: 'Invalid decision proposal.' }
-          const sourceHits = await Effect.runPromise(
+          const sourceMeeting = await Effect.runPromise(
             Effect.flatMap(Brain, (brain) =>
-              brain.search({
-                tenantId: WorkspaceId.make(context.workspaceId),
-                query: sourceMeetingItemId,
-                k: 20,
-                viewer: brainToolViewer(searchContext),
-              }),
+              brain.read(
+                ItemId.make(sourceMeetingItemId),
+                WorkspaceId.make(context.workspaceId),
+                brainToolViewer(searchContext),
+              ),
             ).pipe(
               Effect.provide(layer),
               Effect.match({
                 onFailure: () => null,
-                onSuccess: (hits) => hits,
+                onSuccess: (item) => item,
               }),
             ),
           )
-          const sourceMeeting =
-            sourceHits === null
-              ? undefined
-              : sourceHits.find(
-                  (hit) =>
-                    hit.item.id === sourceMeetingItemId &&
-                    hit.item.type === 'meeting',
-                )
-          if (sourceMeeting === undefined)
+          if (sourceMeeting === null || sourceMeeting.type !== 'meeting')
             return {
               ok: false,
               error: 'Decision source meeting is not readable.',
@@ -352,7 +354,7 @@ export function createBrainWriteBackTools(
               tenantId: WorkspaceId.make(context.workspaceId),
               label: input.claim.slice(0, 80),
               body: input.claim,
-              kind: Kind.make(input.kind),
+              kind: Kind.make(proposalKind),
               scope: resolvedScope,
               canonical: {
                 type: 'brain-write-back-claim',
@@ -393,11 +395,11 @@ export function createBrainWriteBackTools(
             operationKey: `${context.runId}:${candidate.claimHash}`,
             claimHash: candidate.claimHash,
             claim: input.claim,
-            kind: input.kind,
-            proposalType: input.proposalType ?? 'knowledge',
+            kind: proposalKind,
+            proposalType,
             confidence: input.confidence,
             scope: resolvedScope,
-            ...(input.proposalType === 'decision'
+            ...(proposalType === 'decision'
               ? {
                   sourceMeetingItemId: input.sourceMeetingItemId,
                   supportingPassage: input.supportingPassage,
