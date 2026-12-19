@@ -5,11 +5,18 @@ import type {
 } from '@/lib/server/validation/meeting-approval'
 import { getApiTransport } from './state'
 
+export interface InboxPage {
+  readonly items: InboxItem[]
+  readonly nextCursor: string | null
+}
+
 export function listInbox(params?: {
   workspace_id?: string
-}): Promise<InboxItem[]> {
+  cursor?: string
+}): Promise<InboxPage> {
   const search = new URLSearchParams()
   if (params?.workspace_id) search.set('workspace_id', params.workspace_id)
+  if (params?.cursor) search.set('cursor', params.cursor)
   const suffix = search.size ? `?${search}` : ''
   return getApiTransport().request(`/api/inbox${suffix}`)
 }

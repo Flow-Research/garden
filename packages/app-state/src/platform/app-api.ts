@@ -150,7 +150,10 @@ export type Api = {
   cancelRun: (issueId: string, reason?: string) => Promise<unknown>
   getIssueUsage: (issueId: string) => Promise<IssueUsageSummary>
 
-  listInbox: (params?: { workspace_id?: string }) => Promise<InboxItem[]>
+  listInbox: (params?: {
+    workspace_id?: string
+    cursor?: string
+  }) => Promise<{ items: InboxItem[]; nextCursor: string | null }>
   markInboxRead: (id: string) => Promise<unknown>
   archiveInbox: (id: string) => Promise<unknown>
   markAllInboxRead: () => Promise<unknown>

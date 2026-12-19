@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import type { MeetingApprovalDecision } from '@/lib/server/validation/meeting-approval'
 import { inboxKeys, meetingApprovalOptions } from '@/lib/inbox/queries'
+import type { InboxPage } from '@/lib/api/inbox'
 
 function reviewUnavailable(error: unknown) {
   return (
@@ -36,8 +37,13 @@ export function MeetingApprovalDetail({
     mutationFn: (input: MeetingApprovalDecision) =>
       api.resolveMeetingApproval(approvalId, input),
     onSuccess: (result) => {
-      client.setQueryData<InboxItem[]>(listKey, (items) =>
-        items?.filter((entry) => entry.id !== item.id),
+      client.setQueryData<InboxPage>(listKey, (page) =>
+        page
+          ? {
+              ...page,
+              items: page.items.filter((entry) => entry.id !== item.id),
+            }
+          : page,
       )
       client.removeQueries({ queryKey: options.queryKey })
       if (result.deferred)

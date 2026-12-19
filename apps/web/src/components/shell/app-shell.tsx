@@ -157,7 +157,7 @@ export function AppShell() {
 
   const workspaceId = workspace?.id ?? ''
   const workspaceListQuery = useQuery(workspaceListOptions())
-  const { data: rawInboxItems = [] } = useQuery({
+  const { data: inboxPage } = useQuery({
     ...inboxListOptions(workspaceId),
     enabled: !!workspaceId,
   })
@@ -185,8 +185,10 @@ export function AppShell() {
       }
     : undefined
 
+  const rawInboxItems = inboxPage?.items
   const unreadInboxItems = useMemo(
-    () => deduplicateInboxItems(rawInboxItems).filter((item) => !item.read),
+    () =>
+      deduplicateInboxItems(rawInboxItems ?? []).filter((item) => !item.read),
     [rawInboxItems],
   )
   const unreadCount = unreadInboxItems.length

@@ -2,6 +2,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import type { InboxItem } from '@garden/core/types'
 import { deduplicateInboxItems, inboxKeys } from '@/lib/inbox/queries'
+import type { InboxPage } from '@/lib/api/inbox'
 
 export function selectInboxToastItems(
   seen: ReadonlySet<string>,
@@ -27,11 +28,13 @@ export function subscribeInboxToasts(args: {
   const { queryClient, workspaceId, onOpen } = args
   return queryClient.getQueryCache().subscribe((event) => {
     if (event.query.queryKey[0] !== 'inbox') return
-    const items = queryClient.getQueryData<InboxItem[]>(
+    const page = queryClient.getQueryData<InboxPage>(
       inboxKeys.list(workspaceId),
     )
-    if (!items) return
-    const unread = deduplicateInboxItems(items).filter((item) => !item.read)
+    if (!page) return
+    const unread = deduplicateInboxItems(page.items).filter(
+      (item) => !item.read,
+    )
     if (!inboxToastPrimed) {
       inboxToastPrimed = true
       for (const item of unread) seenInboxToastIds.add(item.id)

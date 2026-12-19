@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import type { InboxItem } from '@garden/core/types'
 import { WorkspaceIdProvider } from '@garden/app-state/hooks'
 import { api, ApiError } from '@/lib/api'
+import type { InboxPage as InboxPageData } from '@/lib/api/inbox'
 import { inboxKeys, meetingApprovalOptions } from '@/lib/inbox/queries'
 import { InboxPage } from './inbox-page'
 
@@ -67,7 +68,7 @@ vi.mock('@/lib/api', async () => ({
   api: {
     getMeetingApproval: vi.fn(),
     resolveMeetingApproval: vi.fn(),
-    listInbox: vi.fn(async () => []),
+    listInbox: vi.fn(async () => ({ items: [], nextCursor: null })),
     listGmail: vi.fn(async () => ({ items: [], nextCursor: null })),
     createComment: mocks.createComment,
     markInboxRead: vi.fn(async () => undefined),
@@ -113,7 +114,10 @@ function renderInbox(items = [THREAD_A, THREAD_B]) {
       mutations: { retry: false },
     },
   })
-  queryClient.setQueryData(inboxKeys.list(WS_ID), items)
+  queryClient.setQueryData(inboxKeys.list(WS_ID), {
+    items,
+    nextCursor: null,
+  })
   const ui = () => (
     <QueryClientProvider client={queryClient}>
       <WorkspaceIdProvider wsId={WS_ID}>
@@ -158,7 +162,7 @@ describe('InboxPage list states', () => {
   it('says the inbox failed to load, and loads it on retry', async () => {
     vi.mocked(api.listInbox)
       .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce([THREAD_A])
+      .mockResolvedValueOnce({ items: [THREAD_A], nextCursor: null })
     render(
       <QueryClientProvider
         client={
@@ -180,6 +184,52 @@ describe('InboxPage list states', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
 
     expect((await screen.findAllByText('Issue A')).length).toBeGreaterThan(0)
+  })
+})
+
+describe('InboxPage paging', () => {
+  it('loads older cards from the next page cursor', async () => {
+    const newest = inboxItem({
+      id: 'item-new',
+      issue_id: 'issue-new',
+      title: 'Newest card',
+      created_at: '2026-10-20T12:00:00.000Z',
+    })
+    const oldest = inboxItem({
+      id: 'item-old',
+      issue_id: 'issue-old',
+      title: 'Oldest card',
+      created_at: '2026-10-19T12:00:00.000Z',
+    })
+    vi.mocked(api.listInbox)
+      .mockResolvedValueOnce({ items: [newest], nextCursor: 'next-page' })
+      .mockResolvedValueOnce({ items: [oldest], nextCursor: null })
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { queries: { retry: false } },
+          })
+        }
+      >
+        <WorkspaceIdProvider wsId={WS_ID}>
+          <InboxPage />
+        </WorkspaceIdProvider>
+      </QueryClientProvider>,
+    )
+
+    expect((await screen.findAllByText('Newest card')).length).toBeGreaterThan(
+      0,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+
+    expect((await screen.findAllByText('Oldest card')).length).toBeGreaterThan(
+      0,
+    )
+    expect(api.listInbox).toHaveBeenLastCalledWith({
+      workspace_id: WS_ID,
+      cursor: 'next-page',
+    })
   })
 })
 
@@ -445,9 +495,15 @@ describe('Inbox meeting approvals', () => {
 
   it('reviews again after Reload when a decision found the request unavailable', async () => {
     vi.mocked(api.resolveMeetingApproval).mockRejectedValueOnce(stale)
-    vi.mocked(api.listInbox).mockResolvedValue([item])
+    vi.mocked(api.listInbox).mockResolvedValue({
+      items: [item],
+      nextCursor: null,
+    })
     onTestFinished(() => {
-      vi.mocked(api.listInbox).mockImplementation(async () => [])
+      vi.mocked(api.listInbox).mockImplementation(async () => ({
+        items: [],
+        nextCursor: null,
+      }))
     })
     nav.setSearch(`item=${item.id}`)
     renderInbox([item])
@@ -485,8 +541,8 @@ describe('Inbox meeting approvals', () => {
     )
     expect(
       queryClient
-        .getQueryData<InboxItem[]>(inboxKeys.list(WS_ID))
-        ?.some((entry) => entry.id === item.id),
+        .getQueryData<InboxPageData>(inboxKeys.list(WS_ID))
+        ?.items.some((entry) => entry.id === item.id),
     ).toBe(false)
     expect(
       screen.queryByRole('button', { name: /Garden\s*Meeting notes/ }),

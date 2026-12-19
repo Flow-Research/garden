@@ -83,27 +83,39 @@ describe('subscribeInboxToasts', () => {
       onOpen: () => {},
     })
 
-    queryClient.setQueryData(key, [inboxItem({ id: 'first', issue_id: null })])
+    queryClient.setQueryData(key, {
+      items: [inboxItem({ id: 'first', issue_id: null })],
+      nextCursor: null,
+    })
     expect(toastSpy).not.toHaveBeenCalled()
 
-    queryClient.setQueryData(key, [
-      inboxItem({ id: 'first', issue_id: null }),
-      inboxItem({ id: 'second', issue_id: null, title: 'Second arrival' }),
-    ])
+    queryClient.setQueryData(key, {
+      items: [
+        inboxItem({ id: 'first', issue_id: null }),
+        inboxItem({ id: 'second', issue_id: null, title: 'Second arrival' }),
+      ],
+      nextCursor: null,
+    })
     expect(toastSpy).toHaveBeenCalledTimes(1)
     expect(toastSpy.mock.calls[0]?.[0]).toBe('Second arrival')
 
-    queryClient.setQueryData(key, [
-      inboxItem({ id: 'first', issue_id: null }),
-      inboxItem({ id: 'second', issue_id: null, title: 'Second arrival' }),
-    ])
+    queryClient.setQueryData(key, {
+      items: [
+        inboxItem({ id: 'first', issue_id: null }),
+        inboxItem({ id: 'second', issue_id: null, title: 'Second arrival' }),
+      ],
+      nextCursor: null,
+    })
     expect(toastSpy).toHaveBeenCalledTimes(1)
 
-    queryClient.setQueryData(key, [
-      inboxItem({ id: 'first', issue_id: null }),
-      inboxItem({ id: 'second', issue_id: null, title: 'Second arrival' }),
-      inboxItem({ id: 'third', issue_id: null, title: 'Third arrival' }),
-    ])
+    queryClient.setQueryData(key, {
+      items: [
+        inboxItem({ id: 'first', issue_id: null }),
+        inboxItem({ id: 'second', issue_id: null, title: 'Second arrival' }),
+        inboxItem({ id: 'third', issue_id: null, title: 'Third arrival' }),
+      ],
+      nextCursor: null,
+    })
     expect(toastSpy).toHaveBeenCalledTimes(2)
     expect(toastSpy.mock.calls[1]?.[0]).toBe('Third arrival')
 

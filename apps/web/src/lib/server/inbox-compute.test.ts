@@ -11,9 +11,11 @@ import type * as ServerDb from '@/lib/server/db'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import {
   computeInboxItems,
+  computeInboxPage,
   computeInboxUnreadCount,
   reconcileInboxItems,
 } from './inbox-compute'
+import { decodeInboxCursor } from './inbox-paging'
 
 const mockGetDb = vi.hoisted(() => vi.fn())
 
@@ -351,6 +353,82 @@ describe('inbox recipient scoping (integration)', () => {
       items.filter((item) => item.type === 'meeting_approval'),
     ).toHaveLength(100)
     expect(items.at(-1)?.id).toBe(connectorKey)
+  })
+
+  it('pages past 100 pending Meeting approvals to the oldest card', async () => {
+    const workspaceId = randomUUID()
+    await testDb.db
+      .insert(schema.organization)
+      .values({ id: workspaceId, name: 'Paged backfill', slug: workspaceId })
+    await testDb.db.insert(schema.member).values({
+      id: randomUUID(),
+      organizationId: workspaceId,
+      userId: ownerUserId,
+      role: 'owner',
+    })
+    const approvals = Array.from({ length: 105 }, (_, index) => ({
+      id: randomUUID(),
+      workspaceId,
+      fileId: `paged-file-${index}`,
+      meetingKeys: [`gcal:paged-${index}`],
+      modifiedTime: '2026-12-14T09:00:00.000Z',
+      contentHash: 'b'.repeat(64),
+      createdAt: new Date(Date.UTC(2026, 11, 1, 0, 0, index)),
+    }))
+    await testDb.db.insert(schema.meetingNotes).values(
+      approvals.map(({ fileId }, index) => ({
+        workspaceId,
+        fileId,
+        meetingKey: `gcal:paged-${index}`,
+        organizerUserId: ownerUserId,
+        leadUserId: ownerUserId,
+        calendarKey: 'cal',
+        googleEventId: `paged-${index}`,
+      })),
+    )
+    await testDb.db.insert(schema.calendarMeeting).values(
+      approvals.map((_, index) => ({
+        workspaceId,
+        meetingKey: `gcal:paged-${index}`,
+        attendeeUserIds: [ownerUserId],
+      })),
+    )
+    await testDb.db.insert(schema.meetingApproval).values(approvals)
+    const reviewer = { workspaceId, userId: ownerUserId }
+    await reconcileInboxItems(reviewer)
+
+    const first = await computeInboxPage(reviewer)
+    const firstApprovals = first.items.filter(
+      (item) => item.type === 'meeting_approval',
+    )
+    expect(firstApprovals).toHaveLength(100)
+    expect(first.nextCursor).not.toBeNull()
+
+    const decoded = decodeInboxCursor(first.nextCursor ?? undefined)
+    expect(decoded.isOk()).toBe(true)
+    if (decoded.isErr()) return
+    const second = await computeInboxPage({
+      ...reviewer,
+      cursor: decoded.value,
+    })
+    const secondApprovals = second.items.filter(
+      (item) => item.type === 'meeting_approval',
+    )
+    expect(secondApprovals).toHaveLength(5)
+    expect(second.nextCursor).toBeNull()
+    expect(
+      secondApprovals.some(
+        (item) => item.details?.approval_id === approvals[0]?.id,
+      ),
+    ).toBe(true)
+    expect(
+      new Set(
+        [...firstApprovals, ...secondApprovals].map(
+          (item) => item.details?.approval_id,
+        ),
+      ).size,
+    ).toBe(105)
+    expect(await computeInboxUnreadCount(reviewer)).toBe(105)
   })
 
   it('rewrites no unchanged card on repeat reconcile', async () => {

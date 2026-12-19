@@ -38,8 +38,11 @@ function inboxItem(overrides: Partial<InboxItem>): InboxItem {
 
 describe('inbox queries', () => {
   it('loads inbox items for the requested workspace', async () => {
-    const items = [inboxItem({ id: 'api-item' })]
-    listInbox.mockResolvedValue(items)
+    const page = {
+      items: [inboxItem({ id: 'api-item' })],
+      nextCursor: null,
+    }
+    listInbox.mockResolvedValue(page)
 
     const options = inboxListOptions('workspace-1')
     const result = await options.queryFn!({
@@ -49,7 +52,7 @@ describe('inbox queries', () => {
       meta: undefined,
     })
 
-    expect(result).toBe(items)
+    expect(result).toBe(page)
     expect(listInbox).toHaveBeenCalledWith({ workspace_id: 'workspace-1' })
   })
 
