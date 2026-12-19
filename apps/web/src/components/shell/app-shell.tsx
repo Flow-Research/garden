@@ -16,7 +16,6 @@ import { Result } from 'better-result'
 import { toast } from 'sonner'
 import { AppSidebar } from '@garden/ui/components/shell/app-sidebar'
 import { AppTopBar } from '@garden/ui/components/shell/app-topbar'
-import { Button } from '@garden/ui/components/ui/button'
 import { Skeleton } from '@garden/ui/components/ui/skeleton'
 import { useIsMobile } from '@garden/ui/hooks/use-mobile'
 import { cn } from '@garden/ui/lib/utils'
@@ -34,10 +33,11 @@ import {
 import { InviteMembersDialog } from '@/features/settings/components/invite-members-dialog'
 import { SearchCommand } from '@/features/search'
 import { ChatRuntimeProvider } from '@/features/chat/chat-runtime-provider'
-import { CreateWorkspaceModal } from '@/features/modals/create-workspace'
 import { ProductTour } from '@/features/product-tour/product-tour'
 import { OnboardingIntro } from '@/features/onboarding/onboarding-intro'
 import { useOnboardingIntroStore } from '@/features/onboarding/onboarding-intro-store'
+import { WorkspaceSetupHost } from '@/features/onboarding/workspace-setup'
+import { useWorkspaceSetupStore } from '@/features/onboarding/workspace-setup-store'
 import {
   EMPTY_SURFACE_TABS,
   useSurfaceTabsStore,
@@ -91,27 +91,6 @@ function WorkspaceLoadingSkeleton() {
   )
 }
 
-function WorkspaceSetupState({ onCreate }: { onCreate: () => void }) {
-  return (
-    <section className="flex h-full flex-1 items-center justify-center px-6">
-      <div className="flex max-w-sm flex-col items-center gap-4 text-center">
-        <div className="space-y-1.5">
-          <h2 className="text-sm font-medium text-text-neutral-default">
-            Create a workspace
-          </h2>
-          <p className="text-sm text-text-secondary">
-            Your account is ready. Create a workspace or open an invitation link
-            to join one.
-          </p>
-        </div>
-        <Button size="sm" onClick={onCreate}>
-          New workspace
-        </Button>
-      </div>
-    </section>
-  )
-}
-
 const getInboxToastSnapshot = () => 0
 
 /**
@@ -149,8 +128,9 @@ export function AppShell() {
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [drawerOpen])
-  const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false)
   const onboardingOpen = useOnboardingIntroStore((state) => state.open)
+  const setupOpen = useWorkspaceSetupStore((state) => state.open)
+  const beginSetup = useWorkspaceSetupStore((state) => state.begin)
   const [inviteOpening, setInviteOpening] = useState<{
     workspaceId: string
   } | null>(null)
@@ -403,7 +383,7 @@ export function AppShell() {
                     onInviteMembers={openInviteMembers}
                     onLogout={() => void handleLogout()}
                     onSwitchWorkspace={handleSwitchWorkspace}
-                    onCreateWorkspace={() => setCreateWorkspaceOpen(true)}
+                    onCreateWorkspace={beginSetup}
                     onRefreshWorkspaces={() =>
                       void workspaceListQuery.refetch()
                     }
@@ -444,8 +424,8 @@ export function AppShell() {
               </main>
             </div>
             <SearchCommand />
-            {/* The tour waits until onboarding closes so the two don't stack. */}
-            {onboardingOpen ? null : <ProductTour />}
+            {/* The tour waits until onboarding closes so they don't stack. */}
+            {onboardingOpen || setupOpen ? null : <ProductTour />}
             {inviteOpen ? (
               <InviteMembersDialog
                 workspaceId={inviteOpening.workspaceId}
@@ -460,18 +440,14 @@ export function AppShell() {
         </>
       ) : (
         <main className="flex min-h-0 flex-1 flex-col">
-          {isRestoringWorkspace ? (
-            <WorkspaceLoadingSkeleton />
-          ) : (
-            <WorkspaceSetupState
-              onCreate={() => setCreateWorkspaceOpen(true)}
-            />
-          )}
+          {isRestoringWorkspace ? <WorkspaceLoadingSkeleton /> : null}
         </main>
       )}
-      {createWorkspaceOpen ? (
-        <CreateWorkspaceModal onClose={() => setCreateWorkspaceOpen(false)} />
-      ) : null}
+      {/* Workspace setup: always shown without a workspace, else on demand. */}
+      <WorkspaceSetupHost
+        hasWorkspace={Boolean(activeWorkspaceId)}
+        restoring={isRestoringWorkspace}
+      />
       <OnboardingIntro />
     </div>
   )

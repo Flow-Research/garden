@@ -1,0 +1,52 @@
+/*
+ * Colours for the auth and workspace setup screens (Penpot "Onboarding" page).
+ *
+ * The screens use the theme tokens Penpot applies, but four of those tokens
+ * have different light values in tokens.css than in the design: page and card
+ * surface, field fill, and the brand button. Light mode must match Penpot
+ * exactly, so these variables pin the design's palette values in light mode
+ * and fall back to the theme tokens in dark mode.
+ */
+.onboarding-theme {
+  --ob-surface: var(--white-1000);
+  --ob-field: var(--gray-100);
+  --ob-brand: var(--brand-800);
+  --ob-brand-hover: var(--brand-700);
+  --ob-on-brand: var(--brand-100);
+}
+
+:root.dark .onboarding-theme {
+  --ob-surface: var(--background-main-default);
+  --ob-field: var(--background-main-secondary);
+  --ob-brand: var(--background-brand-default);
+  --ob-brand-hover: var(--background-brand-default-hover);
+  --ob-on-brand: var(--text-brand-on-brand);
+}
+
+/*
+ * Full-page glow behind the auth and setup screens: the intro's green and
+ * pink ellipses at page scale. Positions and sizes are fractions of the
+ * 1728x1117 Penpot board so the glow keeps its place at any window size.
+ */
+.onboarding-page-glow {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.onboarding-page-glow > .onboarding-intro-ellipse-green {
+  left: 15.89%;
+  top: -2.1%;
+  width: 67.35vw;
+  height: 67.35vw;
+  filter: blur(192.27px);
+}
+
+.onboarding-page-glow > .onboarding-intro-ellipse-pink {
+  left: 46.02%;
+  top: 32.5%;
+  width: 39.04vw;
+  height: 39.04vw;
+  filter: blur(238.84px);
+}

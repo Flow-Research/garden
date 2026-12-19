@@ -1,7 +1,13 @@
 import { useState } from 'react'
 import { GARDEN_ANALYTICS_EVENTS } from '@garden/observability/analytics/events'
 import { toast } from 'sonner'
-import { LoginForm } from '@/components/login-form'
+import {
+  LoginForm,
+  type AuthMode,
+  type AuthStep,
+} from '@/components/login-form'
+import { AuthLayout } from './auth-layout'
+import { EmailCodeScreen } from './email-code-screen'
 import { authClient } from '@/lib/auth/client'
 import { authClientOperation } from '@/lib/auth/client-result'
 import {
@@ -10,9 +16,10 @@ import {
 } from '@/lib/posthog-browser'
 
 /**
- * Owns Garden's public authentication surface and its account-mode state.
- * Privacy and terms now remain visible below the panel because `/login` is the
- * current landing page after `/` redirects unauthenticated visitors here.
+ * Owns Garden's public authentication surface: account mode (sign in or sign
+ * up), the email-then-credentials step, and the Better Auth calls. Layout and
+ * copy follow the Penpot "Onboarding" page; privacy and terms stay linked in
+ * the legal line because `/login` is the landing page for signed-out visitors.
  */
 export function LoginPage({
   onSuccess,
@@ -39,10 +46,16 @@ export function LoginPage({
    */
   redirectTarget?: string
 }) {
-  const [mode, setMode] = useState<'signin' | 'signup'>(initialMode)
-  const [name, setName] = useState('')
+  const [mode, setMode] = useState<AuthMode>(initialMode)
+  // An invitation already knows the email, so it starts on the credentials.
+  const [step, setStep] = useState<AuthStep>(
+    lockedEmail ? 'credentials' : 'email',
+  )
+  const [firstName, setFirstName] = useState('')
+  const [lastName, setLastName] = useState('')
   const [email, setEmail] = useState(initialEmail ?? '')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [error, setError] = useState(initialError ?? '')
   const [loading, setLoading] = useState(false)
   const [googleLoading, setGoogleLoading] = useState(false)
@@ -82,9 +95,19 @@ export function LoginPage({
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault()
-    setLoading(true)
     setError('')
+    if (step === 'email') {
+      // Sign-up checks the email with a code before the account details.
+      setStep(mode === 'signup' ? 'verify' : 'credentials')
+      return
+    }
+    if (mode === 'signup' && password !== confirmPassword) {
+      setError('Passwords do not match')
+      return
+    }
+    setLoading(true)
 
+    const name = `${firstName.trim()} ${lastName.trim()}`.trim()
     const request =
       mode === 'signin'
         ? authClient.signIn.email({ email, password })
@@ -128,49 +151,74 @@ export function LoginPage({
       .finally(() => setLoading(false))
   }
 
+  const toggleMode = () => {
+    setMode((current) => (current === 'signin' ? 'signup' : 'signin'))
+    setStep('email')
+    setError('')
+  }
+
+  // Invitation flows pick the mode server-side (existing users sign in, new
+  // users sign up); letting the user flip it strands them with a locked email.
+  const modeSwitch = lockedEmail ? null : (
+    <p className="flex items-center gap-(--space-1) body-small text-text-secondary">
+      {mode === 'signup'
+        ? 'Already have an account?'
+        : "Don't have an account?"}
+      <button
+        type="button"
+        onClick={toggleMode}
+        className="cursor-pointer text-text-brand-secondary underline-offset-4 hover:underline"
+      >
+        {mode === 'signup' ? 'Log in' : 'Sign up'}
+      </button>
+    </p>
+  )
+
+  if (step === 'verify') {
+    return (
+      <EmailCodeScreen
+        email={email}
+        onBack={() => setStep('email')}
+        onContinue={() => setStep('credentials')}
+      />
+    )
+  }
+
   return (
-    <div className="relative flex min-h-dvh flex-col overflow-y-auto px-6 py-6">
-      <main className="flex flex-1 items-center justify-center py-4">
-        <LoginForm
-          className="relative z-10 w-full max-w-sm"
-          mode={mode}
-          name={name}
-          email={email}
-          password={password}
-          error={error}
-          loading={loading}
-          googleAuthEnabled={googleAuthEnabled}
-          googleLoading={googleLoading}
-          onGoogleSignIn={() => void handleGoogleSignIn()}
-          onSubmit={handleSubmit}
-          onNameChange={setName}
-          emailReadonly={lockedEmail}
-          modeLocked={lockedEmail}
-          invitationStatusMessage={invitationStatusMessage}
-          invitationWorkspaceName={invitationWorkspaceName}
-          redirectTarget={redirectTarget}
-          onEmailChange={lockedEmail ? () => undefined : setEmail}
-          onPasswordChange={setPassword}
-          onToggleMode={() =>
-            setMode((current) => (current === 'signin' ? 'signup' : 'signin'))
-          }
-        />
-      </main>
-      <footer className="relative z-10 flex items-center justify-center gap-4 pt-3 text-xs text-muted-foreground">
-        <a
-          href="/privacy"
-          className="transition-colors hover:text-foreground hover:underline hover:underline-offset-4"
-        >
-          Privacy
-        </a>
-        <a
-          href="/terms"
-          className="transition-colors hover:text-foreground hover:underline hover:underline-offset-4"
-        >
-          Terms
-        </a>
-      </footer>
-    </div>
+    <AuthLayout topRight={modeSwitch}>
+      <LoginForm
+        mode={mode}
+        step={step}
+        firstName={firstName}
+        lastName={lastName}
+        email={email}
+        password={password}
+        confirmPassword={confirmPassword}
+        error={error}
+        loading={loading}
+        googleAuthEnabled={googleAuthEnabled}
+        googleLoading={googleLoading}
+        onGoogleSignIn={() => void handleGoogleSignIn()}
+        onSubmit={handleSubmit}
+        onBack={
+          lockedEmail
+            ? undefined
+            : () => {
+                setStep('email')
+                setError('')
+              }
+        }
+        onFirstNameChange={setFirstName}
+        onLastNameChange={setLastName}
+        emailReadonly={lockedEmail}
+        invitationStatusMessage={invitationStatusMessage}
+        invitationWorkspaceName={invitationWorkspaceName}
+        redirectTarget={redirectTarget}
+        onEmailChange={lockedEmail ? () => undefined : setEmail}
+        onPasswordChange={setPassword}
+        onConfirmPasswordChange={setConfirmPassword}
+      />
+    </AuthLayout>
   )
 }
 

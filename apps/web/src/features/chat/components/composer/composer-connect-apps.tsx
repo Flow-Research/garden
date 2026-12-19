@@ -1,15 +1,6 @@
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type ReactElement,
-} from 'react'
-import { Option } from 'effect'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useState, type ReactElement } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useWorkspaceId } from '@garden/app-state/hooks'
-import { toast } from 'sonner'
 import {
   Popover,
   PopoverContent,
@@ -25,43 +16,15 @@ import {
 import { useIsMobile } from '@garden/ui/hooks/use-mobile'
 import { cn } from '@garden/ui/lib/utils'
 import {
-  connectIntegration,
-  executorOAuthStartUrl,
-  searchRegistry,
-  type RegistryEntry,
-} from '@/lib/api/executor'
-import { type ExecutorIntegrationItem } from '@/lib/executor-contract'
-import { connectionListOptions, workspaceKeys } from '@/lib/workspace/queries'
-import { executorRegistryKeys } from '@/features/connections/queries'
-import {
   ProviderIcon,
   ProviderLogoBitmap,
-  loadProviderLogo,
 } from '@/features/connections/components/provider-icon'
+import {
+  useFeaturedAppConnect,
+  type UnconnectedApp,
+} from '@/features/connections/use-featured-app-connect'
 
 const TRAY_ICON_LIMIT = 4
-
-/** A featured app the person has no live connection to yet. */
-interface UnconnectedApp {
-  entry: RegistryEntry
-  /** Installed but not connected (setup was started and never finished). */
-  pending: ExecutorIntegrationItem | null
-}
-
-/**
- * Starts logo downloads when the catalog arrives, well before the list opens.
- * The logos come from third-party hosts (integrations.sh, svgl.app, gstatic)
- * that can take seconds.
- */
-function warmIcons(entries: readonly RegistryEntry[]) {
-  for (const entry of entries) {
-    if (Option.isSome(entry.icon)) loadProviderLogo(entry.icon.value)
-  }
-}
-
-function isLive(integration: ExecutorIntegrationItem): boolean {
-  return integration.status === 'connected' || integration.status === 'degraded'
-}
 
 /**
  * Tray under the chat composer pill: "Connect your apps" plus the icons of
@@ -69,62 +32,31 @@ function isLive(integration: ExecutorIntegrationItem): boolean {
  * that connects an app without leaving chat. It renders nothing once every
  * featured app is connected, or until both lists are in the query cache.
  *
- * Connects as a Personal connection from the catalog's default source, the
- * same defaults the Connections page install drawer starts on. Anything that
- * needs more than one click (credentials, a half-finished setup) hands off to
- * that page's drawer through `?connector_id=`.
+ * Connecting is shared with workspace setup (`useFeaturedAppConnect`).
+ * Anything that needs more than one click (credentials, a half-finished setup)
+ * hands off to the Connections page drawer through `?connector_id=`.
  */
 export function ComposerConnectApps(): ReactElement | null {
   const wsId = useWorkspaceId()
-  const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const isMobile = useIsMobile()
-
-  const connectionsQuery = useQuery(connectionListOptions(wsId))
-  const featuredQuery = useQuery({
-    queryKey: executorRegistryKeys.featured(),
-    queryFn: async () => {
-      const response = await searchRegistry({ featured: true })
-      warmIcons(response.entries)
-      return response
-    },
-    staleTime: 60 * 60_000,
-  })
-
-  // A missing snapshot (loading or failed) is not an empty one: treating it
-  // as empty would list apps the person already connected until it arrives.
-  const apps = useMemo<UnconnectedApp[]>(() => {
-    const integrations = connectionsQuery.data?.integrations
-    const featured = featuredQuery.data?.entries
-    if (integrations === undefined || featured === undefined) return []
-    return featured.flatMap((entry) => {
-      const forProvider = integrations.filter(
-        (integration) => integration.providerId === entry.providerId,
-      )
-      if (forProvider.some(isLive)) return []
-      return [{ entry, pending: forProvider[0] ?? null }]
-    })
-  }, [connectionsQuery.data?.integrations, featuredQuery.data?.entries])
-
-  const refreshConnections = () =>
-    queryClient.invalidateQueries({
-      queryKey: workspaceKeys.connections(wsId),
-    })
 
   const finishOnConnectionsPage = (slug: string) => {
     setOpen(false)
     void navigate({ to: '/connectors', search: { connector_id: slug } })
   }
 
-  // `/api/oauth/callback` posts `executor-oauth` to `window.opener` and
-  // closes the popup. Only one attempt listens at a time: the reply carries
-  // no integration id, so a listener left over from an abandoned popup would
-  // claim the next attempt's reply under the wrong app name.
-  const disposeOAuthAttempt = useRef<(() => void) | null>(null)
-  const endOAuthAttempt = useCallback(() => {
-    disposeOAuthAttempt.current?.()
-  }, [])
+  const {
+    unconnected: apps,
+    connect,
+    busyProviderId,
+    endOAuthAttempt,
+  } = useFeaturedAppConnect({
+    workspaceId: wsId,
+    onNeedsSetup: finishOnConnectionsPage,
+  })
+
   // Unmounting ends the attempt too, so a reply to a popup started elsewhere
   // (the Connections page uses the same message) is not handled here.
   const trayRef = useCallback(
@@ -135,96 +67,7 @@ export function ComposerConnectApps(): ReactElement | null {
     [endOAuthAttempt],
   )
 
-  const authorizeInPopup = (slug: string, name: string) => {
-    endOAuthAttempt()
-    const popup = window.open(
-      executorOAuthStartUrl(slug, 'user'),
-      'executor-oauth',
-      'popup=yes,width=620,height=760',
-    )
-    if (!popup) {
-      toast.error('Allow popups to finish connecting.')
-      return
-    }
-    const onMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return
-      if (
-        typeof event.data !== 'object' ||
-        event.data === null ||
-        event.data.type !== 'executor-oauth'
-      ) {
-        return
-      }
-      dispose()
-      if (event.data.ok === true) {
-        toast.success(`${name} connected`)
-      } else {
-        toast.error(
-          typeof event.data.error === 'string'
-            ? event.data.error
-            : `${name} authorization failed`,
-        )
-      }
-      void refreshConnections()
-    }
-    // A window has no close event, so `closed` is polled. The callback posts
-    // its reply and then closes, so one more tick after `closed` is seen lets
-    // a reply still in the queue arrive first.
-    let closedSeen = false
-    const closedPoll = window.setInterval(() => {
-      if (closedSeen) dispose()
-      else closedSeen = popup.closed
-    }, 500)
-    const dispose = () => {
-      window.removeEventListener('message', onMessage)
-      window.clearInterval(closedPoll)
-      if (disposeOAuthAttempt.current === dispose) {
-        disposeOAuthAttempt.current = null
-      }
-    }
-    window.addEventListener('message', onMessage)
-    disposeOAuthAttempt.current = dispose
-  }
-
-  const connectMutation = useMutation({
-    mutationFn: (entry: RegistryEntry) =>
-      connectIntegration({ entry, source: entry.sources[0], owner: 'user' }),
-    onSuccess: async (result, entry) => {
-      switch (result.kind) {
-        case 'connected':
-          toast.success(`${entry.name} connected`)
-          break
-        case 'oauth_ready':
-          authorizeInPopup(String(result.slug), entry.name)
-          break
-        // GitHub and Discord install as apps on their own sites; their
-        // callbacks land on the Connections page.
-        case 'authorization_redirect':
-          window.location.assign(result.connectUrl)
-          return
-        case 'credentials_required':
-          finishOnConnectionsPage(String(result.slug))
-          break
-      }
-      await refreshConnections()
-    },
-    onError: (error, entry) =>
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : `Could not connect ${entry.name}`,
-      ),
-  })
-
   if (apps.length === 0) return null
-
-  const connect = (app: UnconnectedApp) => {
-    if (app.pending) {
-      finishOnConnectionsPage(app.pending.slug)
-      return
-    }
-    connectMutation.mutate(app.entry)
-  }
 
   const triggerClassName =
     'flex items-center gap-3 rounded-md px-1.5 py-1 text-sm text-text-secondary transition-colors hover:text-text-default'
@@ -246,11 +89,7 @@ export function ComposerConnectApps(): ReactElement | null {
     <AppList
       apps={apps}
       comfortable={isMobile}
-      busyProviderId={
-        connectMutation.isPending
-          ? (connectMutation.variables?.providerId ?? null)
-          : null
-      }
+      busyProviderId={busyProviderId}
       onConnect={connect}
       onBrowseAll={() => {
         setOpen(false)
