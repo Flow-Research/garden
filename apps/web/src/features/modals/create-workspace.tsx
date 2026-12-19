@@ -15,7 +15,7 @@ import {
 } from '@garden/ui/components/ui/dialog'
 import { Card, CardContent } from '@garden/ui/components/ui/card'
 import { useCreateWorkspace } from '@/lib/workspace/mutations'
-import { useOnboardingStore } from '@/features/onboarding/onboarding-store'
+import { useOnboardingIntroStore } from '@/features/onboarding/onboarding-intro-store'
 import {
   WORKSPACE_SLUG_CONFLICT_ERROR,
   WORKSPACE_SLUG_FORMAT_ERROR,
@@ -57,7 +57,7 @@ export function CreateWorkspaceModal({ onClose }: { onClose: () => void }) {
         ok: () => {
           logger.info('submit.success', { slug })
           onClose()
-          useOnboardingStore.getState().start(name)
+          useOnboardingIntroStore.getState().start()
         },
         err: (error) => {
           logger.error('submit.error', error)

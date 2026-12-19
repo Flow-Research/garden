@@ -36,8 +36,8 @@ import { SearchCommand } from '@/features/search'
 import { ChatRuntimeProvider } from '@/features/chat/chat-runtime-provider'
 import { CreateWorkspaceModal } from '@/features/modals/create-workspace'
 import { ProductTour } from '@/features/product-tour/product-tour'
-import { OnboardingModal } from '@/features/onboarding/onboarding-modal'
-import { useOnboardingStore } from '@/features/onboarding/onboarding-store'
+import { OnboardingIntro } from '@/features/onboarding/onboarding-intro'
+import { useOnboardingIntroStore } from '@/features/onboarding/onboarding-intro-store'
 import {
   EMPTY_SURFACE_TABS,
   useSurfaceTabsStore,
@@ -150,7 +150,7 @@ export function AppShell() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [drawerOpen])
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false)
-  const onboardingOpen = useOnboardingStore((state) => state.open)
+  const onboardingOpen = useOnboardingIntroStore((state) => state.open)
   const [inviteOpening, setInviteOpening] = useState<{
     workspaceId: string
   } | null>(null)
@@ -472,7 +472,7 @@ export function AppShell() {
       {createWorkspaceOpen ? (
         <CreateWorkspaceModal onClose={() => setCreateWorkspaceOpen(false)} />
       ) : null}
-      <OnboardingModal />
+      <OnboardingIntro />
     </div>
   )
 }
