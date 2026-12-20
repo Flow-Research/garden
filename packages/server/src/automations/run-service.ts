@@ -50,7 +50,7 @@ type ReplacedAutomationRun = {
   id: string
   hostName: string
   workflowInstanceId: string | null
-  previousStatus: string
+  status: string
 }
 
 export type StartAutomationRunOutcome =
@@ -264,54 +264,50 @@ function isWorkflowInstanceGone(cause: unknown) {
   )
 }
 
-async function signalReplacedAutomationRun(
-  env: AutomationRunEnv,
-  run: ReplacedAutomationRun,
-): Promise<ResultValue<void, AutomationRunServiceError>> {
-  // Abort the runtime first so the old run stops before any new run starts.
-  // This prevents a third trigger from starting while cancellation is in-flight.
-  if (run.previousStatus === 'running') {
-    const abortResult = await abortRunningAutomationRuntime({
-      env,
-      agentRuntimeName: run.hostName,
-      runId: run.id,
-    })
-    if (abortResult.isErr()) return abortResult
-  }
-
-  // Then signal the Workflow to cancel (best-effort: tolerate missing or
-  // already-ended instance since the DB row was already marked cancelled).
-  const workflowResult = await sendAutomationWorkflowControlEvent({
-    env,
-    workflowInstanceId: run.workflowInstanceId ?? run.id,
-    event: { kind: 'cancel' },
-    operation: 'cancel automation run workflow',
-  })
-  if (
-    workflowResult.isErr() &&
-    !isWorkflowInstanceGone(workflowResult.error.cause)
-  ) {
-    // Log but don't fail — the abort already stopped the runtime.
-    console.warn(
-      'cancel automation run workflow event failed after abort:',
-      workflowResult.error.cause,
-    )
-  }
-  return Result.ok()
-}
-
 /**
- * Re-check that the replaced run is actually cancelled before starting the
- * new run's Workflow. A concurrent cancellation handler could have revived it,
- * and a superseded run (previously replaced) must not start.
+ * Marks a superseded run as cancelled and counts it exactly once in the
+ * automation totals. The update is guarded on the run still being live so a
+ * concurrent runtime cancellation that already counted the row is not counted
+ * twice. A replaced run that is no longer cancelled fails the replacement.
  */
-async function verifyReplacementFinal(
+async function finalizeReplacedAutomationRun(
   env: AutomationRunEnv,
   runId: string,
 ): Promise<ResultValue<void, AutomationRunServiceError>> {
   const db = getDb(env)
+  const now = new Date()
   const result = await Result.tryPromise({
     try: async () => {
+      await db.transaction(async (tx) => {
+        const [cancelled] = await tx
+          .update(schema.automationRun)
+          .set({
+            status: 'cancelled',
+            completedAt: now,
+            failureReason: 'replaced_by_automation',
+            error: 'replaced_by_automation',
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.automationRun.id, runId),
+              inArray(
+                schema.automationRun.status,
+                LIVE_AUTOMATION_RUN_STATUSES,
+              ),
+            ),
+          )
+          .returning({ automationId: schema.automationRun.automationId })
+        if (!cancelled) return
+        await tx
+          .update(schema.automation)
+          .set({
+            updatedAt: now,
+            runCount: sql`${schema.automation.runCount} + 1`,
+          })
+          .where(eq(schema.automation.id, cancelled.automationId))
+      })
+
       const [run] = await db
         .select({ status: schema.automationRun.status })
         .from(schema.automationRun)
@@ -323,9 +319,82 @@ async function verifyReplacementFinal(
         )
       }
     },
-    catch: (cause) => serviceDbError('verify replacement status', cause),
+    catch: (cause) => serviceDbError('cancel replaced automation run', cause),
   })
   return result.isErr() ? Result.err(result.error) : Result.ok()
+}
+
+/**
+ * Cancels one superseded run. The runtime abort and the Workflow cancel signal
+ * are attempted independently so a failing signal cannot skip the abort. The
+ * row stays live (with `cancelRequestedAt`) until the abort succeeds, so a
+ * later dispatch retries an unfinished cancellation before starting a run.
+ */
+async function cancelReplacedAutomationRun(
+  env: AutomationRunEnv,
+  run: ReplacedAutomationRun,
+): Promise<ResultValue<void, AutomationRunServiceError>> {
+  let abortError: AutomationRunServiceError | null = null
+  if (run.status === 'running') {
+    const abortResult = await abortRunningAutomationRuntime({
+      env,
+      agentRuntimeName: run.hostName,
+      runId: run.id,
+    })
+    if (abortResult.isErr()) abortError = abortResult.error
+  }
+
+  // Best-effort: a queued run may have no Workflow instance yet, and an
+  // already-ended one reports instance.not_running.
+  const workflowResult = await sendAutomationWorkflowControlEvent({
+    env,
+    workflowInstanceId: run.workflowInstanceId ?? run.id,
+    event: { kind: 'cancel' },
+    operation: 'cancel automation run workflow',
+  })
+  if (
+    workflowResult.isErr() &&
+    !isWorkflowInstanceGone(workflowResult.error.cause)
+  ) {
+    console.warn(
+      'cancel automation run workflow event failed after abort:',
+      workflowResult.error.cause,
+    )
+  }
+
+  if (abortError) return Result.err(abortError)
+  return finalizeReplacedAutomationRun(env, run.id)
+}
+
+/**
+ * A started run must still be the live queued run before its Workflow starts.
+ * A later replacement may have already superseded it while it was waiting for
+ * an earlier cancellation; starting it then would run a cancelled row.
+ */
+async function verifyRunStillStartable(
+  env: AutomationRunEnv,
+  runId: string,
+): Promise<ResultValue<boolean, AutomationRunServiceError>> {
+  const db = getDb(env)
+  const result = await Result.tryPromise({
+    try: async () => {
+      const [run] = await db
+        .select({
+          status: schema.automationRun.status,
+          cancelRequestedAt: schema.automationRun.cancelRequestedAt,
+        })
+        .from(schema.automationRun)
+        .where(eq(schema.automationRun.id, runId))
+        .limit(1)
+      return (
+        run !== undefined &&
+        run.status === 'queued' &&
+        run.cancelRequestedAt === null
+      )
+    },
+    catch: (cause) => serviceDbError('verify automation run startable', cause),
+  })
+  return result.isErr() ? Result.err(result.error) : Result.ok(result.value)
 }
 
 export async function startAutomationRun(
@@ -342,7 +411,7 @@ export async function startAutomationRun(
       | {
           kind: 'started'
           run: AutomationRunRow
-          replaced: ReplacedAutomationRun | null
+          replaced: ReplacedAutomationRun[]
         }
     > =>
       await db.transaction(async (tx) => {
@@ -417,31 +486,45 @@ export async function startAutomationRun(
           }
         }
 
-        const activeQuery = tx
-          .select({
-            id: schema.automationRun.id,
-            status: schema.automationRun.status,
-            hostName: schema.automationRun.hostName,
-            workflowInstanceId: schema.automationRun.workflowInstanceId,
-          })
-          .from(schema.automationRun)
-          .where(
-            and(
-              eq(schema.automationRun.automationId, input.automationId),
-              inArray(
-                schema.automationRun.status,
-                LIVE_AUTOMATION_RUN_STATUSES,
-              ),
-            ),
-          )
-          .orderBy(desc(schema.automationRun.triggeredAt))
-          .limit(1)
-        const [active] =
+        const activeSelect = {
+          id: schema.automationRun.id,
+          status: schema.automationRun.status,
+          hostName: schema.automationRun.hostName,
+          workflowInstanceId: schema.automationRun.workflowInstanceId,
+          cancelRequestedAt: schema.automationRun.cancelRequestedAt,
+        }
+        const activeRows =
           policy === 'replace'
-            ? await activeQuery.for('update')
-            : await activeQuery
+            ? await tx
+                .select(activeSelect)
+                .from(schema.automationRun)
+                .where(
+                  and(
+                    eq(schema.automationRun.automationId, input.automationId),
+                    inArray(
+                      schema.automationRun.status,
+                      LIVE_AUTOMATION_RUN_STATUSES,
+                    ),
+                  ),
+                )
+                .orderBy(schema.automationRun.triggeredAt)
+                .for('update')
+            : await tx
+                .select(activeSelect)
+                .from(schema.automationRun)
+                .where(
+                  and(
+                    eq(schema.automationRun.automationId, input.automationId),
+                    inArray(
+                      schema.automationRun.status,
+                      LIVE_AUTOMATION_RUN_STATUSES,
+                    ),
+                  ),
+                )
+                .orderBy(desc(schema.automationRun.triggeredAt))
+                .limit(1)
 
-        if (active && policy === 'skip') {
+        if (activeRows.length > 0 && policy === 'skip') {
           const [skippedRun] = await tx
             .insert(schema.automationRun)
             .values({
@@ -474,36 +557,24 @@ export async function startAutomationRun(
           return { kind: 'skipped', run: skippedRun }
         }
 
-        let replaced: ReplacedAutomationRun | null = null
-        if (active) {
-          const [cancelled] = await tx
-            .update(schema.automationRun)
-            .set({
-              status: 'cancelled',
-              cancelRequestedAt: now,
-              completedAt: now,
-              failureReason: 'replaced_by_automation',
-              error: 'replaced_by_automation',
-              updatedAt: now,
-            })
-            .where(
-              and(
-                eq(schema.automationRun.id, active.id),
-                inArray(
-                  schema.automationRun.status,
-                  LIVE_AUTOMATION_RUN_STATUSES,
-                ),
-              ),
-            )
-            .returning({ id: schema.automationRun.id })
-          if (cancelled) {
-            replaced = {
-              id: active.id,
-              hostName: active.hostName,
-              workflowInstanceId: active.workflowInstanceId,
-              previousStatus: active.status,
-            }
+        // Every live row is superseded, including an earlier replaced run whose
+        // cancellation failed and is still retrying. Rows stay live with
+        // `cancelRequestedAt` until their runtime abort succeeds so later
+        // dispatches can see and retry the unfinished cancellation.
+        const replaced: ReplacedAutomationRun[] = []
+        for (const active of activeRows) {
+          if (active.cancelRequestedAt === null) {
+            await tx
+              .update(schema.automationRun)
+              .set({ cancelRequestedAt: now, updatedAt: now })
+              .where(eq(schema.automationRun.id, active.id))
           }
+          replaced.push({
+            id: active.id,
+            hostName: active.hostName,
+            workflowInstanceId: active.workflowInstanceId,
+            status: active.status,
+          })
         }
 
         const [run] = await tx
@@ -537,7 +608,6 @@ export async function startAutomationRun(
           .set({
             lastRunAt: now,
             updatedAt: now,
-            runCount: sql`${schema.automation.runCount} + 1`,
           })
           .where(eq(schema.automation.id, input.automationId))
         return { kind: 'started', run, replaced }
@@ -551,30 +621,40 @@ export async function startAutomationRun(
     return Result.ok({ kind: 'skipped', runId: claim.run.id, run: claim.run })
   }
 
-  if (claim.replaced) {
-    const signalResult = await signalReplacedAutomationRun(env, claim.replaced)
-    if (signalResult.isErr()) {
+  // Wait for every superseded run's cancellation before starting this run's
+  // Workflow, including earlier replacements that are still pending.
+  for (const replaced of claim.replaced) {
+    const cancelResult = await cancelReplacedAutomationRun(env, replaced)
+    if (cancelResult.isErr()) {
       const failedResult = await markAutomationStartFailed({
         env,
         runId: claim.run.id,
-        error: signalResult.error,
+        error: cancelResult.error,
       })
       if (failedResult.isErr()) return Result.err(failedResult.error)
-      return Result.err(signalResult.error)
+      return Result.err(cancelResult.error)
     }
+  }
 
-    // Re-check that the replaced run is still cancelled before starting.
-    // This prevents a third trigger from overtaking cancellation and starting
-    // before the abort takes effect.
-    const verifyResult = await verifyReplacementFinal(env, claim.replaced.id)
-    if (verifyResult.isErr()) {
-      await markAutomationStartFailed({
-        env,
-        runId: claim.run.id,
-        error: verifyResult.error,
-      })
-      return Result.err(verifyResult.error)
-    }
+  // A later replacement may have superseded this run while it waited for the
+  // earlier cancellation. Never start a Workflow for a cancelled row.
+  const startableResult = await verifyRunStillStartable(env, claim.run.id)
+  if (startableResult.isErr()) {
+    const failedResult = await markAutomationStartFailed({
+      env,
+      runId: claim.run.id,
+      error: startableResult.error,
+    })
+    if (failedResult.isErr()) return Result.err(failedResult.error)
+    return Result.err(startableResult.error)
+  }
+  if (!startableResult.value) {
+    return Result.err(
+      new AutomationRunServiceError({
+        code: 'runtime_error',
+        message: 'Automation run was superseded before it started.',
+      }),
+    )
   }
 
   const startResult = await startAutomationRunRuntime({
