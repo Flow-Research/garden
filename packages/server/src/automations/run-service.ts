@@ -468,7 +468,6 @@ export async function startAutomationRun(
             .set({
               lastRunAt: now,
               updatedAt: now,
-              runCount: sql`${schema.automation.runCount} + 1`,
               skipCount: sql`${schema.automation.skipCount} + 1`,
             })
             .where(eq(schema.automation.id, input.automationId))
