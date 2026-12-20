@@ -1151,9 +1151,9 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
       reason: input.reason,
     }
     const db = this.getDb()
-    let updated: Array<{ id: string }>
+    let updated: Array<{ id: string }> = []
     if (params.kind === 'issue') {
-      ;[updated] = await db
+      updated = await db
         .update(schema.issueRun)
         .set({
           resultJson: sql`coalesce(${schema.issueRun.resultJson}, '{}'::jsonb) || ${JSON.stringify({ brainWriteBack: record })}::jsonb`,
@@ -1168,7 +1168,7 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
         )
         .returning({ id: schema.issueRun.id })
     } else {
-      ;[updated] = await db
+      updated = await db
         .update(schema.automationRun)
         .set({
           resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || ${JSON.stringify({ brainWriteBack: record })}::jsonb`,
