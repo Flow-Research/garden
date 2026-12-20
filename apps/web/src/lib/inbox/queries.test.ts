@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InboxItem } from '@garden/core/types'
 
 const listInbox = vi.hoisted(() => vi.fn())
@@ -11,7 +11,9 @@ vi.mock('@/lib/api', () => ({
 import {
   deduplicateInboxItems,
   groupInboxItems,
+  inboxKeys,
   inboxListOptions,
+  mergeInboxItems,
 } from './queries'
 
 function inboxItem(overrides: Partial<InboxItem>): InboxItem {
@@ -37,6 +39,10 @@ function inboxItem(overrides: Partial<InboxItem>): InboxItem {
 }
 
 describe('inbox queries', () => {
+  beforeEach(() => {
+    listInbox.mockReset()
+  })
+
   it('loads inbox items for the requested workspace', async () => {
     const page = {
       items: [inboxItem({ id: 'api-item' })],
@@ -52,8 +58,51 @@ describe('inbox queries', () => {
       meta: undefined,
     })
 
-    expect(result).toBe(page)
+    expect(result).toEqual({
+      items: page.items,
+      nextCursor: null,
+      pageCount: 1,
+    })
     expect(listInbox).toHaveBeenCalledWith({ workspace_id: 'workspace-1' })
+  })
+
+  it('reloads every loaded page from the fresh first-page cursor', async () => {
+    const client = new QueryClient()
+    client.setQueryData(inboxKeys.list('workspace-1'), {
+      items: [inboxItem({ id: 'old-first' })],
+      nextCursor: 'fresh-cursor',
+      pageCount: 2,
+    })
+    const first = inboxItem({ id: 'new-first' })
+    const second = inboxItem({ id: 'new-second' })
+    listInbox
+      .mockResolvedValueOnce({ items: [first], nextCursor: 'cursor-2b' })
+      .mockResolvedValueOnce({ items: [second], nextCursor: null })
+
+    const options = inboxListOptions('workspace-1')
+    const result = await options.queryFn!({
+      client,
+      queryKey: options.queryKey,
+      signal: new AbortController().signal,
+      meta: undefined,
+    })
+
+    expect(listInbox.mock.calls).toEqual([
+      [{ workspace_id: 'workspace-1' }],
+      [{ workspace_id: 'workspace-1', cursor: 'cursor-2b' }],
+    ])
+    expect(result).toEqual({
+      items: [first, second],
+      nextCursor: null,
+      pageCount: 2,
+    })
+  })
+
+  it('merges pages without duplicate cards', () => {
+    const first = inboxItem({ id: 'first' })
+    const second = inboxItem({ id: 'second' })
+
+    expect(mergeInboxItems([first], [first, second])).toEqual([first, second])
   })
 
   it('keeps the newest API item for each issue and removes archived items', () => {

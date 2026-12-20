@@ -21,9 +21,10 @@ export const EMPTY_INBOX_CURSOR: InboxCursor = {
 }
 
 const positionSchema = z.tuple([
-  z
-    .string()
-    .refine((value) => !Number.isNaN(Date.parse(value)), 'Invalid position'),
+  z.string().refine((value) => {
+    const time = Date.parse(value)
+    return !Number.isNaN(time) && new Date(time).toISOString() === value
+  }, 'Invalid position'),
   z.string().min(1),
 ])
 
