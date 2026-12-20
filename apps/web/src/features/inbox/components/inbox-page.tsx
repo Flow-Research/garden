@@ -525,9 +525,14 @@ export function InboxPage() {
     const cursor = activeInboxCursor
     const request = ++loadMoreRequestRef.current
     setInboxLoadingMore(true)
-    api
-      .listInbox({ workspace_id: wsId, cursor })
-      .then((page) => {
+    queryClient
+      // A refresh already in flight captured the old page count; cancel it so
+      // it cannot replace the cache after this page is appended.
+      .cancelQueries({ queryKey: inboxKeys.list(wsId) })
+      .then(() => api.listInbox({ workspace_id: wsId, cursor }))
+      .then(async (page) => {
+        if (request !== loadMoreRequestRef.current) return
+        await queryClient.cancelQueries({ queryKey: inboxKeys.list(wsId) })
         if (request !== loadMoreRequestRef.current) return
         queryClient.setQueryData<InboxListData>(
           inboxKeys.list(wsId),

@@ -20,13 +20,17 @@ export const EMPTY_INBOX_CURSOR: InboxCursor = {
   others: undefined,
 }
 
-const positionSchema = z.tuple([
-  z.string().refine((value) => {
-    const time = Date.parse(value)
-    return !Number.isNaN(time) && new Date(time).toISOString() === value
-  }, 'Invalid position'),
-  z.string().min(1),
-])
+const canonicalTimestampSchema = z.string().refine((value) => {
+  // Cursor timestamps are always produced by Date.toISOString(). Requiring
+  // that shape keeps values PostgreSQL cannot parse (year 0000, signed
+  // expanded years, impossible calendar dates) out of the ::timestamptz cast.
+  const match = /^(\d{4})-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.exec(value)
+  if (!match || Number(match[1]) < 1) return false
+  const time = Date.parse(value)
+  return !Number.isNaN(time) && new Date(time).toISOString() === value
+}, 'Invalid position')
+
+const positionSchema = z.tuple([canonicalTimestampSchema, z.string().min(1)])
 
 const cursorPayloadSchema = z.object({
   v: z.literal(1),

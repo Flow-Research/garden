@@ -62,6 +62,7 @@ describe('inbox queries', () => {
       items: page.items,
       nextCursor: null,
       pageCount: 1,
+      firstNextCursor: null,
     })
     expect(listInbox).toHaveBeenCalledWith({ workspace_id: 'workspace-1' })
   })
@@ -95,6 +96,36 @@ describe('inbox queries', () => {
       items: [first, second],
       nextCursor: null,
       pageCount: 2,
+      firstNextCursor: 'cursor-2b',
+    })
+  })
+
+  it('merges the fresh first page without refetching older pages when the head is unchanged', async () => {
+    const client = new QueryClient()
+    const fresh = inboxItem({ id: 'first', title: 'Fresh copy' })
+    const older = inboxItem({ id: 'older' })
+    client.setQueryData(inboxKeys.list('workspace-1'), {
+      items: [inboxItem({ id: 'first', title: 'Stale copy' }), older],
+      nextCursor: null,
+      pageCount: 2,
+      firstNextCursor: 'cursor-2',
+    })
+    listInbox.mockResolvedValueOnce({ items: [fresh], nextCursor: 'cursor-2' })
+
+    const options = inboxListOptions('workspace-1')
+    const result = await options.queryFn!({
+      client,
+      queryKey: options.queryKey,
+      signal: new AbortController().signal,
+      meta: undefined,
+    })
+
+    expect(listInbox).toHaveBeenCalledTimes(1)
+    expect(result).toEqual({
+      items: [fresh, older],
+      nextCursor: null,
+      pageCount: 2,
+      firstNextCursor: 'cursor-2',
     })
   })
 

@@ -35,6 +35,19 @@ describe('inbox cursor', () => {
     expect(decodeInboxCursor(encoded).isErr()).toBe(true)
   })
 
+  it('rejects timestamps PostgreSQL cannot parse', () => {
+    for (const timestamp of [
+      '0000-01-01T00:00:00.000Z',
+      '+010000-01-01T00:00:00.000Z',
+    ]) {
+      const encoded = encodeInboxCursor({
+        approvals: [timestamp, 'meeting_approval:a'],
+        others: null,
+      })
+      expect(decodeInboxCursor(encoded).isErr()).toBe(true)
+    }
+  })
+
   it('rejects a malformed cursor', () => {
     expect(decodeInboxCursor('not-a-cursor').isErr()).toBe(true)
   })
