@@ -1,5 +1,5 @@
 {
-  "id": "c5e344a0-8c61-474f-98c8-fa138d58952d",
+  "id": "3484e1ad-386e-4b63-8c13-2c26029779bb",
   "prevId": "0d8b192b-14da-4537-9568-55dbeb3ad350",
   "version": "7",
   "dialect": "postgresql",
@@ -5802,7 +5802,7 @@
         },
         "issue_work_product_status_check": {
           "name": "issue_work_product_status_check",
-          "value": "\"issue_work_product\".\"status\" in ('draft', 'review', 'approved', 'applying', 'applied', 'superseded')"
+          "value": "\"issue_work_product\".\"status\" in ('draft', 'review', 'approved', 'applied', 'superseded')"
         },
         "issue_work_product_review_check": {
           "name": "issue_work_product_review_check",
@@ -9037,6 +9037,26 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "notes_run_id": {
+          "name": "notes_run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "week_notes_through": {
+          "name": "week_notes_through",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "full_notes_through": {
+          "name": "full_notes_through",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         },
         "window_start": {
           "name": "window_start",
