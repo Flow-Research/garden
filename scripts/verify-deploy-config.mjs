@@ -316,7 +316,9 @@ const optionalBindingNames = (helperName) =>
       new RegExp(`${helperName}\\(\\[([\\s\\S]*?)\\]\\)`, 'g'),
     ),
   ].flatMap((match) =>
-    [...match[1].matchAll(/'([A-Z0-9_]+)'/g)].map((name) => name[1]),
+    [...match[1].replace(/\/\/.*$/gm, '').matchAll(/'([A-Z0-9_]+)'/g)].map(
+      (name) => name[1],
+    ),
   )
 const optionalPlainBindingNames = optionalBindingNames('optionalPlainBindings')
 const optionalSecretBindingNames = optionalBindingNames(

@@ -20,7 +20,10 @@ import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Output from 'alchemy/Output'
 import * as Redacted from 'effect/Redacted'
-import { optionalCredentialPairIsConfigured } from './deploy-env.mjs'
+import {
+  optionalCredentialPairIsConfigured,
+  validateOptionalDiscordCredentials,
+} from './deploy-env.mjs'
 import { deploymentTargetFromEnv } from './deploy-targets.mjs'
 
 const rootEnvPath = fileURLToPath(new URL('./.env', import.meta.url))
@@ -39,6 +42,7 @@ if (!process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CF_ACCOUNT_ID) {
 }
 
 const deployTarget = deploymentTargetFromEnv()
+validateOptionalDiscordCredentials(process.env)
 const SANDBOX_IMAGE = 'docker.io/cloudflare/sandbox:0.12.4-python'
 
 const files = Cloudflare.R2.Bucket(deployTarget.filesId, {

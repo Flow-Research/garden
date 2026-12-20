@@ -24,3 +24,31 @@ export function optionalCredentialPairIsConfigured(
 
   return present.every(Boolean)
 }
+
+/**
+ * Validates that Discord credentials are all present and non-empty when any is
+ * set. Discord has three independent bindings (one plain var, two secrets),
+ * so the pair-oriented check in optionalCredentialPairIsConfigured does not
+ * cover them. Throws at deploy time when the set is partial or blank.
+ */
+export function validateOptionalDiscordCredentials(env) {
+  const names = [
+    'DISCORD_CLIENT_ID',
+    'DISCORD_CLIENT_SECRET',
+    'DISCORD_BOT_TOKEN',
+  ]
+  const values = names.map((name) => env[name])
+  const present = values.map(
+    (value) => typeof value === 'string' && value.trim().length > 0,
+  )
+  const defined = values.map((value) => value !== undefined)
+
+  if (defined.some(Boolean) && !present.every(Boolean)) {
+    const missing = names.filter((_, i) => !present[i])
+    throw new Error(
+      `Discord credentials are partially configured. ` +
+        `${missing.join(', ')} must be set (and non-empty) ` +
+        `when any Discord binding is provided.`,
+    )
+  }
+}

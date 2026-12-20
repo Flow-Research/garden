@@ -112,6 +112,8 @@ The Required column means the Worker fails to deploy or validate without the val
 
 "Pair, optional" means `optionalCredentialPairIsConfigured` in `deploy-env.mjs` requires both values or neither. "No" GitHub, Slack, and Discord values are bound only when the deploy environment sets them.
 
+Of the Discord settings, only `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` are forwarded to the Worker as env bindings. `DISCORD_BOT_PERMISSIONS` and `DISCORD_PUBLIC_KEY` are still excluded — setting them in the deploy environment has no effect on the Worker.
+
 Discord installation requires `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` from the same Discord application. That application must register `<origin>/api/discord/setup` as an OAuth2 redirect URI. For `garden-dev` the redirect URI is `https://garden-dev.flow-research.workers.dev/api/discord/setup`.
 
 ## GitHub App URLs per environment
