@@ -229,9 +229,9 @@ async function markAutomationStartFailed(args: {
         .update(schema.automationRun)
         .set({
           status: 'failed',
-          error: args.error.message,
+          error: 'workflow_start_failed',
           completedAt: now,
-          failureReason: args.error.message,
+          failureReason: 'workflow_start_failed',
           updatedAt: now,
         })
         .where(
@@ -268,26 +268,64 @@ async function signalReplacedAutomationRun(
   env: AutomationRunEnv,
   run: ReplacedAutomationRun,
 ): Promise<ResultValue<void, AutomationRunServiceError>> {
+  // Abort the runtime first so the old run stops before any new run starts.
+  // This prevents a third trigger from starting while cancellation is in-flight.
+  if (run.previousStatus === 'running') {
+    const abortResult = await abortRunningAutomationRuntime({
+      env,
+      agentRuntimeName: run.hostName,
+      runId: run.id,
+    })
+    if (abortResult.isErr()) return abortResult
+  }
+
+  // Then signal the Workflow to cancel (best-effort: tolerate missing or
+  // already-ended instance since the DB row was already marked cancelled).
   const workflowResult = await sendAutomationWorkflowControlEvent({
     env,
     workflowInstanceId: run.workflowInstanceId ?? run.id,
     event: { kind: 'cancel' },
     operation: 'cancel automation run workflow',
   })
-  // The run row was already marked cancelled in the dispatch transaction. A
-  // late Workflow start reads cancelRequestedAt and exits before running a
-  // turn, so a missing or finished instance needs no further signal.
   if (
     workflowResult.isErr() &&
     !isWorkflowInstanceGone(workflowResult.error.cause)
-  )
-    return workflowResult
-  if (run.previousStatus !== 'running') return Result.ok()
-  return await abortRunningAutomationRuntime({
-    env,
-    agentRuntimeName: run.hostName,
-    runId: run.id,
+  ) {
+    // Log but don't fail — the abort already stopped the runtime.
+    console.warn(
+      'cancel automation run workflow event failed after abort:',
+      workflowResult.error.cause,
+    )
+  }
+  return Result.ok()
+}
+
+/**
+ * Re-check that the replaced run is actually cancelled before starting the
+ * new run's Workflow. A concurrent cancellation handler could have revived it,
+ * and a superseded run (previously replaced) must not start.
+ */
+async function verifyReplacementFinal(
+  env: AutomationRunEnv,
+  runId: string,
+): Promise<ResultValue<void, AutomationRunServiceError>> {
+  const db = getDb(env)
+  const result = await Result.tryPromise({
+    try: async () => {
+      const [run] = await db
+        .select({ status: schema.automationRun.status })
+        .from(schema.automationRun)
+        .where(eq(schema.automationRun.id, runId))
+        .limit(1)
+      if (run && run.status !== 'cancelled') {
+        throw new Error(
+          `Expected replaced run ${runId} to be cancelled, got ${run.status}`,
+        )
+      }
+    },
+    catch: (cause) => serviceDbError('verify replacement status', cause),
   })
+  return result.isErr() ? Result.err(result.error) : Result.ok()
 }
 
 export async function startAutomationRun(
@@ -497,7 +535,13 @@ export async function startAutomationRun(
         if (!run) throw new Error('Expected automation run insert row')
         await tx
           .update(schema.automation)
-          .set({ lastRunAt: now, updatedAt: now })
+          .set({
+            lastRunAt: now,
+            updatedAt: now,
+            runCount: replaced
+              ? sql`${schema.automation.runCount} + 1`
+              : undefined,
+          })
           .where(eq(schema.automation.id, input.automationId))
         return { kind: 'started', run, replaced }
       }),
@@ -520,6 +564,19 @@ export async function startAutomationRun(
       })
       if (failedResult.isErr()) return Result.err(failedResult.error)
       return Result.err(signalResult.error)
+    }
+
+    // Re-check that the replaced run is still cancelled before starting.
+    // This prevents a third trigger from overtaking cancellation and starting
+    // before the abort takes effect.
+    const verifyResult = await verifyReplacementFinal(env, claim.replaced.id)
+    if (verifyResult.isErr()) {
+      await markAutomationStartFailed({
+        env,
+        runId: claim.run.id,
+        error: verifyResult.error,
+      })
+      return Result.err(verifyResult.error)
     }
   }
 

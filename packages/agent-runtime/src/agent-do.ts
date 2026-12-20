@@ -53,7 +53,7 @@ import { Workspace as ShellWorkspace } from '@cloudflare/shell'
 import { createAITools } from '@cloudflare/computer/tools/ai-sdk'
 import { getSandbox, type Sandbox as SandboxDO } from '@cloudflare/sandbox'
 import { getPooledDb } from '@garden/db/runtime'
-import { and, asc, eq, or } from 'drizzle-orm'
+import { and, asc, eq, or, sql } from 'drizzle-orm'
 import { Result, TaggedError } from 'better-result'
 import { Effect, Layer, ManagedRuntime, Option, Schema, Stream } from 'effect'
 import { connectorRegistry } from '@garden/connectors'
@@ -184,6 +184,7 @@ import {
 } from './brain-write-back-runner'
 import {
   RunWorkflowCreateError,
+  type BrainWriteBackFailureReason,
   type BrainWriteBackFinishResult,
   type BrainWriteBackSubmitResult,
   type RunWorkflowBinding,
@@ -1117,6 +1118,56 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
           ? 'failed'
           : 'unsettled',
     }
+  }
+
+  /**
+   * Workflow-facing RPC that records a failed Brain write-back on the run's
+   * ledger row before the Workflow reports terminal completion. The run keeps
+   * its status; `result_json.brainWriteBack` gains the attempt count and a
+   * bounded reason, never raw model error text.
+   */
+  async recordBrainWriteBackFailure(input: {
+    params: RunWorkflowParams
+    attempts: number
+    reason: BrainWriteBackFailureReason
+  }): Promise<void> {
+    const { params } = input
+    await this.requireRunWorkflowAccess(params)
+    const agentId = await this.resolveRuntimeAgentId()
+    const record = {
+      status: 'failed' as const,
+      attempts: input.attempts,
+      reason: input.reason,
+    }
+    const db = this.getDb()
+    if (params.kind === 'issue') {
+      await db
+        .update(schema.issueRun)
+        .set({
+          resultJson: sql`coalesce(${schema.issueRun.resultJson}, '{}'::jsonb) || ${JSON.stringify({ brainWriteBack: record })}::jsonb`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.issueRun.id, params.runId),
+            eq(schema.issueRun.issueId, params.issueId),
+            eq(schema.issueRun.agentId, agentId),
+          ),
+        )
+      return
+    }
+    await db
+      .update(schema.automationRun)
+      .set({
+        resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || ${JSON.stringify({ brainWriteBack: record })}::jsonb`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(schema.automationRun.id, params.runId),
+          eq(schema.automationRun.agentId, agentId),
+        ),
+      )
   }
 
   private async requireRunWorkflowAccess(params: RunWorkflowParams) {

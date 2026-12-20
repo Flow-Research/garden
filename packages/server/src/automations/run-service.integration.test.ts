@@ -203,5 +203,12 @@ describe('startAutomationRun concurrency (integration)', () => {
       cancelled.map((run) => run.workflowInstanceId ?? run.id),
     )
     expect(started).toContain(live[0]?.id)
+
+    const [automation] = await testDb.db
+      .select()
+      .from(schema.automation)
+      .where(eq(schema.automation.id, seeded.automationId))
+    expect(automation?.runCount).toBe(2)
+    expect(automation?.skipCount).toBe(0)
   })
 })
