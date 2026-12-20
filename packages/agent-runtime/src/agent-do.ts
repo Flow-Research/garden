@@ -1082,8 +1082,9 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
   }
 
   /**
-   * Workflow-facing RPC that reads how one write-back attempt's turn ended
-   * and releases the run's write-back facet.
+   * Workflow-facing RPC that reads how one write-back attempt's turn ended,
+   * including whether its Brain write succeeded, and releases the run's
+   * write-back facet.
    */
   async finishBrainWriteBack(input: {
     params: RunWorkflowParams
@@ -1091,7 +1092,7 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
   }): Promise<BrainWriteBackFinishResult> {
     const { params } = input
     await this.requireRunWorkflowAccess(params)
-    const { status } = await Effect.runPromise(
+    const { status, ok } = await Effect.runPromise(
       Effect.flatMap(BrainWriteBackRunner, (runner) =>
         runner.finish({
           runKind: params.kind,
@@ -1101,21 +1102,12 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
       ).pipe(Effect.provide(this.brainWriteBackRunner())),
     )
     if (status === 'completed') {
-      const outcome = await Effect.runPromise(
-        Effect.flatMap(BrainWriteBackRunner, (runner) =>
-          runner.readWriteBackOutcome({
-            runKind: params.kind,
-            runId: params.runId,
-            submissionId: input.submissionId,
-          }),
-        ).pipe(Effect.provide(this.brainWriteBackRunner())),
-      )
       agentRuntimeLogger.info('agent_do.brain_write_back.completed', {
         runId: params.runId,
         submissionId: input.submissionId,
-        writeOk: outcome.ok,
+        writeOk: ok,
       })
-      return { status: 'completed', ok: outcome.ok }
+      return { status: 'completed', ok }
     }
     agentRuntimeLogger.error('agent_do.brain_write_back.failed', {
       runId: params.runId,

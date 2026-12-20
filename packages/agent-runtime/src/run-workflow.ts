@@ -121,7 +121,8 @@ export type BrainWriteBackSubmitResult =
 /** How a run's Brain write-back turn ended; `unsettled` never settled. */
 export type BrainWriteBackFinishResult = {
   status: 'completed' | 'failed' | 'unsettled'
-  ok: boolean
+  /** Absent only when replaying a finish step cached before outcome tracking. */
+  ok?: boolean
 }
 
 /** Why a run's Brain write-back ended without filing its knowledge. */
@@ -373,7 +374,10 @@ export class RunWorkflow extends AgentWorkflow<
             })
             return null
           }
-          if (result.status === 'completed' && result.ok) {
+          // Older instances can replay a finish step cached before `ok` was
+          // recorded; treat an absent flag as a successful write.
+          const writeOk = result.ok !== false
+          if (result.status === 'completed' && writeOk) {
             workflowLogger.info('run_workflow.brain_write_back', {
               ...logFields,
               attempt,
@@ -382,7 +386,7 @@ export class RunWorkflow extends AgentWorkflow<
           }
           if (
             result.status === 'completed' &&
-            !result.ok &&
+            !writeOk &&
             attempt < BRAIN_WRITE_BACK_ATTEMPTS
           ) {
             workflowLogger.warn(

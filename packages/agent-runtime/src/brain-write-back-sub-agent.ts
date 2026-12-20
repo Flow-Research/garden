@@ -263,14 +263,9 @@ export class BrainWriteBackSubAgent extends Think<AgentRuntimeEnv> {
    * Only checks tool results from the assistant message this submission
    * produced, so stale results from earlier attempts are ignored.
    */
-  async readWriteBackOutcome(
-    submissionId: string,
-  ): Promise<{ ok: boolean; reason?: string }> {
+  async readWriteBackOutcome(submissionId: string): Promise<{ ok: boolean }> {
     const inspection = await this.inspectSubmission(submissionId)
-    if (!inspection || !isTerminalSubmissionStatus(inspection.status))
-      return { ok: false, reason: 'unsettled' }
-    if (inspection.status !== 'completed')
-      return { ok: false, reason: inspection.status }
+    if (!inspection || inspection.status !== 'completed') return { ok: false }
     const messageId = inspection.messageId
     if (!messageId) return { ok: true }
     const messages = await this.getMessages()
@@ -297,13 +292,7 @@ export class BrainWriteBackSubAgent extends Think<AgentRuntimeEnv> {
           typeof p.output === 'object' && p.output !== null
             ? (p.output as Record<string, unknown>)
             : {}
-        if (output.ok === false) {
-          const reason =
-            typeof output.error === 'string'
-              ? output.error
-              : 'Brain write failed.'
-          return { ok: false, reason }
-        }
+        if (output.ok === false) return { ok: false }
       }
     }
     return { ok: true }

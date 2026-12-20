@@ -6,9 +6,7 @@ type BrainWriteBackFacet = {
     input: BrainWriteBackRunInput,
   ): Promise<{ submissionId: string; status: string }>
   readWriteBackStatus(submissionId: string): Promise<{ status: string | null }>
-  readWriteBackOutcome(
-    submissionId: string,
-  ): Promise<{ ok: boolean; reason?: string }>
+  readWriteBackOutcome(submissionId: string): Promise<{ ok: boolean }>
 }
 
 export class BrainWriteBackRunError extends Schema.TaggedError<BrainWriteBackRunError>()(
@@ -36,13 +34,8 @@ export interface BrainWriteBackRunnerService {
     input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'> & {
       readonly submissionId: string
     },
-  ) => Effect.Effect<{ readonly status: string | null }, BrainWriteBackRunError>
-  readonly readWriteBackOutcome: (
-    input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'> & {
-      readonly submissionId: string
-    },
   ) => Effect.Effect<
-    { readonly ok: boolean; readonly reason?: string },
+    { readonly status: string | null; readonly ok: boolean },
     BrainWriteBackRunError
   >
 }
@@ -134,40 +127,19 @@ export const makeBrainWriteBackRunnerLayer = (
     const facet = yield* operation('acquire write-back facet', () =>
       dependencies.acquire(facetName),
     )
-    return yield* operation('read write-back status', () =>
-      facet.readWriteBackStatus(input.submissionId),
-    ).pipe(
-      Effect.ensuring(
-        operation('release write-back facet', () =>
-          dependencies.release(facetName),
-        ).pipe(
-          Effect.catch((failure) =>
-            Effect.sync(() => {
-              dependencies.onCleanupFailure({
-                runId: input.runId,
-                cause: failure.cause,
-              })
-            }),
-          ),
-        ),
-      ),
-    )
-  })
-
-  const readWriteBackOutcome = Effect.fn(
-    'BrainWriteBackRunner.readWriteBackOutcome',
-  )(function* (
-    input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'> & {
-      readonly submissionId: string
-    },
-  ) {
-    const facetName = facetNameOf(input)
-    const facet = yield* operation('acquire write-back facet', () =>
-      dependencies.acquire(facetName),
-    )
-    return yield* operation('read write-back outcome', () =>
-      facet.readWriteBackOutcome(input.submissionId),
-    ).pipe(
+    // Read both the turn status and its outcome before releasing the facet:
+    // release deletes its storage, so a later read would see an empty facet.
+    const read = Effect.gen(function* () {
+      const { status } = yield* operation('read write-back status', () =>
+        facet.readWriteBackStatus(input.submissionId),
+      )
+      if (status !== 'completed') return { status, ok: false }
+      const outcome = yield* operation('read write-back outcome', () =>
+        facet.readWriteBackOutcome(input.submissionId),
+      )
+      return { status, ok: outcome.ok }
+    })
+    return yield* read.pipe(
       Effect.ensuring(
         operation('release write-back facet', () =>
           dependencies.release(facetName),
@@ -187,6 +159,6 @@ export const makeBrainWriteBackRunnerLayer = (
 
   return Layer.succeed(
     BrainWriteBackRunner,
-    BrainWriteBackRunner.of({ submit, finish, readWriteBackOutcome }),
+    BrainWriteBackRunner.of({ submit, finish }),
   )
 }

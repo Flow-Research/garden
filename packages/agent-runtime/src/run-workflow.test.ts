@@ -420,7 +420,7 @@ function finishedIssueRun(input: {
 function finishing(
   ...statuses: Array<{
     status: 'completed' | 'failed' | 'unsettled'
-    ok: boolean
+    ok?: boolean
   }>
 ) {
   return vi.fn(async () => {
@@ -491,6 +491,21 @@ describe('RunWorkflow Brain write-back', () => {
       step.reportComplete.mock.invocationCallOrder[0]!,
     )
     expect(workflow.agent.recordBrainWriteBackFailure).not.toHaveBeenCalled()
+  })
+
+  it('treats a cached completed finish result without ok as success', async () => {
+    const finish = vi.fn(async () => ({ status: 'completed' }))
+    const { workflow, step } = finishedIssueRun({ finish })
+
+    const result = await workflow.run(issueEvent, step)
+
+    expect(result).toEqual({ runId: 'run-1', status: 'succeeded' })
+    expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(1)
+    expect(workflow.agent.recordBrainWriteBackFailure).not.toHaveBeenCalled()
+    expect(step.reportComplete).toHaveBeenCalledWith({
+      runId: 'run-1',
+      status: 'succeeded',
+    })
   })
 
   it('retries a failed write-back turn with a fresh submission', async () => {
