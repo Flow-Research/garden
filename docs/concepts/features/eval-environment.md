@@ -12,7 +12,7 @@ Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Fl
 
 Garden's evals give Garden real tasks through its public APIs and score the results. They run against `garden-eval`, a fourth deploy target with its own Worker, Cloudflare resources, Neon branch and Helix stack. A maintainer deploys the current `dev` commit to it from the **Evals** GitHub Actions workflow.
 
-The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The nightly workflow calls this command before each trial.
+The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The seeded agent receives `DEFAULT_AGENT_PERMISSIONS`, matching agents created by the app, and the reset verifies that value. The nightly workflow calls this command before each trial.
 
 Reset refusals report the failed check and a classified cause. The classifier does not include raw Helix errors because their messages and details can include the Helix URL. The database check retries connection failures up to two times. The Helix marker read retries network failures and HTTP 429 or 5xx responses up to two times. Each retry waits 500 ms. Authentication failures and other safety refusals stop without a retry.
 
