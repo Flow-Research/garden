@@ -9,7 +9,10 @@ import {
   helixEnvForTarget,
 } from '../deploy-targets.mjs'
 import * as deployTargetsModule from '../deploy-targets.mjs'
-import { optionalCredentialPairIsConfigured } from '../deploy-env.mjs'
+import {
+  optionalCredentialPairIsConfigured,
+  validateOptionalDiscordCredentials,
+} from '../deploy-env.mjs'
 import { brainSyncCronProblems } from './brain-sync-cron.mjs'
 
 const root = resolve(import.meta.dirname, '..')
@@ -386,6 +389,44 @@ for (const env of [
         'GOOGLE_AUTH_CLIENT_SECRET',
       ),
     /must both be non-empty when configured/,
+  )
+}
+
+for (const env of [
+  {},
+  {
+    DISCORD_CLIENT_ID: '',
+    DISCORD_CLIENT_SECRET: '',
+    DISCORD_BOT_TOKEN: '',
+  },
+  {
+    DISCORD_CLIENT_ID: '   ',
+    DISCORD_CLIENT_SECRET: '',
+    DISCORD_BOT_TOKEN: '  ',
+  },
+]) {
+  validateOptionalDiscordCredentials(env)
+}
+for (const env of [
+  { DISCORD_CLIENT_ID: 'client-id' },
+  {
+    DISCORD_CLIENT_ID: 'client-id',
+    DISCORD_CLIENT_SECRET: 'client-secret',
+  },
+  {
+    DISCORD_CLIENT_ID: '',
+    DISCORD_CLIENT_SECRET: '',
+    DISCORD_BOT_TOKEN: 'bot-token',
+  },
+  {
+    DISCORD_CLIENT_ID: 'client-id',
+    DISCORD_CLIENT_SECRET: 'client-secret',
+    DISCORD_BOT_TOKEN: '   ',
+  },
+]) {
+  assert.throws(
+    () => validateOptionalDiscordCredentials(env),
+    /partially configured/,
   )
 }
 
