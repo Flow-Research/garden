@@ -538,9 +538,7 @@ export async function startAutomationRun(
           .set({
             lastRunAt: now,
             updatedAt: now,
-            runCount: replaced
-              ? sql`${schema.automation.runCount} + 1`
-              : undefined,
+            runCount: sql`${schema.automation.runCount} + 1`,
           })
           .where(eq(schema.automation.id, input.automationId))
         return { kind: 'started', run, replaced }
