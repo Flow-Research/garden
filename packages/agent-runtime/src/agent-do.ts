@@ -1101,11 +1101,21 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
       ).pipe(Effect.provide(this.brainWriteBackRunner())),
     )
     if (status === 'completed') {
+      const outcome = await Effect.runPromise(
+        Effect.flatMap(BrainWriteBackRunner, (runner) =>
+          runner.readWriteBackOutcome({
+            runKind: params.kind,
+            runId: params.runId,
+            submissionId: input.submissionId,
+          }),
+        ).pipe(Effect.provide(this.brainWriteBackRunner())),
+      )
       agentRuntimeLogger.info('agent_do.brain_write_back.completed', {
         runId: params.runId,
         submissionId: input.submissionId,
+        writeOk: outcome.ok,
       })
-      return { status: 'completed' }
+      return { status: 'completed', ok: outcome.ok }
     }
     agentRuntimeLogger.error('agent_do.brain_write_back.failed', {
       runId: params.runId,
@@ -1117,6 +1127,7 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
         status !== null && isTerminalSubmissionStatus(status)
           ? 'failed'
           : 'unsettled',
+      ok: false,
     }
   }
 
@@ -1140,8 +1151,9 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
       reason: input.reason,
     }
     const db = this.getDb()
+    let updated: Array<{ id: string }>
     if (params.kind === 'issue') {
-      await db
+      ;[updated] = await db
         .update(schema.issueRun)
         .set({
           resultJson: sql`coalesce(${schema.issueRun.resultJson}, '{}'::jsonb) || ${JSON.stringify({ brainWriteBack: record })}::jsonb`,
@@ -1154,20 +1166,32 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
             eq(schema.issueRun.agentId, agentId),
           ),
         )
-      return
+        .returning({ id: schema.issueRun.id })
+    } else {
+      ;[updated] = await db
+        .update(schema.automationRun)
+        .set({
+          resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || ${JSON.stringify({ brainWriteBack: record })}::jsonb`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.automationRun.id, params.runId),
+            eq(schema.automationRun.agentId, agentId),
+          ),
+        )
+        .returning({ id: schema.automationRun.id })
     }
-    await db
-      .update(schema.automationRun)
-      .set({
-        resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || ${JSON.stringify({ brainWriteBack: record })}::jsonb`,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(schema.automationRun.id, params.runId),
-          eq(schema.automationRun.agentId, agentId),
-        ),
+    if (updated.length === 0) {
+      agentRuntimeLogger.warn(
+        'agent_do.brain_write_back_failure.no_rows_matched',
+        {
+          runId: params.runId,
+          kind: params.kind,
+          ...(params.kind === 'issue' ? { issueId: params.issueId } : {}),
+        },
       )
+    }
   }
 
   private async requireRunWorkflowAccess(params: RunWorkflowParams) {

@@ -392,7 +392,7 @@ function finishedIssueRun(input: {
       })),
     readBrainWriteBackStatus: vi.fn(async () => ({ status: 'completed' })),
     finishBrainWriteBack:
-      input.finish ?? vi.fn(async () => ({ status: 'completed' })),
+      input.finish ?? vi.fn(async () => ({ status: 'completed', ok: true })),
     recordBrainWriteBackFailure:
       input.recordFailure ?? vi.fn(async () => undefined),
   }
@@ -417,10 +417,17 @@ function finishedIssueRun(input: {
 }
 
 /** Finish results in attempt order; the last one repeats. */
-function finishing(...statuses: Array<'completed' | 'failed' | 'unsettled'>) {
-  return vi.fn(async () => ({
-    status: statuses.length > 1 ? statuses.shift() : statuses[0],
-  }))
+function finishing(
+  ...statuses: Array<{
+    status: 'completed' | 'failed' | 'unsettled'
+    ok: boolean
+  }>
+) {
+  return vi.fn(async () => {
+    const next =
+      statuses.length > 1 ? statuses.shift() : statuses[statuses.length - 1]
+    return next!
+  })
 }
 
 const issueEvent = {
@@ -452,7 +459,7 @@ describe('RunWorkflow Brain write-back', () => {
   })
 
   it('submits, waits for and finishes the write-back before reporting the run complete', async () => {
-    const finish = finishing('completed')
+    const finish = finishing({ status: 'completed', ok: true })
     const { workflow, step } = finishedIssueRun({ finish })
 
     const result = await workflow.run(issueEvent, step)
@@ -489,7 +496,10 @@ describe('RunWorkflow Brain write-back', () => {
   it('retries a failed write-back turn with a fresh submission', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    const finish = finishing('failed', 'completed')
+    const finish = finishing(
+      { status: 'failed', ok: false },
+      { status: 'completed', ok: true },
+    )
     const { workflow, step } = finishedIssueRun({ finish })
 
     const result = await workflow.run(issueEvent, step)
@@ -522,7 +532,7 @@ describe('RunWorkflow Brain write-back', () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     const recording = deferred()
     const { workflow, step } = finishedIssueRun({
-      finish: finishing('failed'),
+      finish: finishing({ status: 'failed', ok: false }),
       recordFailure: vi.fn(() => recording.promise),
     })
 
@@ -560,7 +570,7 @@ describe('RunWorkflow Brain write-back', () => {
   it('records an unsettled write-back on the run before reporting complete', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { workflow, step } = finishedIssueRun({
-      finish: finishing('unsettled'),
+      finish: finishing({ status: 'unsettled', ok: false }),
     })
 
     const result = await workflow.run(issueEvent, step)
@@ -584,7 +594,10 @@ describe('RunWorkflow Brain write-back', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const { workflow, step } = finishedIssueRun({
-      finish: finishing('failed', 'completed'),
+      finish: finishing(
+        { status: 'failed', ok: false },
+        { status: 'completed', ok: true },
+      ),
     })
 
     await workflow.run(issueEvent, step)
@@ -684,6 +697,73 @@ describe('RunWorkflow Brain write-back', () => {
     expect(step.reportComplete).not.toHaveBeenCalled()
   })
 
+  it('retries a write-back that completed with ok:false then records failure', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const recording = deferred()
+    const { workflow, step } = finishedIssueRun({
+      finish: finishing({ status: 'completed', ok: false }),
+      recordFailure: vi.fn(() => recording.promise),
+    })
+
+    const running = workflow.run(issueEvent, step)
+    await vi.waitFor(() =>
+      expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledTimes(
+        1,
+      ),
+    )
+    expect(step.reportComplete).not.toHaveBeenCalled()
+    recording.resolve()
+    const result = await running
+
+    expect(result).toEqual({ runId: 'run-1', status: 'succeeded' })
+    expect(step.reportComplete).toHaveBeenCalledWith({
+      runId: 'run-1',
+      status: 'succeeded',
+    })
+    expect(workflow.agent.submitBrainWriteBack).toHaveBeenCalledTimes(3)
+    expect(writeBackSteps(step)).toContain('brain-write-back-finish-3')
+    expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledTimes(1)
+    expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledWith({
+      params: issueEvent.payload,
+      attempts: 3,
+      reason: 'failed',
+    })
+    expect(
+      firstCallOrder(workflow.agent.recordBrainWriteBackFailure),
+    ).toBeLessThan(firstCallOrder(step.reportComplete))
+  })
+
+  it('survives a write-back failure record that matches zero rows (e.g. run deleted)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const recording = deferred()
+    const { workflow, step } = finishedIssueRun({
+      submit: vi.fn(async () => {
+        throw new Error('Brain unavailable')
+      }),
+      recordFailure: vi.fn(() => recording.promise),
+    })
+
+    const running = workflow.run(issueEvent, step)
+    await vi.waitFor(() =>
+      expect(workflow.agent.recordBrainWriteBackFailure).toHaveBeenCalledTimes(
+        1,
+      ),
+    )
+    expect(step.reportComplete).not.toHaveBeenCalled()
+    recording.resolve()
+    const result = await running
+
+    // The run completes regardless of zero-row match; the implementation
+    // in agent-do.ts logs a warning when RETURNING id returns zero rows.
+    expect(result).toEqual({ runId: 'run-1', status: 'succeeded' })
+    expect(step.reportComplete).toHaveBeenCalledWith({
+      runId: 'run-1',
+      status: 'succeeded',
+    })
+  })
+
   it('records an automation write-back failure before reporting complete', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -713,7 +793,7 @@ describe('RunWorkflow Brain write-back', () => {
         status: 'running',
       })),
       readBrainWriteBackStatus: vi.fn(async () => ({ status: 'completed' })),
-      finishBrainWriteBack: finishing('failed'),
+      finishBrainWriteBack: finishing({ status: 'failed', ok: false }),
       recordBrainWriteBackFailure: vi.fn(() => recording.promise),
     }
     const step = {

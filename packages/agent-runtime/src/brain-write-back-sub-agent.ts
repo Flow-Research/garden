@@ -256,6 +256,60 @@ export class BrainWriteBackSubAgent extends Think<AgentRuntimeEnv> {
   }
 
   /**
+   * Reads whether the write-back turn's actual brain write attempt succeeded.
+   * The turn can complete with status 'completed' even when every
+   * propose_brain_item tool call returned `{ ok: false }` (e.g. Helix proxy
+   * returned 503). Returns `{ ok: true }` when no failed tool call was found.
+   * Only checks tool results from the assistant message this submission
+   * produced, so stale results from earlier attempts are ignored.
+   */
+  async readWriteBackOutcome(
+    submissionId: string,
+  ): Promise<{ ok: boolean; reason?: string }> {
+    const inspection = await this.inspectSubmission(submissionId)
+    if (!inspection || !isTerminalSubmissionStatus(inspection.status))
+      return { ok: false, reason: 'unsettled' }
+    if (inspection.status !== 'completed')
+      return { ok: false, reason: inspection.status }
+    const messageId = inspection.messageId
+    if (!messageId) return { ok: true }
+    const messages = await this.getMessages()
+    const assistantMessage = messages.find((m) => m.id === messageId)
+    if (!assistantMessage) return { ok: true }
+    const toolParts = assistantMessage.parts.filter(
+      (p) =>
+        (p.type === 'dynamic-tool' &&
+          'toolName' in p &&
+          p.toolName === 'propose_brain_item') ||
+        p.type === 'tool-propose_brain_item',
+    ) as Array<
+      | {
+          type: 'dynamic-tool'
+          toolName: string
+          state: string
+          output?: unknown
+        }
+      | { type: 'tool-propose_brain_item'; state: string; output?: unknown }
+    >
+    for (const p of toolParts) {
+      if (p.state === 'output-available' && 'output' in p) {
+        const output =
+          typeof p.output === 'object' && p.output !== null
+            ? (p.output as Record<string, unknown>)
+            : {}
+        if (output.ok === false) {
+          const reason =
+            typeof output.error === 'string'
+              ? output.error
+              : 'Brain write failed.'
+          return { ok: false, reason }
+        }
+      }
+    }
+    return { ok: true }
+  }
+
+  /**
    * Wakes the run's Workflow when the write-back turn settles. Workflow also
    * polls `readWriteBackStatus`, so a lost event delays it rather than
    * stranding it.

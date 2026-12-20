@@ -6,6 +6,9 @@ type BrainWriteBackFacet = {
     input: BrainWriteBackRunInput,
   ): Promise<{ submissionId: string; status: string }>
   readWriteBackStatus(submissionId: string): Promise<{ status: string | null }>
+  readWriteBackOutcome(
+    submissionId: string,
+  ): Promise<{ ok: boolean; reason?: string }>
 }
 
 export class BrainWriteBackRunError extends Schema.TaggedError<BrainWriteBackRunError>()(
@@ -34,6 +37,14 @@ export interface BrainWriteBackRunnerService {
       readonly submissionId: string
     },
   ) => Effect.Effect<{ readonly status: string | null }, BrainWriteBackRunError>
+  readonly readWriteBackOutcome: (
+    input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'> & {
+      readonly submissionId: string
+    },
+  ) => Effect.Effect<
+    { readonly ok: boolean; readonly reason?: string },
+    BrainWriteBackRunError
+  >
 }
 
 export class BrainWriteBackRunner extends Context.Service<
@@ -143,8 +154,39 @@ export const makeBrainWriteBackRunnerLayer = (
     )
   })
 
+  const readWriteBackOutcome = Effect.fn(
+    'BrainWriteBackRunner.readWriteBackOutcome',
+  )(function* (
+    input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId'> & {
+      readonly submissionId: string
+    },
+  ) {
+    const facetName = facetNameOf(input)
+    const facet = yield* operation('acquire write-back facet', () =>
+      dependencies.acquire(facetName),
+    )
+    return yield* operation('read write-back outcome', () =>
+      facet.readWriteBackOutcome(input.submissionId),
+    ).pipe(
+      Effect.ensuring(
+        operation('release write-back facet', () =>
+          dependencies.release(facetName),
+        ).pipe(
+          Effect.catch((failure) =>
+            Effect.sync(() => {
+              dependencies.onCleanupFailure({
+                runId: input.runId,
+                cause: failure.cause,
+              })
+            }),
+          ),
+        ),
+      ),
+    )
+  })
+
   return Layer.succeed(
     BrainWriteBackRunner,
-    BrainWriteBackRunner.of({ submit, finish }),
+    BrainWriteBackRunner.of({ submit, finish, readWriteBackOutcome }),
   )
 }

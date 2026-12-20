@@ -121,6 +121,7 @@ export type BrainWriteBackSubmitResult =
 /** How a run's Brain write-back turn ended; `unsettled` never settled. */
 export type BrainWriteBackFinishResult = {
   status: 'completed' | 'failed' | 'unsettled'
+  ok: boolean
 }
 
 /** Why a run's Brain write-back ended without filing its knowledge. */
@@ -372,12 +373,23 @@ export class RunWorkflow extends AgentWorkflow<
             })
             return null
           }
-          if (result.status === 'completed') {
+          if (result.status === 'completed' && result.ok) {
             workflowLogger.info('run_workflow.brain_write_back', {
               ...logFields,
               attempt,
             })
             return null
+          }
+          if (
+            result.status === 'completed' &&
+            !result.ok &&
+            attempt < BRAIN_WRITE_BACK_ATTEMPTS
+          ) {
+            workflowLogger.warn(
+              'run_workflow.brain_write_back_write_failed_retrying',
+              { ...logFields, attempt },
+            )
+            return 'retry'
           }
           if (
             result.status === 'failed' &&
@@ -389,12 +401,14 @@ export class RunWorkflow extends AgentWorkflow<
             })
             return 'retry'
           }
+          const reason: BrainWriteBackFailureReason =
+            result.status === 'completed' ? 'failed' : result.status
           workflowLogger.error('run_workflow.brain_write_back_failed', {
             ...logFields,
             attempts: attempt,
             status: result.status,
           })
-          return { attempts: attempt, reason: result.status }
+          return { attempts: attempt, reason }
         },
         err: (failure) => {
           workflowLogger.error('run_workflow.brain_write_back_failed', {
