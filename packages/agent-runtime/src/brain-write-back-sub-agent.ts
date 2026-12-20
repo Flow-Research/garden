@@ -287,6 +287,9 @@ export class BrainWriteBackSubAgent extends Think<AgentRuntimeEnv> {
       | { type: 'tool-propose_brain_item'; state: string; output?: unknown }
     >
     for (const p of toolParts) {
+      // A thrown execute is stored as `output-error` with no output; the write
+      // did not land, so the turn cannot count as a successful write-back.
+      if (p.state === 'output-error') return { ok: false }
       if (p.state === 'output-available' && 'output' in p) {
         const output =
           typeof p.output === 'object' && p.output !== null
