@@ -651,9 +651,11 @@ describe('reviewWorkProduct apply_pr', () => {
     expect(condition).not.toBeNull()
     const query = new PgDialect().sqlToQuery(condition as SQL)
     expect(query.sql).toContain('"run_id" =')
+    expect(query.sql).toContain('"review_state" =')
     expect(query.sql).toContain('"title" =')
     expect(query.sql).toContain('"body" =')
     expect(query.params).toContain(runId)
+    expect(query.params).toContain('approved')
     expect(query.params).toContain('Workstream task guide')
     expect(query.params).toContain('# Workstream task guide\n\nApproved text.')
   })
@@ -759,6 +761,44 @@ describe('reviewWorkProduct apply_pr', () => {
       'Only approved work products can be applied',
     )
     expect(githubCalls).toEqual([])
+  })
+
+  it('rejects Apply as PR after a reviewer requested changes', async () => {
+    const { db, sets } = await makeApplyDb({
+      linkedRepos: [{ fullName: 'Flow-Research/garden' }],
+      workProduct: {
+        ...approvedWorkProduct({ pr_target: prTarget }),
+        reviewState: 'changes_requested',
+      },
+    })
+    state.db = db
+
+    const result = await applyPr()
+
+    expect(result.isErr()).toBe(true)
+    expect(githubCalls).toEqual([])
+    expect(sets).not.toContainEqual(
+      expect.objectContaining({ status: 'applying' }),
+    )
+  })
+
+  it('rejects Apply as PR before claiming when the linked run is missing', async () => {
+    const { db, sets } = await makeApplyDb({
+      linkedRepos: [{ fullName: 'Flow-Research/garden' }],
+      workProduct: {
+        ...approvedWorkProduct({ pr_target: prTarget }),
+        runId: null,
+      },
+    })
+    state.db = db
+
+    const result = await applyPr()
+
+    expect(result.isErr()).toBe(true)
+    expect(githubCalls).toEqual([])
+    expect(sets).not.toContainEqual(
+      expect.objectContaining({ status: 'applying' }),
+    )
   })
 
   it('rejects a work product without a PR target', async () => {

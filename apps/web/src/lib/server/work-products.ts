@@ -10,6 +10,7 @@ import {
 } from '@garden/core/connectors/errors'
 import { parseWorkProductPrTarget } from '@garden/core/issues/work-product-pr-target'
 import { type WorkProductSavedFile } from '@garden/core/issues/work-product-saved-file'
+import { ConnectorDecodeError } from '@garden/connectors/effect/errors'
 import { makeGitHubBaseLayer } from '@garden/connectors/github/rest-client'
 import { githubNativeTools } from '@garden/connectors/github/tools'
 import {
@@ -331,7 +332,7 @@ function resolveWritebackInvocation(args: {
       toolArgs: {
         owner: ref.owner,
         repo: ref.repo,
-        issue_number: ref.issueNumber,
+        issueNumber: ref.issueNumber,
         body,
       },
       targetLabel: `github.com/${ref.owner}/${ref.repo}#${ref.issueNumber}`,
@@ -345,7 +346,18 @@ function resolveWritebackInvocation(args: {
   )
 }
 
-function connectorErrorFromCause(cause: unknown): ConnectorError {
+function connectorErrorFromCause(
+  cause: unknown,
+): ConnectorError | WorkProductReviewError {
+  if (cause instanceof ConnectorDecodeError && cause.connectorId === 'native') {
+    // The tool decoded and rejected its own arguments before any request was
+    // made, so the write definitely did not happen and the claim can release.
+    return new WorkProductReviewError({
+      code: 'validation_failed',
+      status: 400,
+      message: `Connector tool ${cause.operation} rejected the writeback input`,
+    })
+  }
   return classifyConnectorError(cause)
 }
 
@@ -978,6 +990,7 @@ async function claimWorkProductApply(args: {
             eq(schema.issueWorkProduct.id, args.expected.id),
             eq(schema.issueWorkProduct.workspaceId, args.workspaceId),
             eq(schema.issueWorkProduct.status, 'approved'),
+            eq(schema.issueWorkProduct.reviewState, 'approved'),
             isNull(schema.issueWorkProduct.appliedExternalUrl),
             ...(args.expected.runId === null
               ? [isNull(schema.issueWorkProduct.runId)]
@@ -1067,6 +1080,14 @@ function connectorErrorIsAmbiguous(
   return 'kind' in error && connectorFailureMayHaveWritten(error)
 }
 
+function workProductApplyFailureFields(
+  error: ConnectorError | WorkProductReviewError,
+): Record<string, string | number> {
+  return 'kind' in error
+    ? { kind: error.kind }
+    : { code: error.code, status: error.status }
+}
+
 /**
  * Runs an apply under the row claim. A failed attempt releases the claim only
  * when it is known not to have written: a rejected connector call (auth,
@@ -1078,7 +1099,12 @@ function connectorErrorIsAmbiguous(
  * crash leaves the row applying for the same reason.
  */
 async function withWorkProductApplyClaim<T>(
-  args: { env: AppEnv; expected: WorkProductRow; workspaceId: string },
+  args: {
+    env: AppEnv
+    expected: WorkProductRow
+    operation: 'apply' | 'apply_pr'
+    workspaceId: string
+  },
   run: (
     claimed: WorkProductRow,
     attempt: WorkProductApplyAttempt,
@@ -1101,14 +1127,16 @@ async function withWorkProductApplyClaim<T>(
     if (releaseResult.isErr()) {
       workProductLogger.error('work product apply claim release failed', {
         workProductId: args.expected.id,
-        ...errorFields(releaseResult.error),
+        operation: args.operation,
+        ...workProductApplyFailureFields(releaseResult.error),
       })
     }
   }
   if (outcome.isErr() && mayHaveWritten) {
     workProductLogger.error('work product apply claim kept after a write', {
       workProductId: args.expected.id,
-      ...errorFields(outcome.error),
+      operation: args.operation,
+      ...workProductApplyFailureFields(outcome.error),
     })
   }
   return outcome
@@ -1218,6 +1246,14 @@ async function applyWorkProduct(args: {
       invalidState('Only approved work products can be applied'),
     )
   }
+  if (workProduct.reviewState !== 'approved') {
+    return Result.err(
+      invalidState('Only approved work products can be applied'),
+    )
+  }
+  if (!workProduct.runId) {
+    return Result.err(invalidState('Work product is not tied to an issue run'))
+  }
 
   const bindingResult = await loadSourceBinding({
     env: args.env,
@@ -1245,6 +1281,7 @@ async function applyWorkProduct(args: {
     {
       env: args.env,
       expected: workProduct,
+      operation: 'apply',
       workspaceId: args.workspaceId,
     },
     async (claimed, attempt) => {
@@ -1423,6 +1460,14 @@ async function applyWorkProductAsPr(args: {
       invalidState('Only approved work products can be applied'),
     )
   }
+  if (workProduct.reviewState !== 'approved') {
+    return Result.err(
+      invalidState('Only approved work products can be applied'),
+    )
+  }
+  if (!workProduct.runId) {
+    return Result.err(invalidState('Work product is not tied to an issue run'))
+  }
 
   const body = workProduct.body?.trim()
   if (!body) return Result.err(invalidState('Work product body is empty'))
@@ -1500,6 +1545,7 @@ async function applyWorkProductAsPr(args: {
     {
       env: args.env,
       expected: workProduct,
+      operation: 'apply_pr',
       workspaceId: args.workspaceId,
     },
     async (claimed, attempt) => {
