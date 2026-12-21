@@ -32,7 +32,6 @@ import {
   type McpExecutionOwnerDirectory,
   type McpExecutionOwnerRoute,
 } from '@executor-js/cloudflare/mcp/execution-owner-directory'
-import { mcpSessionStub } from '@executor-js/cloudflare/mcp/session-stub'
 import { makeDynamicWorkerExecutor } from '@executor-js/runtime-dynamic-worker'
 import type { DecideAnalysisWorkflowBinding } from '@garden/agent-runtime'
 
@@ -128,13 +127,13 @@ const buildGardenExecutionStack = (
       }),
       httpClientLayer: makeHostedHttpClientLayer(hostedHttpOptions),
       fetch: hostedFetch,
-      // Accept-all for direct executor.execute() calls (Drive/Gmail/Calendar readers).
-// The MCP flow uses executeWithPause which overrides the handler with its own
-// pause/resume mechanism, so admin tools and approval gates inside code
-// execution still go through pause/resume.  The model-resume gate
-// (forwardModelResumeToOwner) prevents model self-approval; only a browser
-// button press can approve.
-onElicitation: 'accept-all',
+      // Accept-all for direct executor.execute() calls (Drive/Gmail/Calendar
+      // readers). The MCP flow uses executeWithPause, which overrides the
+      // handler with its own pause/resume mechanism, so admin tools and
+      // approval gates inside code execution still go through pause/resume.
+      // Model resume is blocked in the vendored MCP host (PATCHES.md #12) and
+      // by forwardModelResumeToOwner; only a browser approval can approve.
+      onElicitation: 'accept-all',
       ...(webBaseUrl === undefined
         ? {}
         : {
@@ -250,9 +249,9 @@ export class ExecutorMcpSession extends McpAgentSessionDOBase<
   }
 
   /**
-   * Blocks model self-resume for Executor tools so only a Garden-recorded
-   * button press (browser approval) can approve.  Chat message consent must
-   * not count — the model cannot call resume to bypass the approval card.
+   * Blocks cross-session model resume. Local resumes are already forced
+   * through the browser approval store by the vendored MCP host
+   * (PATCHES.md #12), so chat message consent cannot approve a pause.
    */
   protected override forwardModelResumeToOwner(
     _owner: McpExecutionOwnerRoute,

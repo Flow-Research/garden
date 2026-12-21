@@ -80,44 +80,56 @@ describe('Garden Executor MCP tool surface', () => {
     })
   })
 
-  it('serves execute, skills, and model resume over real MCP transport', async () => {
-    await withMcpClient(
-      boundExecutionEngine(makeBehaviorEngine()),
-      async (client) => {
-        const tools = await client.listTools()
-        expect(tools.tools.map((tool) => tool.name)).toEqual([
-          'execute',
-          'skills',
-          'resume',
-        ])
-
-        const execution = await client.callTool({
-          name: 'execute',
-          arguments: { code: 'return 2 + 2' },
-        })
-        expect(execution.content).toEqual([
-          { type: 'text', text: 'ran: return 2 + 2' },
-        ])
-
-        const skill = await client.callTool({
-          name: 'skills',
-          arguments: { name: 'execute' },
-        })
-        expect(JSON.stringify(skill.content)).toContain('# execute')
-
-        const resumed = await client.callTool({
-          name: 'resume',
-          arguments: {
-            executionId: 'exec_1',
-            action: 'accept',
-            content: '{}',
-          },
-        })
-        expect(resumed.structuredContent).toMatchObject({
+  it('serves execute, skills, and browser-approval resume over real MCP transport', async () => {
+    let resumeCalls = 0
+    const engine: ExecutionEngine<never> = {
+      ...makeBehaviorEngine(),
+      resume: (executionId, response) => {
+        resumeCalls += 1
+        return Effect.succeed({
           status: 'completed',
-          result: expect.stringContaining('exec_1'),
+          result: { result: { executionId, action: response.action } },
         })
       },
-    )
+    }
+    await withMcpClient(boundExecutionEngine(engine), async (client) => {
+      const tools = await client.listTools()
+      expect(tools.tools.map((tool) => tool.name)).toEqual([
+        'execute',
+        'skills',
+        'resume',
+      ])
+
+      const execution = await client.callTool({
+        name: 'execute',
+        arguments: { code: 'return 2 + 2' },
+      })
+      expect(execution.content).toEqual([
+        { type: 'text', text: 'ran: return 2 + 2' },
+      ])
+
+      const skill = await client.callTool({
+        name: 'skills',
+        arguments: { name: 'execute' },
+      })
+      expect(JSON.stringify(skill.content)).toContain('# execute')
+
+      // A model-mode connection still gets only the browser-approval tool: the
+      // model cannot choose accept/decline/cancel or content for its own pause.
+      const resumeTool = tools.tools.find((tool) => tool.name === 'resume')
+      expect(Object.keys(resumeTool?.inputSchema.properties ?? {})).toEqual([
+        'executionId',
+      ])
+
+      const resumed = await client.callTool({
+        name: 'resume',
+        arguments: { executionId: 'exec_1' },
+      })
+      expect(resumed.structuredContent).toMatchObject({
+        status: 'user_approval_required',
+        executionId: 'exec_1',
+      })
+      expect(resumeCalls).toBe(0)
+    })
   })
 })

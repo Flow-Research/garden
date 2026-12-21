@@ -86,6 +86,12 @@ documented compatibility changes:
     issuer revocation. A database rollback retains local custody for retry. A
     competing grant change leaves the current connection intact.
 
+12. `packages/hosts/mcp/src/tool-server.ts` no longer registers the
+    model-controlled `resume` tool in `elicitation_mode=model`. Every non-native
+    connection exposes only the browser-approval `resume` tool, so a model
+    cannot accept its own local pause with `action`/`content`. The shell-owned
+    `execute-action-resume` path is unchanged.
+
 Garden aliases only the exact retained entrypoints. The generic MCP serving
 envelope and in-memory session host, its browser-approval store, and Executor's
 duplicate Cloudflare R2 adapter are not reachable from Garden's Worker and are

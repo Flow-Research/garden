@@ -114,9 +114,9 @@ type SharedMcpServerConfig = {
    */
   readonly debug?: boolean;
   /**
-   * Controls how elicitation is handled for this MCP connection. The default
-   * is model-managed resume, where paused executions expose interaction
-   * metadata and the model can call `resume` with the user's response.
+   * Controls how elicitation is handled for this MCP connection. Every
+   * non-native mode exposes only the browser-approval `resume` tool: the model
+   * cannot supply `action`/`content` for a local pause. Garden patch #12.
    */
   readonly elicitationMode?:
     | {
@@ -1530,32 +1530,8 @@ export const createExecutorMcpServer = <E extends Cause.YieldableError>(
         return undefined;
       }
 
-      if (elicitationMode.mode === "model") {
-        return server.registerTool(
-          "resume",
-          {
-            description: [
-              "Resume a paused execution using the executionId returned by execute.",
-              "This connection explicitly allows model-side resume via elicitation_mode=model.",
-            ].join("\n"),
-            inputSchema: {
-              executionId: z.string().describe("The execution ID from the paused result"),
-              action: z
-                .enum(["accept", "decline", "cancel"])
-                .describe("How to respond to the interaction"),
-              content: z
-                .string()
-                .describe("Optional JSON-encoded response content for form elicitations")
-                .default("{}"),
-            },
-          },
-          ({ executionId, action, content: rawContent }, extra) =>
-            runToolEffect(
-              resumeExecution(executionId, action, parseJsonContent(rawContent), extra),
-            ),
-        );
-      }
-
+      // Garden patch #12: model-mode connections get the browser-approval
+      // `resume` tool too. The model must never accept its own local pause.
       return server.registerTool(
         "resume",
         {
