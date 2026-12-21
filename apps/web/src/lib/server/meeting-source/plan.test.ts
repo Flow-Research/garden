@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
-import { planMeeting, removeEmails } from './plan'
+import {
+  calendarNotesAttachmentNearMissMetrics,
+  planMeeting,
+  removeEmails,
+} from './plan'
 
 const ada = { id: 'ada', name: 'Ada' }
 const tunde = { id: 'tunde', name: 'Tunde' }
@@ -348,7 +352,7 @@ describe('planMeeting', () => {
     })
   })
 
-  it('requires a Gemini notes title suffix and Google Docs MIME type for a solo event', () => {
+  it('accepts Calendar attachment forms and Google Docs MIME type for a solo event', () => {
     const event = { ...baseEvent, attendees: undefined }
     const withAttachment = (title: string, mimeType = documentMimeType) =>
       planMeeting(
@@ -359,6 +363,12 @@ describe('planMeeting', () => {
         ada.id,
         members,
       )
+
+    expect(withAttachment('Notes by Gemini')).toMatchObject({
+      kind: 'meeting',
+      hasGeminiNotes: true,
+      notesFileIds: ['note-document'],
+    })
 
     for (const title of [
       'Weekly Garden Onboarding Session - 2026/12/07 10:58 WAT - Notes by Gemini',
@@ -383,9 +393,44 @@ describe('planMeeting', () => {
         reason: 'solo_without_notes',
       })
     }
+    expect(withAttachment('Notes by Gemini', 'text/plain')).toMatchObject({
+      kind: 'skip',
+      reason: 'solo_without_notes',
+    })
+  })
+
+  it('returns only count and boolean fields for attachment near misses', () => {
+    const metrics = calendarNotesAttachmentNearMissMetrics({
+      ...baseEvent,
+      attachments: [
+        {
+          title: 'Draft Gemini notes',
+          mimeType: documentMimeType,
+          fileUrl: 'https://calendar.example/event?x=1&usp=meet_tnfm_calendar',
+        },
+        {
+          title: 'Project Gemini Archive',
+          mimeType: documentMimeType,
+          fileUrl: 'https://calendar.example/event?x=1',
+        },
+        {
+          title: 'Agenda Gemini',
+          mimeType: 'application/pdf',
+          fileUrl: 'https://calendar.example/event?usp=meet_tnfm_calendar',
+        },
+      ],
+    })
+
+    expect(metrics).toEqual({
+      nearMissCount: 2,
+      withMeetTnfmCalendarParamCount: 1,
+      anyWithMeetTnfmCalendarParam: true,
+    })
     expect(
-      withAttachment('Planning - Notes by Gemini', 'text/plain'),
-    ).toMatchObject({ kind: 'skip', reason: 'solo_without_notes' })
+      Object.values(metrics).every(
+        (value) => typeof value === 'number' || typeof value === 'boolean',
+      ),
+    ).toBe(true)
   })
 
   it('returns only matching attachment IDs, skipping missing IDs without changing qualification', () => {

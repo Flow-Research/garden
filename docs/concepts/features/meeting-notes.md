@@ -3,7 +3,7 @@ title: Google Drive meeting notes
 description: How attendees read Gemini notes, attendees request sharing and workspace owners and admins approve a version.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-21
 ---
 
 ## What the feature does
@@ -29,7 +29,7 @@ After approval, edits update the live Document. The workspace keeps the last app
 
 ## Finding and refreshing notes
 
-The event attachment must be a Google Doc whose title ends with ` - Notes by Gemini` and has a file ID. `plan.ts` and the Drive reader share `isGeminiNotesTitle`. A title that merely starts with `Notes by Gemini` does not qualify. A non-lead guest’s private attachment cannot create a tracking row.
+The Calendar attachment must be a Google Doc with a file ID. Calendar accepts the exact short Gemini label or the full meeting-and-time title. The Drive reader accepts only the full title ending and still checks that a visible owner matches the event organizer. A title that only starts with the short label does not qualify. A non-lead guest’s private attachment cannot create a tracking row.
 
 Postgres `meeting_notes` records the workspace, Meeting key and file ID, the organizer’s user ID when known, the lead member’s ID, calendar fingerprint and Google event ID, the Meeting start, a nullable Drive modification time and a `detaching` flag. It stores no notes text, titles or emails. A confirmed attachment is reserved before Brain writes so concurrent access reconciliation can see it. The same guarded transaction marks as detaching every attachment the lead copy dropped, and every attachment of a Meeting that no longer exists. Reconciliation leaves detaching rows out of audience calculations, then processes them to unlink their Documents. Refresh skips detaching rows, and a lead write that attaches a file again clears the flag. The Meeting writer’s final guarded transaction updates the lead columns and deletes the rows still marked detaching. A lead save that keeps the same attachments and organizer only refreshes these lead columns. It leaves the Meeting version unchanged. Workspace or lead account deletion cascades to these rows.
 

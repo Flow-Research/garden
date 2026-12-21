@@ -33,6 +33,36 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await testDb?.cleanup()
     })
 
+    it('tracks a Calendar attachment and saves the matching Drive notes', async () => {
+      const { ada, event, write, save, row, document, fileId } = await setup(
+        testDb.db,
+      )
+      const driveName = 'Planning - 2026-12-01 14:00 UTC - Notes by Gemini'
+
+      await write(
+        ada.id,
+        event(ada.id, {
+          attachments: [
+            {
+              fileId,
+              title: 'Notes by Gemini',
+              mimeType: 'application/vnd.google-apps.document',
+            },
+          ],
+        }),
+      )
+
+      await expect(row()).resolves.toMatchObject({
+        leadUserId: ada.id,
+        fileId,
+      })
+      await save({ name: driveName, text: 'Imported note text' })
+      await expect(document()).resolves.toMatchObject({
+        label: driveName,
+        body: 'Imported note text',
+      })
+    })
+
     it('saves the canonical Document, exact audience and HAS_NOTES link; reruns and edits reuse it', async () => {
       const context = await setup(testDb.db)
       const {
