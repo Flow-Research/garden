@@ -46,6 +46,17 @@ function inboxItem(overrides: Partial<InboxItem>): InboxItem {
   }
 }
 
+function meetingReview(body: string) {
+  return {
+    stage: 'admin' as const,
+    meetings: [],
+    syncing: 0,
+    label: 'Notes',
+    body,
+    modifiedTime: '2026-12-21T00:00:00.000Z',
+  }
+}
+
 describe('inbox queries', () => {
   beforeEach(() => {
     listInbox.mockReset()
@@ -198,7 +209,7 @@ describe('inbox queries', () => {
       firstPageIds: ['first'],
       olderCheckedAt: 0,
     })
-    client.setQueryData(revokedKey, { body: 'Private notes' })
+    client.setQueryData(revokedKey, meetingReview('Private notes'))
     listInbox
       .mockResolvedValueOnce({ items: [fresh], nextCursor: 'cursor-2' })
       .mockResolvedValueOnce({ items: [older, kept], nextCursor: null })
@@ -254,7 +265,7 @@ describe('inbox queries', () => {
       firstPageIds: ['first'],
       olderCheckedAt: 0,
     })
-    client.setQueryData(detailKey, { body: 'Old review content' })
+    client.setQueryData(detailKey, meetingReview('Old review content'))
     listInbox
       .mockResolvedValueOnce({ items: [fresh], nextCursor: 'cursor-2' })
       .mockResolvedValueOnce({ items: [stale], nextCursor: null })
