@@ -206,8 +206,8 @@ const loadWorkspaceAgentIds = Effect.fn('CapabilitySync.workspaceAgents')(
 
 /**
  * Tool disappearance or integration removal revokes workspace-local grants
- * and drops unresolved requests, while capability rows, resolved requests, and
- * audit history stay intact for provenance (#600).
+ * and expires unresolved requests, while capability rows, resolved requests,
+ * and audit history stay intact for provenance (#600).
  */
 const revokeStaleCapabilityAccess = Effect.fn(
   'CapabilitySync.revokeStaleAccess',
@@ -248,6 +248,37 @@ const revokeStaleCapabilityAccess = Effect.fn(
         ),
       }),
   })
+})
+
+/**
+ * Disconnecting or deleting a connection takes that connector's tools away, so
+ * every workspace grant for its capabilities is revoked and pending requests
+ * expire. Capability rows stay: resolved requests and tool-call audit rows keep
+ * pointing at them (#600).
+ */
+export const revokeConnectorCapabilityAccess = Effect.fn(
+  'CapabilitySync.revokeConnectorAccess',
+)(function* (args: { connectorId: string; workspaceId: string }) {
+  const db = yield* openCapabilityDb()
+  const capabilities = yield* Effect.tryPromise({
+    try: async () =>
+      db
+        .select({ id: schema.capability.id })
+        .from(schema.capability)
+        .where(eq(schema.capability.connectorType, args.connectorId)),
+    catch: (cause) =>
+      new CapabilitySyncError({
+        code: 'database_failed',
+        message: errorMessage(
+          cause,
+          `Failed to load capabilities for ${args.connectorId}`,
+        ),
+      }),
+  })
+  yield* revokeStaleCapabilityAccess(
+    capabilities.map((capability) => capability.id),
+    args.workspaceId,
+  )
 })
 
 /**

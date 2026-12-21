@@ -12,7 +12,7 @@ import {
 } from '@executor-js/sdk/core'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { capturePostHogEvent } from '@/lib/posthog-server'
-import { syncCapabilities } from '@/lib/server/capability-sync'
+import { syncCapabilities, revokeConnectorCapabilityAccess } from '@/lib/server/capability-sync'
 import {
   isConnectionBroken,
   markMirrorDegraded,
@@ -56,6 +56,27 @@ const logger = createGardenLogger({
   service: 'garden-staging',
   component: 'connections-api',
 })
+
+/**
+ * A removed connection takes its tools away, so revoke the workspace's grants
+ * and expire pending requests for that connector. The removal already
+ * succeeded, so a failure here is logged instead of failing the request.
+ */
+const revokeCapabilityAccess = async (args: {
+  connectorId: string
+  workspaceId: string
+}) => {
+  const revoked = await Effect.runPromise(
+    Effect.result(revokeConnectorCapabilityAccess(args)),
+  )
+  if (Result.isFailure(revoked)) {
+    logger.warn('connection.capability_revoke_failed', {
+      connectorId: args.connectorId,
+      workspaceId: args.workspaceId,
+      ...errorFields(revoked.failure),
+    })
+  }
+}
 
 interface CredentialConnectionInput {
   readonly connectorId: string
@@ -285,6 +306,10 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
               db,
               workspaceContext.workspaceId,
             )
+            await revokeCapabilityAccess({
+              connectorId: 'github',
+              workspaceId: workspaceContext.workspaceId,
+            })
             capturePostHogEvent(appContext, {
               distinctId: workspaceContext.session.user.id,
               event: GARDEN_ANALYTICS_EVENTS.connectorDisconnected,
@@ -386,6 +411,10 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
                 { status: 500 },
               )
             }
+            await revokeCapabilityAccess({
+              connectorId: 'discord',
+              workspaceId: workspaceContext.workspaceId,
+            })
             capturePostHogEvent(appContext, {
               distinctId: workspaceContext.session.user.id,
               event: GARDEN_ANALYTICS_EVENTS.connectorDisconnected,
@@ -419,6 +448,10 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
                 { status: 500 },
               )
             }
+            await revokeCapabilityAccess({
+              connectorId: 'discord',
+              workspaceId: workspaceContext.workspaceId,
+            })
             capturePostHogEvent(appContext, {
               distinctId: workspaceContext.session.user.id,
               event: GARDEN_ANALYTICS_EVENTS.connectorDisconnected,
@@ -698,6 +731,15 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
         }
         if (outcome.kind === 'credentials-required') {
           return badRequest('This integration requires credentials')
+        }
+        if (
+          bodyResult.value.action === 'delete' ||
+          bodyResult.value.action === 'disconnect'
+        ) {
+          await revokeCapabilityAccess({
+            connectorId: params.connectorId,
+            workspaceId: workspaceContext.workspaceId,
+          })
         }
         capturePostHogEvent(appContext, {
           distinctId: workspaceContext.session.user.id,
