@@ -100,6 +100,10 @@ Reviewers approve or request changes. A reviewer saves an approved workspace doc
 
 Chat agents can work with issues directly. `createChatSubAgentTools` in `packages/agent-runtime/src/chat-sub-agent-tools.ts` gives a chat agent `create_issue`, `read_issue`, `list_issues`, `post_issue_comment`, `read_run`, and `propose_agent`. `create_issue` accepts an optional `team_id` to file the issue on a Team, and assigns either an agent (`assignee_agent_id`) or a person (`assignee_member`, resolved by name, email, or id the same way `assign_issue` resolves it), never both. The chat owner is the creator, so the issue service applies the Team create rules described in [Teams](teams.md).
 
+Each time the agent lists or reads issues, Garden checks the [chat owner's current access](permissions.md#issue-tools-see-the-workspace-as-the-chat-owner-does). If the owner leaves the workspace, even an open chat loses access to its issues. A remaining Team membership cannot grant access on its own.
+
+`read_run` checks the same access before returning run details. An issue identifier selects the latest run, and a run UUID selects that specific run. Both lookups return `Issue not found.` if the target is missing or the owner cannot see the issue.
+
 A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores the link, `/api/chat/threads/:id/primary-issue` sets it, and the chat title bar shows the issue as a pill. From an issue's detail header you can open an agent chat about that issue. Issue mentions in chat messages render as links through `MentionAwareAnchor` in `apps/web/src/components/ai-elements/message.tsx`.
 
 ## How Inbox refreshes saved notifications

@@ -1075,6 +1075,9 @@ importers:
       '@garden/brain':
         specifier: workspace:*
         version: link:../brain
+      '@garden/core':
+        specifier: workspace:*
+        version: link:../core
       '@garden/db':
         specifier: workspace:*
         version: link:../db
