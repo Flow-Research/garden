@@ -243,20 +243,18 @@ export class ExecutorMcpSession extends McpAgentSessionDOBase<
     )
   }
 
+  /**
+   * Blocks model self-resume for Executor tools so only a Garden-recorded
+   * button press (browser approval) can approve.  Chat message consent must
+   * not count — the model cannot call resume to bypass the approval card.
+   */
   protected override forwardModelResumeToOwner(
-    owner: McpExecutionOwnerRoute,
-    identity: McpApprovalOwner,
-    executionId: string,
-    response: ResumeResponse,
+    _owner: McpExecutionOwnerRoute,
+    _identity: McpApprovalOwner,
+    _executionId: string,
+    _response: ResumeResponse,
   ): Effect.Effect<McpSessionModelResumeResult, unknown> {
-    return Effect.tryPromise({
-      try: () =>
-        mcpSessionStub(
-          this.gardenEnv.EXECUTOR_MCP_SESSION,
-          owner.sessionId,
-        ).resumeExecutionForModel(executionId, identity, response),
-      catch: (cause) => cause,
-    })
+    return Effect.succeed({ status: 'execution_forbidden' as const })
   }
 }
 
