@@ -12,6 +12,7 @@ type PermissionRequestRow = {
   argsJson: unknown
   issueId: string | null
   toolCallId: string
+  expiresAt: Date | null
 }
 
 type ConnectorWritePermissionRequestRow = PermissionRequestRow & {
@@ -22,11 +23,14 @@ type ConnectorWritePermissionRequestRow = PermissionRequestRow & {
  * Capability sync expires pending requests when a tool disappears or its risk
  * rises. An expired request is no longer decidable.
  */
-const notExpired = () =>
+export const notExpired = () =>
   or(
     isNull(schema.permissionRequest.expiresAt),
     gt(schema.permissionRequest.expiresAt, new Date()),
   )
+
+const isExpiredAt = (expiresAt: Date | null, now: Date) =>
+  expiresAt !== null && expiresAt.getTime() <= now.getTime()
 
 export class PermissionRequestServiceError extends TaggedError(
   'PermissionRequestServiceError',
@@ -60,6 +64,12 @@ export type ResolveConnectorWritePermissionOutcome = {
     toolCallId: string
   }>
   toolCallIds: string[]
+  /**
+   * Siblings that expired before the decision. They are never approved; the
+   * client rejects them so the SDK turn does not wait on a call the server
+   * can no longer resolve.
+   */
+  expiredToolCallIds: string[]
 }
 
 async function hashToolArgs(value: unknown) {
@@ -118,6 +128,7 @@ async function loadReferenceRequest(
           argsJson: schema.permissionRequest.argsJson,
           issueId: schema.permissionRequest.issueId,
           toolCallId: schema.permissionRequest.toolCallId,
+          expiresAt: schema.permissionRequest.expiresAt,
         })
         .from(schema.permissionRequest)
         .innerJoin(
@@ -130,7 +141,6 @@ async function loadReferenceRequest(
             eq(schema.permissionRequest.kind, 'connector_write'),
             isNotNull(schema.permissionRequest.capabilityId),
             eq(schema.permissionRequest.status, 'pending'),
-            notExpired(),
             eq(schema.agent.workspaceId, input.workspaceId),
             issueFilter,
             teamFilter,
@@ -182,6 +192,7 @@ async function loadMatchingPendingRequests(args: {
           capabilityId: schema.permissionRequest.capabilityId,
           argsJson: schema.permissionRequest.argsJson,
           toolCallId: schema.permissionRequest.toolCallId,
+          expiresAt: schema.permissionRequest.expiresAt,
         })
         .from(schema.permissionRequest)
         .where(
@@ -194,7 +205,6 @@ async function loadMatchingPendingRequests(args: {
             eq(schema.permissionRequest.kind, 'connector_write'),
             isNotNull(schema.permissionRequest.capabilityId),
             eq(schema.permissionRequest.status, 'pending'),
-            notExpired(),
             issueScope,
             args.teamId
               ? eq(schema.permissionRequest.teamId, args.teamId)
@@ -297,19 +307,33 @@ export async function resolveConnectorWritePermissionRequests(
     return Result.err(matchingRequestsResult.error)
 
   const matchingRequests = matchingRequestsResult.value
-  const matchingRequestIds = matchingRequests.map((request) => request.id)
   const resolvedAt = new Date()
-  const auditRowsResult = await buildResolutionAuditRows({
-    requests: matchingRequests,
-    workspaceId: input.workspaceId,
-    approved: input.approved,
-  })
-  if (auditRowsResult.isErr()) return Result.err(auditRowsResult.error)
+  const liveRequests = matchingRequests.filter(
+    (request) => !isExpiredAt(request.expiresAt, resolvedAt),
+  )
+  const expiredToolCallIds = matchingRequests
+    .filter((request) => isExpiredAt(request.expiresAt, resolvedAt))
+    .map((request) => request.toolCallId)
 
-  const auditRows = auditRowsResult.value
+  if (liveRequests.length === 0) {
+    // Every sibling expired between the card rendering and this decision.
+    // Resolve nothing, but hand the client the expired calls so it can reject
+    // them instead of leaving the turn waiting.
+    return Result.ok({
+      permissionRequestIds: [],
+      retryToolCalls: [],
+      toolCallIds: [],
+      expiredToolCallIds,
+    })
+  }
+
+  const liveRequestIds = liveRequests.map((request) => request.id)
   const updateResult = await Result.tryPromise({
     try: async () =>
       input.db.transaction(async (tx) => {
+        // Recheck status and expiry in the UPDATE: another approver may have
+        // decided, or the request may have expired since the lookup. Only the
+        // rows this statement actually updates are audited and returned.
         const updated = await tx
           .update(schema.permissionRequest)
           .set({
@@ -317,16 +341,42 @@ export async function resolveConnectorWritePermissionRequests(
             resolvedBy: input.actorUserId,
             resolvedAt,
           })
-          .where(inArray(schema.permissionRequest.id, matchingRequestIds))
+          .where(
+            and(
+              inArray(schema.permissionRequest.id, liveRequestIds),
+              eq(schema.permissionRequest.status, 'pending'),
+              notExpired(),
+            ),
+          )
           .returning({
+            id: schema.permissionRequest.id,
+            agentId: schema.permissionRequest.agentId,
             argsJson: schema.permissionRequest.argsJson,
             capabilityId: schema.permissionRequest.capabilityId,
             toolCallId: schema.permissionRequest.toolCallId,
           })
-        if (auditRows.length > 0) {
-          await tx.insert(schema.toolCallAudit).values(auditRows)
+        const updatedIds = new Set(updated.map((request) => request.id))
+        const settledRequests = updated.flatMap((request) =>
+          request.capabilityId
+            ? [{ ...request, capabilityId: request.capabilityId }]
+            : [],
+        )
+        const auditRowsResult = await buildResolutionAuditRows({
+          requests: settledRequests,
+          workspaceId: input.workspaceId,
+          approved: input.approved,
+        })
+        if (auditRowsResult.isErr()) throw auditRowsResult.error
+        if (auditRowsResult.value.length > 0) {
+          await tx.insert(schema.toolCallAudit).values(auditRowsResult.value)
         }
-        return updated
+        return {
+          updated,
+          // Live at lookup time, but expired before the UPDATE committed.
+          lateExpiredToolCallIds: liveRequests
+            .filter((request) => !updatedIds.has(request.id))
+            .map((request) => request.toolCallId),
+        }
       }),
     catch: (cause) =>
       cause instanceof PermissionRequestServiceError
@@ -340,7 +390,8 @@ export async function resolveConnectorWritePermissionRequests(
   })
   if (updateResult.isErr()) return Result.err(updateResult.error)
 
-  const retryToolCalls = updateResult.value.flatMap((request) =>
+  const updated = updateResult.value.updated
+  const retryToolCalls = updated.flatMap((request) =>
     request.capabilityId
       ? [
           {
@@ -353,9 +404,13 @@ export async function resolveConnectorWritePermissionRequests(
   )
 
   return Result.ok({
-    permissionRequestIds: matchingRequestIds,
+    permissionRequestIds: updated.map((request) => request.id),
     retryToolCalls,
-    toolCallIds: updateResult.value.map((request) => request.toolCallId),
+    toolCallIds: updated.map((request) => request.toolCallId),
+    expiredToolCallIds: [
+      ...expiredToolCallIds,
+      ...updateResult.value.lateExpiredToolCallIds,
+    ],
   })
 }
 
@@ -390,6 +445,7 @@ export async function teamOwnerApprovalScope(input: {
             requestFilter,
             eq(schema.permissionRequest.kind, 'connector_write'),
             eq(schema.permissionRequest.status, 'pending'),
+            notExpired(),
             eq(schema.team.workspaceId, input.workspaceId),
             eq(schema.team.ownerUserId, input.actorUserId),
           ),

@@ -11,12 +11,14 @@ import { boundExecutionEngine } from './output-bound'
 const withMcpClient = async (
   engine: ExecutionEngine<never>,
   run: (client: Client) => Promise<void>,
+  options?: { browserApprovalAvailable?: boolean },
 ) => {
   const server = await Effect.runPromise(
     createExecutorMcpServer({
       engine,
       artifactsEnabled: false,
       elicitationMode: { mode: 'model' },
+      ...options,
     }),
   )
   const [clientTransport, serverTransport] =
@@ -131,5 +133,35 @@ describe('Garden Executor MCP tool surface', () => {
       })
       expect(resumeCalls).toBe(0)
     })
+  })
+
+  it('fails closed when the host has no browser approval page', async () => {
+    let resumeCalls = 0
+    const engine: ExecutionEngine<never> = {
+      ...makeBehaviorEngine(),
+      resume: (executionId, response) => {
+        resumeCalls += 1
+        return Effect.succeed({
+          status: 'completed',
+          result: { result: { executionId, action: response.action } },
+        })
+      },
+    }
+    await withMcpClient(
+      boundExecutionEngine(engine),
+      async (client) => {
+        const resumed = await client.callTool({
+          name: 'resume',
+          arguments: { executionId: 'exec_2' },
+        })
+        expect(resumed.isError).toBe(true)
+        expect(resumed.structuredContent).toMatchObject({
+          status: 'user_approval_unavailable',
+          executionId: 'exec_2',
+        })
+      },
+      { browserApprovalAvailable: false },
+    )
+    expect(resumeCalls).toBe(0)
   })
 })

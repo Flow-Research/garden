@@ -130,6 +130,182 @@ function extractExecutorToolRefsForCopyFromInput(
   return []
 }
 
+/**
+ * Removes string and comment contents so the unresolved-access check only sees
+ * executable identifiers. A tool path or the word `tools` inside copy, a query
+ * string, or a comment is not an access. Template expressions keep their code.
+ */
+function stripNonExecutableTokens(code: string): string {
+  let output = ''
+  let index = 0
+  let mode:
+    | 'code'
+    | 'line-comment'
+    | 'block-comment'
+    | 'single-quote'
+    | 'double-quote'
+    | 'template' = 'code'
+  let braceDepth = 0
+  // Brace depth at which each open `${` expression returns to its template.
+  const templateExpressionDepths: number[] = []
+
+  const appendSpace = () => {
+    if (!output.endsWith(' ')) output += ' '
+  }
+
+  // A regex literal can hold a quote, and a stray quote would otherwise start
+  // string mode and swallow executable code after it. Treat `/` as a regex
+  // start where a value may begin; the fallback is division.
+  const startsRegexLiteral = () => {
+    const previous = output.trimEnd().at(-1)
+    return previous === undefined || '(,=:[!&|?{};+-*%<>~^'.includes(previous)
+  }
+
+  // Returns the index after the closing slash, or -1 for division.
+  const skipRegexLiteral = () => {
+    let cursor = index + 1
+    let inCharacterClass = false
+    while (cursor < code.length) {
+      const current = code.charAt(cursor)
+      if (current === '\n') return -1
+      if (current === '\\') {
+        cursor += 2
+        continue
+      }
+      if (current === '[') inCharacterClass = true
+      else if (current === ']') inCharacterClass = false
+      else if (current === '/' && !inCharacterClass) return cursor + 1
+      cursor += 1
+    }
+    return -1
+  }
+
+  while (index < code.length) {
+    const char = code.charAt(index)
+    const next = code[index + 1]
+
+    if (mode === 'line-comment') {
+      index += 1
+      if (char === '\n') {
+        output += '\n'
+        mode = 'code'
+      }
+      continue
+    }
+
+    if (mode === 'block-comment') {
+      if (char === '*' && next === '/') {
+        index += 2
+        appendSpace()
+        mode = 'code'
+      } else {
+        index += 1
+      }
+      continue
+    }
+
+    if (mode === 'single-quote' || mode === 'double-quote') {
+      const quote = mode === 'single-quote' ? "'" : '"'
+      if (char === '\\') {
+        index += 2
+        continue
+      }
+      index += 1
+      if (char === quote) {
+        appendSpace()
+        mode = 'code'
+      }
+      continue
+    }
+
+    if (mode === 'template') {
+      if (char === '\\') {
+        index += 2
+        continue
+      }
+      if (char === '`') {
+        index += 1
+        appendSpace()
+        mode = 'code'
+        continue
+      }
+      if (char === '$' && next === '{') {
+        index += 2
+        templateExpressionDepths.push(braceDepth)
+        appendSpace()
+        mode = 'code'
+        continue
+      }
+      index += 1
+      continue
+    }
+
+    if (char === '/' && next === '/') {
+      index += 2
+      appendSpace()
+      mode = 'line-comment'
+      continue
+    }
+    if (char === '/' && next === '*') {
+      index += 2
+      appendSpace()
+      mode = 'block-comment'
+      continue
+    }
+    if (char === '/' && startsRegexLiteral()) {
+      const afterRegex = skipRegexLiteral()
+      if (afterRegex !== -1) {
+        index = afterRegex
+        appendSpace()
+        continue
+      }
+    }
+    if (char === "'") {
+      index += 1
+      appendSpace()
+      mode = 'single-quote'
+      continue
+    }
+    if (char === '"') {
+      index += 1
+      appendSpace()
+      mode = 'double-quote'
+      continue
+    }
+    if (char === '`') {
+      index += 1
+      appendSpace()
+      mode = 'template'
+      continue
+    }
+    if (char === '{') {
+      braceDepth += 1
+      output += char
+      index += 1
+      continue
+    }
+    if (char === '}') {
+      const templateDepth = templateExpressionDepths.at(-1)
+      if (templateDepth !== undefined && templateDepth === braceDepth) {
+        templateExpressionDepths.pop()
+        index += 1
+        appendSpace()
+        mode = 'template'
+        continue
+      }
+      braceDepth -= 1
+      output += char
+      index += 1
+      continue
+    }
+
+    output += char
+    index += 1
+  }
+
+  return output
+}
+
 export function mentionsUnparsedExecutorTools(input: unknown): boolean {
   const code =
     typeof input === 'string'
@@ -141,8 +317,9 @@ export function mentionsUnparsedExecutorTools(input: unknown): boolean {
   // Strip every call the parser classified; any remaining `tools` identifier
   // is an access it could not classify (bracket, alias, mixed, or discovery),
   // so the call must fail closed rather than trust the parsed subset.
-  let remainder = code
-  for (const match of code.matchAll(EXECUTOR_TOOL_REF_PATTERN)) {
+  const executableCode = stripNonExecutableTokens(code)
+  let remainder = executableCode
+  for (const match of executableCode.matchAll(EXECUTOR_TOOL_REF_PATTERN)) {
     remainder = remainder.replace(match[0], '')
   }
   return /\btools\b/.test(remainder)

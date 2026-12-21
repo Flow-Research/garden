@@ -15,6 +15,7 @@ import {
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
 import { appEnv } from '@/lib/server/env'
+import { notExpired } from '@/lib/server/permission-request'
 import { reviewableMeetingApprovals } from '@/lib/server/queries/meetings/approval'
 import type {
   InboxItem,
@@ -540,6 +541,7 @@ async function computeInboxSourceItems(args: {
         and(
           eq(schema.permissionRequest.kind, 'connector_write'),
           eq(schema.permissionRequest.status, 'pending'),
+          notExpired(),
           eq(schema.agent.workspaceId, workspaceId),
         ),
       )

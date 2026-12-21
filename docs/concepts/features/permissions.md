@@ -80,7 +80,7 @@ Executor tool calls are resolved to their connector first and checked the same w
 - **Unparsed code references** (bracket/destructured/mixed calls the regex parser misses) require approval — the parser is not the enforcement boundary.
 - **Executor admin tools** (`policies.create`, `policies.update`, `policies.remove`) carry SDK `annotations.requiresApproval` and are gated through the same pause/resume mechanism.
 
-The model cannot self-approve an Executor tool pause. `ExecutorMcpSession.forwardModelResumeToOwner` returns `execution_forbidden`, so only a Garden-recorded button press on the browser approval card can approve. Chat message consent does not count.
+The model cannot self-approve an Executor tool pause. `ExecutorMcpSession.forwardModelResumeToOwner` returns `execution_forbidden`, and the model-facing `resume` tool never accepts an `action` or `content`. Chat message consent does not count. Garden does not yet serve the browser approval page that would record a human decision, so an Executor-level pause fails closed with `user_approval_unavailable` and the paused action does not run. Garden's own approval cards above are unaffected.
 
 An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
 
@@ -107,7 +107,7 @@ Codemode matters for permissions because its inner tool calls are not outer mode
 
 Automations use a different run ledger than issues. The `permission_request.run_id` column references `issue_run.id`, so an automation run ID would cause a FK violation. The runtime verifies the run ID exists in `issue_run` before inserting a permission request. If it does not exist, `run_id` is stored as `null`. This means an automation's approved tool call is not scoped to its run — the approval reuses the 60-second window and matches by agent + capability + args instead.
 
-The simplest safe behavior: an unapproved tool call in an automation never runs. The approval card surfaces through the same path, and the person who owns the automation or has `permissionManage` can approve it. Automations without a person watching them block until the approval expires (the tool returns a timeout/error), or until someone opens the thread and approves.
+The simplest safe behavior: an unapproved tool call in an automation never runs. The approval card surfaces through the same path, and the person who owns the automation or has `permissionManage` can approve it. An automation does not wait for approval: when its turn settles with an unapproved tool call, the run completes from the assistant's final text, or fails with `no_output` when there is no text. No automation code path resumes a settled run from a later approval, so grant trust before relying on automation writes.
 
 ## The target is one policy module at the Executor boundary
 

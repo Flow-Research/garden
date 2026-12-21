@@ -180,6 +180,7 @@ export const Route = createFileRoute('/api/chat/threads/$id/tool-approval')({
         return Response.json({
           ok: true,
           toolCallIds: resolutionResult.value.toolCallIds,
+          expiredToolCallIds: resolutionResult.value.expiredToolCallIds,
         })
       },
     },

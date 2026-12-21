@@ -131,6 +131,12 @@ type SharedMcpServerConfig = {
       };
   readonly browserApprovalStore?: BrowserApprovalStore;
   /**
+   * Whether this host serves a browser approval page for paused executions.
+   * Defaults to true. When false, `resume` fails closed instead of waiting for
+   * a decision nobody can submit. Garden patch #13.
+   */
+  readonly browserApprovalAvailable?: boolean;
+  /**
    * Host-owned lifecycle for paused executions. The MCP server reports pause
    * boundaries; the host decides whether that means a keepAlive lease, browser
    * wait, durable record, or no-op.
@@ -644,6 +650,26 @@ const defaultResumeApprovalUrl = (executionId: string): string =>
 
 const browserApprovalReturnPrompt =
   "Return text to the user telling them to approve the action at this approvalUrl. Only after you have prompted the user, call the `resume` tool with this executionId; `resume` will wait for the user's browser decision.";
+
+// Garden patch #13: a host without a browser approval page cannot collect the
+// decision `resume` needs. Return a terminal result instead of an approval URL
+// that nobody can open, so the turn ends instead of waiting out the lease.
+const formatBrowserApprovalUnavailable = (executionId: string): McpToolResult => ({
+  content: [
+    {
+      type: "text",
+      text: [
+        "User approval could not be completed: this connection has no browser approval page.",
+        "The action was not executed. Do not retry it; tell the user it needs approval in Garden before it can run.",
+      ].join("\n"),
+    },
+  ],
+  structuredContent: {
+    status: "user_approval_unavailable",
+    executionId,
+  },
+  isError: true,
+});
 
 const formatResumeApprovalRequired = (input: {
   readonly executionId: string;
@@ -1406,6 +1432,9 @@ export const createExecutorMcpServer = <E extends Cause.YieldableError>(
 
     const requireUserResumeApproval = (executionId: string): Effect.Effect<McpToolResult> =>
       Effect.sync(() => {
+        if (config.browserApprovalAvailable === false) {
+          return formatBrowserApprovalUnavailable(executionId);
+        }
         const approvalUrl =
           elicitationMode.mode === "browser"
             ? elicitationMode.approvalUrl(executionId)
@@ -1435,7 +1464,10 @@ export const createExecutorMcpServer = <E extends Cause.YieldableError>(
       executionId: string,
     ): Effect.Effect<ResumeResponse | null> => {
       const waitForResponse = config.browserApprovalStore?.waitForResponse;
-      if (!waitForResponse) return takeBrowserApprovalResponse(executionId);
+      // No page means no decision can arrive; do not hold the turn open.
+      if (config.browserApprovalAvailable === false || !waitForResponse) {
+        return takeBrowserApprovalResponse(executionId);
+      }
 
       return waitForResponse(executionId).pipe(
         Effect.timeoutOrElse({

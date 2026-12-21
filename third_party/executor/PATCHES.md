@@ -92,6 +92,13 @@ documented compatibility changes:
     cannot accept its own local pause with `action`/`content`. The shell-owned
     `execute-action-resume` path is unchanged.
 
+13. `packages/hosts/mcp/src/tool-server.ts` accepts `browserApprovalAvailable`
+    (default true). When false, `resume` does not wait on the browser approval
+    store and returns an error result with status `user_approval_unavailable`
+    instead of an approval URL, because no page can record the decision. Garden
+    passes false until it serves the `/resume/:executionId` page and decision
+    handler (see [known gaps](../../docs/reference/known-gaps.md)).
+
 Garden aliases only the exact retained entrypoints. The generic MCP serving
 envelope and in-memory session host, its browser-approval store, and Executor's
 duplicate Cloudflare R2 adapter are not reachable from Garden's Worker and are

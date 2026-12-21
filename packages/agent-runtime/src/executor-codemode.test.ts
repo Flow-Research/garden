@@ -119,6 +119,59 @@ describe('extractExecutorToolRefs', () => {
     expect(mentionsUnparsedExecutorTools(null)).toBe(false)
   })
 
+  it('ignores tool mentions inside strings and comments', () => {
+    // Query values and copy may contain the word "tools" without an access.
+    expect(
+      mentionsUnparsedExecutorTools(
+        'await tools.google_gmail.user.gmail.gmail.users.messages.list({userId:"me",q:"tools"})',
+      ),
+    ).toBe(false)
+    expect(
+      mentionsUnparsedExecutorTools(
+        'const note = "call tools.google_gmail.user.gmail.gmail.users.messages.list({})"\nconst x = 1',
+      ),
+    ).toBe(false)
+    expect(
+      mentionsUnparsedExecutorTools(
+        "// tools.describe.tool({ path: 'x' })\nconst x = 1",
+      ),
+    ).toBe(false)
+    expect(
+      mentionsUnparsedExecutorTools('/* tools.google_gmail */ const x = 1'),
+    ).toBe(false)
+    expect(
+      mentionsUnparsedExecutorTools(
+        'const message = `run tools.google_gmail for me`\nconst x = 1',
+      ),
+    ).toBe(false)
+  })
+
+  it('still flags an unparsed access inside a template expression', () => {
+    expect(
+      mentionsUnparsedExecutorTools(
+        'const result = `value: ${tools["google_gmail"]["user"].gmail.gmail.users.messages.list({})}`',
+      ),
+    ).toBe(true)
+  })
+
+  it('does not let a regex literal hide an unparsed access', () => {
+    // The quote inside the regex would otherwise start string mode and swallow
+    // the `tools` identifier that follows it on the same line.
+    expect(
+      mentionsUnparsedExecutorTools(
+        "const quote = /'/; await tools['google_gmail'].user.gmail.gmail.users.messages.send({})",
+      ),
+    ).toBe(true)
+  })
+
+  it('does not mistake division for a regex literal', () => {
+    expect(
+      mentionsUnparsedExecutorTools(
+        'const ratio = total / count; await tools.google_gmail.user.gmail.gmail.users.messages.list({})',
+      ),
+    ).toBe(false)
+  })
+
   it('flags an unparsed access even when another reference parses', () => {
     const code = [
       'await tools.google_gmail.user.gmail.gmail.users.messages.list({})',

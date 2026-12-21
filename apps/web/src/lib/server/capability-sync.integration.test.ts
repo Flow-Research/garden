@@ -4,7 +4,10 @@ import { and, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import * as schema from '@garden/db/schema'
-import { syncCapabilities } from './capability-sync'
+import {
+  revokeConnectorCapabilityAccess,
+  syncCapabilities,
+} from './capability-sync'
 
 const state = vi.hoisted(() => ({ db: null as unknown }))
 
@@ -112,4 +115,102 @@ it('resets grants and reusable approvals for every workspace when risk rises', a
   for (const approval of approvals) {
     expect(approval.expiresAt).not.toBeNull()
   }
+})
+
+it('records the stricter default for agents trusting a tool only through a connection grant', async () => {
+  const userId = randomUUID()
+  await testDb.db
+    .insert(schema.user)
+    .values({ id: userId, email: `${userId}@example.test` })
+  const syncing = await seedWorkspace(userId, 'Syncing workspace')
+  const other = await seedWorkspace(userId, 'Other workspace')
+
+  const capabilityId = randomUUID()
+  await testDb.db.insert(schema.capability).values({
+    id: capabilityId,
+    connectorType: 'discord',
+    name: 'discord_send_message',
+    riskClass: 'read',
+    schemaHash: '',
+  })
+  // The other workspace's agent trusts every Discord tool through a looser
+  // connection grant and has no tool-level row to reset.
+  await testDb.db.insert(schema.connectionGrant).values({
+    id: randomUUID(),
+    agentId: other.agentId,
+    connectorId: 'discord',
+    trustLevel: 'auto',
+    grantedBy: userId,
+  })
+
+  await Effect.runPromise(
+    syncCapabilities('discord', userId, syncing.workspaceId),
+  )
+
+  const grants = await testDb.db
+    .select({
+      agentId: schema.permissionGrant.agentId,
+      trustLevel: schema.permissionGrant.trustLevel,
+      grantedBy: schema.permissionGrant.grantedBy,
+    })
+    .from(schema.permissionGrant)
+    .where(eq(schema.permissionGrant.capabilityId, capabilityId))
+  expect(grants).toContainEqual({
+    agentId: other.agentId,
+    trustLevel: 'ask',
+    grantedBy: userId,
+  })
+})
+
+it('revokes grants when a connection is removed by its Executor slug', async () => {
+  const userId = randomUUID()
+  await testDb.db
+    .insert(schema.user)
+    .values({ id: userId, email: `${userId}@example.test` })
+  const workspace = await seedWorkspace(userId, 'Slug workspace')
+
+  const capabilityId = randomUUID()
+  await testDb.db.insert(schema.capability).values({
+    id: capabilityId,
+    connectorType: 'gmail',
+    name: 'send_email',
+    riskClass: 'send_external',
+    schemaHash: '',
+  })
+  await testDb.db.insert(schema.permissionGrant).values({
+    id: randomUUID(),
+    agentId: workspace.agentId,
+    capabilityId,
+    trustLevel: 'allow',
+    grantedBy: userId,
+  })
+  const requestId = randomUUID()
+  await testDb.db.insert(schema.permissionRequest).values({
+    id: requestId,
+    agentId: workspace.agentId,
+    capabilityId,
+    status: 'pending',
+    argsJson: {},
+  })
+
+  // The connection client sends the Executor integration slug, not the
+  // Garden connector id the capability rows use.
+  await Effect.runPromise(
+    revokeConnectorCapabilityAccess({
+      connectorId: 'google_gmail',
+      workspaceId: workspace.workspaceId,
+    }),
+  )
+
+  const grants = await testDb.db
+    .select({ id: schema.permissionGrant.id })
+    .from(schema.permissionGrant)
+    .where(eq(schema.permissionGrant.capabilityId, capabilityId))
+  expect(grants).toHaveLength(0)
+
+  const [request] = await testDb.db
+    .select({ expiresAt: schema.permissionRequest.expiresAt })
+    .from(schema.permissionRequest)
+    .where(eq(schema.permissionRequest.id, requestId))
+  expect(request?.expiresAt).not.toBeNull()
 })

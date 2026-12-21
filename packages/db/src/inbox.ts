@@ -549,6 +549,8 @@ export async function upsertPermissionRequestInbox(args: {
       ),
     )
   if (!row || row.request.status !== 'pending') return
+  if (row.request.expiresAt && row.request.expiresAt.getTime() <= Date.now())
+    return
   if (
     row.issue &&
     (row.issue.status === 'done' || row.issue.status === 'cancelled')

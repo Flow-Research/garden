@@ -199,12 +199,23 @@ export function useToolApprovals({
             approvalByToolCallId.set(toolCallId, approvalId)
           }
         })
+        const expiredToolCallIds = new Set(result.expiredToolCallIds)
+        const resolvedToolCallIds = result.toolCallIds.filter(
+          (toolCallId) => !expiredToolCallIds.has(toolCallId),
+        )
         const targetToolCallIds =
-          result.toolCallIds.length > 0 ? result.toolCallIds : group.toolCallIds
+          resolvedToolCallIds.length > 0 || expiredToolCallIds.size > 0
+            ? [...resolvedToolCallIds, ...expiredToolCallIds]
+            : group.toolCallIds
         for (const toolCallId of targetToolCallIds) {
           const approvalId = approvalByToolCallId.get(toolCallId)
           if (approvalId) {
-            addToolApprovalResponse?.({ id: approvalId, approved })
+            // Expired calls can never be approved; reject them so the SDK
+            // turn does not wait on a request the server cannot resolve.
+            addToolApprovalResponse?.({
+              id: approvalId,
+              approved: expiredToolCallIds.has(toolCallId) ? false : approved,
+            })
           }
         }
       }

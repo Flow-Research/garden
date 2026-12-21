@@ -94,6 +94,9 @@ async function cleanupSeeded(seeded: Seeded) {
     .delete(schema.inboxItem)
     .where(eq(schema.inboxItem.workspaceId, seeded.workspaceId))
   await testDb.db
+    .delete(schema.connectionGrant)
+    .where(eq(schema.connectionGrant.agentId, seeded.agentId))
+  await testDb.db
     .delete(schema.permissionGrant)
     .where(eq(schema.permissionGrant.agentId, seeded.agentId))
   await testDb.db
@@ -159,6 +162,11 @@ async function needsApprovalForExecute(
   controller: RuntimeMcpController,
   code: string,
   toolCallId: string,
+  shouldAutoApprove?: (input: {
+    connectorId: string
+    toolName: string
+    riskClass: string
+  }) => boolean,
 ): Promise<boolean> {
   const rawToolKey = buildMcpAiToolKey('executor', EXECUTOR_TOOL)
   const rawTools = {
@@ -169,7 +177,11 @@ async function needsApprovalForExecute(
     },
   } as unknown as ToolSet
 
-  const wrapped = controller.wrapGetAITools(() => rawTools, undefined)
+  const wrapped = controller.wrapGetAITools(
+    () => rawTools,
+    undefined,
+    shouldAutoApprove ? { shouldAutoApprove } : undefined,
+  )
   const tool = wrapped[rawToolKey] as unknown as {
     needsApproval?: (
       input: unknown,
@@ -397,6 +409,36 @@ describe('executor tool approval gate (integration)', () => {
         )
       expect(requests).toHaveLength(1)
       expect(requests[0]?.capabilityId).toBe(capability?.id)
+    } finally {
+      await cleanupSeeded(seeded)
+    }
+  })
+
+  it('asks for a tool recorded at call time even when auto-approval and a connection grant would allow it', async () => {
+    const seeded = await seedBase('ask')
+    try {
+      // gmail.users.messages.list has no capability row, and the agent has a
+      // looser connection grant plus destructive auto-approval. Neither may
+      // clear a tool the gate had to classify itself.
+      await testDb.db
+        .update(schema.capability)
+        .set({ name: 'gmail.users.messages.send' })
+        .where(eq(schema.capability.id, seeded.capabilityId))
+      await testDb.db.insert(schema.connectionGrant).values({
+        id: randomUUID(),
+        agentId: seeded.agentId,
+        connectorId: 'gmail',
+        trustLevel: 'allow',
+        grantedBy: seeded.ownerId,
+      })
+      const controller = makeController(seeded)
+      const result = await needsApprovalForExecute(
+        controller,
+        GMAIL_LIST_CODE,
+        `call-${randomUUID()}`,
+        () => true,
+      )
+      expect(result).toBe(true)
     } finally {
       await cleanupSeeded(seeded)
     }

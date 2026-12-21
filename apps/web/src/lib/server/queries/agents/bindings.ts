@@ -7,12 +7,19 @@ export async function bindExistingCapabilitiesToAgent(input: {
   agentId: string
   grantedBy: string
 }) {
+  // FOR SHARE pairs with the FOR UPDATE lock taken by capability sync while it
+  // resets grants and upserts risk. The caller must already be in a
+  // transaction (agent creation is), so this holds until the grants are
+  // inserted: either the sync sees this agent's rows, or this read waits for
+  // the sync and sees the new risk.
   const capabilities = await input.db
     .select({
       id: schema.capability.id,
       riskClass: schema.capability.riskClass,
     })
     .from(schema.capability)
+    .orderBy(schema.capability.id)
+    .for('share')
 
   if (capabilities.length === 0) return
 

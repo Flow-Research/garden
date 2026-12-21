@@ -1,6 +1,7 @@
 import { Effect, Schema } from 'effect'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { getConnectorById } from '@garden/connectors'
+import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
 import { isMcpConnector, isNativeConnector } from '@garden/connectors/sdk'
 import {
   RISK_CLASSES,
@@ -260,18 +261,24 @@ export const revokeConnectorCapabilityAccess = Effect.fn(
   'CapabilitySync.revokeConnectorAccess',
 )(function* (args: { connectorId: string; workspaceId: string }) {
   const db = yield* openCapabilityDb()
+  // Callers may pass either a Garden connector id (`gmail`) or the Executor
+  // integration slug (`google_gmail`) the client uses. Capability rows are
+  // keyed by the Garden id, so resolve the slug at this choke point; an
+  // unregistered slug falls back to itself.
+  const connectorId =
+    getConnectorByExecutorSlug(args.connectorId)?.id ?? args.connectorId
   const capabilities = yield* Effect.tryPromise({
     try: async () =>
       db
         .select({ id: schema.capability.id })
         .from(schema.capability)
-        .where(eq(schema.capability.connectorType, args.connectorId)),
+        .where(eq(schema.capability.connectorType, connectorId)),
     catch: (cause) =>
       new CapabilitySyncError({
         code: 'database_failed',
         message: errorMessage(
           cause,
-          `Failed to load capabilities for ${args.connectorId}`,
+          `Failed to load capabilities for ${connectorId}`,
         ),
       }),
   })
@@ -281,40 +288,43 @@ export const revokeConnectorCapabilityAccess = Effect.fn(
   )
 })
 
+type CapabilityTransaction = Parameters<Parameters<Db['transaction']>[0]>[0]
+type CapabilityDb = Db | CapabilityTransaction
+
 /**
  * A risk increase invalidates looser grants and reusable approvals, so a tool
  * that became destructive cannot keep running under its old read/write trust
  * (#600). Capabilities are global, so every agent's grant is checked: another
  * workspace may have seeded its grant before this sync raised the risk.
+ *
+ * Runs on the caller's transaction after the connector's capability rows are
+ * locked. Agents that trusted the tool only through a looser connection grant
+ * have no tool-level row to reset, so the stricter default is recorded as a
+ * tool grant for them.
  */
-const resetGrantsForRiskIncrease = Effect.fn(
-  'CapabilitySync.resetGrantsForRiskIncrease',
-)(function* (args: {
-  capabilityRisks: Array<{ id: string; riskClass: string }>
-}) {
+const resetGrantsForRiskIncrease = async (args: {
+  db: CapabilityDb
+  capabilityRisks: Array<{
+    id: string
+    connectorType: string
+    riskClass: string
+  }>
+}): Promise<void> => {
   if (args.capabilityRisks.length === 0) return
 
-  const db = yield* openCapabilityDb()
+  const { db } = args
   const capabilityIds = args.capabilityRisks.map((entry) => entry.id)
   const riskByCapability = new Map(
     args.capabilityRisks.map((entry) => [entry.id, entry.riskClass]),
   )
-  const grants = yield* Effect.tryPromise({
-    try: async () =>
-      db
-        .select({
-          agentId: schema.permissionGrant.agentId,
-          capabilityId: schema.permissionGrant.capabilityId,
-          trustLevel: schema.permissionGrant.trustLevel,
-        })
-        .from(schema.permissionGrant)
-        .where(inArray(schema.permissionGrant.capabilityId, capabilityIds)),
-    catch: (cause) =>
-      new CapabilitySyncError({
-        code: 'database_failed',
-        message: errorMessage(cause, 'Failed to load grants for risk reset'),
-      }),
-  })
+  const grants = await db
+    .select({
+      agentId: schema.permissionGrant.agentId,
+      capabilityId: schema.permissionGrant.capabilityId,
+      trustLevel: schema.permissionGrant.trustLevel,
+    })
+    .from(schema.permissionGrant)
+    .where(inArray(schema.permissionGrant.capabilityId, capabilityIds))
 
   const updates = grants.flatMap((grant) => {
     const riskClass = riskByCapability.get(grant.capabilityId)
@@ -332,36 +342,70 @@ const resetGrantsForRiskIncrease = Effect.fn(
     ]
   })
 
-  yield* Effect.tryPromise({
-    try: async () => {
-      for (const update of updates) {
-        await db
-          .update(schema.permissionGrant)
-          .set({ trustLevel: update.trustLevel })
-          .where(
-            and(
-              eq(schema.permissionGrant.agentId, update.agentId),
-              eq(schema.permissionGrant.capabilityId, update.capabilityId),
-            ),
-          )
+  const toolGrantKeys = new Set(
+    grants.map((grant) => `${grant.agentId}:${grant.capabilityId}`),
+  )
+  const connectorTypes = [
+    ...new Set(args.capabilityRisks.map((entry) => entry.connectorType)),
+  ]
+  const connectionGrants = await db
+    .select({
+      agentId: schema.connectionGrant.agentId,
+      connectorId: schema.connectionGrant.connectorId,
+      trustLevel: schema.connectionGrant.trustLevel,
+      grantedBy: schema.connectionGrant.grantedBy,
+    })
+    .from(schema.connectionGrant)
+    .where(inArray(schema.connectionGrant.connectorId, connectorTypes))
+  const insertedGrants = connectionGrants.flatMap((grant) =>
+    args.capabilityRisks.flatMap((capability) => {
+      if (capability.connectorType !== grant.connectorId) return []
+      const nextTrust = defaultTrustLevelForRisk(capability.riskClass)
+      if (trustStrictness(grant.trustLevel) >= trustStrictness(nextTrust)) {
+        return []
       }
-      await db
-        .update(schema.permissionRequest)
-        .set({ expiresAt: new Date() })
-        .where(
-          and(
-            inArray(schema.permissionRequest.capabilityId, capabilityIds),
-            eq(schema.permissionRequest.status, 'approved'),
-          ),
-        )
-    },
-    catch: (cause) =>
-      new CapabilitySyncError({
-        code: 'database_failed',
-        message: errorMessage(cause, 'Failed to reset grants after risk rise'),
-      }),
-  })
-})
+      if (toolGrantKeys.has(`${grant.agentId}:${capability.id}`)) return []
+      return [
+        {
+          id: crypto.randomUUID(),
+          agentId: grant.agentId,
+          capabilityId: capability.id,
+          trustLevel: nextTrust,
+          grantedBy: grant.grantedBy,
+          grantedAt: new Date(),
+          expiresAt: null,
+        },
+      ]
+    }),
+  )
+
+  for (const update of updates) {
+    await db
+      .update(schema.permissionGrant)
+      .set({ trustLevel: update.trustLevel })
+      .where(
+        and(
+          eq(schema.permissionGrant.agentId, update.agentId),
+          eq(schema.permissionGrant.capabilityId, update.capabilityId),
+        ),
+      )
+  }
+  if (insertedGrants.length > 0) {
+    await db
+      .insert(schema.permissionGrant)
+      .values(insertedGrants)
+      .onConflictDoNothing()
+  }
+  await db
+    .update(schema.permissionRequest)
+    .set({ expiresAt: new Date() })
+    .where(
+      and(
+        inArray(schema.permissionRequest.capabilityId, capabilityIds),
+        eq(schema.permissionRequest.status, 'approved'),
+      ),
+    )
+}
 
 function dedupeCapabilityRows(
   rows: Array<typeof schema.capability.$inferInsert>,
@@ -545,37 +589,66 @@ const persistCapabilityRows = Effect.fn('CapabilitySync.persist')(
             ),
           }),
       })
-    const previousCapabilities = yield* loadCapabilities()
-    const newRiskByName = new Map(
-      capabilityRows.map((capability) => [
-        capability.name,
-        capability.riskClass,
-      ]),
-    )
-    const riskIncreaseCapabilities = previousCapabilities.flatMap(
-      (capability) => {
-        const nextRisk = newRiskByName.get(capability.name)
-        if (
-          nextRisk === undefined ||
-          riskRank(nextRisk) <= riskRank(capability.riskClass)
-        ) {
-          return []
-        }
-        return [{ id: capability.id, riskClass: nextRisk }]
-      },
-    )
-    // Reset before the capability rows take the new risk. If this fails, the
-    // stored risk is unchanged, so the next sync sees the increase again and
-    // retries instead of leaving stale grants behind.
-    yield* resetGrantsForRiskIncrease({
-      capabilityRisks: riskIncreaseCapabilities,
-    })
-    yield* Effect.forEach(
-      capabilityRows,
-      (capability) =>
-        Effect.tryPromise({
-          try: async () =>
-            db
+    // Reset and upsert run in one transaction under row locks. Bind holds
+    // FOR SHARE on capability rows (bindings.ts), so a concurrently created
+    // agent either is visible to the reset (its loose grant is tightened) or
+    // waits and binds to the new risk. Without the lock a bind could read the
+    // old risk and then the sync could miss the agent's grant row.
+    const previousCapabilities = yield* Effect.tryPromise({
+      try: async () =>
+        db.transaction(async (tx) => {
+          // Two first-time syncs for one connector lock no existing rows with
+          // FOR UPDATE; the advisory lock serializes them so they cannot
+          // deadlock on the unique index inserting the same new rows.
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtextextended(${`garden.capability-sync:${connectorId}`}, 0))`,
+          )
+          const lockedCapabilities = await tx
+            .select({
+              id: schema.capability.id,
+              connectorType: schema.capability.connectorType,
+              name: schema.capability.name,
+              riskClass: schema.capability.riskClass,
+            })
+            .from(schema.capability)
+            .where(eq(schema.capability.connectorType, connectorId))
+            .orderBy(schema.capability.id)
+            .for('update')
+          const newRiskByName = new Map(
+            capabilityRows.map((capability) => [
+              capability.name,
+              capability.riskClass,
+            ]),
+          )
+          const riskIncreaseCapabilities = lockedCapabilities.flatMap(
+            (capability) => {
+              const nextRisk = newRiskByName.get(capability.name)
+              if (
+                nextRisk === undefined ||
+                riskRank(nextRisk) <= riskRank(capability.riskClass)
+              ) {
+                return []
+              }
+              return [
+                {
+                  id: capability.id,
+                  connectorType: capability.connectorType,
+                  riskClass: nextRisk,
+                },
+              ]
+            },
+          )
+          // Reset before the capability rows take the new risk. If this
+          // fails, the transaction rolls back and the stored risk is
+          // unchanged, so the next sync sees the increase again and retries.
+          await resetGrantsForRiskIncrease({
+            db: tx,
+            capabilityRisks: riskIncreaseCapabilities,
+          })
+          // Sequential on the transaction: one connection cannot overlap
+          // statements, and the sorted order keeps lock acquisition stable.
+          for (const capability of capabilityRows) {
+            await tx
               .insert(schema.capability)
               .values(capability)
               .onConflictDoUpdate({
@@ -591,18 +664,19 @@ const persistCapabilityRows = Effect.fn('CapabilitySync.persist')(
                   requiredScopes: capability.requiredScopes,
                   riskClass: capability.riskClass,
                 },
-              }),
-          catch: (cause) =>
-            new CapabilitySyncError({
-              code: 'database_failed',
-              message: errorMessage(
-                cause,
-                `Failed to upsert capabilities for ${connectorId}`,
-              ),
-            }),
+              })
+          }
+          return lockedCapabilities
         }),
-      { concurrency: 8, discard: true },
-    )
+      catch: (cause) =>
+        new CapabilitySyncError({
+          code: 'database_failed',
+          message: errorMessage(
+            cause,
+            `Failed to persist capabilities for ${connectorId}`,
+          ),
+        }),
+    })
 
     const toolNames = capabilityRows.map((capability) => capability.name)
     const liveCapabilities = yield* loadCapabilities()

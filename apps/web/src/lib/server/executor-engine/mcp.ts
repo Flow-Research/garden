@@ -214,6 +214,10 @@ export class ExecutorMcpSession extends McpAgentSessionDOBase<
           artifactsEnabled: false,
           restoredAppsEnabled: false,
           browserApprovalStore: this.browserApprovalStore,
+          // Garden has no `/resume/:executionId` page or decision handler yet,
+          // so a pause cannot collect a human decision. Fail closed at once
+          // instead of waiting out the lease for a decision nobody can send.
+          browserApprovalAvailable: false,
           pausedExecutionHooks: this.pausedExecutionHooks,
           pausedExecutionLeaseMs: PAUSED_APPROVAL_TIMEOUT_MS,
           resumeFallback: this.modelResumeFallback,

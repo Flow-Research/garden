@@ -137,12 +137,13 @@ export async function resolveToolApproval(args: {
   permissionRequestId?: string
 }) {
   const payload = await resolveToolApprovalRequest(args)
+  const stringIds = (value: unknown) =>
+    Array.isArray(value)
+      ? value.filter((id): id is string => typeof id === 'string')
+      : []
   return {
-    toolCallIds: Array.isArray(payload?.toolCallIds)
-      ? payload.toolCallIds.filter(
-          (toolCallId): toolCallId is string => typeof toolCallId === 'string',
-        )
-      : [],
+    toolCallIds: stringIds(payload?.toolCallIds),
+    expiredToolCallIds: stringIds(payload?.expiredToolCallIds),
   }
 }
 

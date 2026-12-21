@@ -1452,6 +1452,10 @@ export class RuntimeMcpController {
     if (capabilityResult.isErr()) return capabilityResult
 
     let capability = capabilityResult.value[0]
+    // A capability row created at call time is unclassified, so no stored
+    // grant or auto-approval may clear it. Keep forcing approval for this call
+    // even after the row exists.
+    const capabilityWasMissing = capability === undefined
     if (!capability) {
       // Missing capability row at call time: lazily record it as destructive
       // and continue through the normal approval workflow so the pending
@@ -1534,9 +1538,10 @@ export class RuntimeMcpController {
       teamPolicyResult.value,
       capability.riskClass,
     )
+    const forceApproval = args.forceApproval === true || capabilityWasMissing
 
     if (
-      !args.forceApproval &&
+      !forceApproval &&
       !teamApproval &&
       args.shouldAutoApprove?.({
         connectorId: args.connectorId,
@@ -1661,7 +1666,7 @@ export class RuntimeMcpController {
       connectionTrust: connectionGrantResult.value[0]?.trustLevel,
       riskClass: capability.riskClass,
     })
-    if (!args.forceApproval && trustLevel !== 'ask' && !teamApproval) {
+    if (!forceApproval && trustLevel !== 'ask' && !teamApproval) {
       return Result.ok(false)
     }
 
