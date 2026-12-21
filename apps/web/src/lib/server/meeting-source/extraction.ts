@@ -1,6 +1,10 @@
 import { z } from 'zod'
 
-const text = z.string().regex(/\S/)
+const text = z
+  .string()
+  .min(1)
+  // Some structured-output engines treat JSON Schema patterns as whole-string matches.
+  .refine((value) => /\S/.test(value))
 const attribution = {
   ownerWording: text.nullable(),
   evidence: text,
