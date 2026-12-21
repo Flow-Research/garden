@@ -360,6 +360,12 @@ describe('planMeeting', () => {
         members,
       )
 
+    expect(withAttachment('Notes by Gemini')).toMatchObject({
+      kind: 'meeting',
+      hasGeminiNotes: true,
+      notesFileIds: ['note-document'],
+    })
+
     for (const title of [
       'Weekly Garden Onboarding Session - 2026/12/07 10:58 WAT - Notes by Gemini',
       'Product & Engineering Sync (Garden, Workstream, Research Platform) - 2026/12/03 17:00 WAT - Notes by Gemini',
