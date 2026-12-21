@@ -128,7 +128,13 @@ const buildGardenExecutionStack = (
       }),
       httpClientLayer: makeHostedHttpClientLayer(hostedHttpOptions),
       fetch: hostedFetch,
-      onElicitation: 'accept-all',
+      // Accept-all for direct executor.execute() calls (Drive/Gmail/Calendar readers).
+// The MCP flow uses executeWithPause which overrides the handler with its own
+// pause/resume mechanism, so admin tools and approval gates inside code
+// execution still go through pause/resume.  The model-resume gate
+// (forwardModelResumeToOwner) prevents model self-approval; only a browser
+// button press can approve.
+onElicitation: 'accept-all',
       ...(webBaseUrl === undefined
         ? {}
         : {
