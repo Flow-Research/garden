@@ -114,7 +114,7 @@ The Required column means the Worker fails to deploy or validate without the val
 
 Of the Discord settings, only `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` are forwarded to the Worker as env bindings. `DISCORD_BOT_PERMISSIONS` and `DISCORD_PUBLIC_KEY` are still excluded — setting them in the deploy environment has no effect on the Worker.
 
-Discord installation requires `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` from the same Discord application; the deploy rejects a partial or blank set, and an entirely empty set leaves Discord disabled. That application must register `<origin>/api/discord/setup` as an OAuth2 redirect URI. For `garden-dev` the redirect URI is `https://garden-dev.flow-research.workers.dev/api/discord/setup`.
+Discord installation requires `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` from the same Discord application; the deploy rejects a partial or blank set (including whitespace-only values), and an entirely empty set binds none of them. Omitting the values does not revoke a Worker secret Cloudflare already holds: omitted Worker secrets are preserved by a deployment, so `DISCORD_CLIENT_SECRET` and `DISCORD_BOT_TOKEN` stay on the Worker until deleted in the Cloudflare dashboard, and the retained bot token still authorizes Discord tool calls in agent runs. That application must register `<origin>/api/discord/setup` as an OAuth2 redirect URI. For `garden-dev` the redirect URI is `https://garden-dev.flow-research.workers.dev/api/discord/setup`.
 
 ## GitHub App URLs per environment
 

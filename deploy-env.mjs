@@ -29,8 +29,11 @@ export function optionalCredentialPairIsConfigured(
  * Validates that Discord credentials are all present and non-empty when any
  * has a value. Discord has three independent bindings (one plain var, two
  * secrets), so the pair-oriented check in optionalCredentialPairIsConfigured
- * does not cover them. An entirely empty set is unconfigured; a partially
- * filled or blank set fails the deployment.
+ * does not cover them. Absent values and exactly empty strings are the
+ * placeholders copied from `.env.example`, so an all-empty set is unconfigured.
+ * Whitespace-only values are not placeholders: Alchemy's truthiness filters
+ * bind them, so they count as configured and fail here unless all three are
+ * non-empty.
  */
 export function validateOptionalDiscordCredentials(env) {
   const names = [
@@ -42,8 +45,11 @@ export function validateOptionalDiscordCredentials(env) {
   const present = values.map(
     (value) => typeof value === 'string' && value.trim().length > 0,
   )
+  const configured = values.map(
+    (value) => typeof value === 'string' && value !== '',
+  )
 
-  if (present.some(Boolean) && !present.every(Boolean)) {
+  if (configured.some(Boolean) && !present.every(Boolean)) {
     const missing = names.filter((_, i) => !present[i])
     throw new Error(
       `Discord credentials are partially configured. ` +

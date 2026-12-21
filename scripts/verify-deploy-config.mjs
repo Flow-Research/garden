@@ -313,15 +313,40 @@ assert.match(
 assert.doesNotMatch(alchemySource, /GOOGLE_AUTH_CLIENT_SECRET:\s*plainEnv/)
 assert.match(alchemySource, /BETTER_AUTH_URL:\s*Cloudflare\.Worker\.URL/)
 
+const discordValidationCall = alchemySource.match(
+  /^validateOptionalDiscordCredentials\(process\.env\)$/m,
+)
+assert.ok(
+  discordValidationCall,
+  'alchemy.run.ts must call validateOptionalDiscordCredentials(process.env)',
+)
+assert.ok(
+  discordValidationCall.index < alchemySource.indexOf('Cloudflare.R2.Bucket('),
+  'Discord credential validation must run before any resource is declared',
+)
+
+const webSourceStart = alchemySource.indexOf(
+  'export const web = Cloudflare.Website.Vite(',
+)
+const webSourceEnd = alchemySource.indexOf('export default Alchemy.Stack(')
+assert.ok(
+  webSourceStart !== -1 && webSourceEnd > webSourceStart,
+  'alchemy.run.ts must declare the web Website.Vite before the Stack',
+)
+const webSource = alchemySource.slice(webSourceStart, webSourceEnd)
+
 const optionalBindingNames = (helperName) =>
   [
-    ...alchemySource.matchAll(
+    ...webSource.matchAll(
       new RegExp(`${helperName}\\(\\[([\\s\\S]*?)\\]\\)`, 'g'),
     ),
   ].flatMap((match) =>
-    [...match[1].replace(/\/\/.*$/gm, '').matchAll(/'([A-Z0-9_]+)'/g)].map(
-      (name) => name[1],
-    ),
+    [
+      ...match[1]
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/.*$/gm, '')
+        .matchAll(/'([A-Z0-9_]+)'/g),
+    ].map((name) => name[1]),
   )
 const optionalPlainBindingNames = optionalBindingNames('optionalPlainBindings')
 const optionalSecretBindingNames = optionalBindingNames(
@@ -330,7 +355,7 @@ const optionalSecretBindingNames = optionalBindingNames(
 assert.equal(
   optionalPlainBindingNames.includes('DISCORD_CLIENT_ID'),
   true,
-  'Alchemy must bind DISCORD_CLIENT_ID as an optional plain var',
+  'The web Worker must bind DISCORD_CLIENT_ID as an optional plain var',
 )
 assert.equal(
   optionalSecretBindingNames.includes('DISCORD_CLIENT_ID'),
@@ -341,7 +366,7 @@ for (const secret of ['DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN']) {
   assert.equal(
     optionalSecretBindingNames.includes(secret),
     true,
-    `Alchemy must bind ${secret} as an optional secret`,
+    `The web Worker must bind ${secret} as an optional secret`,
   )
   assert.equal(
     optionalPlainBindingNames.includes(secret),
@@ -400,9 +425,9 @@ for (const env of [
     DISCORD_BOT_TOKEN: '',
   },
   {
-    DISCORD_CLIENT_ID: '   ',
-    DISCORD_CLIENT_SECRET: '',
-    DISCORD_BOT_TOKEN: '  ',
+    DISCORD_CLIENT_ID: 'client-id',
+    DISCORD_CLIENT_SECRET: 'client-secret',
+    DISCORD_BOT_TOKEN: 'bot-token',
   },
 ]) {
   validateOptionalDiscordCredentials(env)
@@ -422,6 +447,17 @@ for (const env of [
     DISCORD_CLIENT_ID: 'client-id',
     DISCORD_CLIENT_SECRET: 'client-secret',
     DISCORD_BOT_TOKEN: '   ',
+  },
+  { DISCORD_CLIENT_ID: '   ' },
+  {
+    DISCORD_CLIENT_ID: '   ',
+    DISCORD_CLIENT_SECRET: '',
+    DISCORD_BOT_TOKEN: '  ',
+  },
+  {
+    DISCORD_CLIENT_ID: '   ',
+    DISCORD_CLIENT_SECRET: '   ',
+    DISCORD_BOT_TOKEN: '  ',
   },
 ]) {
   assert.throws(
