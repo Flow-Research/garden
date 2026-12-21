@@ -282,22 +282,19 @@ export const revokeConnectorCapabilityAccess = Effect.fn(
 })
 
 /**
- * A risk increase invalidates looser grants for this workspace's agents and
- * expires reusable approvals, so a tool that became destructive cannot keep
- * running under its old read/write trust (#600).
+ * A risk increase invalidates looser grants and reusable approvals, so a tool
+ * that became destructive cannot keep running under its old read/write trust
+ * (#600). Capabilities are global, so every agent's grant is checked: another
+ * workspace may have seeded its grant before this sync raised the risk.
  */
 const resetGrantsForRiskIncrease = Effect.fn(
   'CapabilitySync.resetGrantsForRiskIncrease',
 )(function* (args: {
   capabilityRisks: Array<{ id: string; riskClass: string }>
-  workspaceId: string
 }) {
   if (args.capabilityRisks.length === 0) return
 
   const db = yield* openCapabilityDb()
-  const workspaceAgentIds = yield* loadWorkspaceAgentIds(db, args.workspaceId)
-  if (workspaceAgentIds.length === 0) return
-
   const capabilityIds = args.capabilityRisks.map((entry) => entry.id)
   const riskByCapability = new Map(
     args.capabilityRisks.map((entry) => [entry.id, entry.riskClass]),
@@ -311,12 +308,7 @@ const resetGrantsForRiskIncrease = Effect.fn(
           trustLevel: schema.permissionGrant.trustLevel,
         })
         .from(schema.permissionGrant)
-        .where(
-          and(
-            inArray(schema.permissionGrant.capabilityId, capabilityIds),
-            inArray(schema.permissionGrant.agentId, workspaceAgentIds),
-          ),
-        ),
+        .where(inArray(schema.permissionGrant.capabilityId, capabilityIds)),
     catch: (cause) =>
       new CapabilitySyncError({
         code: 'database_failed',
@@ -359,7 +351,6 @@ const resetGrantsForRiskIncrease = Effect.fn(
         .where(
           and(
             inArray(schema.permissionRequest.capabilityId, capabilityIds),
-            inArray(schema.permissionRequest.agentId, workspaceAgentIds),
             eq(schema.permissionRequest.status, 'approved'),
           ),
         )
@@ -555,6 +546,30 @@ const persistCapabilityRows = Effect.fn('CapabilitySync.persist')(
           }),
       })
     const previousCapabilities = yield* loadCapabilities()
+    const newRiskByName = new Map(
+      capabilityRows.map((capability) => [
+        capability.name,
+        capability.riskClass,
+      ]),
+    )
+    const riskIncreaseCapabilities = previousCapabilities.flatMap(
+      (capability) => {
+        const nextRisk = newRiskByName.get(capability.name)
+        if (
+          nextRisk === undefined ||
+          riskRank(nextRisk) <= riskRank(capability.riskClass)
+        ) {
+          return []
+        }
+        return [{ id: capability.id, riskClass: nextRisk }]
+      },
+    )
+    // Reset before the capability rows take the new risk. If this fails, the
+    // stored risk is unchanged, so the next sync sees the increase again and
+    // retries instead of leaving stale grants behind.
+    yield* resetGrantsForRiskIncrease({
+      capabilityRisks: riskIncreaseCapabilities,
+    })
     yield* Effect.forEach(
       capabilityRows,
       (capability) =>
@@ -598,29 +613,6 @@ const persistCapabilityRows = Effect.fn('CapabilitySync.persist')(
       )
       return
     }
-
-    const newRiskByName = new Map(
-      capabilityRows.map((capability) => [
-        capability.name,
-        capability.riskClass,
-      ]),
-    )
-    const riskIncreaseCapabilities = previousCapabilities.flatMap(
-      (capability) => {
-        const nextRisk = newRiskByName.get(capability.name)
-        if (
-          nextRisk === undefined ||
-          riskRank(nextRisk) <= riskRank(capability.riskClass)
-        ) {
-          return []
-        }
-        return [{ id: capability.id, riskClass: nextRisk }]
-      },
-    )
-    yield* resetGrantsForRiskIncrease({
-      capabilityRisks: riskIncreaseCapabilities,
-      workspaceId,
-    })
 
     // Keep capability rows when a tool disappears: they carry audit history
     // and stay the key for resolved permission requests (#600).
