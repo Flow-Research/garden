@@ -162,6 +162,79 @@ describe('Inbox Team issue visibility', () => {
     },
   )
 
+  it.each([
+    { code: '40001', attempts: 2 },
+    { code: '23505', attempts: 1 },
+  ])(
+    'propagates $code after $attempts transaction attempts',
+    async ({ code, attempts }) => {
+      const error = Object.assign(new Error('transaction failed'), { code })
+      const transaction = vi.fn().mockRejectedValue(error)
+      mockGetDb.mockResolvedValueOnce({ transaction })
+      await expect(
+        reconcileInboxItems({
+          workspaceId: randomUUID(),
+          userId: randomUUID(),
+        }),
+      ).rejects.toBe(error)
+      expect(transaction).toHaveBeenCalledTimes(attempts)
+    },
+  )
+
+  it('refreshes a new mention when a stale card is read during archival', async () => {
+    const { workspaceId, memberId, ownerId, issueId } = await scenario()
+    const viewer = { workspaceId, userId: memberId }
+    const staleId = randomUUID()
+    await testDb.db.insert(schema.inboxItem).values({
+      id: staleId,
+      workspaceId,
+      recipientType: 'member',
+      recipientId: memberId,
+      itemKey: 'mention:stale',
+      type: 'mentioned',
+      title: 'Old mention',
+      issueId,
+      activityAt: new Date(1),
+    })
+    const commentId = randomUUID()
+    await testDb.db.insert(schema.issueComment).values({
+      id: commentId,
+      issueId,
+      authorType: 'user',
+      authorId: ownerId,
+      body: 'New mention',
+      mentions: { users: [memberId] },
+    })
+
+    const { refresh } = await testDb.db.transaction(async (tx) => {
+      await tx
+        .update(schema.inboxItem)
+        .set({ read: true })
+        .where(eq(schema.inboxItem.id, staleId))
+      const refresh = reconcileInboxItems(viewer)
+      // Commit the read only once archival is waiting on this row.
+      await expect
+        .poll(async () => {
+          const waiting = await tx.execute(sql`
+            select 1 from pg_locks
+            where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+          `)
+          return waiting.rowCount
+        })
+        .toBe(1)
+      return { refresh }
+    })
+
+    expect(await refresh).toMatchObject([
+      { id: `mention:${commentId}`, read: false },
+    ])
+    const [stale] = await testDb.db
+      .select()
+      .from(schema.inboxItem)
+      .where(eq(schema.inboxItem.id, staleId))
+    expect(stale).toMatchObject({ archived: true, read: true })
+  })
+
   it('keeps a mention unread when Team access returns during reconciliation', async () => {
     const { workspaceId, memberId, ownerId, issueId } = await scenario()
     const viewer = { workspaceId, userId: memberId }

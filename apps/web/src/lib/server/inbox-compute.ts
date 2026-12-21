@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { Result } from 'better-result'
 import {
   and,
   count,
   desc,
+  DrizzleQueryError,
   eq,
   inArray,
   isNull,
@@ -1145,15 +1147,34 @@ export async function reconcileInboxItems(args: {
   const db = await getDb(appEnv)
   // Archival must see the same Team access as discovery, or a restored
   // membership can make a hidden, unread card look stale.
-  await db.transaction(
-    async (tx) => {
-      const scope = await loadInboxScope({ ...args, db: tx })
-      const sources = await computeInboxSourceItems(scope)
-      await persistInboxSourceItems(scope, sources)
+  const refresh = await Result.tryPromise(
+    () =>
+      db.transaction(
+        async (tx) => {
+          const scope = await loadInboxScope({ ...args, db: tx })
+          const sources = await computeInboxSourceItems(scope)
+          await persistInboxSourceItems(scope, sources)
+        },
+        { isolationLevel: 'repeatable read' },
+      ),
+    {
+      retry: {
+        times: 1,
+        delayMs: 0,
+        backoff: 'constant',
+        shouldRetry: ({ cause }) => {
+          const error = cause instanceof DrizzleQueryError ? cause.cause : cause
+          return (
+            error instanceof Error && 'code' in error && error.code === '40001'
+          )
+        },
+      },
     },
-    { isolationLevel: 'repeatable read' },
   )
-  return computeInboxItems({ ...args, db })
+  return refresh.match({
+    ok: () => computeInboxItems({ ...args, db }),
+    err: ({ cause }) => Promise.reject(cause),
+  })
 }
 
 export async function computeVisibleInboxItemKeys(args: {
