@@ -249,10 +249,15 @@ describe('InboxPage paging', () => {
     expect(api.listInbox).toHaveBeenCalledTimes(3)
     expect(api.listInbox).toHaveBeenLastCalledWith({ workspace_id: WS_ID })
 
-    vi.mocked(api.listInbox).mockResolvedValueOnce({
-      items: [newest],
-      nextCursor: 'next-page',
-    })
+    vi.mocked(api.listInbox)
+      .mockResolvedValueOnce({
+        items: [newest],
+        nextCursor: 'next-page',
+      })
+      .mockResolvedValueOnce({
+        items: [{ ...oldest, read: true }],
+        nextCursor: null,
+      })
     const oldestCard = (await screen.findAllByText('Oldest card'))[0]
     if (!oldestCard) throw new Error('missing oldest card')
     fireEvent.click(oldestCard)
