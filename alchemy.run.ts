@@ -20,7 +20,10 @@ import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Output from 'alchemy/Output'
 import * as Redacted from 'effect/Redacted'
-import { optionalCredentialPairIsConfigured } from './deploy-env.mjs'
+import {
+  optionalCredentialPairIsConfigured,
+  validateOptionalDiscordCredentials,
+} from './deploy-env.mjs'
 import { deploymentTargetFromEnv } from './deploy-targets.mjs'
 
 const rootEnvPath = fileURLToPath(new URL('./.env', import.meta.url))
@@ -39,6 +42,7 @@ if (!process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CF_ACCOUNT_ID) {
 }
 
 const deployTarget = deploymentTargetFromEnv()
+validateOptionalDiscordCredentials(process.env)
 const SANDBOX_IMAGE = 'docker.io/cloudflare/sandbox:0.12.4-python'
 
 const files = Cloudflare.R2.Bucket(deployTarget.filesId, {
@@ -271,6 +275,7 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       'GITHUB_APP_ID',
       'GITHUB_APP_SLUG',
       'SLACK_CLIENT_ID',
+      'DISCORD_CLIENT_ID',
       'GARDEN_ALERT_EMAIL',
     ]),
     GOOGLE_CLIENT_SECRET: Config.redacted('GOOGLE_CLIENT_SECRET'),
@@ -279,6 +284,8 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       'GITHUB_APP_PRIVATE_KEY',
       'GITHUB_WEBHOOK_SECRET',
       'SLACK_CLIENT_SECRET',
+      'DISCORD_CLIENT_SECRET',
+      'DISCORD_BOT_TOKEN',
     ]),
   },
 })
