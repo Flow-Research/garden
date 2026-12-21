@@ -64,6 +64,7 @@ const eventSchema = z.object({
     .array(
       z.object({
         fileId: z.string().optional(),
+        fileUrl: z.string().optional(),
         title: z.string().optional(),
         mimeType: z.string().optional(),
       }),
