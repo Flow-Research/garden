@@ -67,7 +67,7 @@ What changes when a tool's exposure changes:
 | Tool disappears from the connector    | Revoked for this workspace's agents                                       | Pending ones expire         | Kept           |
 | Connection or integration removed     | Revoked for this workspace's agents                                       | Pending ones expire         | Kept           |
 
-A reusable approval is honoured only while its `expiresAt` is in the future. Every grant and request update is scoped to agents in the workspace that owns the connection.
+A reusable approval is honoured only while its `expiresAt` is in the future. Capabilities are a global catalogue, so a risk rise resets every workspace's grants for the affected tools; removal and tool-disappearance cleanup only touch agents in the workspace that owns the connection.
 
 ## The runtime turns trust levels into approvals
 
