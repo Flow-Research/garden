@@ -17,6 +17,7 @@
     "brain-item-types",
     "brain-sync",
     "meeting-source",
+    "workspace-events",
     "handbook",
     "meeting-notes",
     "database-load-testing",

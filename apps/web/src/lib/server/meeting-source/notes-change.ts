@@ -17,6 +17,7 @@ import {
   sql,
 } from 'drizzle-orm'
 import type { Db } from '../db'
+import { emitMeetingNotesChange } from '../workspace-events/meeting-notes-events'
 
 type Transaction = Parameters<Parameters<Db['transaction']>[0]>[0]
 
@@ -26,14 +27,26 @@ export type NotesVersion = Pick<
   'modifiedTime' | 'contentHash'
 >
 
+export type MeetingNotesChangeSource = 'save' | 'attach' | 'reconcile'
+
 /** A committed source change. Consumers reread content by canonical key. */
 export type MeetingNotesChange = {
   workspaceId: string
   fileKey: `gdrive:${string}`
   meetingKeys: readonly string[]
+  notesItemId?: string
+  meetingItemIds?: Readonly<Record<string, string>>
+  leadUserId?: string
 } & (
-  | ({ change: 'saved' } & NotesVersion)
-  | { change: 'detached' | 'deleted'; modifiedTime?: never }
+  | ({
+      change: 'saved'
+      source?: MeetingNotesChangeSource
+    } & NotesVersion)
+  | {
+      change: 'detached' | 'deleted'
+      modifiedTime?: never
+      contentHash?: never
+    }
 )
 
 type Handler = (tx: Transaction, event: MeetingNotesChange) => Promise<void>
@@ -364,7 +377,10 @@ async function requestReview(
 }
 
 /** Register transaction-local consumers here. Handlers may write only their own ledger. */
-export const meetingNotesChangeHandlers: readonly Handler[] = [reviewChange]
+export const meetingNotesChangeHandlers: readonly Handler[] = [
+  reviewChange,
+  emitMeetingNotesChange,
+]
 
 /** Deliver before committing the source checkpoint, while holding the file lock. */
 export async function notifyNotesChange(
@@ -402,9 +418,18 @@ export async function reviewNewAttachment(
   workspaceId: string,
   fileId: string,
   version: NotesVersion,
+  meetingKey: string,
 ) {
   const keys = await attachedMeetingKeys(tx, workspaceId, fileId)
   await requestReview(tx, workspaceId, fileId, version, keys, true)
+  await notifyNotesChange(tx, {
+    workspaceId,
+    fileKey: `gdrive:${fileId}`,
+    meetingKeys: [meetingKey],
+    change: 'saved',
+    source: 'attach',
+    ...version,
+  })
 }
 
 /** Restrict cleanup to snapshots that have lost every approved parent. */

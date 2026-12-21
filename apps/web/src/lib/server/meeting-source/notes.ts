@@ -427,9 +427,10 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       { ifRevision: document.revision ?? '' },
     )
   }
+  const restored: { meetingKey: string; meetingItemId: string }[] = []
   for (const meeting of sharing ? meetings : []) {
-    if (meeting !== null)
-      yield* linking(
+    if (meeting !== null) {
+      const link = yield* linking(
         brain.linkItems({
           tenantId: workspaceId,
           from: meeting.id,
@@ -440,6 +441,17 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
         meeting,
         saved.id,
       )
+      if (
+        text === undefined &&
+        link.created &&
+        meeting.canonical?.value !== undefined
+      ) {
+        restored.push({
+          meetingKey: meeting.canonical.value,
+          meetingItemId: meeting.id,
+        })
+      }
+    }
   }
   const latestLedger = yield* readLedger(db, workspaceId, fileId)
   const latestRows = latestLedger.map(({ row }) => row)
@@ -478,6 +490,34 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     )
   ) {
     return yield* Effect.fail(conflict())
+  }
+  if (text === undefined && restored.length > 0 && saved.occurredAt) {
+    const modifiedTime = DateTime.formatIso(saved.occurredAt)
+    const hash = contentHash(saved)
+    yield* notesQuery(() =>
+      db.transaction(async (tx) => {
+        await lockNotesFile(tx, workspaceId, fileId)
+        for (const meeting of restored) {
+          const lead = attached.find(
+            (row) => row.meetingKey === meeting.meetingKey,
+          )?.leadUserId
+          await notifyNotesChange(tx, {
+            workspaceId,
+            fileKey: key,
+            meetingKeys: [meeting.meetingKey],
+            change: 'saved',
+            source: 'reconcile',
+            modifiedTime,
+            contentHash: hash,
+            notesItemId: saved.id,
+            meetingItemIds: {
+              [meeting.meetingKey]: meeting.meetingItemId,
+            },
+            ...(lead === undefined ? {} : { leadUserId: lead }),
+          })
+        }
+      }),
+    )
   }
   if (text !== undefined) {
     const occurredAt = saved.occurredAt
@@ -519,6 +559,12 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             ),
           )
           .returning({ key: meetingNotes.meetingKey })
+        const meetingItemIds: Record<string, string> = {}
+        attached.forEach((row, index) => {
+          const item = meetings[index]
+          if (item !== null && item !== undefined)
+            meetingItemIds[row.meetingKey] = item.id
+        })
         if (checkpoint && version)
           await notifyNotesChange(tx, {
             workspaceId,
@@ -526,6 +572,9 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             change: 'saved',
             ...version,
             meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
+            notesItemId: saved.id,
+            meetingItemIds,
+            leadUserId: text.row.leadUserId,
           })
         return 'saved' as const
       }),

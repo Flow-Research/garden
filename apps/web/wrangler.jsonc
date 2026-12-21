@@ -98,6 +98,10 @@
         "name": "BRAIN_SYNC_TICKER",
         "class_name": "BrainSyncTicker",
       },
+      {
+        "name": "WORKSPACE_EVENT_TICKER",
+        "class_name": "WorkspaceEventTicker",
+      },
     ],
   },
   "workflows": [
@@ -250,6 +254,10 @@
     {
       "tag": "v12",
       "new_sqlite_classes": ["BrainSyncTicker"],
+    },
+    {
+      "tag": "v13",
+      "new_sqlite_classes": ["WorkspaceEventTicker"],
     },
   ],
 }

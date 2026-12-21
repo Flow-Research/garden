@@ -20,3 +20,4 @@ export * from './discord.js'
 
 export * from './calendar.js'
 export * from './brain-sync.js'
+export * from './workspace-events.js'
