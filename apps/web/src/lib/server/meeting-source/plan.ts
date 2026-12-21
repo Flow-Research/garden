@@ -1,6 +1,6 @@
 import { MAX_MEMBERS_SCOPE_USER_IDS } from '@garden/brain/domain/scope'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
-import { isGeminiNotesTitle } from '../google-drive-reader'
+import { isGeminiDriveNotesTitle } from '../google-drive-reader'
 
 type WorkspaceMember = { readonly id: string; readonly name: string }
 type CalendarPerson = NonNullable<GoogleCalendarEvent['attendees']>[number]
@@ -48,6 +48,35 @@ export type MeetingPlan =
     }
 
 const googleDocMimeType = 'application/vnd.google-apps.document'
+
+const isGeminiCalendarAttachmentTitle = (title: string) =>
+  title === 'Notes by Gemini' || isGeminiDriveNotesTitle(title)
+
+const hasMeetTnfmCalendarParam = (fileUrl: string | undefined) => {
+  const query = fileUrl?.split('?')[1]?.split('#', 1)[0] ?? ''
+  return new URLSearchParams(query).get('usp') === 'meet_tnfm_calendar'
+}
+
+export const calendarNotesAttachmentNearMissMetrics = (
+  event: GoogleCalendarEvent,
+) => {
+  const nearMisses = (event.attachments ?? []).filter((attachment) => {
+    const title = attachment.title ?? ''
+    return (
+      attachment.mimeType === googleDocMimeType &&
+      title.toLowerCase().includes('gemini') &&
+      !isGeminiCalendarAttachmentTitle(title)
+    )
+  })
+  const withMeetTnfmCalendarParam = nearMisses.filter(({ fileUrl }) =>
+    hasMeetTnfmCalendarParam(fileUrl),
+  ).length
+  return {
+    nearMissCount: nearMisses.length,
+    withMeetTnfmCalendarParamCount: withMeetTnfmCalendarParam,
+    anyWithMeetTnfmCalendarParam: withMeetTnfmCalendarParam > 0,
+  }
+}
 
 // Matches a whole local-part run, with or without a domain, so a long token is
 // scanned once instead of once per suffix; runs without a domain are kept. A
@@ -188,7 +217,7 @@ export function planMeeting(
     event.attachments?.filter(
       (attachment) =>
         attachment.mimeType === googleDocMimeType &&
-        isGeminiNotesTitle(attachment.title ?? ''),
+        isGeminiCalendarAttachmentTitle(attachment.title ?? ''),
     ) ?? []
   const hasGeminiNotes = notesAttachments.length > 0
   const notesFileIds = [
