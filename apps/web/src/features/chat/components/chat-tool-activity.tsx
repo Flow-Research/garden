@@ -141,8 +141,21 @@ export async function resolveToolApproval(args: {
     Array.isArray(value)
       ? value.filter((id): id is string => typeof id === 'string')
       : []
+  const settledToolCalls = (value: unknown) =>
+    Array.isArray(value)
+      ? value.filter(
+          (entry): entry is { approved: boolean; toolCallId: string } =>
+            typeof entry === 'object' &&
+            entry !== null &&
+            'toolCallId' in entry &&
+            typeof entry.toolCallId === 'string' &&
+            'approved' in entry &&
+            typeof entry.approved === 'boolean',
+        )
+      : []
   return {
     toolCallIds: stringIds(payload?.toolCallIds),
+    settledToolCalls: settledToolCalls(payload?.settledToolCalls),
     expiredToolCallIds: stringIds(payload?.expiredToolCallIds),
   }
 }

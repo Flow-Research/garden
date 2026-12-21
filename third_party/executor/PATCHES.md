@@ -99,6 +99,12 @@ documented compatibility changes:
     passes false until it serves the `/resume/:executionId` page and decision
     handler (see [known gaps](../../docs/reference/known-gaps.md)).
 
+14. The same file settles a pause it cannot collect a decision for. With
+    `browserApprovalAvailable` false, `execute`, `execute-action`, and `resume`
+    decline the paused execution through the resume lifecycle before returning
+    `user_approval_unavailable`. The pause no longer waits for the approval
+    lease to time out, and the declined action never runs.
+
 Garden aliases only the exact retained entrypoints. The generic MCP serving
 envelope and in-memory session host, its browser-approval store, and Executor's
 duplicate Cloudflare R2 adapter are not reachable from Garden's Worker and are

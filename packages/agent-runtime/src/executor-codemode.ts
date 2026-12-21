@@ -130,6 +130,26 @@ function extractExecutorToolRefsForCopyFromInput(
   return []
 }
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'await',
+  'case',
+  'delete',
+  'do',
+  'else',
+  'in',
+  'instanceof',
+  'new',
+  'of',
+  'return',
+  'throw',
+  'typeof',
+  'void',
+  'yield',
+])
+
+const isLineTerminator = (char: string) =>
+  char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029'
+
 /**
  * Removes string and comment contents so the unresolved-access check only sees
  * executable identifiers. A tool path or the word `tools` inside copy, a query
@@ -157,8 +177,15 @@ function stripNonExecutableTokens(code: string): string {
   // string mode and swallow executable code after it. Treat `/` as a regex
   // start where a value may begin; the fallback is division.
   const startsRegexLiteral = () => {
-    const previous = output.trimEnd().at(-1)
-    return previous === undefined || '(,=:[!&|?{};+-*%<>~^'.includes(previous)
+    const trimmed = output.trimEnd()
+    const previous = trimmed.at(-1)
+    if (previous === undefined) return true
+    if ('(,=:[!&|?{};+-*%<>~^'.includes(previous)) return true
+    if (!/[A-Za-z0-9_$]/.test(previous)) return false
+    // `return /re/` and `case /re/:` start a regex even though the character
+    // before the slash is part of a word.
+    const word = /[A-Za-z0-9_$]+$/.exec(trimmed)?.[0] ?? ''
+    return REGEX_PRECEDING_KEYWORDS.has(word)
   }
 
   // Returns the index after the closing slash, or -1 for division.
@@ -167,7 +194,7 @@ function stripNonExecutableTokens(code: string): string {
     let inCharacterClass = false
     while (cursor < code.length) {
       const current = code.charAt(cursor)
-      if (current === '\n') return -1
+      if (isLineTerminator(current)) return -1
       if (current === '\\') {
         cursor += 2
         continue
@@ -186,7 +213,8 @@ function stripNonExecutableTokens(code: string): string {
 
     if (mode === 'line-comment') {
       index += 1
-      if (char === '\n') {
+      // ECMAScript ends a line comment at any line terminator, not only LF.
+      if (isLineTerminator(char)) {
         output += '\n'
         mode = 'code'
       }

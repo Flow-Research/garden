@@ -172,6 +172,24 @@ describe('extractExecutorToolRefs', () => {
     ).toBe(false)
   })
 
+  it('recognizes a regex literal after an expression-leading keyword', () => {
+    expect(
+      mentionsUnparsedExecutorTools(
+        "function f(){return /'/}; const g = tools.google_gmail.user.gmail; await g['gmail.users.messages.send']({})",
+      ),
+    ).toBe(true)
+  })
+
+  it('ends a line comment at CR, U+2028, and U+2029', () => {
+    const access =
+      "const g = tools.google_gmail.user.gmail; await g['gmail.users.messages.send']({})"
+    for (const terminator of ['\r', '\u2028', '\u2029']) {
+      expect(
+        mentionsUnparsedExecutorTools(`// note${terminator}${access}`),
+      ).toBe(true)
+    }
+  })
+
   it('flags an unparsed access even when another reference parses', () => {
     const code = [
       'await tools.google_gmail.user.gmail.gmail.users.messages.list({})',

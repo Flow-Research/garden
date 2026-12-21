@@ -27,6 +27,8 @@ function createDb(args: {
     capabilityId: string | null
     toolCallId: string
   }>
+  /** Rows the UPDATE skipped, as they read back inside the same transaction. */
+  omittedRows?: Array<{ status: string; toolCallId: string }>
 }) {
   const insertedValues: unknown[] = []
   let selectCalls = 0
@@ -60,6 +62,9 @@ function createDb(args: {
                   returning: () => Promise.resolve(args.updatedRows),
                 }),
               }),
+            }),
+            select: () => ({
+              from: () => chainableTerminal(args.omittedRows ?? []),
             }),
             insert: () => ({
               values: (rows: unknown) => {
@@ -220,12 +225,17 @@ describe('resolveConnectorWritePermissionRequests audit', () => {
   })
 
   it('reports a request that expires before the update as expired, not resolved', async () => {
-    const referenceRow = baseRow({ id: 'request-3', toolCallId: 'tool-call-3' })
+    // Live at lookup, excluded by the UPDATE's database-clock predicate.
+    const referenceRow = baseRow({
+      id: 'request-3',
+      toolCallId: 'tool-call-3',
+      expiresAt: new Date(Date.now() + 60_000),
+    })
     const { db, insertedValues } = createDb({
       referenceRow,
       matchingRows: [referenceRow],
-      // Another approver or the expiry sweep won the race.
       updatedRows: [],
+      omittedRows: [{ status: 'pending', toolCallId: referenceRow.toolCallId }],
     })
 
     const result = await resolveConnectorWritePermissionRequests({
@@ -240,7 +250,42 @@ describe('resolveConnectorWritePermissionRequests audit', () => {
     if (result.isErr()) return
     expect(result.value.permissionRequestIds).toEqual([])
     expect(result.value.toolCallIds).toEqual([])
+    expect(result.value.settledToolCalls).toEqual([])
     expect(result.value.expiredToolCallIds).toEqual([referenceRow.toolCallId])
+    expect(insertedValues).toHaveLength(0)
+  })
+
+  it('reports a concurrent decision with the decision that was stored', async () => {
+    const referenceRow = baseRow({
+      id: 'request-5',
+      toolCallId: 'tool-call-5',
+      expiresAt: new Date(Date.now() + 60_000),
+    })
+    const { db, insertedValues } = createDb({
+      referenceRow,
+      matchingRows: [referenceRow],
+      updatedRows: [],
+      omittedRows: [
+        { status: 'approved', toolCallId: referenceRow.toolCallId },
+      ],
+    })
+
+    const result = await resolveConnectorWritePermissionRequests({
+      approved: false,
+      actorUserId: 'user-2',
+      db: db as never,
+      toolCallId: referenceRow.toolCallId,
+      workspaceId: 'workspace-1',
+    })
+
+    expect(result.isOk()).toBe(true)
+    if (result.isErr()) return
+    expect(result.value.toolCallIds).toEqual([])
+    expect(result.value.expiredToolCallIds).toEqual([])
+    expect(result.value.settledToolCalls).toEqual([
+      { approved: true, toolCallId: referenceRow.toolCallId },
+    ])
+    // The first approver's transaction wrote the audit row.
     expect(insertedValues).toHaveLength(0)
   })
 

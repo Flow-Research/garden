@@ -1,5 +1,5 @@
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
-import { and, eq, gt, inArray, isNotNull, isNull, or } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { canonicalJsonString } from '@garden/connectors/capabilities'
 import { schema, type Db } from './db'
 
@@ -27,6 +27,18 @@ export const notExpired = () =>
   or(
     isNull(schema.permissionRequest.expiresAt),
     gt(schema.permissionRequest.expiresAt, new Date()),
+  )
+
+/**
+ * The deciding UPDATE must compare against the database clock. A JavaScript
+ * `new Date()` is fixed when the statement is built, so a capability-sync
+ * expiry that commits while the UPDATE waits on a row lock would still satisfy
+ * `expires_at > capturedAt` when PostgreSQL rechecks the predicate.
+ */
+const notExpiredInDatabase = () =>
+  or(
+    isNull(schema.permissionRequest.expiresAt),
+    sql`${schema.permissionRequest.expiresAt} > clock_timestamp()`,
   )
 
 const isExpiredAt = (expiresAt: Date | null, now: Date) =>
@@ -64,6 +76,12 @@ export type ResolveConnectorWritePermissionOutcome = {
     toolCallId: string
   }>
   toolCallIds: string[]
+  /**
+   * Siblings another approver settled between the lookup and the UPDATE. The
+   * stored decision wins, so the client sends the SDK the decision the database
+   * recorded instead of the one this caller asked for.
+   */
+  settledToolCalls: Array<{ approved: boolean; toolCallId: string }>
   /**
    * Siblings that expired before the decision. They are never approved; the
    * client rejects them so the SDK turn does not wait on a call the server
@@ -323,6 +341,7 @@ export async function resolveConnectorWritePermissionRequests(
       permissionRequestIds: [],
       retryToolCalls: [],
       toolCallIds: [],
+      settledToolCalls: [],
       expiredToolCallIds,
     })
   }
@@ -345,7 +364,7 @@ export async function resolveConnectorWritePermissionRequests(
             and(
               inArray(schema.permissionRequest.id, liveRequestIds),
               eq(schema.permissionRequest.status, 'pending'),
-              notExpired(),
+              notExpiredInDatabase(),
             ),
           )
           .returning({
@@ -370,11 +389,37 @@ export async function resolveConnectorWritePermissionRequests(
         if (auditRowsResult.value.length > 0) {
           await tx.insert(schema.toolCallAudit).values(auditRowsResult.value)
         }
+        // Rows the UPDATE skipped either expired or were settled by someone
+        // else. Read them back so the caller learns which one happened instead
+        // of reporting a concurrent approval as an expiry.
+        const omittedIds = liveRequests
+          .filter((request) => !updatedIds.has(request.id))
+          .map((request) => request.id)
+        const omitted =
+          omittedIds.length > 0
+            ? await tx
+                .select({
+                  status: schema.permissionRequest.status,
+                  toolCallId: schema.permissionRequest.toolCallId,
+                })
+                .from(schema.permissionRequest)
+                .where(inArray(schema.permissionRequest.id, omittedIds))
+            : []
         return {
           updated,
-          // Live at lookup time, but expired before the UPDATE committed.
-          lateExpiredToolCallIds: liveRequests
-            .filter((request) => !updatedIds.has(request.id))
+          settledToolCalls: omitted.flatMap((request) =>
+            request.status === 'approved' || request.status === 'denied'
+              ? [
+                  {
+                    approved: request.status === 'approved',
+                    toolCallId: request.toolCallId,
+                  },
+                ]
+              : [],
+          ),
+          // Still pending, so the database clock is what excluded it.
+          lateExpiredToolCallIds: omitted
+            .filter((request) => request.status === 'pending')
             .map((request) => request.toolCallId),
         }
       }),
@@ -407,6 +452,7 @@ export async function resolveConnectorWritePermissionRequests(
     permissionRequestIds: updated.map((request) => request.id),
     retryToolCalls,
     toolCallIds: updated.map((request) => request.toolCallId),
+    settledToolCalls: updateResult.value.settledToolCalls,
     expiredToolCallIds: [
       ...expiredToolCallIds,
       ...updateResult.value.lateExpiredToolCallIds,
@@ -420,6 +466,10 @@ export async function resolveConnectorWritePermissionRequests(
  * `owner_user_id` is read here, at decision time, so open requests follow an
  * ownership transfer. Returns null when the actor owns no matching request's
  * Team, which leaves the decision to `permissionManage` holders.
+ *
+ * Expiry is deliberately not filtered here. A group can name an expired
+ * request as its reference while a live sibling still needs a decision, and
+ * the deciding UPDATE is what refuses to approve an expired row.
  */
 export async function teamOwnerApprovalScope(input: {
   db: ServerDb
@@ -445,7 +495,6 @@ export async function teamOwnerApprovalScope(input: {
             requestFilter,
             eq(schema.permissionRequest.kind, 'connector_write'),
             eq(schema.permissionRequest.status, 'pending'),
-            notExpired(),
             eq(schema.team.workspaceId, input.workspaceId),
             eq(schema.team.ownerUserId, input.actorUserId),
           ),

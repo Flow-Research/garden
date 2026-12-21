@@ -200,21 +200,36 @@ export function useToolApprovals({
           }
         })
         const expiredToolCallIds = new Set(result.expiredToolCallIds)
+        const settledDecisions = new Map(
+          result.settledToolCalls.map((settled) => [
+            settled.toolCallId,
+            settled.approved,
+          ]),
+        )
         const resolvedToolCallIds = result.toolCallIds.filter(
           (toolCallId) => !expiredToolCallIds.has(toolCallId),
         )
         const targetToolCallIds =
-          resolvedToolCallIds.length > 0 || expiredToolCallIds.size > 0
-            ? [...resolvedToolCallIds, ...expiredToolCallIds]
+          resolvedToolCallIds.length > 0 ||
+          expiredToolCallIds.size > 0 ||
+          settledDecisions.size > 0
+            ? [
+                ...resolvedToolCallIds,
+                ...settledDecisions.keys(),
+                ...expiredToolCallIds,
+              ]
             : group.toolCallIds
         for (const toolCallId of targetToolCallIds) {
           const approvalId = approvalByToolCallId.get(toolCallId)
           if (approvalId) {
-            // Expired calls can never be approved; reject them so the SDK
-            // turn does not wait on a request the server cannot resolve.
+            // Another approver's stored decision wins over this click. Expired
+            // calls can never be approved, so reject them rather than leave the
+            // SDK turn waiting on a request the server cannot resolve.
             addToolApprovalResponse?.({
               id: approvalId,
-              approved: expiredToolCallIds.has(toolCallId) ? false : approved,
+              approved:
+                settledDecisions.get(toolCallId) ??
+                (expiredToolCallIds.has(toolCallId) ? false : approved),
             })
           }
         }

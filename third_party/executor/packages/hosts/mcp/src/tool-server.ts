@@ -1147,11 +1147,32 @@ export const createExecutorMcpServer = <E extends Cause.YieldableError>(
       config.pausedExecutionHooks?.onResumeStarted?.(executionId) ?? Effect.void;
     const onResumeSettled = (executionId: string): Effect.Effect<void> =>
       config.pausedExecutionHooks?.onResumeSettled?.(executionId) ?? Effect.void;
-    const resumeWithLifecycle = (executionId: string, response: ResumeResponse) =>
+    const resumeWithLifecycle = (
+      executionId: string,
+      response: ResumeResponse,
+    ): ReturnType<typeof engine.resume> =>
       Effect.gen(function* () {
         yield* onResumeStarted(executionId);
         return yield* engine.resume(executionId, response);
       }).pipe(Effect.ensuring(onResumeSettled(executionId)));
+
+    /** Settles a pause the host cannot collect a decision for. Declining keeps
+     *  the blocked action from running and lets the lifecycle release its lease
+     *  now instead of at the approval timeout. */
+    const settleUnavailablePause = (executionId: string): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const response = {
+          action: "decline",
+          content: { reason: "user_approval_unavailable" },
+        } satisfies ResumeResponse;
+        let pendingExecutionId: string | undefined = executionId;
+        for (let attempt = 0; attempt < 3 && pendingExecutionId; attempt += 1) {
+          const outcome: Effect.Success<ReturnType<typeof engine.resume>> =
+            yield* resumeWithLifecycle(pendingExecutionId, response);
+          pendingExecutionId =
+            outcome?.status === "paused" ? outcome.execution.id : undefined;
+        }
+      }).pipe(Effect.catchCause(() => Effect.void));
 
     const localExecutionAlreadySettled = (executionId: string): Effect.Effect<boolean> =>
       engine.isExecutionSettled?.(executionId) ?? Effect.succeed(false);
@@ -1169,6 +1190,10 @@ export const createExecutorMcpServer = <E extends Cause.YieldableError>(
       source: "execute" | "execute_action" | "resume" | "browser_resume",
     ): Effect.Effect<McpToolResult> =>
       Effect.gen(function* () {
+        if (config.browserApprovalAvailable === false) {
+          yield* settleUnavailablePause(execution.id);
+          return formatBrowserApprovalUnavailable(execution.id);
+        }
         const deadline = pauseDeadline();
         yield* Effect.annotateCurrentSpan({
           "mcp.execute.paused": true,
@@ -1253,6 +1278,13 @@ export const createExecutorMcpServer = <E extends Cause.YieldableError>(
             "mcp.execute.paused_execution_id": outcome.execution.id,
             "mcp.execute.pause_source": "execute",
           });
+          if (config.browserApprovalAvailable === false) {
+            // No page can collect a decision and the model cannot resume its
+            // own pause, so settle it instead of starting a lease nobody can
+            // answer.
+            yield* settleUnavailablePause(outcome.execution.id);
+            return formatBrowserApprovalUnavailable(outcome.execution.id);
+          }
           yield* onExecutionPaused(outcome.execution.id, deadline);
           return elicitationMode.mode === "browser"
             ? yield* requireUserResumeApproval(outcome.execution.id)
@@ -1431,8 +1463,11 @@ export const createExecutorMcpServer = <E extends Cause.YieldableError>(
       );
 
     const requireUserResumeApproval = (executionId: string): Effect.Effect<McpToolResult> =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         if (config.browserApprovalAvailable === false) {
+          // Nothing can record a decision, so release the pause now rather than
+          // hold the session open until the approval timeout declines it.
+          yield* settleUnavailablePause(executionId);
           return formatBrowserApprovalUnavailable(executionId);
         }
         const approvalUrl =
@@ -1493,18 +1528,19 @@ export const createExecutorMcpServer = <E extends Cause.YieldableError>(
         if (!outcome) {
           return missingExecutionResult(executionId);
         }
-        if (outcome.status === "paused") {
-          const deadline = pauseDeadline();
-          yield* Effect.annotateCurrentSpan({
-            "mcp.execute.paused": true,
-            "mcp.execute.paused_execution_id": outcome.execution.id,
-            "mcp.execute.pause_source": "browser_resume",
-          });
-          yield* onExecutionPaused(outcome.execution.id, deadline);
+        if (outcome.status === "completed") return toMcpResult(outcome.result);
+        if (config.browserApprovalAvailable === false) {
+          yield* settleUnavailablePause(outcome.execution.id);
+          return formatBrowserApprovalUnavailable(outcome.execution.id);
         }
-        return outcome.status === "completed"
-          ? toMcpResult(outcome.result)
-          : yield* requireUserResumeApproval(outcome.execution.id);
+        const deadline = pauseDeadline();
+        yield* Effect.annotateCurrentSpan({
+          "mcp.execute.paused": true,
+          "mcp.execute.paused_execution_id": outcome.execution.id,
+          "mcp.execute.pause_source": "browser_resume",
+        });
+        yield* onExecutionPaused(outcome.execution.id, deadline);
+        return yield* requireUserResumeApproval(outcome.execution.id);
       }).pipe(
         Effect.withSpan("mcp.host.tool.resume.browser_approval", {
           attributes: {
