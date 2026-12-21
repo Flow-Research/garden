@@ -119,6 +119,31 @@ describe('extractExecutorToolRefs', () => {
     expect(mentionsUnparsedExecutorTools(null)).toBe(false)
   })
 
+  it('flags an unparsed access even when another reference parses', () => {
+    const code = [
+      'await tools.google_gmail.user.gmail.gmail.users.messages.list({})',
+      'await tools["google_gmail"]["user"].gmail.gmail.users.messages.send({})',
+    ].join('\n')
+    expect(extractExecutorToolRefs(code)).toHaveLength(1)
+    expect(mentionsUnparsedExecutorTools(code)).toBe(true)
+  })
+
+  it('flags bracket-only access without a literal tools. substring', () => {
+    const code =
+      'await tools["google_gmail"]["user"]["gmail"].gmail.users.messages.send({})'
+    expect(code.includes('tools.')).toBe(false)
+    expect(extractExecutorToolRefs(code)).toEqual([])
+    expect(mentionsUnparsedExecutorTools(code)).toBe(true)
+  })
+
+  it('flags aliased tools access', () => {
+    expect(
+      mentionsUnparsedExecutorTools(
+        'const t = tools\nawait t.google_gmail.user.gmail.gmail.users.messages.send({})',
+      ),
+    ).toBe(true)
+  })
+
   it('preserves a Decide error and identifies the analysis stage', () => {
     expect(
       extractExecutorToolFailure({

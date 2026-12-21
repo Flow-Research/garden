@@ -1,5 +1,6 @@
 import { Result } from 'better-result'
 import {
+  EXECUTOR_TOOL_REF_PATTERN,
   extractExecutorToolRefs,
   extractExecutorToolRefsForCopy,
   type ExecutorToolRef,
@@ -130,19 +131,21 @@ function extractExecutorToolRefsForCopyFromInput(
 }
 
 export function mentionsUnparsedExecutorTools(input: unknown): boolean {
-  const serialized =
+  const code =
     typeof input === 'string'
       ? input
       : input && typeof input === 'object'
-        ? serializedInput(input)
+        ? (inputCode(input) ?? serializedInput(input))
         : ''
-  // Direct calls only: a `describe.tool` path names a tool to inspect, not one
-  // to run, so it must not silence the warning that execution could not be
-  // parsed.
-  return (
-    serialized.includes('tools.') &&
-    extractExecutorToolRefsFromInput(input).length === 0
-  )
+  if (code.length === 0) return false
+  // Strip every call the parser classified; any remaining `tools` identifier
+  // is an access it could not classify (bracket, alias, mixed, or discovery),
+  // so the call must fail closed rather than trust the parsed subset.
+  let remainder = code
+  for (const match of code.matchAll(EXECUTOR_TOOL_REF_PATTERN)) {
+    remainder = remainder.replace(match[0], '')
+  }
+  return /\btools\b/.test(remainder)
 }
 
 /** Returns an object value for safe inspection of an Executor response. */

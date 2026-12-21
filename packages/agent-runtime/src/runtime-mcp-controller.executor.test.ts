@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ToolSet } from 'ai'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import * as schema from '@garden/db/schema'
 import type * as runtimeDb from '@garden/db/runtime'
 import { buildMcpAiToolKey } from '@garden/connectors/capabilities'
@@ -98,7 +98,13 @@ async function cleanupSeeded(seeded: Seeded) {
     .where(eq(schema.permissionGrant.agentId, seeded.agentId))
   await testDb.db
     .delete(schema.capability)
-    .where(eq(schema.capability.id, seeded.capabilityId))
+    .where(
+      inArray(schema.capability.connectorType, [
+        'gmail',
+        'custom_crm',
+        'executor',
+      ]),
+    )
   await testDb.db
     .delete(schema.agent)
     .where(eq(schema.agent.id, seeded.agentId))
@@ -235,51 +241,159 @@ describe('executor tool approval gate (integration)', () => {
     }
   })
 
-  it('requires approval for unmapped integrations (fail closed)', async () => {
+  it('requires approval for unmapped integrations and records the fallback request', async () => {
     const seeded = await seedBase('ask')
     try {
       const controller = makeController(seeded)
+      const toolCallId = `call-${randomUUID()}`
       const result = await needsApprovalForExecute(
         controller,
         UNKNOWN_CODE,
-        `call-${randomUUID()}`,
+        toolCallId,
       )
       // Unregistered Executor slugs must require approval — no tool runs silently.
       expect(result).toBe(true)
+
+      const [capability] = await testDb.db
+        .select({
+          id: schema.capability.id,
+          riskClass: schema.capability.riskClass,
+        })
+        .from(schema.capability)
+        .where(
+          and(
+            eq(schema.capability.connectorType, 'custom_crm'),
+            eq(schema.capability.name, 'get_record'),
+          ),
+        )
+      expect(capability?.riskClass).toBe('destructive')
+
+      const requests = await testDb.db
+        .select({
+          id: schema.permissionRequest.id,
+          capabilityId: schema.permissionRequest.capabilityId,
+        })
+        .from(schema.permissionRequest)
+        .where(
+          and(
+            eq(schema.permissionRequest.agentId, seeded.agentId),
+            eq(schema.permissionRequest.toolCallId, toolCallId),
+          ),
+        )
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.capabilityId).toBe(capability?.id)
     } finally {
       await cleanupSeeded(seeded)
     }
   })
 
-  it('asks when a registered connector tool has no capability row yet', async () => {
+  it('asks and persists a destructive fallback when a connector tool has no capability row yet', async () => {
     const seeded = await seedBase('ask')
     try {
-      // Point the capability at a different tool so gmail.users.messages.send
-      // has no capability row.  The preflight must fail closed.
+      // Point the capability at a different tool so gmail.users.messages.list
+      // has no capability row. The preflight must fail closed and record it.
       await testDb.db
         .update(schema.capability)
         .set({ name: 'gmail.users.messages.send' })
         .where(eq(schema.capability.id, seeded.capabilityId))
       const controller = makeController(seeded)
+      const toolCallId = `call-${randomUUID()}`
       const result = await needsApprovalForExecute(
         controller,
         GMAIL_LIST_CODE,
-        `call-${randomUUID()}`,
+        toolCallId,
       )
       expect(result).toBe(true)
+
+      const [capability] = await testDb.db
+        .select({
+          id: schema.capability.id,
+          riskClass: schema.capability.riskClass,
+        })
+        .from(schema.capability)
+        .where(
+          and(
+            eq(schema.capability.connectorType, 'gmail'),
+            eq(schema.capability.name, 'gmail.users.messages.list'),
+          ),
+        )
+      expect(capability?.riskClass).toBe('destructive')
+
+      const requests = await testDb.db
+        .select({
+          id: schema.permissionRequest.id,
+          capabilityId: schema.permissionRequest.capabilityId,
+        })
+        .from(schema.permissionRequest)
+        .where(
+          and(
+            eq(schema.permissionRequest.agentId, seeded.agentId),
+            eq(schema.permissionRequest.toolCallId, toolCallId),
+          ),
+        )
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.capabilityId).toBe(capability?.id)
     } finally {
       await cleanupSeeded(seeded)
     }
   })
 
-  it('does not let unparsed Executor calls run silently', async () => {
+  it('does not let unparsed Executor calls run silently and records the request', async () => {
     const seeded = await seedBase('ask')
     try {
       const controller = makeController(seeded)
+      const toolCallId = `call-${randomUUID()}`
       // Bracket/destructured access the regex parser cannot parse.
       const result = await needsApprovalForExecute(
         controller,
         `const g = tools.google_gmail.user.gmail; await g['gmail.users.messages.send']({})`,
+        toolCallId,
+      )
+      expect(result).toBe(true)
+
+      const [capability] = await testDb.db
+        .select({
+          id: schema.capability.id,
+          riskClass: schema.capability.riskClass,
+        })
+        .from(schema.capability)
+        .where(
+          and(
+            eq(schema.capability.connectorType, 'executor'),
+            eq(schema.capability.name, 'unparsed'),
+          ),
+        )
+      expect(capability?.riskClass).toBe('destructive')
+
+      const requests = await testDb.db
+        .select({
+          id: schema.permissionRequest.id,
+          capabilityId: schema.permissionRequest.capabilityId,
+        })
+        .from(schema.permissionRequest)
+        .where(
+          and(
+            eq(schema.permissionRequest.agentId, seeded.agentId),
+            eq(schema.permissionRequest.toolCallId, toolCallId),
+          ),
+        )
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.capabilityId).toBe(capability?.id)
+    } finally {
+      await cleanupSeeded(seeded)
+    }
+  })
+
+  it('asks when a mixed call has one parsed read and one unparsed access', async () => {
+    const seeded = await seedBase('allow')
+    try {
+      const controller = makeController(seeded)
+      const result = await needsApprovalForExecute(
+        controller,
+        [
+          GMAIL_LIST_CODE,
+          'await tools["google_gmail"]["user"]["gmail"].gmail.users.messages.send({})',
+        ].join('\n'),
         `call-${randomUUID()}`,
       )
       expect(result).toBe(true)
