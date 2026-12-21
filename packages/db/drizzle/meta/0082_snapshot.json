@@ -1,6 +1,6 @@
 {
-  "id": "4f4881e8-e1b6-4063-8204-dc8892568a89",
-  "prevId": "8a3aacc6-7187-451e-8f09-2276f45841b7",
+  "id": "31407ee6-13a6-499f-a4c4-a57c836a1c3a",
+  "prevId": "c8e5ac60-2c72-4ebc-8cad-784ad9e78f9e",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1863,6 +1863,110 @@
         "agent_proposal_request_status_check": {
           "name": "agent_proposal_request_status_check",
           "value": "\"agent_proposal_request\".\"status\" in ('pending', 'approved', 'denied')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.chat_message_rating": {
+      "name": "chat_message_rating",
+      "schema": "",
+      "columns": {
+        "thread_id": {
+          "name": "thread_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "message_id": {
+          "name": "message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rating": {
+          "name": "rating",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "model_id": {
+          "name": "model_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "trace_id": {
+          "name": "trace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "chat_message_rating_thread_id_chat_thread_id_fk": {
+          "name": "chat_message_rating_thread_id_chat_thread_id_fk",
+          "tableFrom": "chat_message_rating",
+          "tableTo": "chat_thread",
+          "columnsFrom": [
+            "thread_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "chat_message_rating_user_id_user_id_fk": {
+          "name": "chat_message_rating_user_id_user_id_fk",
+          "tableFrom": "chat_message_rating",
+          "tableTo": "user",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "chat_message_rating_thread_id_user_id_message_id_pk": {
+          "name": "chat_message_rating_thread_id_user_id_message_id_pk",
+          "columns": [
+            "thread_id",
+            "user_id",
+            "message_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "chat_message_rating_value_check": {
+          "name": "chat_message_rating_value_check",
+          "value": "\"chat_message_rating\".\"rating\" in ('up', 'down')"
         }
       },
       "isRLSEnabled": false
@@ -8856,6 +8960,12 @@
           "notNull": true,
           "default": 0
         },
+        "attendee_user_ids": {
+          "name": "attendee_user_ids",
+          "type": "uuid[]",
+          "primaryKey": false,
+          "notNull": false
+        },
         "attendees_incomplete": {
           "name": "attendees_incomplete",
           "type": "boolean",
@@ -9042,6 +9152,163 @@
       },
       "isRLSEnabled": false
     },
+    "public.meeting_approval": {
+      "name": "meeting_approval",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "file_id": {
+          "name": "file_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "meeting_keys": {
+          "name": "meeting_keys",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "modified_time": {
+          "name": "modified_time",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "content_hash": {
+          "name": "content_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "submitted_by_member_id": {
+          "name": "submitted_by_member_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "requested_at": {
+          "name": "requested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "decided_by": {
+          "name": "decided_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "decided_at": {
+          "name": "decided_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "published_at": {
+          "name": "published_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "seq": {
+          "name": "seq",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "meeting_approval_seq_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        }
+      },
+      "indexes": {
+        "meeting_approval_pending_idx": {
+          "name": "meeting_approval_pending_idx",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "file_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"meeting_approval\".\"status\" = 'pending'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "meeting_approval_workspace_id_organization_id_fk": {
+          "name": "meeting_approval_workspace_id_organization_id_fk",
+          "tableFrom": "meeting_approval",
+          "tableTo": "organization",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "meeting_approval_status_check": {
+          "name": "meeting_approval_status_check",
+          "value": "\"meeting_approval\".\"status\" in ('kept_private', 'pending', 'approved', 'rejected', 'superseded')"
+        },
+        "meeting_approval_consent_check": {
+          "name": "meeting_approval_consent_check",
+          "value": "(\"meeting_approval\".\"submitted_by_member_id\" is null) = (\"meeting_approval\".\"requested_at\" is null)\n        and (\"meeting_approval\".\"status\" <> 'approved' or \"meeting_approval\".\"submitted_by_member_id\" is not null)"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.meeting_notes": {
       "name": "meeting_notes",
       "schema": "",
@@ -9063,6 +9330,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "organizer_user_id": {
+          "name": "organizer_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         },
         "lead_user_id": {
           "name": "lead_user_id",
@@ -9603,110 +9876,6 @@
         "connector_sync_run_status_check": {
           "name": "connector_sync_run_status_check",
           "value": "\"connector_sync_run\".\"status\" in ('idle', 'syncing', 'failed', 'needs_reconnect')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.chat_message_rating": {
-      "name": "chat_message_rating",
-      "schema": "",
-      "columns": {
-        "thread_id": {
-          "name": "thread_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "message_id": {
-          "name": "message_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "rating": {
-          "name": "rating",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "model_id": {
-          "name": "model_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "trace_id": {
-          "name": "trace_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "chat_message_rating_thread_id_chat_thread_id_fk": {
-          "name": "chat_message_rating_thread_id_chat_thread_id_fk",
-          "tableFrom": "chat_message_rating",
-          "tableTo": "chat_thread",
-          "columnsFrom": [
-            "thread_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "chat_message_rating_user_id_user_id_fk": {
-          "name": "chat_message_rating_user_id_user_id_fk",
-          "tableFrom": "chat_message_rating",
-          "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "chat_message_rating_thread_id_user_id_message_id_pk": {
-          "name": "chat_message_rating_thread_id_user_id_message_id_pk",
-          "columns": [
-            "thread_id",
-            "user_id",
-            "message_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "chat_message_rating_value_check": {
-          "name": "chat_message_rating_value_check",
-          "value": "\"chat_message_rating\".\"rating\" in ('up', 'down')"
         }
       },
       "isRLSEnabled": false

@@ -40,10 +40,6 @@ CREATE TABLE "connector_sync_run" (
 	CONSTRAINT "connector_sync_run_status_check" CHECK ("connector_sync_run"."status" in ('idle', 'syncing', 'failed', 'needs_reconnect'))
 );
 --> statement-breakpoint
-INSERT INTO "connector_sync_choice" ("workspace_id", "user_id", "connector", "source_id", "name", "created_at", "updated_at")
-SELECT "workspace_id", "user_id", 'google_drive', "folder_id", "name", "created_at", "updated_at"
-FROM "drive_sync_folder";--> statement-breakpoint
-DROP TABLE "drive_sync_folder" CASCADE;--> statement-breakpoint
 ALTER TABLE "connector_sync_choice" ADD CONSTRAINT "connector_sync_choice_workspace_id_organization_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "connector_sync_choice" ADD CONSTRAINT "connector_sync_choice_user_id_user_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "connector_sync_item" ADD CONSTRAINT "connector_sync_item_workspace_id_organization_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
