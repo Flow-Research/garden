@@ -797,6 +797,8 @@ queries it needs.
 
 ## Implementation plan
 
+In [the eval-copy spec](../specs/eval-copy.md), design phases 1 and 2 (the contract and two-task slice) are groundwork for eval-copy phase 1, which runs on its own target. Design phase 3, the first task bank, maps to eval-copy phase 2. The nightly run in design phase 4 is already in eval-copy phase 1; the rest of design phase 4 and all of phase 5 have no eval-copy phase. Eval-copy phase 3, the context system, has no phase in this design.
+
 ### Phase 1: establish the contract
 
 Create the `packages/evals` contract package. Define versioned task data,

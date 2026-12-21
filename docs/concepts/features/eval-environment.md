@@ -12,7 +12,7 @@ Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Fl
 
 Garden's evals give Garden real tasks through its public APIs and score the results. They run against `garden-eval`, a fourth deploy target with its own Worker, Cloudflare resources, Neon branch and Helix stack. A maintainer deploys the current `dev` commit to it from the **Evals** GitHub Actions workflow.
 
-The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The nightly workflow calls this command before each trial.
+The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The seeded agent receives `DEFAULT_AGENT_PERMISSIONS`, matching agents created by the app, and the reset verifies that value. The nightly workflow calls this command before each trial.
 
 Reset refusals report the failed check and a classified cause. The classifier does not include raw Helix errors because their messages and details can include the Helix URL. The database check retries connection failures up to two times. The Helix marker read retries network failures and HTTP 429 or 5xx responses up to two times. Each retry waits 500 ms. Authentication failures and other safety refusals stop without a retry.
 
@@ -36,7 +36,7 @@ In scope:
 
 Out of scope here, and specified in the spec:
 
-- the test company and Brain seeding (phase 2).
+- the test company and Brain seeding (phase 3).
 
 ## What the user sees
 
@@ -58,17 +58,17 @@ Out of scope here, and specified in the spec:
 
 **Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Set the manual workflow's **reset** input to false for a deploy and health check only.
 
-The uploaded brief grader accepts `launch`, `launches`, `launched`, and `launching` before its expected date. It still rejects a negated date.
+The uploaded brief grader first checks that the answer contains the expected owner and date, in an accepted date format, and no other written date. If that check passes, Jev grades whether both facts are plain, correct, and current. The grader requires model version `jev-1.13.0`. A score of `0.7` or higher passes. A score of `0.1` or lower fails. A score between those values makes the trial invalid with `grader_unsure`. Jev errors, invalid responses, or another model version make the trial invalid with `grader_unavailable`. Reports keep each Jev score and model version in the check details.
 
 ## Reset a trial
 
 Run `GARDEN_DEPLOY_TARGET=eval node scripts/run-with-root-env.mjs pnpm eval:reset --dry-run --task <task-id> --repeat 1` to check the eval stores and count records without deleting them. The Helix stack must be marked first with `pnpm --filter @garden/eval-fixtures mark-helix`. The marker command accepts an empty eval graph, or the existing valid marker. Remove `--dry-run` to perform the reset with the same guards. The successful reset prints one JSON line with the workspace and agent IDs and reset timing.
 
-The nightly runner requires `GARDEN_EVAL_BASE_URL`, `GARDEN_EVAL_EMAIL`, `GARDEN_EVAL_PASSWORD`, `EVAL_SIGN_IN_DEADLINE_MS` and `EVAL_SIGN_OUT_DEADLINE_MS`; the workflow sets the deadlines. It signs out after the eval and checks that the original session no longer exists. To check the live path without printing credentials or cookies, run `GARDEN_EVAL_BASE_URL="$(gh variable get GARDEN_EVAL_BASE_URL --env eval)" node --env-file=.env --experimental-strip-types packages/evals/scripts/check-sign-out.ts`. The check needs only the base URL, email and password; its two deadlines default to 15 s. It prints only the sign-in status, sign-out status and whether the session is gone.
+The nightly runner requires `GARDEN_EVAL_BASE_URL`, `GARDEN_EVAL_EMAIL`, `GARDEN_EVAL_PASSWORD`, `EVAL_SIGN_IN_DEADLINE_MS` and `EVAL_SIGN_OUT_DEADLINE_MS`; the workflow sets the deadlines. It signs out after the eval and checks that the original session no longer exists. To check the live sign-out path without printing credentials or cookies, run `GARDEN_EVAL_BASE_URL="$(gh variable get GARDEN_EVAL_BASE_URL --env eval)" node --env-file=.env --experimental-strip-types packages/evals/scripts/check-sign-out.ts`. The check needs only the base URL, email and password; its two deadlines default to 15 s. It prints only the sign-in status, sign-out status and whether the session is gone. The uploaded brief grader also requires `EVAL_CLOUDFLARE_AI_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The token needs Workers AI Read access. To check all 14 Jev cases, run `node --env-file=.env --experimental-strip-types packages/evals/scripts/check-jev-grader.ts`. It prints each case ID and its pass, fail, unsure, or `invalid (<reason>)` verdict. An invalid verdict means Jev is unreachable or returned an unusable result.
 
 ## Data and permissions
 
-The deploy reads the `organization` table of the eval database and then migrates it. It writes nothing else outside Alchemy's own resources. Secrets live only in the GitHub `eval` environment, limited to the `dev` branch. The workflow has no `pull_request` trigger, so forks cannot reach them.
+The deploy reads the `organization` table of the eval database and then migrates it. It writes nothing else outside Alchemy's own resources. CI secrets for the nightly workflow live in the GitHub `eval` environment, limited to the `dev` branch. This includes `EVAL_CLOUDFLARE_AI_TOKEN`, which has Workers AI Read access. The workflow has no `pull_request` trigger, so forks cannot reach them.
 
 ## How to verify it
 
