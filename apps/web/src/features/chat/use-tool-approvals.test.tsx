@@ -121,7 +121,6 @@ describe('useToolApprovals', () => {
     const grouped = {
       approvalIds: ['approval-1', 'approval-2'],
       toolCallIds: ['call-1', 'call-2'],
-      pendingAgentId: null,
     } as ApprovalGroup
     const { result } = renderHook(
       () =>
