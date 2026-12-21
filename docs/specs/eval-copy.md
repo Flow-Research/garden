@@ -5,13 +5,13 @@ Line numbers refer to `origin/dev` at `694b6b9e`, which includes PR #263. No cit
 
 ## Summary
 
-Garden's evals need a copy of Garden whose data is the same on every run and that shares nothing with dev or staging. This spec adds a fourth deploy target, `eval`. GitHub Actions deploys the current `dev` branch to it and runs PR #263's evals through promptfoo. Before each trial, it wipes the eval data and seeds a workspace, an agent and the eval account's membership. Phase 2 adds a made-up company to that seed. The run signs in with an eval account and saves the reports. It runs nightly and on demand.
+Garden's evals need a copy of Garden whose data is the same on every run and that shares nothing with dev or staging. This spec adds a fourth deploy target, `eval`. GitHub Actions deploys the current `dev` branch to it and runs PR #263's evals through promptfoo. Before each trial, it wipes the eval data and seeds a workspace, an agent and the eval account's membership. Phase 3 adds a made-up company to that seed. The run signs in with an eval account and saves the reports. It runs nightly and on demand.
 
 The target gets its own Worker and Cloudflare resources, its own Neon branch, and its own Helix stack. The reset script refuses to run unless every check says it is pointed at `eval`.
 
 ## Phases
 
-The work is split into two phases. Every part below is marked with its phase.
+The work is split into three phases. Every part below is marked with its phase.
 
 **Phase 1, built by Samuel:**
 
@@ -21,7 +21,11 @@ The work is split into two phases. Every part below is marked with its phase.
 - the nightly workflow, one promptfoo run with a `beforeEach` reset hook, covering the two tasks PR #263 has today (part 6);
 - CI checks and docs (part 7).
 
-**Phase 2, handed to the evals team:**
+**Phase 2, the broad task bank:**
+
+- about 20 tasks across five suites, as planned in [Garden eval suites](../features/evaluation-system-design.md#garden-eval-suites) and [Initial task bank](../features/evaluation-system-design.md#initial-task-bank); plus tasks for Automations, Decide, meeting notes, GitHub issue sync and Brain sync, starting from known failures.
+
+**Phase 3, handed to the evals team:**
 
 - the test company (part 3);
 - Brain seeding: fixtures, precomputed vectors and the embedding model check (part 4 "Seed" and decision 5);
@@ -32,7 +36,7 @@ Phase 1 does not need the test company, because neither current task reads seede
 - `answers.uploaded-brief-facts` uploads its own brief, `lark-migration-brief.md`, and asks "Read the attached project brief." (PR #263, `packages/evals/src/examples/chat-tasks.ts:19–21`; filename at `chat-tasks.ts:47–49`).
 - `durability.issue-run-status-succeeds` creates its own issue with the prompt "Write a short completion summary for this evaluation issue." (PR #263, `packages/evals/src/runner/issue-run.ts:215–230`).
 
-The Decide task was removed from PR #263 on purpose, with its grader, `decide-cleanup.ts` and `exceljs`. This spec does not cover Decide.
+The Decide task was removed from PR #263 on purpose, with its grader, `decide-cleanup.ts` and `exceljs`. Phase 1 does not cover Decide; it belongs in the phase 2 task bank.
 
 Phase 1's reset still wipes Helix. Trials write to the Brain (see decision 10), so the Helix wipe (`dropAllHelix` in `packages/eval-fixtures`) stays in phase 1. It deletes every edge before it deletes nodes.
 
@@ -106,7 +110,7 @@ The runner reads `GARDEN_EVAL_BASE_URL`, `GARDEN_EVAL_WORKSPACE_ID`, `GARDEN_EVA
 
 The runner creates its own data per trial: one issue per issue-run trial, and one chat thread plus an uploaded file per chat trial. It deletes nothing. The design doc says so: "The runner does not delete Garden records" (`docs/features/evaluation-system-design.md:218`). There is no shared test company today.
 
-In the first live run against garden-dev, the issue-run trial ended "waiting for input" at its deadline. This is from the first live run's report, which is not in the repo. The result is still unexplained, and the first nightly runs should be read with it in mind.
+In the first live run against garden-dev, the issue-run trial ended "waiting for input" at its deadline. Its report is not in the repo, and the cause was never established. The same task passed on the eval target in Evals run 50740238954 on 21 Dec 2026.
 
 ### Where this summary differs from the task brief
 
@@ -196,7 +200,7 @@ Add two scripts to the root `package.json`:
 
 Files: `scripts/deploy-eval.mjs`, `package.json`. The checks live in `packages/eval-fixtures/src/database-identity.ts`, `workspace-guard.ts` and `check-database.ts`, which the deploy script starts as a child process.
 
-### 3. The test company (phase 2)
+### 3. The test company (phase 3)
 
 Add a package, `packages/eval-fixtures`, that holds the made-up company as typed TypeScript data with fixed UUIDs. The sizes below are a proposal for Samuel to change:
 
@@ -270,9 +274,9 @@ The query name `'eval.drop_all'` and the small write-conflict retry are local to
 
 R2: after guard 4 confirms the bucket names, it empties all three eval buckets completely: `garden-files-eval`, `org-brain-eval` and `harnessy-connectors-blobs-eval`. It does not delete by prefix. The buckets belong to eval alone, and some keys hold no workspace ID (see "R2 keys"). Emptying them whole removes every kind of key, including large files from chat, issue-run and automation facets.
 
-#### Seed (phase 1 minimal seed; phase 2 company seed)
+#### Seed (phase 1 minimal seed; phase 3 company seed)
 
-Phase 1 seeds only what the two current tasks need: one workspace with the trial's workspace ID and slug `garden-eval-<short id>`, one agent named `Garden Eval Agent` with the trial's agent ID, and the eval account as the workspace owner. Phase 2 adds the test company. The seed writes Postgres rows in one transaction, then Helix nodes, then R2 objects. In both phases, it ends by reading counts back and comparing them with what it wrote.
+Phase 1 seeds only what the two current tasks need: one workspace with the trial's workspace ID and slug `garden-eval-<short id>`, one agent named `Garden Eval Agent` with the trial's agent ID, and the eval account as the workspace owner. Phase 3 adds the test company. The seed writes Postgres rows in one transaction, then Helix nodes, then R2 objects. In phases 1 and 3, it ends by reading counts back and comparing them with what it wrote.
 
 The dry run executes every guard and every read. It prints what it would delete, per store and per table, and exits without writing.
 
@@ -423,7 +427,7 @@ Phase 1:
 17. The hook refuses to reset when the margin sum does not fit or `GARDEN_EVAL_POLL_INTERVAL_MS` is above 10 seconds. A sign-in or sign-out that passes its deadline, or a step abort, ends that call.
 18. After a reset stopped halfway, the next reset still passes guard 6 and finishes the wipe. A test kills a reset between the edge drop and the node drops.
 
-Phase 2:
+Phase 3:
 
 19. After a reset, the eval workspace holds exactly the fixture company's rows, Brain nodes and R2 objects, and check 6 still holds.
 20. The seed refuses fixture vectors whose stored model name is not `WORKERS_AI_MODEL`, or whose length is not `EMBEDDING_DIM`.
@@ -470,7 +474,7 @@ This adds the paid resources below. I have not priced them, because the prices d
 
 ## Open decisions
 
-The handover below lists the decisions Samuel approved and the remaining Phase 2 questions.
+The handover below lists the decisions Samuel approved and the remaining Phase 3 questions.
 
 **1. When to deploy. Decided: at the start of each eval run.**
 GitHub Actions deploys before the trials. The report then names the exact commit it tested, and a merge cannot change the Worker in the middle of a run. It also leaves Workers Builds and `deploy-ci.mjs` alone, because a branch can map to only one target there. The cost is a few extra minutes per run.
@@ -478,18 +482,20 @@ GitHub Actions deploys before the trials. The report then names the exact commit
 **2. How the runner signs in. Decided: one email and password session per run.**
 The launcher signs in at the start of each run and signs out at the end. It gets the existing account credentials from the GitHub `eval` environment.
 
-**3. Fixtures in code or as a database snapshot? (phase 2)**
-Proposed: in code (`packages/eval-fixtures`). A Neon snapshot breaks whenever a migration changes a table, and it cannot hold Helix or R2 data. Typed fixtures fail typecheck when the schema moves, and a reviewer can read them in a diff.
+**3. Fixtures in code or as a database snapshot? (phase 3) Decided: in code.**
+Samuel decided on 21 Dec 2026 that fixtures live in `packages/eval-fixtures`, not a database snapshot. A Neon snapshot breaks whenever a migration changes a table, and it cannot hold Helix or R2 data. Typed fixtures fail typecheck when the schema moves, and a reviewer can read them in a diff.
 
 **4. How the runner is pointed at the eval copy. Decided: allow the eval target and localhost.**
 The shared URL check in `packages/evals/src/index.ts` accepts the dedicated eval Worker and loopback. It refuses Garden dev.
 
-**5. Seed the Brain directly, or through Garden's upload path? (phase 2)**
+**5. Seed the Brain directly, or through Garden's upload path? (phase 3) Owned by the evals team.**
 Proposed: write Brain nodes directly through `@garden/brain` with fixed content. Uploading through Garden runs model extraction, which gives different nodes on each run. Evals that test ingestion should upload their own file inside the trial.
 
 `addItem` needs an embedding for every node, and the GitHub runner has no Workers AI binding. So the fixtures store precomputed vectors. They must come from the model the deployed Worker uses, Workers AI `@cf/baai/bge-small-en-v1.5` (`packages/brain/src/services/Embeddings.ts:5`). They must never come from `LocalEmbeddings`, which uses `Xenova/all-MiniLM-L6-v2` (`packages/brain/src/services/LocalEmbeddings.ts:7`). Both models return 384 numbers (`Embeddings.ts:4`), so the Brain's dimension check would accept the wrong model's vectors. Search would then quietly return poor matches, and nothing would fail.
 
 To prevent that, the fixtures store the model name next to the vectors. A small script makes the vectors by calling Workers AI's REST API with that model, and Samuel or CI runs it only when fixture text changes. The seed script compares the stored model name with `WORKERS_AI_MODEL` from `Embeddings.ts`. It refuses to seed on a mismatch, and on any vector whose length is not `EMBEDDING_DIM`. A unit test covers both refusals.
+
+The evals team decides and records the decision here.
 
 **6. Does eval send PostHog events? Decided: no.**
 The eval deployment omits PostHog bindings and disables build-time PostHog configuration and sourcemap uploads. Existing Google and Resend configuration stays as configured by the deployment owner.
@@ -606,8 +612,8 @@ Considered, not chosen:
 **17. How reset failures are reported. Decided: safe causes.**
 Report the stage and a classified reason such as timeout, authentication failure or foreign-key rejection. Do not print raw error messages, addresses or credentials.
 
-**18. When to retry the store safety checks. Decided: two retries for transient failures.**
-The read-only Neon safety check retries transient connection failures. The read-only Helix marker check retries network failures and HTTP 429 or 5xx responses. Each check makes up to two retries, 500 ms apart. The Neon delay follows [Neon’s documented cold-start latency](https://neon.com/faster#cold-starts). A safety refusal or authentication failure stops at once. Once deletion begins there is no retry loop.
+**18. When to retry the store safety checks. Decided: both read-only checks retry twice, with a 500 ms delay, for retryable errors.**
+The read-only Neon safety check retries transient connection failures. The read-only Helix marker check retries network failures and HTTP 429 or 5xx responses. Each check makes up to two retries, 500 ms apart. The Neon delay follows [Neon’s documented cold-start latency](https://neon.com/faster#cold-starts). A safety refusal or authentication failure stops at once. Once deletion begins there is no retry loop. Both reads use the same policy in `packages/eval-fixtures/src/reset-guards.ts`: `times: 2`, `delayMs: 500`, and retry only errors marked retryable.
 
 **19. How to grade the uploaded brief answer. Decided: a code gate followed by Jev with two thresholds.**
 The code gate requires the expected owner and date in an accepted format. It rejects any other written date. If the gate fails, the criterion fails without a model call. If it passes, Jev decides whether both facts are plainly stated, the date is the launch date, and the launch was not cancelled or moved. The question calls out go-live and release as names for launch.
@@ -624,7 +630,7 @@ This section is for someone who has not read the discussion behind this spec. Re
 
 ### Start here
 
-Garden's evals give Garden real tasks through its public APIs and score the results. They need a copy of Garden that shares nothing with dev or staging and starts every trial from the same state. That copy is the `eval` deploy target. Samuel builds phase 1. The evals team builds phase 2 on top of it.
+Garden's evals give Garden real tasks through its public APIs and score the results. They need a copy of Garden that shares nothing with dev or staging and starts every trial from the same state. That copy is the `eval` deploy target. Samuel builds phase 1. Phase 2 builds the broad task bank in the [evaluation system design](../features/evaluation-system-design.md). Phase 3 builds the context system on top of phase 1.
 
 ### What phase 1 delivers
 
@@ -638,6 +644,10 @@ Garden's evals give Garden real tasks through its public APIs and score the resu
 
 ### What phase 2 adds
 
+- The broad task bank: about 20 tasks across five suites, plus tasks for Automations, Decide, meeting notes, GitHub issue sync, and Brain sync. Start from known failures and follow the [initial task bank plan](../features/evaluation-system-design.md#initial-task-bank).
+
+### What phase 3 adds
+
 - The test company in `packages/eval-fixtures`: people, teams, projects, tasks, meetings, documents and decisions, with fixed IDs and dates relative to the run date (part 3).
 - Brain seeding with precomputed vectors from Workers AI `@cf/baai/bge-small-en-v1.5`, and a check that refuses any other model (decision 5).
 - New evals of the context system that read the company's data.
@@ -646,7 +656,7 @@ Garden's evals give Garden real tasks through its public APIs and score the resu
 
 - **Decisions 1, 2 and 4:** deploy at the start of the run, sign in once per run, and restrict the runner to the eval Worker and loopback.
 - **Decisions 6, 7 and 9:** disable PostHog, keep the scheduled jobs for now, and share the workspace slug rule in the deploy target module.
-- **Decisions 17 and 18:** report safe causes and retry only connection failures during the read-only Neon check.
+- **Decisions 17 and 18:** report safe causes; both read-only store checks retry twice, with a 500 ms delay, only for retryable errors.
 - **Decision 19:** the uploaded brief uses a code gate and Jev with pass, fail, and unsure thresholds.
 - **Decision 8:** a new agent ID for every trial.
 - **Decision 10:** reset before every trial.
@@ -657,18 +667,19 @@ Garden's evals give Garden real tasks through its public APIs and score the resu
 - **Decision 15:** the eval database's full Neon host names and database name are pinned in `deploy-targets.mjs`, with `sslmode=require` and no target-changing options.
 - **Decision 16:** the eval Helix host is pinned by its SHA-256 in `deploy-targets.mjs`, over https on port 443 with no credentials, path, query or fragment.
 
-### Proposed, waiting for Samuel
+### Owned by the evals team
 
-- **Decision 3:** fixtures live in code, not a database snapshot.
-- **Decision 5:** seed the Brain directly with precomputed vectors.
+- **Decision 5:** decide whether to seed the Brain directly with precomputed vectors or use Garden's upload path. The direct seed proposal and embedding-model warning above are the starting point. Record the decision here.
 
 Read each decision's entry for the reason.
 
 ### Still open
 
-- **Unexplained result:** the issue-run trial in the first live run ended "waiting for input" at its deadline. Nobody has explained this yet.
-- **Not run yet:** check 10 in "Done when" must prove that two repeats produce separate reports with separate agent IDs. The other `beforeEach` facts in decision 11 are verified from Promptfoo's published source above.
-- **Proposed, not measured:** the promptfoo step timeout in decision 12. Set it from real reset times.
+- **Two repeats not proved:** Done-when check 10 has not been run. `packages/evals/promptfooconfig.yaml:35` sets `repeat: 1`. Run 50740238954 had one repeat of each of two different tasks, so it does not prove that two repeats of one task get separate IDs.
+- **Step timeout margin not set from measurements:** decision 12's margin is still the five-minute starting value, `STEP_MARGIN_MS = 300_000` (`packages/evals/src/promptfoo/nightly-config.ts:12`). Across the 16 trials in the eight Evals runs from 16 to 21 Dec 2026 that reached a reset, resets took 9,987 to 15,768 ms. Someone still needs to set the margin from these measurements.
+- **Queued forever:** an issue run whose workflow fails before its first turn stays queued. [PR #612](https://github.com/Flow-Research/garden/pull/612) fixed the cause that exposed this behavior, missing agent permissions, but it did not fix the stuck status. Nothing moves the run to a failed state.
+
+The first fully green run was Evals run 50740238954 on 21 Dec 2026.
 
 ### Where things live
 
@@ -681,7 +692,7 @@ Read each decision's entry for the reason.
 - **Secrets:** the GitHub environment `eval`. The full list is in "What Samuel must do by hand", step M5 and step M3. Samuel owns the Cloudflare, Neon, Coolify and GitHub access, and changes to secrets go through him.
 - **Reports:** promptfoo's JSON and HTML results in the GitHub Actions artifact of each run, kept 30 days.
 
-### First steps for phase 2
+### First steps for phase 3
 
 1. Read "What is true today" and parts 3 and 4 of this spec.
 2. Run one nightly workflow by hand and read promptfoo's results. Check each trial's reset time and the total nightly run time (Done-when check 9).
