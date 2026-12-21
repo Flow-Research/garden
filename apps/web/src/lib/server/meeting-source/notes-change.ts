@@ -37,6 +37,8 @@ export type MeetingNotesChange = {
   notesItemId?: string
   meetingItemIds?: Readonly<Record<string, string>>
   leadUserId?: string
+  /** Set false when a no-op reset still needs review cleanup but no event. */
+  notifyWorkspaceEvent?: boolean
 } & (
   | ({
       change: 'saved'
@@ -242,6 +244,16 @@ const latestReview = (tx: Transaction, workspaceId: string, fileId: string) =>
 
 const reviewChange: Handler = async (tx, event) => {
   const { workspaceId, meetingKeys } = event
+  // Attachment and repair notifications reuse the saved shape only so the
+  // workspace event handler can emit an event. Review creation already ran
+  // behind its checkpoint guard in reviewNewAttachment, or was not part of
+  // reconciliation before this change.
+  if (
+    event.change === 'saved' &&
+    event.source !== undefined &&
+    event.source !== 'save'
+  )
+    return
   const fileId = event.fileKey.slice('gdrive:'.length)
   if (event.change !== 'saved') {
     // `leavePendingReview` already moved the request off a detached Meeting.

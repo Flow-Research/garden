@@ -25,7 +25,7 @@ This is an internal server API. It does not replace the realtime WebSocket hub, 
 
 `meeting.notes.ready.v1`, `meeting.notes.detached.v1`, and `meeting.notes.deleted.v1` come from the transaction-local `MeetingNotesChange` handlers in `meeting-source/notes-change.ts`. A saved note writes one ready event per affected meeting, with `modified_time` and `content_hash` identifying the Drive version. A detach withdraws one meeting's attachment; a delete identifies the file so a consumer can withdraw every pending proposal for it.
 
-Reconciliation emits a ready event only when it restores a missing `HAS_NOTES` link or an existing saved version gains a new attachment. Routine reconciliation, access-only updates, and empty placeholders emit nothing. The dedupe key includes the attachment occurrence so detaching and reattaching the same version is a new event, while repeated saves in the same occurrence collapse.
+Reconciliation emits a ready event only when it restores a missing `HAS_NOTES` link or an existing saved version gains a new attachment. Routine reconciliation, access-only updates, and empty placeholders emit nothing. Attachment occurrence counters live in `workspace_event_occurrence` and survive event pruning, so detaching and reattaching the same version is a new event, a no-op reset does not repeat a deleted event, and repeated saves in the same occurrence collapse.
 
 ## Scope
 

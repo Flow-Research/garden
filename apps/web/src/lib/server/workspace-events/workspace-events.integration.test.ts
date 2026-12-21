@@ -211,6 +211,45 @@ describe('workspace events', () => {
     expect(logged).toContain('"attempts":10')
   })
 
+  it('caps retry backoff without overflowing on very large attempts', async () => {
+    const workspaceId = await workspace()
+    const consumer = consumerWith(async () => {
+      throw new Error('still unavailable')
+    })
+    await ensureWorkspaceEventConsumers(testDb.db, [consumer])
+    const emitted = await emitReady(workspaceId, 'overflow-key')
+    if (!emitted.inserted) throw new Error('event was not inserted')
+    await testDb.db
+      .update(workspaceEventDelivery)
+      .set({ attempts: 1023, nextAttemptAt: sql`now() - interval '1 minute'` })
+      .where(
+        and(
+          eq(workspaceEventDelivery.consumerId, consumer.id),
+          eq(workspaceEventDelivery.eventId, emitted.eventId),
+        ),
+      )
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    onTestFinished(() => errors.mockRestore())
+
+    await drainWorkspaceEvents({
+      db: testDb.db,
+      consumers: [consumer],
+      options: { budgetMs: 0 },
+    })
+
+    const [delivery] = await testDb.db
+      .select()
+      .from(workspaceEventDelivery)
+      .where(
+        and(
+          eq(workspaceEventDelivery.consumerId, consumer.id),
+          eq(workspaceEventDelivery.eventId, emitted.eventId),
+        ),
+      )
+    expect(delivery?.state).toBe('pending')
+    expect(delivery?.attempts).toBe(1024)
+  })
+
   it('parks permanent failures and deleted workspaces without blocking the position', async () => {
     const workspaceId = await workspace()
     const handled = vi.fn(async () => {})
@@ -403,6 +442,7 @@ describe('workspace events', () => {
       .select()
       .from(workspaceEvent)
       .where(eq(workspaceEvent.workspaceId, workspaceId))
+      .orderBy(workspaceEvent.seq)
     expect(events.map((event) => event.type)).toEqual([
       'meeting.notes.ready.v1',
       'meeting.notes.ready.v1',
@@ -429,6 +469,25 @@ describe('workspace events', () => {
           JSON.stringify(event.payload).includes(fileId),
       ),
     ).toBe(true)
+
+    // Occurrence counters survive pruning, so a later detach gets a new identity.
+    await testDb.db
+      .delete(workspaceEvent)
+      .where(eq(workspaceEvent.workspaceId, workspaceId))
+    await testDb.db.transaction((tx) =>
+      emitMeetingNotesChange(tx, {
+        workspaceId,
+        fileKey: `gdrive:${fileId}`,
+        meetingKeys: ['meeting-a'],
+        change: 'detached',
+      }),
+    )
+    const remaining = await testDb.db
+      .select()
+      .from(workspaceEvent)
+      .where(eq(workspaceEvent.workspaceId, workspaceId))
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0]?.type).toBe('meeting.notes.detached.v1')
   })
 
   it('delivers a late-committing lower seq after a higher seq was already recorded', async () => {

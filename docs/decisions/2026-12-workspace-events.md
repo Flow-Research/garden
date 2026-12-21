@@ -15,7 +15,7 @@ Features need to react to changes in other features without importing each other
 ## Decision
 
 - Keep one append-only `workspace_event` log in Postgres. A producer inserts it in the same transaction as the source change, with a typed payload, an explicit scope, and a dedupe key.
-- Declare every type in `packages/core/src/events/index.ts` with Zod. Unregistered types, missing scopes, and invalid payloads fail both the producer and the database constraints.
+- Declare every type in `packages/core/src/events/index.ts` with Zod. The producer validates the payload and type-specific scope, and the drain validates them again before handler dispatch. Database constraints check the registered type names and scope shape only.
 - Create one `workspace_event_delivery` row per registered consumer in the event transaction. Consumers have their own `workspace_event_consumer` position. A new consumer starts at the log head; history is an explicit backfill.
 - Lease deliveries with `FOR UPDATE SKIP LOCKED` and a lease token, run up to four handlers at once, retry temporary failures forever with exponential backoff, log `workspace_event.stuck` at ten attempts, and park only permanent failures.
 - Never let a consumer position pass an unfinished or parked delivery. Event inserts lock consumer rows and clamp the position if a late commit lands below it. Pruning keeps 14 days of events and never removes rows above a consumer position or with an unfinished delivery.

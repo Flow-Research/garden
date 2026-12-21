@@ -10,6 +10,7 @@ import { inArray, sql } from 'drizzle-orm'
 import type { Db } from '../db'
 import type { WorkspaceEventConsumer, WorkspaceEventRecord } from './consumers'
 import { WorkspaceEventPermanentError } from './errors'
+import { lockWorkspaceEventConsumers } from './locks'
 
 const logger = createGardenLogger({
   service: 'garden-web',
@@ -40,6 +41,7 @@ export type WorkspaceEventDrainSummary = {
   readonly done: number
   readonly retried: number
   readonly parked: number
+  readonly lost: number
   readonly pruned: number
 }
 
@@ -74,6 +76,7 @@ type ConsumerStat = {
   done: number
   retried: number
   parked: number
+  lost: number
 }
 
 function scopeFromRow(
@@ -117,13 +120,17 @@ export async function ensureWorkspaceEventConsumers(
   db: Db,
   consumers: readonly WorkspaceEventConsumer[],
 ) {
-  for (const consumer of consumers) {
-    await db.execute(sql`
-      insert into public.workspace_event_consumer (consumer_id, position)
-      values (${consumer.id}, (select coalesce(max(seq), 0)::bigint from public.workspace_event))
-      on conflict (consumer_id) do nothing
-    `)
-  }
+  if (consumers.length === 0) return
+  await db.transaction(async (tx) => {
+    await lockWorkspaceEventConsumers(tx)
+    for (const consumer of consumers) {
+      await tx.execute(sql`
+        insert into public.workspace_event_consumer (consumer_id, position)
+        values (${consumer.id}, (select coalesce(max(seq), 0)::bigint from public.workspace_event))
+        on conflict (consumer_id) do nothing
+      `)
+    }
+  })
 }
 
 async function claimDeliveries(
@@ -182,7 +189,7 @@ async function parkDelivery(
   runToken: string,
   error: { errorType: string; code: string; message: string },
 ) {
-  await db.execute(sql`
+  const result = await db.execute(sql`
     update public.workspace_event_delivery
     set state = 'parked',
         lease_until = null,
@@ -193,6 +200,7 @@ async function parkDelivery(
       and event_id = ${delivery.eventId}
       and lease_token = ${runToken}
   `)
+  return (result.rowCount ?? 0) > 0
 }
 
 async function failDelivery(
@@ -206,7 +214,7 @@ async function failDelivery(
     set state = 'pending',
         attempts = attempts + 1,
         last_error = ${`${error.errorType} ${error.code}: ${error.message}`},
-        next_attempt_at = now() + make_interval(mins => least(power(2, attempts + 1), 30)::int),
+        next_attempt_at = now() + make_interval(mins => least(power(2, least(attempts + 1, 5)), 30)::int),
         lease_until = null,
         lease_token = null
     where consumer_id = ${delivery.consumerId}
@@ -293,7 +301,14 @@ async function processDelivery(
       code: 'consumer_missing',
       message: 'No handler is registered for this delivery.',
     }
-    await parkDelivery(db, delivery, runToken, error)
+    const parked = await parkDelivery(db, delivery, runToken, error)
+    if (!parked) {
+      logger.warn('workspace_event.lease_lost', {
+        event_id: delivery.eventId,
+        consumer: delivery.consumerId,
+      })
+      return 'lost' as const
+    }
     logger.error('workspace_event.parked', {
       event_id: delivery.eventId,
       consumer: delivery.consumerId,
@@ -308,7 +323,14 @@ async function processDelivery(
       code: 'workspace_missing',
       message: 'The workspace no longer exists.',
     }
-    await parkDelivery(db, delivery, runToken, error)
+    const parked = await parkDelivery(db, delivery, runToken, error)
+    if (!parked) {
+      logger.warn('workspace_event.lease_lost', {
+        event_id: delivery.eventId,
+        consumer: delivery.consumerId,
+      })
+      return 'lost' as const
+    }
     logger.error('workspace_event.parked', {
       event_id: delivery.eventId,
       consumer: delivery.consumerId,
@@ -328,7 +350,14 @@ async function processDelivery(
       code: 'invalid_event',
       message: parsed.message,
     }
-    await parkDelivery(db, delivery, runToken, error)
+    const parked = await parkDelivery(db, delivery, runToken, error)
+    if (!parked) {
+      logger.warn('workspace_event.lease_lost', {
+        event_id: delivery.eventId,
+        consumer: delivery.consumerId,
+      })
+      return 'lost' as const
+    }
     logger.error('workspace_event.parked', {
       event_id: delivery.eventId,
       consumer: delivery.consumerId,
@@ -360,12 +389,20 @@ async function processDelivery(
         event_id: delivery.eventId,
         consumer: delivery.consumerId,
       })
+      return 'lost' as const
     }
     return 'done' as const
   }
   const error = describeHandlerError(handled.error)
   if (error.permanent) {
-    await parkDelivery(db, delivery, runToken, error)
+    const parked = await parkDelivery(db, delivery, runToken, error)
+    if (!parked) {
+      logger.warn('workspace_event.lease_lost', {
+        event_id: delivery.eventId,
+        consumer: delivery.consumerId,
+      })
+      return 'lost' as const
+    }
     logger.error('workspace_event.parked', {
       event_id: delivery.eventId,
       consumer: delivery.consumerId,
@@ -375,23 +412,28 @@ async function processDelivery(
     return 'parked' as const
   }
   const attempts = await failDelivery(db, delivery, runToken, error)
-  if (attempts !== undefined) {
-    logger.error('workspace_event.delivery_failed', {
+  if (attempts === undefined) {
+    logger.warn('workspace_event.lease_lost', {
+      event_id: delivery.eventId,
+      consumer: delivery.consumerId,
+    })
+    return 'lost' as const
+  }
+  logger.error('workspace_event.delivery_failed', {
+    event_id: delivery.eventId,
+    consumer: delivery.consumerId,
+    attempts,
+    error_type: error.errorType,
+    code: error.code,
+  })
+  if (attempts >= WORKSPACE_EVENT_STUCK_ATTEMPTS) {
+    logger.error('workspace_event.stuck', {
       event_id: delivery.eventId,
       consumer: delivery.consumerId,
       attempts,
       error_type: error.errorType,
       code: error.code,
     })
-    if (attempts >= WORKSPACE_EVENT_STUCK_ATTEMPTS) {
-      logger.error('workspace_event.stuck', {
-        event_id: delivery.eventId,
-        consumer: delivery.consumerId,
-        attempts,
-        error_type: error.errorType,
-        code: error.code,
-      })
-    }
   }
   return 'retried' as const
 }
@@ -450,6 +492,7 @@ export async function drainWorkspaceEvents(input: {
   let done = 0
   let retried = 0
   let parked = 0
+  let lost = 0
   let processedInBatch = 0
 
   do {
@@ -490,6 +533,7 @@ export async function drainWorkspaceEvents(input: {
         done: 0,
         retried: 0,
         parked: 0,
+        lost: 0,
       }
       current.claimed += 1
       current[outcome] += 1
@@ -498,6 +542,7 @@ export async function drainWorkspaceEvents(input: {
     done += outcomes.filter((outcome) => outcome === 'done').length
     retried += outcomes.filter((outcome) => outcome === 'retried').length
     parked += outcomes.filter((outcome) => outcome === 'parked').length
+    lost += outcomes.filter((outcome) => outcome === 'lost').length
   } while (
     processedInBatch > 0 &&
     performance.now() - startedAt < options.budgetMs
@@ -523,6 +568,7 @@ export async function drainWorkspaceEvents(input: {
       done: 0,
       retried: 0,
       parked: 0,
+      lost: 0,
     }
     logger.info('workspace_event.drain', {
       consumer: consumer.id,
@@ -530,8 +576,9 @@ export async function drainWorkspaceEvents(input: {
       done: current.done,
       retried: current.retried,
       parked: current.parked,
+      lost: current.lost,
       lag_seconds: lagByConsumer.get(consumer.id) ?? 0,
     })
   }
-  return { batches, claimed, done, retried, parked, pruned }
+  return { batches, claimed, done, retried, parked, lost, pruned }
 }

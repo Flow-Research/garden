@@ -6,10 +6,13 @@ import {
 } from '@garden/core/events'
 import { workspaceEvent } from '@garden/db/schema'
 import { sql } from 'drizzle-orm'
-import type { Db } from '../db'
 import { WorkspaceEventValidationError } from './errors'
+import {
+  lockWorkspaceEventConsumers,
+  type WorkspaceEventTransaction,
+} from './locks'
 
-type Transaction = Parameters<Parameters<Db['transaction']>[0]>[0]
+type Transaction = WorkspaceEventTransaction
 
 export type EmitWorkspaceEventInput<Type extends WorkspaceEventType> = {
   readonly workspaceId: string
@@ -62,7 +65,8 @@ export async function emitWorkspaceEvent<Type extends WorkspaceEventType>(
     .returning({ id: workspaceEvent.id, seq: workspaceEvent.seq })
   if (!event) return { inserted: false }
 
-  // Serialize with position updates while this event is uncommitted. A
+  await lockWorkspaceEventConsumers(tx)
+  // Keep the consumer rows locked while this event is uncommitted. A
   // consumer that completes a higher visible seq will either wait for this
   // transaction or clamp its position back after it commits.
   await tx.execute(sql`

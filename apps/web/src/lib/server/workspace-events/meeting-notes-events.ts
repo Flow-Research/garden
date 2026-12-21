@@ -1,50 +1,70 @@
 import { sql } from 'drizzle-orm'
-import type { Db } from '../db'
 import type { MeetingNotesChange } from '../meeting-source/notes-change'
 import { emitWorkspaceEvent } from './emit'
-
-type Transaction = Parameters<Parameters<Db['transaction']>[0]>[0]
+import type { WorkspaceEventTransaction } from './locks'
 
 type SavedChange = Extract<MeetingNotesChange, { change: 'saved' }>
+type Transaction = WorkspaceEventTransaction
 
-async function attachmentGeneration(
+async function readOccurrence(
   tx: Transaction,
   workspaceId: string,
-  fileId: string,
-  meetingKey: string,
+  key: string,
 ): Promise<number> {
-  const result = await tx.execute<{ count: string }>(sql`
-    select count(*)::text as count
-    from public.workspace_event
-    where workspace_id = ${workspaceId}
-      and type in ('meeting.notes.detached.v1', 'meeting.notes.deleted.v1')
-      and payload->>'file_id' = ${fileId}
-      and (
-        type = 'meeting.notes.deleted.v1'
-        or payload->>'meeting_key' = ${meetingKey}
-      )
+  const result = await tx.execute<{ value: string }>(sql`
+    select value::text as value
+    from public.workspace_event_occurrence
+    where workspace_id = ${workspaceId} and key = ${key}
   `)
-  return Number(result.rows[0]?.count ?? 0)
+  return Number(result.rows[0]?.value ?? 0)
 }
 
-async function readyOccurrence(
+async function bumpOccurrence(
   tx: Transaction,
   workspaceId: string,
-  event: SavedChange,
+  key: string,
+): Promise<number> {
+  const result = await tx.execute<{ value: string }>(sql`
+    insert into public.workspace_event_occurrence (workspace_id, key, value)
+    values (${workspaceId}, ${key}, 1)
+    on conflict (workspace_id, key) do update
+      set value = public.workspace_event_occurrence.value + 1,
+          updated_at = now()
+    returning value::text as value
+  `)
+  return Number(result.rows[0]?.value ?? 0)
+}
+
+async function markReadyOccurrence(
+  tx: Transaction,
+  workspaceId: string,
+  key: string,
+) {
+  await tx.execute(sql`
+    insert into public.workspace_event_occurrence (workspace_id, key, value)
+    values (${workspaceId}, ${key}, 1)
+    on conflict (workspace_id, key) do nothing
+  `)
+}
+
+async function readyBase(
+  tx: Transaction,
+  workspaceId: string,
   fileId: string,
   meetingKey: string,
-): Promise<number> {
-  const result = await tx.execute<{ count: string }>(sql`
-    select count(*)::text as count
-    from public.workspace_event
-    where workspace_id = ${workspaceId}
-      and type = 'meeting.notes.ready.v1'
-      and payload->>'meeting_key' = ${meetingKey}
-      and payload->>'file_id' = ${fileId}
-      and payload->>'modified_time' = ${event.modifiedTime}
-      and payload->>'content_hash' = ${event.contentHash}
-  `)
-  return Number(result.rows[0]?.count ?? 0)
+  version: { modifiedTime: string; contentHash: string },
+) {
+  const detachGeneration = await readOccurrence(
+    tx,
+    workspaceId,
+    `detach:${meetingKey}:${fileId}`,
+  )
+  const deleteGeneration = await readOccurrence(
+    tx,
+    workspaceId,
+    `delete:${fileId}`,
+  )
+  return `ready:${meetingKey}:${fileId}:${version.modifiedTime}:${version.contentHash}:d${detachGeneration}:x${deleteGeneration}`
 }
 
 async function emitReady(
@@ -54,23 +74,23 @@ async function emitReady(
   source: 'save' | 'attach' | 'reconcile',
 ) {
   const fileId = event.fileKey.slice('gdrive:'.length)
-  const generation = await attachmentGeneration(
-    tx,
-    event.workspaceId,
-    fileId,
-    meetingKey,
-  )
-  const occurrence =
-    source === 'reconcile'
-      ? await readyOccurrence(tx, event.workspaceId, event, fileId, meetingKey)
-      : 0
-  const base = `ready:${meetingKey}:${fileId}:${event.modifiedTime}:${event.contentHash}:g${generation}`
-  const dedupeKey =
-    source === 'save'
-      ? base
-      : source === 'attach'
-        ? `${base}:attach`
-        : `${base}:reconcile:${occurrence}`
+  const base = await readyBase(tx, event.workspaceId, fileId, meetingKey, event)
+  const markerKey = `ready-marker:${base}`
+  let dedupeKey = base
+  if (source === 'save' || source === 'attach') {
+    // Save checkpoints and unchanged Calendar syncs repeat the same attach
+    // notification. The durable marker survives event pruning.
+    if ((await readOccurrence(tx, event.workspaceId, markerKey)) > 0) return
+  } else {
+    // A missing-link repair is a fresh event even after the original save
+    // marker, while a retry inside a rolled-back transaction reuses its count.
+    const occurrence = await bumpOccurrence(
+      tx,
+      event.workspaceId,
+      `ready-repair:${base}`,
+    )
+    dedupeKey = `${base}:r${occurrence}`
+  }
   await emitWorkspaceEvent(tx, {
     workspaceId: event.workspaceId,
     type: 'meeting.notes.ready.v1',
@@ -86,12 +106,14 @@ async function emitReady(
       lead_user_id: event.leadUserId ?? null,
     },
   })
+  await markReadyOccurrence(tx, event.workspaceId, markerKey)
 }
 
 export async function emitMeetingNotesChange(
   tx: Transaction,
   event: MeetingNotesChange,
 ) {
+  if (event.notifyWorkspaceEvent === false) return
   const fileId = event.fileKey.slice('gdrive:'.length)
   if (event.change === 'saved') {
     for (const meetingKey of event.meetingKeys) {
@@ -101,11 +123,10 @@ export async function emitMeetingNotesChange(
   }
   if (event.change === 'detached') {
     for (const meetingKey of event.meetingKeys) {
-      const generation = await attachmentGeneration(
+      const generation = await bumpOccurrence(
         tx,
         event.workspaceId,
-        fileId,
-        meetingKey,
+        `detach:${meetingKey}:${fileId}`,
       )
       await emitWorkspaceEvent(tx, {
         workspaceId: event.workspaceId,
@@ -117,14 +138,11 @@ export async function emitMeetingNotesChange(
     }
     return
   }
-  const previous = await tx.execute<{ count: string }>(sql`
-    select count(*)::text as count
-    from public.workspace_event
-    where workspace_id = ${event.workspaceId}
-      and type = 'meeting.notes.deleted.v1'
-      and payload->>'file_id' = ${fileId}
-  `)
-  const generation = Number(previous.rows[0]?.count ?? 0)
+  const generation = await bumpOccurrence(
+    tx,
+    event.workspaceId,
+    `delete:${fileId}`,
+  )
   await emitWorkspaceEvent(tx, {
     workspaceId: event.workspaceId,
     type: 'meeting.notes.deleted.v1',

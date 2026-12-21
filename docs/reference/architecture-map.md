@@ -78,7 +78,7 @@ The Drizzle schemas live in `packages/db/src/schema/`:
 | Decide | `decide-analysis.ts` | `decide_analysis_run` |
 | Capabilities and permissions | `capabilities.ts` | `capability`, `permission_grant`, `connection_grant`, and `permission_request` |
 | Audit | `audit.ts` | `invocation_log`, `tool_call_audit`, `activity_event`, and `connector_callback_event` |
-| Workspace events | `workspace-events.ts` | `workspace_event`, `workspace_event_consumer`, and `workspace_event_delivery` |
+| Workspace events | `workspace-events.ts` | `workspace_event`, `workspace_event_consumer`, `workspace_event_delivery`, and `workspace_event_occurrence` |
 | Documents | `documents.ts` | `document` and `document_version` |
 | Skills | `skills.ts` | Skills and agent assignments |
 | Teams | `teams.ts` | Teams and members |

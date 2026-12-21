@@ -172,6 +172,14 @@
         "apps/web/src/features/teams/"
       ]
     },
+    "workspace-events": {
+      "watches": [
+        "packages/core/src/events/",
+        "packages/db/src/schema/workspace-events.ts",
+        "apps/web/src/lib/server/workspace-events/",
+        "apps/web/src/lib/server/meeting-source/notes-change.ts"
+      ]
+    },
     "workstream": {
       "watches": [
         "apps/web/src/lib/server/executor-engine/presets.ts",

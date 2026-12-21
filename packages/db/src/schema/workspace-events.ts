@@ -13,6 +13,8 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core'
 
+import { organization } from './workspaces.js'
+
 /**
  * One append-only workspace event. Producers insert it in the transaction that
  * makes the change; consumers read it through their own delivery rows.
@@ -111,4 +113,24 @@ export const workspaceEventDelivery = pgTable(
       sql`${table.state} in ('pending', 'leased', 'done', 'parked')`,
     ),
   ],
+)
+
+/**
+ * Durable occurrence counters for producers that must keep distinct event
+ * identities after older workspace_event rows are pruned.
+ */
+export const workspaceEventOccurrence = pgTable(
+  'workspace_event_occurrence',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    key: text('key').notNull(),
+    value: bigint('value', { mode: 'number' }).notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.key] })],
 )

@@ -279,12 +279,14 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     isPlaceholder(document) &&
     attached.some((row) => row.modifiedTime !== null)
   if (userIds.length === 0 || recreating) {
+    let deletedDocument = false
     if (userIds.length === 0 && document !== null) {
       yield* brain.deleteMeetingNotes({
         tenantId: workspaceId,
         itemId: document.id,
         ifRevision: document.revision ?? '',
       })
+      deletedDocument = true
     }
     // Also repair a crash after deletion but before the ledger reset.
     if (attached.length > 0) {
@@ -298,7 +300,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             JSON.stringify(ledger)
           )
             return 'conflict' as const
-          await tx
+          const cleared = await tx
             .update(meetingNotes)
             .set({ modifiedTime: null })
             .where(
@@ -308,13 +310,17 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
                 isNotNull(meetingNotes.modifiedTime),
               ),
             )
+            .returning({ key: meetingNotes.meetingKey })
           // A request can outlive every checkpoint: a partial detach moves it
-          // to a Meeting whose reservation never saved text.
+          // to a Meeting whose reservation never saved text. Review cleanup
+          // still runs, but a no-op reset does not append another deleted
+          // workspace event.
           await notifyNotesChange(tx, {
             workspaceId,
             fileKey: key,
             change: 'deleted',
             meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
+            notifyWorkspaceEvent: deletedDocument || cleared.length > 0,
           })
           return 'reset' as const
         }),
@@ -497,10 +503,17 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     yield* notesQuery(() =>
       db.transaction(async (tx) => {
         await lockNotesFile(tx, workspaceId, fileId)
+        // A detach can commit between the fence above and this lock. Only
+        // active attachments at the locked ledger may receive a repair event.
+        const lockedLedger = await ledgerQuery(tx, workspaceId, fileId)
+        const attachedByKey = new Map(
+          lockedLedger
+            .filter(({ row }) => !row.detaching)
+            .map(({ row }) => [row.meetingKey, row]),
+        )
         for (const meeting of restored) {
-          const lead = attached.find(
-            (row) => row.meetingKey === meeting.meetingKey,
-          )?.leadUserId
+          const current = attachedByKey.get(meeting.meetingKey)
+          if (!current) continue
           await notifyNotesChange(tx, {
             workspaceId,
             fileKey: key,
@@ -513,7 +526,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             meetingItemIds: {
               [meeting.meetingKey]: meeting.meetingItemId,
             },
-            ...(lead === undefined ? {} : { leadUserId: lead }),
+            leadUserId: current.leadUserId,
           })
         }
       }),
