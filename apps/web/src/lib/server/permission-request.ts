@@ -1,5 +1,5 @@
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
-import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNotNull, isNull, or } from 'drizzle-orm'
 import { canonicalJsonString } from '@garden/connectors/capabilities'
 import { schema, type Db } from './db'
 
@@ -17,6 +17,16 @@ type PermissionRequestRow = {
 type ConnectorWritePermissionRequestRow = PermissionRequestRow & {
   capabilityId: string
 }
+
+/**
+ * Capability sync expires pending requests when a tool disappears or its risk
+ * rises. An expired request is no longer decidable.
+ */
+const notExpired = () =>
+  or(
+    isNull(schema.permissionRequest.expiresAt),
+    gt(schema.permissionRequest.expiresAt, new Date()),
+  )
 
 export class PermissionRequestServiceError extends TaggedError(
   'PermissionRequestServiceError',
@@ -120,6 +130,7 @@ async function loadReferenceRequest(
             eq(schema.permissionRequest.kind, 'connector_write'),
             isNotNull(schema.permissionRequest.capabilityId),
             eq(schema.permissionRequest.status, 'pending'),
+            notExpired(),
             eq(schema.agent.workspaceId, input.workspaceId),
             issueFilter,
             teamFilter,
@@ -183,6 +194,7 @@ async function loadMatchingPendingRequests(args: {
             eq(schema.permissionRequest.kind, 'connector_write'),
             isNotNull(schema.permissionRequest.capabilityId),
             eq(schema.permissionRequest.status, 'pending'),
+            notExpired(),
             issueScope,
             args.teamId
               ? eq(schema.permissionRequest.teamId, args.teamId)

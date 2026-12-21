@@ -226,6 +226,70 @@ describe('executor tool approval gate (integration)', () => {
     }
   })
 
+  it('asks again when a risk rise expired the approval for this tool call', async () => {
+    const seeded = await seedBase('ask')
+    try {
+      const controller = makeController(seeded)
+      const toolCallId = `call-${randomUUID()}`
+      expect(
+        await needsApprovalForExecute(controller, GMAIL_LIST_CODE, toolCallId),
+      ).toBe(true)
+
+      const [request] = await testDb.db
+        .select({ id: schema.permissionRequest.id })
+        .from(schema.permissionRequest)
+        .where(eq(schema.permissionRequest.toolCallId, toolCallId))
+      if (!request) throw new Error('Expected a pending permission request')
+
+      await testDb.db
+        .update(schema.permissionRequest)
+        .set({
+          status: 'approved',
+          resolvedAt: new Date(),
+          expiresAt: new Date(Date.now() - 1000),
+        })
+        .where(eq(schema.permissionRequest.id, request.id))
+
+      expect(
+        await needsApprovalForExecute(controller, GMAIL_LIST_CODE, toolCallId),
+      ).toBe(true)
+    } finally {
+      await cleanupSeeded(seeded)
+    }
+  })
+
+  it('allows a retried tool call while its approval has not expired', async () => {
+    const seeded = await seedBase('ask')
+    try {
+      const controller = makeController(seeded)
+      const toolCallId = `call-${randomUUID()}`
+      expect(
+        await needsApprovalForExecute(controller, GMAIL_LIST_CODE, toolCallId),
+      ).toBe(true)
+
+      const [request] = await testDb.db
+        .select({ id: schema.permissionRequest.id })
+        .from(schema.permissionRequest)
+        .where(eq(schema.permissionRequest.toolCallId, toolCallId))
+      if (!request) throw new Error('Expected a pending permission request')
+
+      await testDb.db
+        .update(schema.permissionRequest)
+        .set({
+          status: 'approved',
+          resolvedAt: new Date(),
+          expiresAt: new Date(Date.now() + 60_000),
+        })
+        .where(eq(schema.permissionRequest.id, request.id))
+
+      expect(
+        await needsApprovalForExecute(controller, GMAIL_LIST_CODE, toolCallId),
+      ).toBe(false)
+    } finally {
+      await cleanupSeeded(seeded)
+    }
+  })
+
   it('allows codemode touching an allow-granted executor tool', async () => {
     const seeded = await seedBase('allow')
     try {

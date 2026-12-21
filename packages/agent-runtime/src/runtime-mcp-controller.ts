@@ -1553,6 +1553,7 @@ export class RuntimeMcpController {
         db
           .select({
             argsJson: schema.permissionRequest.argsJson,
+            expiresAt: schema.permissionRequest.expiresAt,
             status: schema.permissionRequest.status,
           })
           .from(schema.permissionRequest)
@@ -1586,7 +1587,13 @@ export class RuntimeMcpController {
       return Result.ok(true)
     }
 
-    if (existingRequest?.status === 'approved') {
+    // Capability sync expires approvals when a tool's risk rises, including
+    // the approval for this exact tool call, so a retried call asks again.
+    if (
+      existingRequest?.status === 'approved' &&
+      (!existingRequest.expiresAt ||
+        existingRequest.expiresAt.getTime() > Date.now())
+    ) {
       return Result.ok(false)
     }
 
