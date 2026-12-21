@@ -2,6 +2,7 @@ import { APICallError } from 'ai'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_AGENT_MODEL_PROFILE } from '@garden/agent-runtime/src/model'
 import { extractMeetingNotes } from './extract-meeting-notes'
+import { meetingExtractionForNotes } from './extraction'
 import { meetingExamples } from './extraction.fixtures'
 
 function workersAI(run: ReturnType<typeof vi.fn>) {
@@ -9,7 +10,10 @@ function workersAI(run: ReturnType<typeof vi.fn>) {
 }
 
 describe('extractMeetingNotes', () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
 
   it.each(meetingExamples)(
     'returns verified findings for $name',
@@ -49,6 +53,18 @@ describe('extractMeetingNotes', () => {
     expect(run.mock.calls[0]?.[1].messages[0].content).not.toContain(notes)
   })
 
+  it('sends a schema whose text fields have no pattern', async () => {
+    const run = vi
+      .fn()
+      .mockResolvedValue({ response: meetingExamples[0].expected })
+    await extractMeetingNotes(meetingExamples[0].notes, workersAI(run))
+    const schema = JSON.stringify(
+      run.mock.calls[0]?.[1].response_format.json_schema,
+    )
+    expect(schema).toContain('"evidence"')
+    expect(schema).not.toContain('"pattern"')
+  })
+
   const { notes, expected } = meetingExamples[0]
   const action = expected.actionItems[0]
 
@@ -83,6 +99,184 @@ describe('extractMeetingNotes', () => {
     ).toMatchObject({
       status: 'ok',
       value: { decisions: [], actionItems: actions },
+    })
+  })
+
+  /** Runs one model answer and checks that every returned finding passes the exact check. */
+  async function extract(
+    source: string,
+    response: { decisions?: object[]; actionItems?: object[] },
+  ) {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const run = vi.fn().mockResolvedValue({
+      response: { decisions: [], actionItems: [], ...response },
+    })
+    const result = await extractMeetingNotes(source, workersAI(run))
+    if (result.isOk())
+      expect(meetingExtractionForNotes(source).parse(result.value)).toEqual(
+        result.value,
+      )
+    return { result, warnings: warn.mock.calls }
+  }
+
+  it.each([
+    {
+      name: 'a line break returned as a space',
+      source: 'Agenda\nJo will send\nthe report.\nEnd',
+      quote: 'Jo will send the report.',
+      owner: 'Jo',
+      evidence: 'Jo will send\nthe report.',
+      ownerWording: 'Jo',
+    },
+    {
+      name: 'a line break inside the owner wording',
+      source: 'Rae:\r\nWe will publish.',
+      quote: 'Rae: We will publish.',
+      owner: 'Rae: We',
+      evidence: 'Rae:\r\nWe will publish.',
+      ownerWording: 'Rae:\r\nWe',
+    },
+    {
+      name: 'double spaces and tabs',
+      source: 'Rae:\tWe  will publish.',
+      quote: 'Rae: We will publish.',
+      owner: 'Rae: We',
+      evidence: 'Rae:\tWe  will publish.',
+      ownerWording: 'Rae:\tWe',
+    },
+    {
+      name: 'spacing added by the model',
+      source: 'Jo will publish.',
+      quote: ' Jo  will\npublish.\n',
+      owner: 'Jo',
+      evidence: 'Jo will publish.',
+      ownerWording: 'Jo',
+    },
+    {
+      name: 'punctuation with a special meaning in a regex',
+      source: 'Jo (vendor) will spend $5\n[approx.] now?',
+      quote: 'Jo (vendor) will spend $5 [approx.] now?',
+      owner: 'Jo (vendor)',
+      evidence: 'Jo (vendor) will spend $5\n[approx.] now?',
+      ownerWording: 'Jo (vendor)',
+    },
+  ])(
+    'returns the original passage for $name',
+    async ({ source, quote, owner, evidence, ownerWording }) => {
+      const { result, warnings } = await extract(source, {
+        actionItems: [{ ...action, evidence: quote, ownerWording: owner }],
+      })
+      expect(result).toMatchObject({
+        status: 'ok',
+        value: { actionItems: [{ ...action, evidence, ownerWording }] },
+      })
+      expect(warnings).toEqual([])
+    },
+  )
+
+  const strictNotes =
+    'Julian will not send Ada the policy, or the budget,\nby 18 December 2026.'
+  it.each([
+    ['a changed name', 'Ada', 'Ana'],
+    ['a changed date', '18', '19'],
+    ['a removed "not"', 'not ', ''],
+    ['an added word', 'the policy', 'the new policy'],
+    ['swapped words', 'the policy, or the budget', 'the budget, or the policy'],
+    ['changed punctuation', 'policy,', 'policy;'],
+    ['changed capitals', 'policy', 'Policy'],
+    ['joined words', 'the policy', 'thepolicy'],
+  ])('drops a quote with %s', async (_, original, changed) => {
+    const quote = strictNotes.replace('\n', ' ')
+    const finding = { ...action, evidence: quote }
+    const accepted = await extract(strictNotes, { actionItems: [finding] })
+    expect(accepted.result).toMatchObject({ status: 'ok' })
+
+    const { result } = await extract(strictNotes, {
+      actionItems: [{ ...finding, evidence: quote.replace(original, changed) }],
+    })
+    expect(result).toMatchObject({
+      status: 'error',
+      error: { reason: 'unsupported_evidence' },
+    })
+  })
+
+  it('drops only the findings that fail and logs counts alone', async () => {
+    const { result, warnings } = await extract(notes, {
+      decisions: [
+        ...expected.decisions,
+        { ...expected.decisions[0], evidence: 'Rapture cancelled the launch.' },
+      ],
+      actionItems: [
+        { ...action, evidence: 'Julian will invent a policy.' },
+        action,
+        { ...action, ownerWording: 'Ada' },
+      ],
+    })
+    expect(result).toMatchObject({ status: 'ok', value: expected })
+    expect(warnings).toEqual([
+      [
+        {
+          source: 'garden',
+          schemaVersion: 1,
+          timestamp: expect.any(String),
+          level: 'warn',
+          service: 'garden-staging',
+          component: 'meeting-notes-extraction',
+          event: 'meeting_notes.extraction_findings_dropped',
+          message: 'meeting_notes.extraction_findings_dropped',
+          decisionsDropped: 1,
+          actionItemsDropped: 2,
+          decisionsKept: 1,
+          actionItemsKept: 1,
+        },
+      ],
+    ])
+  })
+
+  it('fails when every finding is unsupported', async () => {
+    const { result, warnings } = await extract(notes, {
+      decisions: [{ ...expected.decisions[0], evidence: 'private invention' }],
+      actionItems: [{ ...action, ownerWording: 'Ada' }],
+    })
+    expect(result).toMatchObject({
+      status: 'error',
+      error: { reason: 'unsupported_evidence' },
+    })
+    expect(JSON.stringify([result, warnings])).not.toContain('private')
+    expect(warnings).toHaveLength(1)
+  })
+
+  it('accepts an empty answer without a warning', async () => {
+    const { result, warnings } = await extract(notes, {})
+    expect(result).toMatchObject({
+      status: 'ok',
+      value: { decisions: [], actionItems: [] },
+    })
+    expect(warnings).toEqual([])
+  })
+
+  it('keeps the first copy when both spacings occur in the notes', async () => {
+    const first = {
+      ...action,
+      deliverable: 'Send the policy',
+      evidence: 'Julian will send\nthe policy.',
+    }
+    const { result } = await extract(
+      `${first.evidence}\nJulian will send the policy.`,
+      {
+        actionItems: [
+          first,
+          {
+            ...first,
+            deliverable: 'Send  the policy',
+            evidence: 'Julian will send the policy.',
+          },
+        ],
+      },
+    )
+    expect(result).toMatchObject({
+      status: 'ok',
+      value: { actionItems: [first] },
     })
   })
 
@@ -184,19 +378,6 @@ describe('extractMeetingNotes', () => {
     ['empty response', '', 'invalid_output'],
     ['missing fields', { decisions: [] }, 'invalid_output'],
     ['extra fields', { ...expected, approved: true }, 'invalid_output'],
-    [
-      'invented passage',
-      {
-        ...expected,
-        actionItems: [{ ...action, evidence: 'Julian will invent a policy.' }],
-      },
-      'unsupported_evidence',
-    ],
-    [
-      'owner elsewhere in the notes',
-      { ...expected, actionItems: [{ ...action, ownerWording: 'Ada' }] },
-      'unsupported_evidence',
-    ],
   ] as const)(
     'rejects the entire response for %s',
     async (_, response, reason) => {
