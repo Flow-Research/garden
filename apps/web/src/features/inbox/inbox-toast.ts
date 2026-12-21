@@ -20,6 +20,10 @@ export function selectInboxToastItems(
 const seenInboxToastIds = new Set<string>()
 let inboxToastPrimed = false
 
+export function markInboxToastItemsSeen(items: readonly InboxItem[]) {
+  for (const item of items) seenInboxToastIds.add(item.id)
+}
+
 export function subscribeInboxToasts(args: {
   queryClient: QueryClient
   workspaceId: string

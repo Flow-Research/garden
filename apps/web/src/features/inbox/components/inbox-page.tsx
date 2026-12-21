@@ -45,6 +45,7 @@ import {
 import { InboxFooter } from './inbox-footer'
 import { GmailDetail, GmailErrorState, GmailListItem } from './gmail-views'
 import { InboxNotificationDetailV2 } from './inbox-details/inbox-notification-detail'
+import { markInboxToastItemsSeen } from '../inbox-toast'
 
 const NO_INBOX_ITEMS: InboxItem[] = []
 
@@ -534,16 +535,26 @@ export function InboxPage() {
         if (request !== loadMoreRequestRef.current) return
         await queryClient.cancelQueries({ queryKey: inboxKeys.list(wsId) })
         if (request !== loadMoreRequestRef.current) return
+        const current = queryClient.getQueryData<InboxListData>(
+          inboxKeys.list(wsId),
+        )
+        if (!current || current.nextCursor !== cursor) {
+          setInboxLoadingMore(false)
+          return
+        }
+        // Older history loaded with Load more is not a new arrival.
+        markInboxToastItemsSeen(page.items)
         queryClient.setQueryData<InboxListData>(
           inboxKeys.list(wsId),
-          (current) => {
+          (latest) => {
             // A refresh that changed the first page has already moved the
             // cursor; dropping this page lets the next click use the new one.
-            if (!current || current.nextCursor !== cursor) return current
+            if (!latest || latest.nextCursor !== cursor) return latest
             return {
-              items: mergeInboxItems(current.items, page.items),
+              ...latest,
+              items: mergeInboxItems(latest.items, page.items),
               nextCursor: page.nextCursor,
-              pageCount: (current.pageCount ?? 1) + 1,
+              pageCount: (latest.pageCount ?? 1) + 1,
             }
           },
         )

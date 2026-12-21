@@ -1,18 +1,25 @@
 import { QueryClient } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InboxItem } from '@garden/core/types'
+import { ApiError } from '@/lib/api/errors'
 
 const listInbox = vi.hoisted(() => vi.fn())
+const getMeetingApproval = vi.hoisted(() => vi.fn())
 
-vi.mock('@/lib/api', () => ({
-  api: { listInbox },
-}))
+vi.mock('@/lib/api', async () => {
+  const { ApiError } = await import('@/lib/api/errors')
+  return {
+    ApiError,
+    api: { listInbox, getMeetingApproval },
+  }
+})
 
 import {
   deduplicateInboxItems,
   groupInboxItems,
   inboxKeys,
   inboxListOptions,
+  meetingApprovalOptions,
   mergeInboxItems,
 } from './queries'
 
@@ -41,6 +48,7 @@ function inboxItem(overrides: Partial<InboxItem>): InboxItem {
 describe('inbox queries', () => {
   beforeEach(() => {
     listInbox.mockReset()
+    getMeetingApproval.mockReset()
   })
 
   it('loads inbox items for the requested workspace', async () => {
@@ -63,6 +71,7 @@ describe('inbox queries', () => {
       nextCursor: null,
       pageCount: 1,
       firstNextCursor: null,
+      firstPageIds: ['api-item'],
     })
     expect(listInbox).toHaveBeenCalledWith({ workspace_id: 'workspace-1' })
   })
@@ -97,6 +106,7 @@ describe('inbox queries', () => {
       nextCursor: null,
       pageCount: 2,
       firstNextCursor: 'cursor-2b',
+      firstPageIds: ['new-first'],
     })
   })
 
@@ -109,6 +119,7 @@ describe('inbox queries', () => {
       nextCursor: null,
       pageCount: 2,
       firstNextCursor: 'cursor-2',
+      firstPageIds: ['first'],
     })
     listInbox.mockResolvedValueOnce({ items: [fresh], nextCursor: 'cursor-2' })
 
@@ -126,7 +137,90 @@ describe('inbox queries', () => {
       nextCursor: null,
       pageCount: 2,
       firstNextCursor: 'cursor-2',
+      firstPageIds: ['first'],
     })
+  })
+
+  it('replaces refreshed page one cards instead of adding removed ones back', async () => {
+    const client = new QueryClient()
+    const fresh = inboxItem({ id: 'first' })
+    const removed = inboxItem({ id: 'removed' })
+    const older = inboxItem({ id: 'older' })
+    client.setQueryData(inboxKeys.list('workspace-1'), {
+      items: [inboxItem({ id: 'first' }), removed, older],
+      nextCursor: null,
+      pageCount: 2,
+      firstNextCursor: 'cursor-2',
+      firstPageIds: ['first', 'removed'],
+    })
+    listInbox.mockResolvedValueOnce({ items: [fresh], nextCursor: 'cursor-2' })
+
+    const options = inboxListOptions('workspace-1')
+    const result = await options.queryFn!({
+      client,
+      queryKey: options.queryKey,
+      signal: new AbortController().signal,
+      meta: undefined,
+    })
+
+    expect(listInbox).toHaveBeenCalledTimes(1)
+    expect(result.items.map((item) => item.id)).toEqual(['first', 'older'])
+  })
+
+  it('drops older approvals whose review is no longer available', async () => {
+    const client = new QueryClient()
+    const fresh = inboxItem({ id: 'first' })
+    const older = inboxItem({ id: 'older' })
+    const revoked = inboxItem({
+      id: 'meeting_approval:revoked',
+      type: 'meeting_approval',
+      issue_id: null,
+      details: { approval_id: 'revoked-id' },
+    })
+    const kept = inboxItem({
+      id: 'meeting_approval:kept',
+      type: 'meeting_approval',
+      issue_id: null,
+      details: { approval_id: 'kept-id' },
+    })
+    const revokedKey = meetingApprovalOptions(revoked, 'revoked-id').queryKey
+    client.setQueryData(inboxKeys.list('workspace-1'), {
+      items: [inboxItem({ id: 'first' }), older, revoked, kept],
+      nextCursor: null,
+      pageCount: 2,
+      firstNextCursor: 'cursor-2',
+      firstPageIds: ['first'],
+    })
+    client.setQueryData(revokedKey, { body: 'Private notes' })
+    listInbox.mockResolvedValueOnce({ items: [fresh], nextCursor: 'cursor-2' })
+    getMeetingApproval
+      .mockRejectedValueOnce(
+        new ApiError({
+          message: 'Missing',
+          status: 404,
+          statusText: 'Not Found',
+        }),
+      )
+      .mockResolvedValueOnce({ body: 'Still available' })
+
+    const options = inboxListOptions('workspace-1')
+    const result = await options.queryFn!({
+      client,
+      queryKey: options.queryKey,
+      signal: new AbortController().signal,
+      meta: undefined,
+    })
+
+    expect(getMeetingApproval.mock.calls).toEqual([
+      ['revoked-id', expect.anything(), 'workspace-1'],
+      ['kept-id', expect.anything(), 'workspace-1'],
+    ])
+    expect(result.items.map((item) => item.id)).toEqual([
+      'first',
+      'older',
+      'meeting_approval:kept',
+    ])
+    expect(client.getQueryData(revokedKey)).toBeUndefined()
   })
 
   it('merges pages without duplicate cards', () => {
