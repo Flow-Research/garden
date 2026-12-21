@@ -377,24 +377,6 @@ export function MessageToolApprovals({
                 {isResolving ? <Spinner className="mr-1.5 size-3.5" /> : null}
                 Approve
               </ConfirmationAction>
-              {canAlwaysAllow && group.permissionRequestId ? (
-                <ConfirmationAction
-                  variant="secondary"
-                  onClick={async () => {
-                    const { alwaysAllowPermissionRequest } = await import(
-                      '@/lib/api/chat-threads'
-                    )
-                    await alwaysAllowPermissionRequest({
-                      permissionRequestId: group.permissionRequestId!,
-                    })
-                    // Resolve the approval after setting the grant
-                    await onResolve(group, true)
-                  }}
-                  disabled={isResolving}
-                >
-                  Always allow
-                </ConfirmationAction>
-              ) : null}
             </ConfirmationActions>
           </Confirmation>
         )

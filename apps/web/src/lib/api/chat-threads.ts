@@ -151,20 +151,6 @@ export async function openChatForIssue(args: {
   })
 }
 
-/**
- * Sets a persistent "allow" grant for the tool that triggered this approval
- * and resolves the pending request as approved.  Only workspace owners/admins
- * with permissionManage can call this.
- */
-export function alwaysAllowPermissionRequest(args: {
-  permissionRequestId: string
-}): Promise<{ ok: boolean }> {
-  return getApiTransport().request(
-    `/api/permission-requests/${args.permissionRequestId}/always-allow`,
-    { method: 'POST' },
-  )
-}
-
 export function resolveToolApproval(args: {
   approved: boolean
   threadId: string
