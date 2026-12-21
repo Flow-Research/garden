@@ -488,7 +488,7 @@ Samuel decided on 21 Dec 2026 that fixtures live in `packages/eval-fixtures`, no
 **4. How the runner is pointed at the eval copy. Decided: allow the eval target and localhost.**
 The shared URL check in `packages/evals/src/index.ts` accepts the dedicated eval Worker and loopback. It refuses Garden dev.
 
-**5. Seed the Brain directly, or through Garden's upload path? (phase 3). Owned by the evals team.**
+**5. Seed the Brain directly, or through Garden's upload path? (phase 3) Owned by the evals team.**
 Proposed: write Brain nodes directly through `@garden/brain` with fixed content. Uploading through Garden runs model extraction, which gives different nodes on each run. Evals that test ingestion should upload their own file inside the trial.
 
 `addItem` needs an embedding for every node, and the GitHub runner has no Workers AI binding. So the fixtures store precomputed vectors. They must come from the model the deployed Worker uses, Workers AI `@cf/baai/bge-small-en-v1.5` (`packages/brain/src/services/Embeddings.ts:5`). They must never come from `LocalEmbeddings`, which uses `Xenova/all-MiniLM-L6-v2` (`packages/brain/src/services/LocalEmbeddings.ts:7`). Both models return 384 numbers (`Embeddings.ts:4`), so the Brain's dimension check would accept the wrong model's vectors. Search would then quietly return poor matches, and nothing would fail.
@@ -676,8 +676,8 @@ Read each decision's entry for the reason.
 ### Still open
 
 - **Two repeats not proved:** Done-when check 10 has not been run. `packages/evals/promptfooconfig.yaml:35` sets `repeat: 1`. Run 50740238954 had one repeat of each of two different tasks, so it does not prove that two repeats of one task get separate IDs.
-- **Step timeout margin still needs measurement-based adjustment:** decision 12's margin is still the five-minute starting value, `STEP_MARGIN_MS = 300_000` (`packages/evals/src/promptfoo/nightly-config.ts:12`). Reset times in six `run-*.log` evidence files range from 10,809 to 15,768 ms. Someone still needs to set the margin from these measurements.
-- **Queued forever:** an issue run whose workflow fails before its first turn stays queued. PR #612 fixed the cause that exposed this behavior, missing agent permissions, but it did not fix the stuck status. Nothing moves the run to a failed state.
+- **Step timeout margin not set from measurements:** decision 12's margin is still the five-minute starting value, `STEP_MARGIN_MS = 300_000` (`packages/evals/src/promptfoo/nightly-config.ts:12`). Across the 16 trials in the eight Evals runs from 16 to 21 Dec 2026 that reached a reset, resets took 9,987 to 15,768 ms. Someone still needs to set the margin from these measurements.
+- **Queued forever:** an issue run whose workflow fails before its first turn stays queued. [PR #612](https://github.com/Flow-Research/garden/pull/612) fixed the cause that exposed this behavior, missing agent permissions, but it did not fix the stuck status. Nothing moves the run to a failed state.
 
 The first fully green run was Evals run 50740238954 on 21 Dec 2026.
 
