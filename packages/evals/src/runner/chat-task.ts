@@ -163,11 +163,16 @@ export async function runChatTask(input: {
       threadId: thread.id,
       assistantResponseDigest: responseDigest(turn.text),
     })
-    const checks = yield* gradeChatTask({
-      task: input.task.definition,
-      threadId: thread.id,
-      response: turn.text,
-    })
+    const checks = yield* Result.await(
+      gradeChatTask({
+        task: input.task.definition,
+        threadId: thread.id,
+        response: turn.text,
+        deadlineAt,
+        fetch: input.config.fetch,
+        signal: input.config.signal,
+      }),
+    )
     const outcome = checks.every((check) => check.passed) ? 'passed' : 'failed'
     const report = chatTrialReportSchema.safeParse({
       reportId: randomUUID(),
@@ -219,7 +224,7 @@ export function createInvalidChatTrialReport(input: {
     ...(input.error.runId ? { runId: input.error.runId } : {}),
     recordedAt: new Date().toISOString(),
     outcome: 'invalid',
-    checks: [],
+    checks: input.error.checks ?? [],
     invalidReason: input.error.invalidReason,
     diagnostic: {
       stage: input.error.stage,

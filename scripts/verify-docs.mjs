@@ -112,7 +112,9 @@ const today = Date.now()
 
 for (const file of pages) {
   const rel = path.relative(process.cwd(), file)
-  const text = readFileSync(file, 'utf8')
+  // Normalize Windows/HFS line endings so the LF-based frontmatter, fence, and
+  // link patterns behave the same on every checkout.
+  const text = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n')
   const frontmatter = readFrontmatter(text)
 
   if (!frontmatter) {

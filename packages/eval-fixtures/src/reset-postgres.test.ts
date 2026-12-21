@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import {
+  AgentPermissionsSchema,
+  DEFAULT_AGENT_PERMISSIONS,
+} from '@garden/core/agents/permissions'
 import { schema } from '@garden/db'
 import { startTestDb } from '@garden/db/testing'
 import { eq, sql } from 'drizzle-orm'
@@ -176,6 +180,14 @@ it('repeats the reset without changing counts, trial IDs or the eval account', a
     ).toEqual([{ id: trial.workspaceId }])
     expect(await db.select({ id: schema.agent.id }).from(schema.agent)).toEqual(
       [{ id: trial.agentId }],
+    )
+    const [agent] = await db
+      .select({ permissions: schema.agent.permissions })
+      .from(schema.agent)
+      .where(eq(schema.agent.id, trial.agentId))
+    expect(agent?.permissions).toEqual(DEFAULT_AGENT_PERMISSIONS)
+    expect(AgentPermissionsSchema.safeParse(agent?.permissions).success).toBe(
+      true,
     )
     expect(
       await db.$count(schema.account, eq(schema.account.id, account.id)),
