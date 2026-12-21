@@ -20,7 +20,10 @@ import {
 } from '@/lib/server/google-calendar-reader'
 import { failureFields } from '@/lib/server/meeting-source/failure-fields'
 import { publishPendingMeetingApprovals } from '@/lib/server/meeting-source/publish-approval'
-import { planMeeting } from '@/lib/server/meeting-source/plan'
+import {
+  calendarNotesAttachmentNearMissMetrics,
+  planMeeting,
+} from '@/lib/server/meeting-source/plan'
 import { writeMeeting } from '@/lib/server/meeting-source/write-meeting'
 import { readMeetingNotes } from '@/lib/server/meeting-source/read-notes'
 import {
@@ -862,6 +865,15 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
         for (const event of events) {
           if (event.status !== 'cancelled' && skipped.has(event.id)) continue
           const plan = planMeeting(event, owner.userId, membersByEmail)
+          const nearMissMetrics = calendarNotesAttachmentNearMissMetrics(event)
+          if (nearMissMetrics.nearMissCount > 0)
+            logger.info('calendar_sync.notes_attachment_near_miss', {
+              nearMissCount: nearMissMetrics.nearMissCount,
+              withMeetTnfmCalendarParamCount:
+                nearMissMetrics.withMeetTnfmCalendarParamCount,
+              anyWithMeetTnfmCalendarParam:
+                nearMissMetrics.anyWithMeetTnfmCalendarParam,
+            })
           const organizerEmail = event.organizer?.email?.toLowerCase()
           const organizerId =
             organizerEmail === undefined
