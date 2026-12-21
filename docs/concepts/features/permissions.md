@@ -56,7 +56,16 @@ Older planning documents used `ask_always`, `ask_on_risky`, and `never_ask`. Tho
 
 ## The runtime turns trust levels into approvals
 
-`packages/agent-runtime/src/runtime-mcp-controller.ts` wraps each MCP tool with a `needsApproval` check. For a connector call, it looks up the capability's risk class, then takes the trust level from the agent's tool grant, else its connection grant, else the risk-based default that Executor and the Connectors page use (`resolveEffectiveTrust`), so read tools do not raise stale approval cards. Calls routed through Executor are resolved to their connector first and then checked the same way.
+`packages/agent-runtime/src/runtime-mcp-controller.ts` wraps each MCP tool with a `needsApproval` check. For a connector call, it looks up the capability's risk class, then takes the trust level from the agent's tool grant, else its connection grant, else the risk-based default that Executor and the Connectors page use (`resolveEffectiveTrust`), so read tools do not raise stale approval cards.
+
+Executor tool calls are resolved to their connector first and checked the same way. The preflight check fails closed:
+
+- **Unregistered Executor slugs** require approval — no tool runs without a Garden connector mapping.
+- **Missing capability rows** at call time require approval — a tool added after sync or from an unregistered source cannot run silently.
+- **Unparsed code references** (bracket/destructured/mixed calls the regex parser misses) require approval — the parser is not the enforcement boundary.
+- **Executor admin tools** (`policies.create`, `policies.update`, `policies.remove`) carry SDK `annotations.requiresApproval` and are gated through the same pause/resume mechanism.
+
+The model cannot self-approve an Executor tool pause. `ExecutorMcpSession.forwardModelResumeToOwner` returns `execution_forbidden`, so only a Garden-recorded button press on the browser approval card can approve. Chat message consent does not count.
 
 An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
 
@@ -78,6 +87,12 @@ Garden has two ways to run code. They do not share files.
 `createExecuteTool` builds the codemode tool in `packages/agent-runtime/src/chat-sub-agent-tools.ts` and `automation-run-sub-agent.ts`. The sandbox tools live in `packages/agent-runtime/src/sandbox-tools.ts`. The [execution runtimes](../architecture/execution-runtimes.md) page explains both.
 
 Codemode matters for permissions because its inner tool calls are not outer model tool calls. AI SDK `needsApproval` never sees them, so a tool that may pause for approval must not be reachable only from inside codemode.
+
+## Automations: run_id FK safety
+
+Automations use a different run ledger than issues. The `permission_request.run_id` column references `issue_run.id`, so an automation run ID would cause a FK violation. The runtime verifies the run ID exists in `issue_run` before inserting a permission request. If it does not exist, `run_id` is stored as `null`. This means an automation's approved tool call is not scoped to its run — the approval reuses the 60-second window and matches by agent + capability + args instead.
+
+The simplest safe behavior: an unapproved tool call in an automation never runs. The approval card surfaces through the same path, and the person who owns the automation or has `permissionManage` can approve it. Automations without a person watching them block until the approval expires (the tool returns a timeout/error), or until someone opens the thread and approves.
 
 ## The target is one policy module at the Executor boundary
 
