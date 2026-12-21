@@ -12,7 +12,10 @@ import {
 } from '@executor-js/sdk/core'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { capturePostHogEvent } from '@/lib/posthog-server'
-import { syncCapabilities, revokeConnectorCapabilityAccess } from '@/lib/server/capability-sync'
+import {
+  syncCapabilities,
+  revokeConnectorCapabilityAccess,
+} from '@/lib/server/capability-sync'
 import {
   isConnectionBroken,
   markMirrorDegraded,

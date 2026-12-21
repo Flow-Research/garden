@@ -229,7 +229,6 @@ export function MessageToolApprovals({
   resolvedApprovalIds,
   resolvedPermissionRequestIds,
   resolvingToolCallIds,
-  canAlwaysAllow,
 }: {
   debugMode: boolean
   message: ChatUiMessage
@@ -241,7 +240,6 @@ export function MessageToolApprovals({
    */
   resolvedPermissionRequestIds: ReadonlySet<string>
   resolvingToolCallIds: string[]
-  canAlwaysAllow?: boolean
 }) {
   const groups = message.parts.reduce<ApprovalGroup[]>((acc, part) => {
     if (!isToolUIPart(part)) {

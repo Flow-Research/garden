@@ -54,6 +54,21 @@ Grants attach a trust level to a capability. `permission_grant` and `connection_
 
 Older planning documents used `ask_always`, `ask_on_risky`, and `never_ask`. Those names do not exist in the code. A future product setting for connector posture must compile down to per-capability `auto`, `allow`, or `ask` rows.
 
+## Sync keeps history and follows risk changes
+
+`apps/web/src/lib/server/capability-sync.ts` owns capability rows and the grants that hang off them. It never deletes a capability row: resolved requests and `tool_call_audit` rows keep pointing at it, so a tool that disappears or a connection that is removed leaves its history readable.
+
+What changes when a tool's exposure changes:
+
+| Change                               | Grants                                                                   | Open requests              | Capability row |
+| ------------------------------------ | ------------------------------------------------------------------------ | -------------------------- | -------------- |
+| Risk class rises                     | Grants looser than the new default are reset to that default              | Approved reusable ones expire | Kept        |
+| Risk class drops                     | Kept                                                                      | Kept                        | Kept           |
+| Tool disappears from the connector    | Revoked for this workspace's agents                                       | Pending ones expire         | Kept           |
+| Connection or integration removed     | Revoked for this workspace's agents                                       | Pending ones expire         | Kept           |
+
+A reusable approval is honoured only while its `expiresAt` is in the future. Every grant and request update is scoped to agents in the workspace that owns the connection.
+
 ## The runtime turns trust levels into approvals
 
 `packages/agent-runtime/src/runtime-mcp-controller.ts` wraps each MCP tool with a `needsApproval` check. For a connector call, it looks up the capability's risk class, then takes the trust level from the agent's tool grant, else its connection grant, else the risk-based default that Executor and the Connectors page use (`resolveEffectiveTrust`), so read tools do not raise stale approval cards.
