@@ -1,13 +1,15 @@
 import { Effect, Schema } from 'effect'
-import { and, eq, inArray, notInArray } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { getConnectorById } from '@garden/connectors'
 import { isMcpConnector, isNativeConnector } from '@garden/connectors/sdk'
 import {
+  RISK_CLASSES,
   canonicalJsonString,
   defaultTrustLevelForRisk,
+  type PermissionTrustLevel,
   type RiskClass,
 } from '@garden/connectors/capabilities'
-import { getDb, schema } from './db'
+import { getDb, schema, type Db } from './db'
 import { appEnv } from './env'
 import { loadExecutorCatalog } from './executor-runtime'
 import { createGardenLogger } from '@garden/observability/logger'
@@ -156,12 +158,22 @@ const seedDefaultPermissionGrants = Effect.fn(
   })
 })
 
-const deleteStaleCapabilityDependencies = Effect.fn(
-  'CapabilitySync.deleteStaleDependencies',
-)(function* (staleCapabilityIds: string[], workspaceId: string) {
-  if (staleCapabilityIds.length === 0) return
+const TRUST_STRICTNESS: Record<PermissionTrustLevel, number> = {
+  auto: 0,
+  allow: 1,
+  ask: 2,
+}
 
-  const db = yield* Effect.tryPromise({
+const trustStrictness = (trustLevel: string) =>
+  TRUST_STRICTNESS[trustLevel as PermissionTrustLevel] ?? TRUST_STRICTNESS.ask
+
+const riskRank = (riskClass: string | null) => {
+  const index = RISK_CLASSES.indexOf((riskClass ?? 'destructive') as RiskClass)
+  return index === -1 ? RISK_CLASSES.length - 1 : index
+}
+
+const openCapabilityDb = Effect.fn('CapabilitySync.openDb')(function* () {
+  return yield* Effect.tryPromise({
     try: async () => getDb(appEnv),
     catch: (cause) =>
       new CapabilitySyncError({
@@ -169,17 +181,45 @@ const deleteStaleCapabilityDependencies = Effect.fn(
         message: errorMessage(cause, 'Failed to open the capability database'),
       }),
   })
+})
+
+const loadWorkspaceAgentIds = Effect.fn('CapabilitySync.workspaceAgents')(
+  function* (db: Db, workspaceId: string) {
+    const agents = yield* Effect.tryPromise({
+      try: async () =>
+        db
+          .select({ id: schema.agent.id })
+          .from(schema.agent)
+          .where(eq(schema.agent.workspaceId, workspaceId)),
+      catch: (cause) =>
+        new CapabilitySyncError({
+          code: 'database_failed',
+          message: errorMessage(
+            cause,
+            'Failed to load workspace agents for capability cleanup',
+          ),
+        }),
+    })
+    return agents.map((agent) => agent.id)
+  },
+)
+
+/**
+ * Tool disappearance or integration removal revokes workspace-local grants
+ * and drops unresolved requests, while capability rows, resolved requests, and
+ * audit history stay intact for provenance (#600).
+ */
+const revokeStaleCapabilityAccess = Effect.fn(
+  'CapabilitySync.revokeStaleAccess',
+)(function* (staleCapabilityIds: string[], workspaceId: string) {
+  if (staleCapabilityIds.length === 0) return
+
+  const db = yield* openCapabilityDb()
+  const workspaceAgentIds = yield* loadWorkspaceAgentIds(db, workspaceId)
+  if (workspaceAgentIds.length === 0) return
+
   yield* Effect.tryPromise({
     try: async () => {
-      // Scope every delete to this workspace so we never reach into
-      // another workspace's grants, requests, or audit history.
-      const workspaceAgents = await db
-        .select({ id: schema.agent.id })
-        .from(schema.agent)
-        .where(eq(schema.agent.workspaceId, workspaceId))
-      const workspaceAgentIds = workspaceAgents.map((a) => a.id)
-      if (workspaceAgentIds.length === 0) return
-
       await db
         .delete(schema.permissionGrant)
         .where(
@@ -189,30 +229,13 @@ const deleteStaleCapabilityDependencies = Effect.fn(
           ),
         )
       await db
-        .delete(schema.permissionRequest)
+        .update(schema.permissionRequest)
+        .set({ expiresAt: new Date() })
         .where(
           and(
-            inArray(
-              schema.permissionRequest.capabilityId,
-              staleCapabilityIds,
-            ),
+            inArray(schema.permissionRequest.capabilityId, staleCapabilityIds),
             inArray(schema.permissionRequest.agentId, workspaceAgentIds),
-          ),
-        )
-      await db
-        .delete(schema.toolCallAudit)
-        .where(
-          and(
-            inArray(schema.toolCallAudit.capabilityId, staleCapabilityIds),
-            inArray(schema.toolCallAudit.agentId, workspaceAgentIds),
-          ),
-        )
-      await db
-        .delete(schema.invocationLog)
-        .where(
-          and(
-            inArray(schema.invocationLog.capabilityId, staleCapabilityIds),
-            inArray(schema.invocationLog.agentId, workspaceAgentIds),
+            eq(schema.permissionRequest.status, 'pending'),
           ),
         )
     },
@@ -221,8 +244,99 @@ const deleteStaleCapabilityDependencies = Effect.fn(
         code: 'database_failed',
         message: errorMessage(
           cause,
-          'Failed to prune stale capability dependencies',
+          'Failed to revoke stale capability access',
         ),
+      }),
+  })
+})
+
+/**
+ * A risk increase invalidates looser grants for this workspace's agents and
+ * expires reusable approvals, so a tool that became destructive cannot keep
+ * running under its old read/write trust (#600).
+ */
+const resetGrantsForRiskIncrease = Effect.fn(
+  'CapabilitySync.resetGrantsForRiskIncrease',
+)(function* (args: {
+  capabilityRisks: Array<{ id: string; riskClass: string }>
+  workspaceId: string
+}) {
+  if (args.capabilityRisks.length === 0) return
+
+  const db = yield* openCapabilityDb()
+  const workspaceAgentIds = yield* loadWorkspaceAgentIds(db, args.workspaceId)
+  if (workspaceAgentIds.length === 0) return
+
+  const capabilityIds = args.capabilityRisks.map((entry) => entry.id)
+  const riskByCapability = new Map(
+    args.capabilityRisks.map((entry) => [entry.id, entry.riskClass]),
+  )
+  const grants = yield* Effect.tryPromise({
+    try: async () =>
+      db
+        .select({
+          agentId: schema.permissionGrant.agentId,
+          capabilityId: schema.permissionGrant.capabilityId,
+          trustLevel: schema.permissionGrant.trustLevel,
+        })
+        .from(schema.permissionGrant)
+        .where(
+          and(
+            inArray(schema.permissionGrant.capabilityId, capabilityIds),
+            inArray(schema.permissionGrant.agentId, workspaceAgentIds),
+          ),
+        ),
+    catch: (cause) =>
+      new CapabilitySyncError({
+        code: 'database_failed',
+        message: errorMessage(cause, 'Failed to load grants for risk reset'),
+      }),
+  })
+
+  const updates = grants.flatMap((grant) => {
+    const riskClass = riskByCapability.get(grant.capabilityId)
+    if (!riskClass) return []
+    const nextTrust = defaultTrustLevelForRisk(riskClass)
+    if (trustStrictness(grant.trustLevel) >= trustStrictness(nextTrust)) {
+      return []
+    }
+    return [
+      {
+        agentId: grant.agentId,
+        capabilityId: grant.capabilityId,
+        trustLevel: nextTrust,
+      },
+    ]
+  })
+
+  yield* Effect.tryPromise({
+    try: async () => {
+      for (const update of updates) {
+        await db
+          .update(schema.permissionGrant)
+          .set({ trustLevel: update.trustLevel })
+          .where(
+            and(
+              eq(schema.permissionGrant.agentId, update.agentId),
+              eq(schema.permissionGrant.capabilityId, update.capabilityId),
+            ),
+          )
+      }
+      await db
+        .update(schema.permissionRequest)
+        .set({ expiresAt: new Date() })
+        .where(
+          and(
+            inArray(schema.permissionRequest.capabilityId, capabilityIds),
+            inArray(schema.permissionRequest.agentId, workspaceAgentIds),
+            eq(schema.permissionRequest.status, 'approved'),
+          ),
+        )
+    },
+    catch: (cause) =>
+      new CapabilitySyncError({
+        code: 'database_failed',
+        message: errorMessage(cause, 'Failed to reset grants after risk rise'),
       }),
   })
 })
@@ -388,17 +502,28 @@ const persistCapabilityRows = Effect.fn('CapabilitySync.persist')(
     workspaceId: string
   }) {
     const { connectorId, capabilityRows, userId, workspaceId } = args
-    const db = yield* Effect.tryPromise({
-      try: async () => getDb(appEnv),
-      catch: (cause) =>
-        new CapabilitySyncError({
-          code: 'database_failed',
-          message: errorMessage(
-            cause,
-            'Failed to open the capability database',
-          ),
-        }),
-    })
+    const db = yield* openCapabilityDb()
+    const loadCapabilities = () =>
+      Effect.tryPromise({
+        try: async () =>
+          db
+            .select({
+              id: schema.capability.id,
+              name: schema.capability.name,
+              riskClass: schema.capability.riskClass,
+            })
+            .from(schema.capability)
+            .where(eq(schema.capability.connectorType, connectorId)),
+        catch: (cause) =>
+          new CapabilitySyncError({
+            code: 'database_failed',
+            message: errorMessage(
+              cause,
+              `Failed to load existing capabilities for ${connectorId}`,
+            ),
+          }),
+      })
+    const previousCapabilities = yield* loadCapabilities()
     yield* Effect.forEach(
       capabilityRows,
       (capability) =>
@@ -434,57 +559,47 @@ const persistCapabilityRows = Effect.fn('CapabilitySync.persist')(
     )
 
     const toolNames = capabilityRows.map((capability) => capability.name)
-    const existingCapabilities = yield* Effect.tryPromise({
-      try: async () =>
-        db
-          .select({
-            id: schema.capability.id,
-            name: schema.capability.name,
-            riskClass: schema.capability.riskClass,
-          })
-          .from(schema.capability)
-          .where(eq(schema.capability.connectorType, connectorId)),
-      catch: (cause) =>
-        new CapabilitySyncError({
-          code: 'database_failed',
-          message: errorMessage(
-            cause,
-            `Failed to load existing capabilities for ${connectorId}`,
-          ),
-        }),
-    })
+    const liveCapabilities = yield* loadCapabilities()
 
-    if (capabilityRows.length === 0 && existingCapabilities.length > 0) {
+    if (capabilityRows.length === 0 && previousCapabilities.length > 0) {
       yield* Effect.sync(() =>
         logger.warn('capability_sync.empty_prune_refused', { connectorId }),
       )
       return
     }
 
-    const staleCapabilityIds = existingCapabilities
+    const newRiskByName = new Map(
+      capabilityRows.map((capability) => [
+        capability.name,
+        capability.riskClass,
+      ]),
+    )
+    const riskIncreaseCapabilities = previousCapabilities.flatMap(
+      (capability) => {
+        const nextRisk = newRiskByName.get(capability.name)
+        if (
+          nextRisk === undefined ||
+          riskRank(nextRisk) <= riskRank(capability.riskClass)
+        ) {
+          return []
+        }
+        return [{ id: capability.id, riskClass: nextRisk }]
+      },
+    )
+    yield* resetGrantsForRiskIncrease({
+      capabilityRisks: riskIncreaseCapabilities,
+      workspaceId,
+    })
+
+    // Keep capability rows when a tool disappears: they carry audit history
+    // and stay the key for resolved permission requests (#600).
+    const staleCapabilityIds = previousCapabilities
       .filter((capability) => !toolNames.includes(capability.name))
       .map((capability) => capability.id)
-    yield* deleteStaleCapabilityDependencies(staleCapabilityIds, workspaceId)
-
-    if (staleCapabilityIds.length > 0) {
-      yield* Effect.tryPromise({
-        try: async () =>
-          db
-            .delete(schema.capability)
-            .where(inArray(schema.capability.id, staleCapabilityIds)),
-        catch: (cause) =>
-          new CapabilitySyncError({
-            code: 'database_failed',
-            message: errorMessage(
-              cause,
-              `Failed to prune stale capabilities for ${connectorId}`,
-            ),
-          }),
-      })
-    }
+    yield* revokeStaleCapabilityAccess(staleCapabilityIds, workspaceId)
 
     yield* seedDefaultPermissionGrants({
-      capabilities: existingCapabilities
+      capabilities: liveCapabilities
         .filter((capability) => !staleCapabilityIds.includes(capability.id))
         .map((capability) => ({
           id: capability.id,
