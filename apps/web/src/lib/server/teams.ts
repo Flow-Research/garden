@@ -905,7 +905,9 @@ export async function removeTeamMember(args: {
         // Re-check the actor's management grant against the same locked Team
         // ownership that governs the removal. A non-manager Team owner who
         // passed the route guard before a concurrent transfer must not use the
-        // stale ownership snapshot to remove a membership.
+        // stale ownership snapshot to remove a membership. `FOR SHARE`
+        // serializes with a concurrent workspace membership removal: the grant
+        // only holds while the `member` row survives this transaction.
         const [actorWorkspaceMembership] = await tx
           .select({ role: schema.member.role })
           .from(schema.member)
@@ -915,9 +917,11 @@ export async function removeTeamMember(args: {
               eq(schema.member.userId, args.actorUserId),
             ),
           )
+          .for('share')
         const actorCanManage =
-          isWorkspaceManager(actorWorkspaceMembership?.role) ||
-          team.ownerUserId === args.actorUserId
+          actorWorkspaceMembership !== undefined &&
+          (isWorkspaceManager(actorWorkspaceMembership.role) ||
+            team.ownerUserId === args.actorUserId)
         if (!actorCanManage) return { kind: 'access_denied' }
 
         const [membership] = await tx
