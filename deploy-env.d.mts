@@ -3,3 +3,7 @@ export function optionalCredentialPairIsConfigured(
   clientId: string,
   clientSecret: string,
 ): boolean
+
+export function validateOptionalDiscordCredentials(
+  env: Record<string, string | undefined>,
+): void
