@@ -70,7 +70,11 @@ describe('planMeeting', () => {
       key: 'gcal:calendar-uid@google.com',
       memberUserIds: [ada.id, tunde.id],
     })
-    expect(organizerCopy).toMatchObject({ isOrganizer: true })
+    expect(organizerCopy).toMatchObject({
+      isOrganizer: true,
+      organizerUserId: ada.id,
+    })
+    expect(guestCopy).toMatchObject({ organizerUserId: ada.id })
     expect(guestCopy).toEqual({ ...organizerCopy, isOrganizer: false })
   })
 
@@ -275,6 +279,7 @@ describe('planMeeting', () => {
     expect(planMeeting(event, ada.id, members)).toMatchObject({
       kind: 'meeting',
       memberUserIds: [tunde.id],
+      organizerUserId: null,
       externalCount: 1,
     })
     expect(

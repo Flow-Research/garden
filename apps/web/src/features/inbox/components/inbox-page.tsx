@@ -10,6 +10,7 @@ import { useWorkspaceId } from '@garden/app-state/hooks'
 import {
   inboxKeys,
   inboxListOptions,
+  meetingApprovalOptions,
   groupInboxItems,
   type InboxThread,
 } from '@/lib/inbox/queries'
@@ -681,6 +682,15 @@ export function InboxPage() {
             item={thread.summary}
             eventCount={thread.items.length}
             isSelected={thread.id === selectedThread?.id}
+            onPreload={() => {
+              const item = thread.summary
+              const approvalId = item.details?.approval_id
+              if (item.type === 'meeting_approval' && approvalId) {
+                void queryClient.prefetchQuery(
+                  meetingApprovalOptions(item, approvalId),
+                )
+              }
+            }}
             onClick={() => handleSelect(thread)}
             onArchive={() => handleArchive(thread)}
           />

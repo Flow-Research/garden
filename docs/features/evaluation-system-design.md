@@ -232,7 +232,9 @@ record the cookie or raw API responses.
 
 The deadline is the total trial budget. Each API request uses the remaining
 budget. A live run at the deadline is invalid. The runner requests cancellation
-through the public API and keeps the run ID for follow-up. The cancellation
+through the public API and keeps the run ID for follow-up. The invalid report
+names the run's last status at the deadline and, when Garden does not confirm
+that the run stopped, its last status after the cancel request. The cancellation
 request for an issue uses one poll interval. If the chat turn does not end
 cleanly, the report identifies the thread for follow-up.
 
@@ -794,6 +796,8 @@ queries it needs.
   product schema before the report contract is stable.
 
 ## Implementation plan
+
+In [the eval-copy spec](../specs/eval-copy.md), design phases 1 and 2 (the contract and two-task slice) are groundwork for eval-copy phase 1, which runs on its own target. Design phase 3, the first task bank, maps to eval-copy phase 2. The nightly run in design phase 4 is already in eval-copy phase 1; the rest of design phase 4 and all of phase 5 have no eval-copy phase. Eval-copy phase 3, the context system, has no phase in this design.
 
 ### Phase 1: establish the contract
 

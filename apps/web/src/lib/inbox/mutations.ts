@@ -4,6 +4,18 @@ import { inboxKeys } from './queries'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import type { InboxItem } from '@garden/core/types'
 
+/**
+ * Rolls back one field on entries still in the list. A full snapshot would
+ * reinsert cards a later update removed, such as a resolved meeting approval.
+ */
+const restore =
+  (prev: InboxItem[] | undefined, field: 'read' | 'archived') =>
+  (old: InboxItem[] | undefined) =>
+    old?.map((item) => {
+      const before = prev?.find((entry) => entry.id === item.id)
+      return before ? { ...item, [field]: before[field] } : item
+    })
+
 export function useMarkInboxRead() {
   const qc = useQueryClient()
   const wsId = useWorkspaceId()
@@ -25,7 +37,7 @@ export function useMarkInboxRead() {
       return { prev }
     },
     onError: (_err, _id, ctx) => {
-      if (ctx?.prev) qc.setQueryData(listKey, ctx.prev)
+      qc.setQueryData<InboxItem[]>(listKey, restore(ctx?.prev, 'read'))
     },
     onSuccess: () => {
       qc.invalidateQueries({
@@ -58,7 +70,7 @@ export function useArchiveInbox() {
       return { prev }
     },
     onError: (_err, _id, ctx) => {
-      if (ctx?.prev) qc.setQueryData(listKey, ctx.prev)
+      qc.setQueryData<InboxItem[]>(listKey, restore(ctx?.prev, 'archived'))
     },
     onSuccess: () => {
       qc.invalidateQueries({
@@ -84,7 +96,7 @@ export function useMarkAllInboxRead() {
       return { prev }
     },
     onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) qc.setQueryData(listKey, ctx.prev)
+      qc.setQueryData<InboxItem[]>(listKey, restore(ctx?.prev, 'read'))
     },
     onSuccess: () => {
       qc.invalidateQueries({
