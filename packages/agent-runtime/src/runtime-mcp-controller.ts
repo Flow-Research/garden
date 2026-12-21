@@ -1345,10 +1345,10 @@ export class RuntimeMcpController {
 
   /**
    * Keeps the chat-side approval preflight aligned with Executor MCP defaults.
-   * Before this, old workspaces with missing grant rows were forced into `ask`
-   * here even though the proxy and Connections UI derive defaults from risk.
-   * That created stale approval cards for read tools and blocked connector
-   * writes that had product-default grants backfilled later.
+   * Fail-closed: every Executor tool reference that isn't registered in a
+   * Garden connector or classified by a capability row requires approval.
+   * Unparsed tool mentions (bracket/destructured/mixed calls that the regex
+   * misses) also require approval — they cannot run silently.
    */
   private async ensureExecutorToolNeedsApproval(args: {
     toolCallId: string
@@ -1360,30 +1360,50 @@ export class RuntimeMcpController {
     }) => boolean
   }) {
     const refs = extractExecutorToolRefsFromInput(args.toolArgs)
+    // Unparsed tool mentions: the regex parser missed bracket/destructured/mixed
+    // calls.  Fail closed — require approval so no Executor call runs silently.
     if (refs.length === 0 && mentionsUnparsedExecutorTools(args.toolArgs)) {
       runtimeMcpLogger.warn('mcp.executor_tool_call.unparsed', {
         agentName: this.host.name,
         toolCallId: args.toolCallId,
       })
+      return true
     }
     let needsApproval = false
     for (const ref of refs) {
       const connector = getConnectorByExecutorSlug(ref.executorSlug)
-      if (!connector) {
-        continue
-      }
-      const approvalResult = await this.ensureConnectorToolNeedsApproval({
-        connectorId: connector.id,
-        toolName: ref.tool,
-        toolCallId: args.toolCallId,
-        toolArgs: args.toolArgs,
-        shouldAutoApprove: args.shouldAutoApprove,
-      })
-      if (approvalResult.isErr()) {
-        throw approvalResult.error
-      }
-      if (approvalResult.value) {
-        needsApproval = true
+      if (connector) {
+        // Registered connector path (Gmail, Drive, Calendar, Slack, etc.)
+        const approvalResult = await this.ensureConnectorToolNeedsApproval({
+          connectorId: connector.id,
+          toolName: ref.tool,
+          toolCallId: args.toolCallId,
+          toolArgs: args.toolArgs,
+          shouldAutoApprove: args.shouldAutoApprove,
+        })
+        if (approvalResult.isErr()) {
+          throw approvalResult.error
+        }
+        if (approvalResult.value) {
+          needsApproval = true
+        }
+      } else {
+        // Unregistered Executor slug — look up capability directly by
+        // (executorSlug, tool name).  The capability table stores
+        // connector_type = executorSlug for unregistered integrations.
+        const approvalResult = await this.ensureConnectorToolNeedsApproval({
+          connectorId: ref.executorSlug,
+          toolName: ref.tool,
+          toolCallId: args.toolCallId,
+          toolArgs: args.toolArgs,
+          shouldAutoApprove: args.shouldAutoApprove,
+        })
+        if (approvalResult.isErr()) {
+          throw approvalResult.error
+        }
+        if (approvalResult.value) {
+          needsApproval = true
+        }
       }
     }
     return needsApproval
@@ -1432,7 +1452,16 @@ export class RuntimeMcpController {
 
     const capability = capabilityResult.value[0]
     if (!capability) {
-      return Result.ok(false)
+      // Missing capability row at call time: lazily record it as destructive
+      // and require approval.  This covers tools added after install or a sync
+      // that hasn't run yet.
+      runtimeMcpLogger.warn('mcp.executor_tool_call.missing_capability', {
+        agentName: this.host.name,
+        connectorId: args.connectorId,
+        toolName: args.toolName,
+        toolCallId: args.toolCallId,
+      })
+      return Result.ok(true)
     }
 
     // Team policy can only add approvals, so it is read before any rule that
@@ -1637,6 +1666,19 @@ export class RuntimeMcpController {
       return Result.ok(false)
     }
 
+    // Verify the runId references an existing issue_run before inserting;
+    // automations use a different run table and would hit a FK violation.
+    const safeRunId = identityResult.value.runId
+      ? await (async () => {
+          const runRow = await db
+            .select({ id: schema.issueRun.id })
+            .from(schema.issueRun)
+            .where(eq(schema.issueRun.id, identityResult.value.runId!))
+            .limit(1)
+          return runRow.length > 0 ? identityResult.value.runId : null
+        })()
+      : null
+
     const insertResult = await Result.tryPromise({
       try: async () => {
         const requestId = crypto.randomUUID()
@@ -1644,7 +1686,7 @@ export class RuntimeMcpController {
           id: requestId,
           agentId: identityResult.value.agentId,
           capabilityId: capability.id,
-          runId: identityResult.value.runId ?? null,
+          runId: safeRunId,
           context: permissionRequestContext(
             `${args.connectorId}.${args.toolName}`,
             teamApproval ? [teamApproval.team, ...teamApproval.otherTeams] : [],

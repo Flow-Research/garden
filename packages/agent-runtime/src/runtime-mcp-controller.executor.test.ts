@@ -235,13 +235,66 @@ describe('executor tool approval gate (integration)', () => {
     }
   })
 
-  it('ignores unmapped integrations instead of blocking', async () => {
+  it('requires approval for unmapped integrations (fail closed)', async () => {
     const seeded = await seedBase('ask')
     try {
       const controller = makeController(seeded)
       const result = await needsApprovalForExecute(
         controller,
         UNKNOWN_CODE,
+        `call-${randomUUID()}`,
+      )
+      // Unregistered Executor slugs must require approval — no tool runs silently.
+      expect(result).toBe(true)
+    } finally {
+      await cleanupSeeded(seeded)
+    }
+  })
+
+  it('asks when a registered connector tool has no capability row yet', async () => {
+    const seeded = await seedBase('ask')
+    try {
+      // Point the capability at a different tool so gmail.users.messages.send
+      // has no capability row.  The preflight must fail closed.
+      await testDb.db
+        .update(schema.capability)
+        .set({ name: 'gmail.users.messages.send' })
+        .where(eq(schema.capability.id, seeded.capabilityId))
+      const controller = makeController(seeded)
+      const result = await needsApprovalForExecute(
+        controller,
+        GMAIL_LIST_CODE,
+        `call-${randomUUID()}`,
+      )
+      expect(result).toBe(true)
+    } finally {
+      await cleanupSeeded(seeded)
+    }
+  })
+
+  it('does not let unparsed Executor calls run silently', async () => {
+    const seeded = await seedBase('ask')
+    try {
+      const controller = makeController(seeded)
+      // Bracket/destructured access the regex parser cannot parse.
+      const result = await needsApprovalForExecute(
+        controller,
+        `const g = tools.google_gmail.user.gmail; await g['gmail.users.messages.send']({})`,
+        `call-${randomUUID()}`,
+      )
+      expect(result).toBe(true)
+    } finally {
+      await cleanupSeeded(seeded)
+    }
+  })
+
+  it('control: a read tool with an allow grant does not ask', async () => {
+    const seeded = await seedBase('allow')
+    try {
+      const controller = makeController(seeded)
+      const result = await needsApprovalForExecute(
+        controller,
+        GMAIL_LIST_CODE,
         `call-${randomUUID()}`,
       )
       expect(result).toBe(false)

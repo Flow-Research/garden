@@ -146,6 +146,9 @@ export function isChatToolAllowed(
  * Checks the connectors an Executor call names against Team policy. The
  * Executor tool is visible whenever the Connections area is on, so a blocked
  * connector or risk class can only be caught once the call's code names it.
+ * Unregistered Executor slugs are evaluated against a null connectorId (the
+ * Team policy target still carries the connections area and blocks if the
+ * area is turned off).
  */
 export function evaluateExecutorCallTeamPolicy(
   teamPolicy: EffectiveTeamAgentPolicy,
@@ -153,11 +156,10 @@ export function evaluateExecutorCallTeamPolicy(
 ): ToolPermissionDecision {
   for (const ref of extractExecutorToolRefsFromInput(input)) {
     const connector = getConnectorByExecutorSlug(ref.executorSlug)
-    if (!connector) continue
     const decision = evaluateTeamToolPolicy(teamPolicy, {
       area: 'connections',
-      connectorId: connector.id,
-      riskClass: connector.tools[ref.tool]?.riskClass ?? null,
+      connectorId: connector?.id ?? null,
+      riskClass: connector?.tools[ref.tool]?.riskClass ?? null,
     })
     if (!decision.allowed) return decision
   }
