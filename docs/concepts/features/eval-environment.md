@@ -36,7 +36,7 @@ In scope:
 
 Out of scope here, and specified in the spec:
 
-- the test company and Brain seeding (phase 2).
+- the test company and Brain seeding (phase 3).
 
 ## What the user sees
 
