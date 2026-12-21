@@ -1,6 +1,7 @@
 import { defineConnector } from '../sdk.ts'
 
-const calendarReadonlyScope = 'https://www.googleapis.com/auth/calendar.readonly'
+const calendarReadonlyScope =
+  'https://www.googleapis.com/auth/calendar.readonly'
 const calendarEventsScope = 'https://www.googleapis.com/auth/calendar.events'
 
 export default defineConnector({

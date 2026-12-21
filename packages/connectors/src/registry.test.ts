@@ -69,7 +69,9 @@ describe('connectorRegistry', () => {
   })
 
   it('maps executor slugs back to garden connectors', () => {
-    expect(getConnectorByExecutorSlug('google_calendar')?.id).toBe('google-calendar')
+    expect(getConnectorByExecutorSlug('google_calendar')?.id).toBe(
+      'google-calendar',
+    )
     expect(getConnectorByExecutorSlug('google_gmail')?.id).toBe('gmail')
     expect(getConnectorByExecutorSlug('google_drive')?.id).toBe('google-drive')
     expect(getConnectorByExecutorSlug('slack')?.id).toBe('slack')
