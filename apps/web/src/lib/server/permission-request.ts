@@ -21,7 +21,11 @@ type ConnectorWritePermissionRequestRow = PermissionRequestRow & {
 export class PermissionRequestServiceError extends TaggedError(
   'PermissionRequestServiceError',
 )<{
-  code: 'database_failed' | 'hash_failed' | 'permission_request_not_found'
+  code:
+    | 'database_failed'
+    | 'hash_failed'
+    | 'permission_request_not_found'
+    | 'permission_request_conflict'
   status: number
   message: string
   cause?: unknown
@@ -284,17 +288,10 @@ export async function resolveConnectorWritePermissionRequests(
   if (matchingRequestsResult.isErr())
     return Result.err(matchingRequestsResult.error)
 
-  const matchingRequests = matchingRequestsResult.value
-  const matchingRequestIds = matchingRequests.map((request) => request.id)
+  const matchingRequestIds = matchingRequestsResult.value.map(
+    (request) => request.id,
+  )
   const resolvedAt = new Date()
-  const auditRowsResult = await buildResolutionAuditRows({
-    requests: matchingRequests,
-    workspaceId: input.workspaceId,
-    approved: input.approved,
-  })
-  if (auditRowsResult.isErr()) return Result.err(auditRowsResult.error)
-
-  const auditRows = auditRowsResult.value
   const updateResult = await Result.tryPromise({
     try: async () =>
       input.db.transaction(async (tx) => {
@@ -305,14 +302,45 @@ export async function resolveConnectorWritePermissionRequests(
             resolvedBy: input.actorUserId,
             resolvedAt,
           })
-          .where(inArray(schema.permissionRequest.id, matchingRequestIds))
+          .where(
+            and(
+              inArray(schema.permissionRequest.id, matchingRequestIds),
+              eq(schema.permissionRequest.status, 'pending'),
+            ),
+          )
           .returning({
+            agentId: schema.permissionRequest.agentId,
             argsJson: schema.permissionRequest.argsJson,
             capabilityId: schema.permissionRequest.capabilityId,
             toolCallId: schema.permissionRequest.toolCallId,
           })
-        if (auditRows.length > 0) {
-          await tx.insert(schema.toolCallAudit).values(auditRows)
+        if (updated.length !== matchingRequestIds.length) {
+          throw new PermissionRequestServiceError({
+            code: 'permission_request_conflict',
+            status: 409,
+            message: 'Permission request was already resolved',
+          })
+        }
+
+        const auditRowsResult = await buildResolutionAuditRows({
+          requests: updated.flatMap((request) =>
+            request.capabilityId
+              ? [
+                  {
+                    agentId: request.agentId,
+                    argsJson: request.argsJson,
+                    capabilityId: request.capabilityId,
+                    toolCallId: request.toolCallId,
+                  },
+                ]
+              : [],
+          ),
+          workspaceId: input.workspaceId,
+          approved: input.approved,
+        })
+        if (auditRowsResult.isErr()) throw auditRowsResult.error
+        if (auditRowsResult.value.length > 0) {
+          await tx.insert(schema.toolCallAudit).values(auditRowsResult.value)
         }
         return updated
       }),

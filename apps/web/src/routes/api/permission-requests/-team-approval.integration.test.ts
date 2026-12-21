@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
@@ -131,6 +131,82 @@ describe('Team owner approvals (integration)', () => {
     })
     expect(response.status).toBe(200)
     expect(await statusOf(requestId)).toBe('approved')
+  })
+
+  it('lets only one concurrent resolution commit and writes one audit row', async () => {
+    const { fixture, requestId } = await seed()
+    const locker = await testDb.pool.connect()
+    await locker.query('begin')
+    await locker.query(
+      'select id from permission_request where id = $1 for update',
+      [requestId],
+    )
+
+    const resolve = (userId: string) => {
+      const url = `https://garden.test/api/permission-requests/${requestId}/resolve`
+      const request = jsonRequest(url, fixture.workspaceId, 'POST', {
+        approved: true,
+      })
+      return handlerFor(
+        ResolveRoute,
+        'POST',
+      )(
+        invocation(
+          makeContext({
+            testDb,
+            userId,
+            role: userId === fixture.adminId ? 'admin' : 'owner',
+            request,
+          }),
+          request,
+          { id: requestId },
+          url,
+        ),
+      )
+    }
+
+    let waiters = 0
+    let responses: Response[] = []
+    try {
+      const first = resolve(fixture.ownerId)
+      const second = resolve(fixture.adminId)
+      for (let attempt = 0; attempt < 500; attempt++) {
+        const waiting = await testDb.pool.query(
+          "select pid from pg_stat_activity where datname=current_database() and wait_event_type='Lock' and query like '%update%permission_request%' and pid <> pg_backend_pid()",
+        )
+        waiters = waiting.rowCount ?? 0
+        if (waiters >= 2) break
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 10))
+      }
+      await locker.query('rollback')
+      responses = await Promise.all([first, second])
+    } finally {
+      await locker.query('rollback').then(
+        () => undefined,
+        () => undefined,
+      )
+      locker.release()
+    }
+
+    expect(waiters).toBeGreaterThanOrEqual(2)
+    expect(responses.map((response) => response.status).sort()).toEqual([
+      200, 409,
+    ])
+    expect(await statusOf(requestId)).toBe('approved')
+
+    const audits = await testDb.db
+      .select({
+        resultStatus: schema.toolCallAudit.resultStatus,
+        error: schema.toolCallAudit.error,
+      })
+      .from(schema.toolCallAudit)
+      .where(
+        and(
+          eq(schema.toolCallAudit.workspaceId, fixture.workspaceId),
+          eq(schema.toolCallAudit.agentId, fixture.activeAgentId),
+        ),
+      )
+    expect(audits).toEqual([{ resultStatus: 'approved', error: null }])
   })
 
   it('follows an ownership transfer to the new owner', async () => {
