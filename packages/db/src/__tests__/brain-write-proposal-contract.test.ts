@@ -6,6 +6,8 @@ const decision = {
   claim: 'Adopt weekly incident review.',
   kind: 'decision' as const,
   sourceMeetingItemId: 'meeting-1',
+  sourceDocumentKey: 'gdrive:file-1',
+  sourceDocumentRevision: 'revision-1',
   supportingPassage: 'The team agreed to review incidents every Friday.',
   links: {
     decidedByItemId: 'person-1',

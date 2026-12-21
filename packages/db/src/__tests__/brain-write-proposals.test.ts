@@ -43,6 +43,8 @@ describe('brain write proposal idempotency (integration)', () => {
           confidence: 0.4,
           scope: { kind: 'org' },
           sourceMeetingItemId: 'meeting-1',
+          sourceDocumentKey: 'gdrive:file-1',
+          sourceDocumentRevision: 'revision-1',
           supportingPassage: 'The team agreed during the meeting.',
           links: { decidedByItemId: null, aboutProjectItemId: null },
           reviewVersion: 0,

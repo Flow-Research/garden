@@ -3,6 +3,7 @@ import { Effect, Exit, Cause, Result as EffectResult } from 'effect'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { schema, type Db } from '@/lib/server/db'
+import { readMeetingDecisionSource } from './decision-source'
 
 const DECISION_EDGES = [
   ['DECIDED_IN', 'sourceMeetingItemId'],
@@ -50,6 +51,17 @@ export const publishBrainDecision = async ({
     .limit(1)
 
   if (job === undefined) return 'skipped'
+  const sourceMeetingItemId = job.proposal.sourceMeetingItemId
+  const sourceDocumentKey = job.proposal.sourceDocumentKey
+  const sourceDocumentRevision = job.proposal.sourceDocumentRevision
+  const supportingPassage = job.proposal.supportingPassage
+  if (
+    sourceMeetingItemId === null ||
+    sourceDocumentKey === null ||
+    sourceDocumentRevision === null ||
+    supportingPassage === null
+  )
+    return 'skipped'
 
   const reviewerId = job.proposal.assignedReviewerId
   if (reviewerId === null) return 'skipped'
@@ -81,23 +93,18 @@ export const publishBrainDecision = async ({
   const canCleanupCanonical = existingResult.success === null
   const exit = await Effect.runPromiseExit(
     Effect.gen(function* () {
-      const source = yield* brain.read(
-        ItemId.make(job.proposal.sourceMeetingItemId ?? ''),
-        WorkspaceId.make(job.proposal.workspaceId),
-        {
+      const source = yield* readMeetingDecisionSource({
+        brain,
+        workspaceId: job.proposal.workspaceId,
+        meetingId: sourceMeetingItemId,
+        documentKey: sourceDocumentKey,
+        documentRevision: sourceDocumentRevision,
+        supportingPassage,
+        viewer: {
           userId: reviewerId,
           teamIds: new Set(reviewerTeams.map(({ teamId }) => teamId)),
         },
-      )
-      if (
-        source === null ||
-        source.type !== 'meeting' ||
-        source.scope === undefined
-      ) {
-        return yield* Effect.fail(
-          new Error('approved decision source is unavailable'),
-        )
-      }
+      })
       const linkTargets = [
         { id: links?.decidedByItemId, type: 'person' },
         { id: links?.aboutProjectItemId, type: 'project' },
@@ -134,9 +141,7 @@ export const publishBrainDecision = async ({
 
       for (const [edge, field] of DECISION_EDGES) {
         const target =
-          field === 'sourceMeetingItemId'
-            ? job.proposal.sourceMeetingItemId
-            : links?.[field]
+          field === 'sourceMeetingItemId' ? sourceMeetingItemId : links?.[field]
         if (target !== null && target !== undefined) {
           yield* brain.linkItems({
             tenantId: WorkspaceId.make(job.proposal.workspaceId),

@@ -868,11 +868,7 @@ async function computeInboxSourceItems(args: {
   for (const proposal of pendingBrainProposals) {
     const ref = parseBrainWriteBackRunId(proposal.runId)
     const run = ref === null ? undefined : runOwnerById.get(ref.id)
-    const reviewerUserId =
-      proposal.assignedReviewerId ??
-      (proposal.scope.kind === 'user'
-        ? proposal.scope.userId
-        : run?.ownerUserId)
+    const reviewerUserId = proposal.assignedReviewerId
     if (reviewerUserId !== userId) continue
     sources.push({
       key: `brain_proposal:${proposal.id}`,
@@ -895,6 +891,12 @@ async function computeInboxSourceItems(args: {
         ...(proposal.sourceMeetingItemId === null
           ? {}
           : { source_meeting_item_id: proposal.sourceMeetingItemId }),
+        ...(proposal.sourceDocumentKey === null
+          ? {}
+          : { source_document_key: proposal.sourceDocumentKey }),
+        ...(proposal.sourceDocumentRevision === null
+          ? {}
+          : { source_document_revision: proposal.sourceDocumentRevision }),
         ...(proposal.supportingPassage === null
           ? {}
           : { supporting_passage: proposal.supportingPassage }),

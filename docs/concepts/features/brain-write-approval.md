@@ -2,8 +2,8 @@
 title: Human approval for Brain write-back
 description: How Garden reviews, edits, and publishes decisions proposed by agent runs.
 status: current
-owner: "@KolarDev"
-last_reviewed: 2026-12-16
+owner: '@KolarDev'
+last_reviewed: 2026-12-21
 ---
 
 ## What the feature does
@@ -26,12 +26,13 @@ In scope:
 - Carry optional `DECIDED_BY` and `ABOUT` links with the proposal.
 - Route the proposal only to an eligible assigned reviewer.
 - Allow the reviewer to edit the decision text and links before approval.
-- Recheck source access and the reviewed version at approval and publication.
+- Track the source notes Document key and Brain revision with each proposal.
+- Recheck source Document access, audience, and revision at approval and publication.
 - Publish a Brain item with type `decision` and links through `linkItems`.
 - Record the approver and approval time on the proposal and Brain item.
 - Retry the same approved version without another approval.
 - Keep the decision no wider than its source.
-- Reuse the approval record for C8 task publishing.
+- Keep reviewer assignment and approval attribution reusable by C8.
 
 Out of scope:
 
@@ -39,6 +40,7 @@ Out of scope:
 - Editing an approved decision through the proposal flow.
 - Automatic inference of missing project or decision-maker links.
 - Changing the existing behavior of recognized non-decision kinds.
+- C8 meeting extraction and Task-specific proposal fields or publication.
 
 ## What the user sees
 
@@ -56,9 +58,9 @@ The saved item uses the Brain item model and the core relationships documented i
 
 ## Data and permissions
 
-Decision proposals store the source Meeting, supporting passage, edited decision text, optional decision-maker and project targets, assigned reviewer, approved version, and publication state. The approval record stores the approver and approval time.
+Decision proposals store the source Meeting, source notes Document key and revision, supporting passage, edited decision text, optional decision-maker and project targets, assigned reviewer, approved version, and publication state. The approval record stores the approver and approval time.
 
-The run owner is the default reviewer only when they can read the source. No other user can approve or reject the proposal. Garden checks source access again before approval and publication. The resulting Brain scope cannot be wider than the source Meeting scope.
+The run owner is the default reviewer only when they can read the source. The proposal row can carry an explicit reviewer for automated producers without a run owner; only that reviewer can approve or reject. Garden checks the source Meeting and notes Document access and revision again before approval and publication. The resulting Brain scope is the intersection of the Meeting and notes Document audiences.
 
 The proposal and publish job are committed in one Postgres transaction. Brain writes occur through the publisher and use a stable operation identity so retries create one decision and one set of links. A failed link write must not leave a searchable partial decision.
 
@@ -75,4 +77,5 @@ Proof must cover high-confidence decisions, unknown kinds, reviewer assignment, 
 - Run the local Brain integration path to prove that a link failure removes the
   canonical decision before the retry becomes searchable.
 - Keep the approval record generic so C8 can publish Tasks through the same
-  review contract.
+  review contract. C8 still needs to add its Task discriminator, task-specific
+  fields, and task publication job/dispatcher.

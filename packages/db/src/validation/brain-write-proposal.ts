@@ -19,6 +19,8 @@ export const brainWriteProposalPayloadSchema = z.discriminatedUnion(
         claim: z.string().trim().min(1).max(2000),
         kind: z.literal('decision'),
         sourceMeetingItemId: brainItemIdSchema,
+        sourceDocumentKey: brainItemIdSchema,
+        sourceDocumentRevision: brainItemIdSchema,
         supportingPassage: z.string().trim().min(1).max(10000),
         links: decisionLinksSchema,
       })

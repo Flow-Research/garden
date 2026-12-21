@@ -209,6 +209,13 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
           </p>
         </div>
       )}
+      {proposalType === 'decision' && (
+        <p className="text-xs text-muted-foreground">
+          Saved visibility follows the people who can read both the Meeting and
+          its notes. Garden checks access and the notes revision again on
+          approval.
+        </p>
+      )}
       {editing ? (
         <div className="space-y-2">
           <Textarea

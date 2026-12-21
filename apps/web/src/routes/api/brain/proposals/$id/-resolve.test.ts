@@ -216,6 +216,19 @@ describe('resolveBrainProposal user scope', () => {
     expect(mockAddText).not.toHaveBeenCalled()
   })
 
+  it('leaves an unassigned proposal unavailable for approval', async () => {
+    const { db, updates } = fakeDb({
+      ...proposalRow(),
+      assignedReviewerId: null,
+    })
+
+    const response = await postResolve({ db, userId: ownerId })
+
+    expect(response.status).toBe(404)
+    expect(updates).toHaveLength(0)
+    expect(mockAddText).not.toHaveBeenCalled()
+  })
+
   it('does not write to the brain when a concurrent approve already claimed the row', async () => {
     const { db, updates } = fakeDb(proposalRow(), {
       claimedRows: [],

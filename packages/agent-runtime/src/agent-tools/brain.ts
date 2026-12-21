@@ -240,6 +240,8 @@ const toHit = (raw: {
     assigneeAgentId?: string
     summary?: string
     body?: string
+    canonical?: { type: string; value: string }
+    revision?: string
   }
   score: number
   cite?: string
@@ -255,6 +257,10 @@ const toHit = (raw: {
     ? {}
     : { assigneeAgentId: raw.item.assigneeAgentId }),
   ...(raw.item.summary === undefined ? {} : { summary: raw.item.summary }),
+  ...(raw.item.canonical === undefined
+    ? {}
+    : { canonical: raw.item.canonical }),
+  ...(raw.item.revision === undefined ? {} : { revision: raw.item.revision }),
   ...(raw.item.body === undefined
     ? {}
     : { body: raw.item.body.slice(0, MAX_HIT_BODY_CHARS) }),
@@ -271,6 +277,8 @@ const toNeighborhoodItem = (item: {
   assigneeAgentId?: string
   summary?: string
   body?: string
+  canonical?: { type: string; value: string }
+  revision?: string
 }) => ({
   id: item.id,
   label: item.label,
@@ -281,6 +289,8 @@ const toNeighborhoodItem = (item: {
     ? {}
     : { assigneeAgentId: item.assigneeAgentId }),
   ...(item.summary === undefined ? {} : { summary: item.summary }),
+  ...(item.canonical === undefined ? {} : { canonical: item.canonical }),
+  ...(item.revision === undefined ? {} : { revision: item.revision }),
   ...(item.body === undefined
     ? {}
     : { body: item.body.slice(0, MAX_HIT_BODY_CHARS) }),

@@ -4,6 +4,7 @@ import { Effect } from 'effect'
 import { and, eq } from 'drizzle-orm'
 import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { orgScope, userScope } from '@garden/brain/domain/scope'
+import { canViewScope } from '@garden/brain/domain/scope'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import {
@@ -56,7 +57,7 @@ export const BRAIN_WRITE_BACK_SYSTEM_PROMPT = [
   '4. Is it a decision, fact, rule, owner, definition, or gotcha?',
   'Never propose task status, task mechanics, intermediate tool output, or a restatement of what the run was asked to do.',
   'Search the brain first with brain_search. If the knowledge already exists, do not propose a duplicate.',
-  `Propose each durable item once with propose_brain_item, giving the claim in one or two sentences, a kind such as ${RECOGNIZED_BRAIN_WRITE_BACK_KINDS.join(', ')}, a confidence between 0 and 1, and whether the claim is sensitive or private. Decisions always go to human review; unknown kinds also go to review.`,
+  `Propose each durable item once with propose_brain_item, giving the claim in one or two sentences, a kind such as ${RECOGNIZED_BRAIN_WRITE_BACK_KINDS.join(', ')}, a confidence between 0 and 1, and whether the claim is sensitive or private. Decisions always go to human review; unknown kinds also go to review. For a meeting decision, use brain_search and brain_neighborhood to find the source Meeting's linked notes Document. Pass its canonical.value as sourceDocumentKey, its current revision as sourceDocumentRevision, and the exact supporting passage from its body.`,
   'Suggest scope per proposal: org unless the knowledge is about a person or their preferences, which is user scope.',
   'After at most three proposals, finish with one line saying what you proposed, or that you proposed nothing.',
 ].join('\n')
@@ -137,6 +138,8 @@ const proposeInputSchema = z
         'Use decision for a meeting decision; otherwise use knowledge.',
       ),
     sourceMeetingItemId: z.string().trim().min(1).optional(),
+    sourceDocumentKey: z.string().trim().min(1).optional(),
+    sourceDocumentRevision: z.string().trim().min(1).optional(),
     supportingPassage: z.string().trim().min(1).max(10000).optional(),
     links: z
       .object({
@@ -226,13 +229,21 @@ export function createBrainWriteBackTools(
         return { ok: false, error: 'Decision kind and proposal type disagree.' }
       }
       const proposalKind = isDecisionKind ? 'decision' : input.kind
-      let decisionSourceMeetingItemId: string | undefined
+      let decisionSource:
+        | {
+            meetingId: string
+            documentKey: string
+            documentRevision: string
+          }
+        | undefined
       if (proposalType === 'decision') {
         const payload = brainWriteProposalPayloadSchema.safeParse({
           proposalType,
           claim: input.claim,
           kind: proposalKind,
           sourceMeetingItemId: input.sourceMeetingItemId,
+          sourceDocumentKey: input.sourceDocumentKey,
+          sourceDocumentRevision: input.sourceDocumentRevision,
           supportingPassage: input.supportingPassage,
           links: input.links,
         })
@@ -240,7 +251,11 @@ export function createBrainWriteBackTools(
           return { ok: false, error: 'Invalid decision proposal.' }
         if (payload.data.proposalType !== 'decision')
           return { ok: false, error: 'Invalid decision proposal.' }
-        decisionSourceMeetingItemId = payload.data.sourceMeetingItemId
+        decisionSource = {
+          meetingId: payload.data.sourceMeetingItemId,
+          documentKey: payload.data.sourceDocumentKey,
+          documentRevision: payload.data.sourceDocumentRevision,
+        }
       }
       if (scope === 'user' && context.userId === undefined) {
         return { ok: true, action: 'skipped' }
@@ -274,13 +289,13 @@ export function createBrainWriteBackTools(
         if (searchContext === null)
           return { ok: false, error: 'Brain read is not permitted.' }
         if (proposalType === 'decision') {
-          const sourceMeetingItemId = decisionSourceMeetingItemId
-          if (sourceMeetingItemId === undefined)
+          if (decisionSource === undefined)
             return { ok: false, error: 'Invalid decision proposal.' }
+          const source = decisionSource
           const sourceMeeting = await Effect.runPromise(
             Effect.flatMap(Brain, (brain) =>
               brain.read(
-                ItemId.make(sourceMeetingItemId),
+                ItemId.make(source.meetingId),
                 WorkspaceId.make(context.workspaceId),
                 brainToolViewer(searchContext),
               ),
@@ -296,6 +311,46 @@ export function createBrainWriteBackTools(
             return {
               ok: false,
               error: 'Decision source meeting is not readable.',
+            }
+          const sourceDocument = await Effect.runPromise(
+            Effect.flatMap(Brain, (brain) =>
+              Effect.gen(function* () {
+                const document = yield* brain.readNoteByCanonicalKey({
+                  tenantId: WorkspaceId.make(context.workspaceId),
+                  key: source.documentKey,
+                  type: 'document',
+                  canonicalType: 'gdrive',
+                })
+                if (
+                  document === null ||
+                  document.revision !== source.documentRevision ||
+                  document.scope === undefined ||
+                  !canViewScope(
+                    document.scope,
+                    brainToolViewer(searchContext),
+                  ) ||
+                  !document.body?.includes(input.supportingPassage ?? '')
+                )
+                  return null
+                const neighborhood = yield* brain.neighborhood({
+                  tenantId: WorkspaceId.make(context.workspaceId),
+                  itemId: sourceMeeting.id,
+                  edge: 'HAS_NOTES',
+                  direction: 'outgoing',
+                  viewer: brainToolViewer(searchContext),
+                })
+                return neighborhood.edges.some(
+                  (edge) => edge.to === document.id,
+                )
+                  ? document
+                  : null
+              }),
+            ).pipe(Effect.provide(layer)),
+          )
+          if (sourceDocument === null)
+            return {
+              ok: false,
+              error: 'Decision source notes are not readable or have changed.',
             }
         }
         const duplicateCheck = await Effect.runPromise(
@@ -402,6 +457,8 @@ export function createBrainWriteBackTools(
             ...(proposalType === 'decision'
               ? {
                   sourceMeetingItemId: input.sourceMeetingItemId,
+                  sourceDocumentKey: input.sourceDocumentKey,
+                  sourceDocumentRevision: input.sourceDocumentRevision,
                   supportingPassage: input.supportingPassage,
                   links: input.links,
                 }

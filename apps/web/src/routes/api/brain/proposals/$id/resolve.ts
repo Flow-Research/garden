@@ -13,6 +13,7 @@ import { schema, type Db } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import type { AppEnv } from '@/lib/server/env'
 import { parseJsonBody } from '@/lib/server/validation/common'
+import { readMeetingDecisionSource } from '@/lib/server/brain-publish/decision-source'
 
 const resolveBodySchema = z
   .object({
@@ -71,16 +72,7 @@ export const resolveBrainProposal = async ({
     return json({ error: 'Proposal not found' }, 404)
   }
 
-  if (
-    row.assignedReviewerId !== null &&
-    row.assignedReviewerId !== workspaceContext.session.user.id
-  ) {
-    return json({ error: 'Proposal not found' }, 404)
-  }
-  if (
-    row.proposalType === 'decision' &&
-    row.assignedReviewerId !== workspaceContext.session.user.id
-  ) {
+  if (row.assignedReviewerId !== workspaceContext.session.user.id) {
     return json({ error: 'Proposal not found' }, 404)
   }
 
@@ -130,26 +122,34 @@ export const resolveBrainProposal = async ({
           eq(schema.teamMember.userId, workspaceContext.session.user.id),
         ),
       )
+    if (
+      row.sourceMeetingItemId === null ||
+      row.sourceDocumentKey === null ||
+      row.sourceDocumentRevision === null ||
+      row.supportingPassage === null
+    ) {
+      return json({ error: 'The source notes version is unavailable' }, 409)
+    }
     const sourceResult = await Effect.runPromise(
       Effect.result(
         Effect.flatMap(Brain, (brain) =>
-          brain.read(
-            ItemId.make(row.sourceMeetingItemId ?? ''),
-            WorkspaceId.make(workspaceContext.workspaceId),
-            {
+          readMeetingDecisionSource({
+            brain,
+            workspaceId: workspaceContext.workspaceId,
+            meetingId: row.sourceMeetingItemId,
+            documentKey: row.sourceDocumentKey,
+            documentRevision: row.sourceDocumentRevision,
+            supportingPassage: row.supportingPassage,
+            viewer: {
               userId: workspaceContext.session.user.id,
               teamIds: new Set(teamRows.map(({ teamId }) => teamId)),
             },
-          ),
+          }),
         ).pipe(Effect.provide(activeApproveLayer)),
       ),
     )
-    if (
-      EffectResult.isFailure(sourceResult) ||
-      sourceResult.success === null ||
-      sourceResult.success.type !== 'meeting'
-    ) {
-      return json({ error: 'The source meeting is no longer available' }, 403)
+    if (EffectResult.isFailure(sourceResult)) {
+      return json({ error: 'The source meeting notes changed or are unavailable' }, 403)
     }
     const linkTargets = [
       { id: row.links?.decidedByItemId, type: 'person' },

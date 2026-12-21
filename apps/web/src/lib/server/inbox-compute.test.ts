@@ -114,6 +114,7 @@ describe('inbox recipient scoping (integration)', () => {
       claimHash: 'hash-1',
       claim: 'Refund replies lead with the decision.',
       kind: 'rule',
+      assignedReviewerId: ownerUserId,
       confidence: 0.6,
       scope: { kind: 'org' },
       status: 'pending',

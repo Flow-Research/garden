@@ -103,6 +103,8 @@ export const brainWriteProposal = pgTable(
       .notNull(),
     evidence: jsonb('evidence').$type<readonly string[]>(),
     sourceMeetingItemId: text('source_meeting_item_id'),
+    sourceDocumentKey: text('source_document_key'),
+    sourceDocumentRevision: text('source_document_revision'),
     supportingPassage: text('supporting_passage'),
     links: jsonb('links').$type<{
       decidedByItemId: string | null

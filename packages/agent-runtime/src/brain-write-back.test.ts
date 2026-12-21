@@ -111,6 +111,36 @@ describe('createBrainWriteBackTools user scope without user context', () => {
     warn.mockRestore()
   })
 
+  it('requires source notes provenance before reviewing a decision', async () => {
+    const tools = createBrainWriteBackTools({
+      env: {},
+      ai: { run: async () => ({ data: [] }) },
+      files: { get: async () => null },
+      databaseUrl: 'postgres://test:test@localhost:5432/test',
+      getContext: () => ({
+        workspaceId: 'workspace-1',
+        agentId: 'agent-1',
+        runId: 'run-1',
+        userId: 'owner-1',
+      }),
+    })
+
+    const result = await execute(tools.propose_brain_item, {
+      claim: 'Keep notes private until approval.',
+      kind: 'decision',
+      proposalType: 'decision',
+      sourceMeetingItemId: 'meeting-1',
+      supportingPassage: 'Notes remain private until an admin approves.',
+      links: { decidedByItemId: null, aboutProjectItemId: null },
+      confidence: 0.99,
+      sensitive: false,
+    })
+
+    expect(result).toEqual({ ok: false, error: 'Invalid decision proposal.' })
+    expect(mockAddText).not.toHaveBeenCalled()
+    expect(mockGetPooledDb).not.toHaveBeenCalled()
+  })
+
   it('skips a claim differing only in surrounding whitespace', async () => {
     const { Effect } = await import('effect')
     mockSearch.mockReturnValue(
