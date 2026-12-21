@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import type * as runtimeDb from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import type { IssueRunEnv } from './run-service'
@@ -17,7 +18,7 @@ const testDbRef = vi.hoisted(() => ({ url: '', db: undefined as unknown }))
 // The issue services open a pooled client from its database URL; hand it the
 // testcontainer's client so no second pool outlives the container.
 vi.mock('@garden/db/runtime', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@garden/db/runtime')>()
+  const actual = await importOriginal<typeof runtimeDb>()
   return {
     ...actual,
     getPooledDb: (connectionString: string) =>
@@ -163,6 +164,24 @@ describe('agent issue tools Team visibility (integration)', () => {
     expect(await listAs(s.workspaceId, s.adminId)).toEqual(
       [...s.teamIssueIds, s.workspaceIssueId].sort(),
     )
+  })
+
+  it('hides workspace and Team issues when workspace membership ends', async () => {
+    const s = await seedScenario()
+    await testDb.db
+      .delete(schema.member)
+      .where(eq(schema.member.userId, s.memberId))
+
+    expect(await listAs(s.workspaceId, s.memberId)).toEqual([])
+    for (const issueIdOrIdentifier of [s.workspaceIssueId, s.teamIssueIds[0]]) {
+      const result = await readIssue({
+        databaseUrl: testDb.databaseUrl,
+        workspaceId: s.workspaceId,
+        viewerUserId: s.memberId,
+        issueIdOrIdentifier,
+      })
+      expect(result.isErr() && result.error.code).toBe('issue_not_found')
+    }
   })
 
   it('reads a Team issue for a Team member and refuses a workspace member outside the Team', async () => {

@@ -116,6 +116,30 @@ describe('Google Calendar reader', () => {
     })
   })
 
+  it('preserves Calendar attachment file URLs for internal diagnostics', async () => {
+    const attachment = {
+      fileId: 'notes-file',
+      fileUrl: 'https://calendar.example/event?usp=meet_tnfm_calendar',
+      title: 'Calendar attachment',
+      mimeType: 'application/vnd.google-apps.document',
+    }
+    const executor = fakeExecutor(
+      Effect.succeed(
+        ToolResult.ok({ items: [{ id: 'event', attachments: [attachment] }] }),
+      ),
+    )
+
+    await expect(
+      Effect.runPromise(
+        makeGoogleCalendarReader(executor).listEvents(calendarId, {
+          timeMin: windowStart,
+        }),
+      ),
+    ).resolves.toMatchObject({
+      value: { items: [{ attachments: [attachment] }] },
+    })
+  })
+
   it('uses the same base options for paged incremental reads', async () => {
     const executor = fakeExecutor(
       Effect.succeed(ToolResult.ok({ nextSyncToken: 'new' })),
