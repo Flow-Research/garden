@@ -19,6 +19,7 @@ import {
   notifyNotesChange,
   type NotesVersion,
   retireApprovalKey,
+  retireDecisionProposals,
 } from './notes-change'
 import { removeEmails } from './plan'
 
@@ -702,6 +703,12 @@ export const detachSnapshot = Effect.fn('MeetingNotes.detachSnapshot')(
         // can still find the snapshot after the attachment row is gone.
         await retireApprovalKey(tx, workspaceId, fileId, meetingKey)
         if (!(await hasPublishedParent(tx, workspaceId, fileId))) {
+          await retireDecisionProposals(
+            tx,
+            workspaceId,
+            canonicalValue,
+            undefined,
+          )
           await Effect.runPromise(
             brain.deleteItemByKey({ tenantId: workspaceId, canonicalValue }),
           )
@@ -723,7 +730,14 @@ export const detachSnapshot = Effect.fn('MeetingNotes.detachSnapshot')(
             type: 'meeting',
           }),
         )
-        if (meeting)
+        if (meeting) {
+          await retireDecisionProposals(
+            tx,
+            workspaceId,
+            canonicalValue,
+            undefined,
+            meeting.id,
+          )
           await Effect.runPromise(
             brain.unlinkItems({
               tenantId: workspaceId,
@@ -732,6 +746,7 @@ export const detachSnapshot = Effect.fn('MeetingNotes.detachSnapshot')(
               edge: 'HAS_NOTES',
             }),
           )
+        }
       }),
     )
   },

@@ -61,6 +61,8 @@ The saved item uses the Brain item model and the core relationships documented i
 
 Decision proposals store the source Meeting, source notes Document key and revision, supporting passage, edited decision text, optional decision-maker and project targets, assigned reviewer, approved version, and publication state. The approval record stores the approver and approval time.
 
+Issue runs can use the workspace-approved notes snapshot (`gdrive:<fileId>#approved`) linked to a shared Meeting. They cannot read attendee-only notes. Runs with access to live notes can still use the live Document. Both sources share the Drive file lock. A private edit leaves the snapshot reviewable. Replacing the snapshot retires proposals for its previous revision. Removing a Meeting link retires proposals from that Meeting.
+
 The run owner is the default reviewer only when they can read the source. The proposal row can carry an explicit reviewer for automated producers without a run owner; only that reviewer can approve or reject.
 
 Helix writes the notes before Postgres records the checkpoint. In the checkpoint transaction, Garden supersedes pending reviews and unpublished approvals whose source revision is missing or differs from the live revision. It clears any outstanding publication lease and marks the job failed. A change to the audience alone can replace the Brain revision and triggers the same checks without requesting a new review of the Drive content. Detaching or deleting the notes retires all outstanding proposals for the file. Published decisions keep their approval record.

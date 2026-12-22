@@ -1,8 +1,13 @@
+import { createBrainWriteBackTools } from '@garden/agent-runtime/src/brain-write-back'
+import { bindAppEnv, type AppEnv } from '@/lib/server/env'
+import type { AppRequestContext } from '@/lib/server/context'
+import { resolveBrainProposal } from '@/routes/api/brain/proposals/$id/resolve'
+import { drainBrainPublishJobs } from '../brain-publish/drain'
 import { randomUUID } from 'node:crypto'
 import { membersScope, orgScope } from '@garden/brain/domain/scope'
 import { HelixError } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
-import { meetingApproval, member } from '@garden/db/schema'
+import { brainWriteProposal, meetingApproval, member } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
@@ -17,7 +22,12 @@ import {
 } from 'vitest'
 import * as changes from './notes-change'
 import { saveMeetingNotes } from './notes'
-import { documentCount, editedModifiedTime, setup } from '@/test/meeting-notes'
+import {
+  documentCount,
+  editedModifiedTime,
+  helixUrl,
+  setup,
+} from '@/test/meeting-notes'
 import {
   publishMeetingApproval,
   publishPendingMeetingApprovals,
@@ -81,6 +91,110 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
     afterAll(async () => {
       await database?.cleanup()
+    })
+
+    it('takes an org-only issue proposal from an approved snapshot through human approval and publication', async () => {
+      const f = await ready(database.db)
+      await f.publish((await f.claim()).id)
+      const snapshot = await f.snapshot()
+      const live = await f.document()
+      const meeting = await f.meeting()
+      if (!snapshot?.revision || !live?.revision || !meeting)
+        throw new Error('Missing notes')
+      const env = { HELIX_URL: helixUrl }
+      bindAppEnv(env as AppEnv)
+      const tools = createBrainWriteBackTools({
+        env,
+        ai: { run: async () => ({ data: [] }) },
+        files: { get: async () => null },
+        databaseUrl: database.databaseUrl,
+        getContext: () => ({
+          workspaceId: f.workspaceId,
+          agentId: 'agent',
+          runId: 'brain-write-back:issue:run',
+          userId: f.third.id,
+          readAudience: 'org',
+        }),
+      })
+      const propose = (source: typeof snapshot, claim: string) =>
+        tools.propose_brain_item.execute?.(
+          {
+            kind: 'decision',
+            proposalType: 'decision',
+            confidence: 1,
+            sensitive: false,
+            claim,
+            sourceMeetingItemId: meeting.id,
+            supportingPassage: 'Decisions',
+            sourceDocumentKey: source.canonical?.value,
+            sourceDocumentRevision: source.revision,
+          },
+          { toolCallId: claim, messages: [], context: {} },
+        )
+      await expect(propose(live, 'Private')).resolves.toMatchObject({
+        ok: false,
+      })
+      await expect(propose(snapshot, 'Release in May')).resolves.toMatchObject({
+        action: 'proposed',
+      })
+      await expect(propose(snapshot, 'Release in June')).resolves.toMatchObject(
+        { action: 'proposed' },
+      )
+      const rows = () =>
+        f.db
+          .select()
+          .from(brainWriteProposal)
+          .where(eq(brainWriteProposal.workspaceId, f.workspaceId))
+          .orderBy(brainWriteProposal.claim)
+      await f.save({ text: 'New notes', modifiedTime: editedModifiedTime })
+      const proposals = await rows()
+      expect(proposals).toHaveLength(2)
+      expect(
+        proposals.every(
+          (row) =>
+            row.status === 'pending' && row.assignedReviewerId === f.third.id,
+        ),
+      ).toBe(true)
+      const proposal = proposals.find((row) => row.claim === 'Release in May')
+      if (!proposal) throw new Error('Missing proposal')
+      const request = new Request('https://garden.test/resolve', {
+        method: 'POST',
+        headers: { 'X-Workspace-ID': f.workspaceId },
+        body: JSON.stringify({ action: 'approve', reviewVersion: 0 }),
+      })
+      const context = {
+        request,
+        db: async () => f.db,
+        auth: { getSession: async () => ({ user: f.third }) },
+      } as AppRequestContext
+      expect(
+        (
+          await resolveBrainProposal({
+            request,
+            context,
+            params: { id: proposal.id },
+          })
+        ).status,
+      ).toBe(200)
+      expect(await drainBrainPublishJobs(f)).toMatchObject({ published: 1 })
+      expect(
+        await Effect.runPromise(
+          f.brain.readNoteByCanonicalKey({
+            tenantId: f.workspaceId,
+            type: 'decision',
+            key: proposal.id,
+          }),
+        ),
+      ).toMatchObject({
+        body: proposal.claim,
+        scope: orgScope(),
+        origin: { actor: { _tag: 'Human', userId: f.third.id } },
+      })
+      await f.publish((await f.claim()).id)
+      expect(await rows()).toMatchObject([
+        { status: 'superseded' },
+        { status: 'approved', publishStatus: 'published' },
+      ])
     })
 
     it('commits delivery with the checkpoint and retries without losing the reviewed version', async () => {

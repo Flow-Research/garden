@@ -8,6 +8,7 @@ import { Brain } from '@garden/brain/services/brain'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import {
   decideWriteBack,
+  decisionNotesFileId,
   readMeetingDecisionSource,
   RECOGNIZED_BRAIN_WRITE_BACK_KINDS,
   type WriteCandidate,
@@ -16,8 +17,11 @@ import type { WorkersAiBinding } from '@garden/brain/services/embeddings'
 import type { R2BucketLike } from '@garden/brain/services/raw-file-store'
 import { getPooledDb, lockNotesFile, type Db } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
-import { createBrainTools, type BrainToolContext } from './agent-tools/brain'
-import { brainToolViewer } from './agent-tools/brain'
+import {
+  brainToolViewer,
+  createBrainTools,
+  type BrainToolContext,
+} from './agent-tools/brain'
 import {
   brainWriteProposalPayloadSchema,
   type BrainWriteProposalPayload,
@@ -61,7 +65,7 @@ export const BRAIN_WRITE_BACK_SYSTEM_PROMPT = [
   '4. Is it a decision, fact, rule, owner, definition, or gotcha?',
   'Never propose task status, task mechanics, intermediate tool output, or a restatement of what the run was asked to do.',
   'Search the brain first with brain_search. Skip duplicate knowledge. A matching fact does not replace a decision from the meeting.',
-  `Propose each durable item once with propose_brain_item, giving the claim in one or two sentences, a kind such as ${RECOGNIZED_BRAIN_WRITE_BACK_KINDS.join(', ')}, a confidence between 0 and 1, and whether the claim is sensitive or private. Decisions always go to human review; unknown kinds also go to review. For a meeting decision, use brain_search and brain_neighborhood to find the source Meeting's linked notes Document. Pass its canonical.value as sourceDocumentKey, its current revision as sourceDocumentRevision, and the exact supporting passage from its body. Long notes return bodies in 4,000-character pages; follow nextBodyOffset with bodyOffset when the passage is on a later page.`,
+  `Propose each durable item once with propose_brain_item, giving the claim in one or two sentences, a kind such as ${RECOGNIZED_BRAIN_WRITE_BACK_KINDS.join(', ')}, a confidence between 0 and 1, and whether the claim is sensitive or private. Decisions always go to human review; unknown kinds also go to review. For a meeting decision, use brain_search and brain_neighborhood to find the source Meeting's linked notes Document. For shared issue runs use the workspace-approved snapshot (canonical.type gdrive_approved, key ending in #approved). If no readable linked source supports the decision, skip it. Pass its exact canonical.value as sourceDocumentKey, its current revision as sourceDocumentRevision, and the exact supporting passage from its body. Long notes return bodies in 4,000-character pages; follow nextBodyOffset with bodyOffset when the passage is on a later page.`,
   'Suggest scope per proposal: org unless the knowledge is about a person or their preferences, which is user scope.',
   'After at most three proposals, finish with one line saying what you proposed, or that you proposed nothing.',
 ].join('\n')
@@ -204,7 +208,7 @@ const matchesExistingClaim = (
  */
 export function createBrainWriteBackTools(
   dependencies: BrainWriteBackToolDependencies,
-): ToolSet {
+) {
   const baseTools = createBrainTools({
     env: dependencies.env,
     ai: dependencies.ai,
@@ -415,13 +419,22 @@ export function createBrainWriteBackTools(
                 await lockNotesFile(
                   tx,
                   context.workspaceId,
-                  source.sourceDocumentKey.slice('gdrive:'.length),
+                  decisionNotesFileId(source.sourceDocumentKey),
                 )
                 const reader = await dependencies.getContext('brain_search')
                 if (!reader)
                   return {
                     ok: false as const,
                     error: 'Brain read is not permitted.',
+                  }
+                if (
+                  reader.readAudience === 'org' &&
+                  !source.sourceDocumentKey.endsWith('#approved')
+                )
+                  return {
+                    ok: false as const,
+                    error:
+                      'Issue decisions require workspace-approved meeting notes.',
                   }
                 const checked = await Effect.runPromiseExit(
                   Effect.flatMap(Brain, (brain) =>
@@ -480,5 +493,5 @@ export function createBrainWriteBackTools(
   return {
     ...baseTools,
     propose_brain_item: proposeBrainItem,
-  }
+  } satisfies ToolSet
 }

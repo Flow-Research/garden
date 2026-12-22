@@ -14,6 +14,7 @@ import { schema, type Db } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import type { AppEnv } from '@/lib/server/env'
 import { parseJsonBody } from '@/lib/server/validation/common'
+import { decisionNotesFileId } from '@garden/brain/services/write-back'
 import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import {
   readProposalSource,
@@ -165,7 +166,7 @@ export const resolveBrainProposal = async ({
         await lockNotesFile(
           tx,
           row.workspaceId,
-          row.sourceDocumentKey.slice('gdrive:'.length),
+          decisionNotesFileId(row.sourceDocumentKey),
         )
         const proposals = schema.brainWriteProposal
         const [active] = await tx

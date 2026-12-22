@@ -29,11 +29,15 @@ const decisionScope = (
   return userIds.length === 0 ? null : { kind: 'members', userIds }
 }
 
-/** Reads a meeting decision's live, still-linked notes version and effective audience. */
+/** Live notes and their workspace snapshot share one Drive file lock. */
+export const decisionNotesFileId = (key: string) =>
+  key.slice('gdrive:'.length).replace(/#approved$/, '')
+
+/** Reads the exact linked notes version and audience the decision cites. */
 export const readMeetingDecisionSource = (input: DecisionSourceInput) =>
   Effect.gen(function* () {
     if (
-      !input.documentKey.startsWith('gdrive:') ||
+      !/^gdrive:[^#]+(?:#approved)?$/.test(input.documentKey) ||
       !input.supportingPassage.trim()
     )
       return yield* Effect.fail(new Error('invalid decision source'))
@@ -47,16 +51,19 @@ export const readMeetingDecisionSource = (input: DecisionSourceInput) =>
     if (meeting?.type !== 'meeting' || meeting.scope === undefined)
       return yield* Effect.fail(new Error('source meeting is unavailable'))
 
+    const snapshot = input.documentKey.endsWith('#approved')
     const document = yield* input.brain.readNoteByCanonicalKey({
       tenantId,
       key: input.documentKey,
       type: 'document',
-      canonicalType: 'gdrive',
+      canonicalType: snapshot ? 'gdrive_approved' : 'gdrive',
     })
     if (
       document === null ||
       document.revision !== input.documentRevision ||
       document.scope === undefined ||
+      (snapshot &&
+        (document.scope.kind !== 'org' || meeting.scope.kind !== 'org')) ||
       !canViewScope(document.scope, viewer) ||
       !document.body?.includes(input.supportingPassage)
     )

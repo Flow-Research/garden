@@ -262,9 +262,14 @@ export const conflictingProposalRevisions = (
     .where(supersededProposals(workspaceId, fileKey, revision))
     .orderBy(brainWriteProposal.sourceDocumentRevision)
 
-const reviewChange: Handler = async (tx, event) => {
-  const { workspaceId, meetingKeys } = event
-  const fileId = event.fileKey.slice('gdrive:'.length)
+/** Retires reviews and unfinished publications under the source file lock. */
+export async function retireDecisionProposals(
+  tx: Transaction,
+  workspaceId: string,
+  fileKey: string,
+  revision: string | undefined,
+  meetingId?: string,
+) {
   const retired = await tx
     .update(brainWriteProposal)
     .set({
@@ -273,10 +278,11 @@ const reviewChange: Handler = async (tx, event) => {
         then 'failed' else ${brainWriteProposal.publishStatus} end`,
     })
     .where(
-      supersededProposals(
-        workspaceId,
-        event.fileKey,
-        'revision' in event ? event.revision : undefined,
+      and(
+        supersededProposals(workspaceId, fileKey, revision),
+        meetingId
+          ? eq(brainWriteProposal.sourceMeetingItemId, meetingId)
+          : undefined,
       ),
     )
     .returning({ id: brainWriteProposal.id })
@@ -299,6 +305,17 @@ const reviewChange: Handler = async (tx, event) => {
           eq(brainPublishJob.status, 'pending'),
         ),
       )
+}
+
+const reviewChange: Handler = async (tx, event) => {
+  const { workspaceId, meetingKeys } = event
+  const fileId = event.fileKey.slice('gdrive:'.length)
+  await retireDecisionProposals(
+    tx,
+    workspaceId,
+    event.fileKey,
+    'revision' in event ? event.revision : undefined,
+  )
   // An access rewrite changes the Brain revision without introducing a
   // Drive version for the meeting-sharing review.
   if (event.change === 'revised') return

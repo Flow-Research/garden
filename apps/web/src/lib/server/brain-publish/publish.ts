@@ -4,6 +4,7 @@ import { HttpClientError } from 'effect/unstable/http'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { EmbedError, HelixError, WriteConflict } from '@garden/brain/errors'
+import { decisionNotesFileId } from '@garden/brain/services/write-back'
 import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import { archiveInboxItemsByKey } from '@garden/db/inbox'
 import { lockNotesFile } from '@garden/db/runtime'
@@ -56,7 +57,7 @@ export const publishBrainDecision = async ({
       await lockNotesFile(
         tx,
         source.workspaceId,
-        source.key.slice('gdrive:'.length),
+        decisionNotesFileId(source.key),
       )
 
     const [row] = await tx
