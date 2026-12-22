@@ -1,8 +1,8 @@
 import { Effect, Result as EffectResult } from 'effect'
 import { createFileRoute } from '@tanstack/react-router'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
+import { Kind, WorkspaceId } from '@garden/brain/domain'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { archiveInboxItemsByKey } from '@garden/db/inbox'
@@ -13,7 +13,11 @@ import { schema, type Db } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import type { AppEnv } from '@/lib/server/env'
 import { parseJsonBody } from '@/lib/server/validation/common'
-import { readMeetingDecisionSource } from '@/lib/server/brain-publish/decision-source'
+import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
+import {
+  readProposalSource,
+  checkDecisionLinks,
+} from '@/lib/server/brain-publish/decision-source'
 
 const resolveBodySchema = z
   .object({
@@ -118,82 +122,34 @@ export const resolveBrainProposal = async ({
   if (action === 'approve' && approveLayer === null) {
     return json({ error: 'Brain is not configured' }, 503)
   }
-  const activeApproveLayer = approveLayer
-
-  if (action === 'approve' && row.proposalType === 'decision') {
-    if (activeApproveLayer === null) {
-      return json({ error: 'Brain is not configured' }, 503)
-    }
-    const teamRows = await db
-      .select({ teamId: schema.teamMember.teamId })
-      .from(schema.teamMember)
-      .where(
-        and(
-          eq(schema.teamMember.workspaceId, workspaceContext.workspaceId),
-          eq(schema.teamMember.userId, workspaceContext.session.user.id),
-        ),
-      )
-    if (
-      row.sourceMeetingItemId === null ||
-      row.sourceDocumentKey === null ||
-      row.sourceDocumentRevision === null ||
-      row.supportingPassage === null
-    ) {
-      return json({ error: 'The source notes version is unavailable' }, 409)
-    }
-    const sourceResult = await Effect.runPromise(
-      Effect.result(
-        Effect.flatMap(Brain, (brain) =>
-          readMeetingDecisionSource({
-            brain,
-            workspaceId: workspaceContext.workspaceId,
-            meetingId: row.sourceMeetingItemId,
-            documentKey: row.sourceDocumentKey,
-            documentRevision: row.sourceDocumentRevision,
-            supportingPassage: row.supportingPassage,
-            viewer: {
-              userId: workspaceContext.session.user.id,
-              teamIds: new Set(teamRows.map(({ teamId }) => teamId)),
-            },
-          }),
-        ).pipe(Effect.provide(activeApproveLayer)),
+  if (approveLayer && row.proposalType === 'decision') {
+    const userId = workspaceContext.session.user.id
+    const viewer = {
+      userId,
+      teamIds: new Set(
+        await loadBrainViewerTeamIds(db, {
+          workspaceId: row.workspaceId,
+          userId,
+        }),
       ),
+    }
+    const checked = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const brain = yield* Brain
+        yield* readProposalSource(brain, row, viewer)
+        return yield* Effect.result(checkDecisionLinks(brain, row, viewer))
+      }).pipe(Effect.provide(approveLayer)),
     )
-    if (EffectResult.isFailure(sourceResult)) {
+    if (checked._tag === 'Failure')
       return json(
         { error: 'The source meeting notes changed or are unavailable' },
         403,
       )
-    }
-    const linkTargets = [
-      { id: row.links?.decidedByItemId, type: 'person' },
-      { id: row.links?.aboutProjectItemId, type: 'project' },
-    ] as const
-    for (const target of linkTargets) {
-      if (target.id === null || target.id === undefined) continue
-      const targetId = target.id
-      const targetResult = await Effect.runPromise(
-        Effect.result(
-          Effect.flatMap(Brain, (brain) =>
-            brain.read(
-              ItemId.make(targetId),
-              WorkspaceId.make(workspaceContext.workspaceId),
-              {
-                userId: workspaceContext.session.user.id,
-                teamIds: new Set(teamRows.map(({ teamId }) => teamId)),
-              },
-            ),
-          ).pipe(Effect.provide(activeApproveLayer)),
-        ),
+    if (EffectResult.isFailure(checked.value))
+      return json(
+        { error: 'The decision-maker or project link is invalid' },
+        400,
       )
-      if (
-        EffectResult.isFailure(targetResult) ||
-        targetResult.success === null ||
-        targetResult.success.type !== target.type
-      ) {
-        return json({ error: `The ${target.type} link target is invalid` }, 400)
-      }
-    }
   }
 
   const status = action === 'approve' ? 'approved' : 'rejected'
@@ -204,52 +160,44 @@ export const resolveBrainProposal = async ({
       row.publishStatus === 'failed'
     ) {
       const retried = await db.transaction(async (tx) => {
+        const jobs = schema.brainPublishJob
         const [job] = await tx
-          .update(schema.brainPublishJob)
+          .update(jobs)
           .set({
             status: 'pending',
-            nextAttemptAt: new Date(),
+            nextAttemptAt: sql`now()`,
             lastError: null,
+            leaseToken: null,
+            leaseUntil: null,
           })
           .where(
             and(
-              eq(schema.brainPublishJob.proposalId, row.id),
-              eq(schema.brainPublishJob.status, 'failed'),
+              eq(jobs.workspaceId, row.workspaceId),
+              eq(jobs.proposalId, row.id),
+              eq(jobs.approvedVersion, row.reviewVersion),
+              inArray(jobs.status, ['failed', 'pending']),
+              or(isNull(jobs.leaseUntil), lte(jobs.leaseUntil, sql`now()`)),
             ),
           )
-          .returning({ id: schema.brainPublishJob.id })
-        if (job === undefined) return false
-        const [proposal] = await tx
+          .returning({ id: jobs.id })
+        if (!job) return false
+        await tx
           .update(schema.brainWriteProposal)
           .set({ publishStatus: 'pending' })
           .where(
             and(
               eq(schema.brainWriteProposal.id, row.id),
               eq(schema.brainWriteProposal.status, 'approved'),
-              eq(schema.brainWriteProposal.publishStatus, 'failed'),
               eq(schema.brainWriteProposal.approvedVersion, row.reviewVersion),
             ),
           )
-          .returning({ id: schema.brainWriteProposal.id })
-        return proposal !== undefined
+        return true
       })
-      if (!retried) {
-        const [current] = await db
-          .select({
-            status: schema.brainWriteProposal.status,
-            publishStatus: schema.brainWriteProposal.publishStatus,
-          })
-          .from(schema.brainWriteProposal)
-          .where(eq(schema.brainWriteProposal.id, row.id))
-          .limit(1)
-        return json({
-          ok: true,
-          status:
-            current?.publishStatus === 'published'
-              ? 'approved_published'
-              : (current?.status ?? row.status),
-        })
-      }
+      if (!retried)
+        return json(
+          { error: 'Publication is underway or already complete' },
+          409,
+        )
       return json({ ok: true, status: 'approved_pending_publish' })
     }
 
@@ -284,26 +232,22 @@ export const resolveBrainProposal = async ({
           operationKey: `brain-decision:${row.id}`,
           approvedVersion: row.reviewVersion,
         })
+      } else {
+        await archiveForUser({
+          db: tx,
+          workspaceId: row.workspaceId,
+          proposalId: row.id,
+        })
       }
       return updated
     })
 
-    if (claimed === null) {
-      const [current] = await db
-        .select({ status: schema.brainWriteProposal.status })
-        .from(schema.brainWriteProposal)
-        .where(eq(schema.brainWriteProposal.id, row.id))
-        .limit(1)
-      return json({ ok: true, status: current?.status ?? row.status })
-    }
+    if (claimed === null)
+      return json(
+        { error: 'Proposal changed. Review it again before resolving.' },
+        409,
+      )
 
-    if (action === 'reject') {
-      await archiveForUser({
-        db,
-        workspaceId: workspaceContext.workspaceId,
-        proposalId: row.id,
-      })
-    }
     return json({
       ok: true,
       status: action === 'approve' ? 'approved_pending_publish' : status,

@@ -1,3 +1,10 @@
+import { startTestDb } from '@garden/db/testing'
+import * as schema from '@garden/db/schema'
+import { Brain } from '@garden/brain/services/brain'
+import { makeWebBrainLive } from '@garden/brain/services/web'
+import { HelixError } from '@garden/brain/errors'
+import { drainBrainPublishJobs } from '@/lib/server/brain-publish/drain'
+import { editBrainProposal } from './edit'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DateTime, Effect, Layer } from 'effect'
 import { ItemId, Kind } from '@garden/brain/domain'
@@ -8,6 +15,11 @@ import { resolveBrainProposal } from './resolve'
 const mockRequireAppRequestContext = vi.hoisted(() => vi.fn())
 const mockRequireWorkspaceContext = vi.hoisted(() => vi.fn())
 const mockArchiveInboxItemsByKey = vi.hoisted(() => vi.fn())
+const mockRead = vi.hoisted(() => vi.fn())
+const mockAddItem = vi.hoisted(() => vi.fn())
+const mockLink = vi.hoisted(() => vi.fn())
+const mockNeighborhood = vi.hoisted(() => vi.fn())
+const mockNotes = vi.hoisted(() => vi.fn())
 const mockAddText = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/server/context', () => ({
@@ -35,11 +47,10 @@ vi.mock('@garden/brain/services/web', async () => {
         BrainService,
         BrainService.of({
           ensureIndexes: () => Effect.void,
-          addItem: () => Effect.die('unused addItem'),
+          addItem: mockAddItem,
           addText: (input) => mockAddText(input),
           updateIndexStatus: () => Effect.die('unused updateIndexStatus'),
-          readNoteByCanonicalKey: () =>
-            Effect.die('unused readNoteByCanonicalKey'),
+          readNoteByCanonicalKey: mockNotes,
           deleteMeeting: () => Effect.die('unused deleteMeeting'),
           deleteItemByKey: () => Effect.die('unused deleteItemByKey'),
           deleteMeetingNotes: () => Effect.die('unused deleteMeetingNotes'),
@@ -47,7 +58,7 @@ vi.mock('@garden/brain/services/web', async () => {
           replaceFileContent: () => Effect.die('unused replaceFileContent'),
           updateItemMetadata: () => Effect.die('unused updateItemMetadata'),
           index: () => Effect.die('unused index'),
-          read: () => Effect.die('unused read'),
+          read: mockRead,
           readFileItem: () => Effect.die('unused readFileItem'),
           search: () => Effect.die('unused search'),
           listFiles: () => Effect.die('unused listFiles'),
@@ -55,8 +66,8 @@ vi.mock('@garden/brain/services/web', async () => {
           sectionsOf: unused,
           observeMention: () => Effect.die('unused observeMention'),
           unlinkItems: () => Effect.die('unused unlinkItems'),
-          linkItems: () => Effect.die('unused linkItems'),
-          neighborhood: () => Effect.die('unused neighborhood'),
+          linkItems: mockLink,
+          neighborhood: mockNeighborhood,
           readFile: () => Effect.die('unused readFile'),
         }),
       ),
@@ -260,4 +271,161 @@ describe('resolveBrainProposal user scope', () => {
     expect(mockArchiveInboxItemsByKey).toHaveBeenCalledOnce()
     expect(updates).toMatchObject([{ status: 'approved' }])
   })
+})
+
+it('publishes only the reviewed version and retries the same approval after a transient failure', async (test) => {
+  vi.clearAllMocks()
+  bindAppEnv({ HELIX_URL: 'http://localhost:6968' } as AppEnv)
+  const { db, cleanup } = await startTestDb()
+  test.onTestFinished(cleanup)
+  await db
+    .insert(schema.organization)
+    .values({ id: workspaceId, name: 'Review', slug: 'review' })
+  await db
+    .insert(schema.user)
+    .values({ id: ownerId, email: 'reviewer@example.com' })
+  await db
+    .insert(schema.member)
+    .values({
+      id: crypto.randomUUID(),
+      organizationId: workspaceId,
+      userId: ownerId,
+      role: 'member',
+    })
+  const scope = { kind: 'org' as const }
+  const source = {
+    workspaceId,
+    runId: 'run',
+    scope,
+    confidence: 1,
+    assignedReviewerId: ownerId,
+    claim: 'Use blue',
+  }
+  await db.insert(schema.brainWriteProposal).values([
+    {
+      ...source,
+      id: proposalId,
+      kind: 'decision',
+      proposalType: 'decision',
+      operationKey: 'd',
+      claimHash: 'd',
+      sourceMeetingItemId: 'meeting',
+      sourceDocumentKey: 'gdrive:file',
+      sourceDocumentRevision: 'v1',
+      supportingPassage: 'Use blue',
+    },
+    { ...source, id: otherId, kind: 'fact', operationKey: 'f', claimHash: 'f' },
+  ])
+  mockRequireAppRequestContext.mockReturnValue({ db: async () => db })
+  mockRequireWorkspaceContext.mockResolvedValue({
+    session: { user: { id: ownerId } },
+    workspaceId,
+  })
+  mockRead.mockImplementation((id: string) =>
+    Effect.succeed({ id, type: id, scope, revision: 'r1' }),
+  )
+  mockNotes.mockReturnValue(
+    Effect.succeed({ id: 'notes', scope, body: 'Use blue', revision: 'v1' }),
+  )
+  mockNeighborhood.mockReturnValue(Effect.succeed({ edges: [{ to: 'notes' }] }))
+  mockAddItem.mockReturnValue(Effect.succeed({ id: 'decision' }))
+  mockLink.mockReturnValue(Effect.void)
+  mockAddText.mockReturnValue(Effect.succeed({ id: 'decision' }))
+  const brain = await Effect.runPromise(
+    Brain.pipe(
+      Effect.provide(
+        makeWebBrainLive({
+          baseUrl: 'http://localhost:6968',
+          ai: { run: async () => ({ data: [] }) },
+          files: { get: async () => null },
+        }),
+      ),
+    ),
+  )
+  const edit = (id: string) =>
+    editBrainProposal({
+      context: {} as AppRequestContext,
+      params: { id },
+      request: new Request('https://garden.test/edit', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          claim: 'Use sky blue',
+          reviewVersion: 0,
+          links: { decidedByItemId: 'person', aboutProjectItemId: 'project' },
+        }),
+      }),
+    })
+  const approve = (reviewVersion: number) =>
+    resolveBrainProposal({
+      context: {} as AppRequestContext,
+      params: { id: proposalId },
+      request: new Request('https://garden.test/resolve', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'approve', reviewVersion }),
+      }),
+    })
+  expect((await edit(otherId)).status).toBe(409)
+  expect((await edit(proposalId)).status).toBe(200)
+  expect((await approve(0)).status).toBe(409)
+  const replies = await Promise.all([approve(1), approve(1)])
+  expect(replies.map((r) => r.status).sort()).toEqual([200, 409])
+  expect((await edit(proposalId)).status).toBe(409)
+  const approved = await db.query.brainWriteProposal.findFirst({
+    where: (row, { eq }) => eq(row.id, proposalId),
+  })
+  expect(approved).toMatchObject({
+    approvedVersion: 1,
+    decidedBy: ownerId,
+    publishStatus: 'pending',
+  })
+  expect(
+    await drainBrainPublishJobs({ db, brain, workspaceId: otherId }),
+  ).toMatchObject({ claimed: 0 })
+  mockAddItem.mockReturnValueOnce(
+    Effect.fail(new HelixError({ message: 'offline', status: 503 })),
+  )
+  expect(await drainBrainPublishJobs({ db, brain })).toEqual({
+    claimed: 1,
+    published: 0,
+  })
+  expect(mockLink).not.toHaveBeenCalled()
+  expect(await db.select().from(schema.brainPublishJob)).toMatchObject([
+    { status: 'pending', leaseToken: null, lastError: expect.any(String) },
+  ])
+  expect(await drainBrainPublishJobs({ db, brain })).toMatchObject({
+    claimed: 0,
+  })
+  expect((await approve(1)).status).toBe(200)
+  mockLink.mockReturnValueOnce(Effect.fail(new Error('invalid target')))
+  expect(await drainBrainPublishJobs({ db, brain })).toMatchObject({
+    published: 0,
+  })
+  expect(await db.select().from(schema.brainPublishJob)).toMatchObject([
+    { status: 'failed', leaseToken: null },
+  ])
+  expect(mockAddText).not.toHaveBeenCalled()
+  expect((await approve(1)).status).toBe(200)
+  expect(await drainBrainPublishJobs({ db, brain })).toEqual({
+    claimed: 1,
+    published: 1,
+  })
+  expect(mockLink.mock.calls.slice(-3).map(([link]) => link.edge)).toEqual([
+    'DECIDED_IN',
+    'DECIDED_BY',
+    'ABOUT',
+  ])
+  expect(mockAddText).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'decision',
+      body: 'Use sky blue',
+      actor: { _tag: 'Human', userId: ownerId },
+      publishDecision: expect.objectContaining({
+        approvedAt: approved?.decidedAt,
+      }),
+    }),
+  )
+  expect((await approve(1)).status).toBe(409)
+  expect(await db.select().from(schema.brainPublishJob)).toMatchObject([
+    { status: 'published', attempts: 3, leaseToken: null },
+  ])
 })

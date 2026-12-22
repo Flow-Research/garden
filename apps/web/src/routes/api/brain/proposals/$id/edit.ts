@@ -60,6 +60,7 @@ export const editBrainProposal = async ({
           schema.brainWriteProposal.assignedReviewerId,
           workspaceContext.session.user.id,
         ),
+        eq(schema.brainWriteProposal.proposalType, 'decision'),
         eq(schema.brainWriteProposal.status, 'pending'),
         eq(schema.brainWriteProposal.reviewVersion, input.reviewVersion),
       ),

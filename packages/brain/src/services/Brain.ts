@@ -107,6 +107,17 @@ export type BrainShape = {
     body: string
     kind?: Kind
     type?: BrainItemType
+    /** Finalize an approved, already linked decision only while its sources are current. */
+    publishDecision?: {
+      id: ItemId
+      approvedAt: Date
+      meetingId: ItemId
+      meetingRevision: string
+      documentId: ItemId
+      documentRevision: string
+      decidedByItemId: string | null
+      aboutProjectItemId: string | null
+    }
     summary?: string
     scope?: BrainScope
     canonical?: { readonly type: string; readonly value: string }
@@ -519,6 +530,7 @@ const decodeRow = (row: Row): Effect.Effect<BrainItem, HelixError> =>
 const noViewer: ScopeViewer = { teamIds: new Set(), userId: undefined }
 
 const visibleTo = (item: BrainItem, viewer: ScopeViewer): boolean =>
+  (item.canonical?.type !== 'brain_write_proposal' || item.indexed) &&
   canViewScope(scopeOf(item), viewer)
 
 const storedId = (
@@ -2055,6 +2067,7 @@ export const makeBrain = Effect.gen(function* () {
       body,
       kind,
       type,
+      publishDecision,
       summary,
       scope,
       canonical,
@@ -2070,7 +2083,10 @@ export const makeBrain = Effect.gen(function* () {
           ...(scope === undefined ? {} : { scope }),
           ...(canonical === undefined ? {} : { canonical }),
           body,
-          origin: { actor, at: DateTime.makeUnsafe(new Date()) },
+          origin: {
+            actor,
+            at: DateTime.makeUnsafe(publishDecision?.approvedAt ?? new Date()),
+          },
         }).pipe(
           Effect.mapError(
             (cause) => new HelixError({ message: 'invalid brain item', cause }),
@@ -2083,6 +2099,81 @@ export const makeBrain = Effect.gen(function* () {
           [PROPS.indexed]: true,
         }
         const sourceKey = item.canonical?.value
+        if (publishDecision) {
+          if (
+            item.type !== 'decision' ||
+            item.canonical?.type !== 'brain_write_proposal' ||
+            !item.scope
+          )
+            return yield* Effect.fail(
+              new HelixError({ message: 'invalid decision publication' }),
+            )
+          const source = publishDecision
+          const decision = g().n(NodeRef.var('decision'))
+          // Only this write adds the text and embedding. A failed edge or
+          // stale source leaves a hidden, reusable node without claim text.
+          let batch = writeBatch()
+            .varAs(
+              'decision',
+              g()
+                .n([nodeId(source.id)])
+                .where(Predicate.eq(PROPS.tenantId, tenantId))
+                .where(Predicate.eq(PROPS.type, 'decision'))
+                .where(Predicate.eq(PROPS.canonicalType, item.canonical.type))
+                .where(
+                  Predicate.eq(PROPS.canonicalValue, item.canonical.value),
+                ),
+            )
+            .varAs(
+              'source',
+              decision
+                .out('DECIDED_IN')
+                .has('$id', nodeId(source.meetingId))
+                .where(Predicate.eq(PROPS.tenantId, tenantId))
+                .where(Predicate.eq(PROPS.revision, source.meetingRevision))
+                .out('HAS_NOTES')
+                .has('$id', nodeId(source.documentId))
+                .where(Predicate.eq(PROPS.tenantId, tenantId))
+                .where(Predicate.eq(PROPS.revision, source.documentRevision)),
+            )
+          let required = 'source'
+          for (const [edge, target] of [
+            ['DECIDED_BY', source.decidedByItemId],
+            ['ABOUT', source.aboutProjectItemId],
+          ] as const) {
+            if (target === null) continue
+            batch = batch.varAsIf(
+              edge,
+              BatchCondition.varNotEmpty(required),
+              decision
+                .out(edge)
+                .has('$id', nodeId(ItemId.make(target)))
+                .where(Predicate.eq(PROPS.tenantId, tenantId)),
+            )
+            required = edge
+          }
+          const request = batch
+            .varAsIf(
+              'published',
+              BatchCondition.varNotEmpty(required),
+              setProperties(
+                decision
+                  .removeProperty(PROPS.scopeId)
+                  .removeProperty(PROPS.scopeUserIds),
+                props,
+              ),
+            )
+            .returning(['published'])
+            .toQueryRequest({ queryName: QUERY.index })
+          const result = yield* retryWriteConflict(
+            helix.run(request, { awaitDurability: true }),
+          )
+          if (!firstRow(result, 'published'))
+            return yield* Effect.fail(revisionConflict())
+          const saved = yield* readItem(helix, source.id, tenantId)
+          if (!saved) return yield* Effect.fail(revisionConflict())
+          return saved
+        }
         const batch = writeBatch()
         const request = (
           sourceKey === undefined

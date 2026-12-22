@@ -18,8 +18,10 @@ type PublishEnv = Pick<
   'HYPERDRIVE' | 'HELIX_URL' | 'HELIX_API_KEY' | 'AI' | 'BRAIN_FILES'
 >
 
+/** Runs a scheduled batch, or only the eval workspace requested by its manager. */
 export const runBrainPublishDrain = async (
   env: PublishEnv,
+  workspaceId?: string,
 ): Promise<
   Result<{ claimed: number; published: number }, BrainPublishDrainError>
 > => {
@@ -41,7 +43,7 @@ export const runBrainPublishDrain = async (
         )
         const brain = yield* Brain
         return yield* Effect.tryPromise({
-          try: () => drainBrainPublishJobs({ db, brain }),
+          try: () => drainBrainPublishJobs({ db, brain, workspaceId }),
           catch: (cause) =>
             new BrainPublishDrainError({
               message: 'Brain publish drain failed.',

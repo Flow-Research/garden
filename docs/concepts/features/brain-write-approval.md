@@ -3,7 +3,7 @@ title: Human approval for Brain write-back
 description: How Garden reviews, edits, and publishes decisions proposed by agent runs.
 status: current
 owner: '@KolarDev'
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 ---
 
 ## What the feature does
@@ -63,7 +63,9 @@ Decision proposals store the source Meeting, source notes Document key and revis
 
 The run owner is the default reviewer only when they can read the source. The proposal row can carry an explicit reviewer for automated producers without a run owner; only that reviewer can approve or reject. A notes save, detach, or deletion supersedes pending proposals in the same Postgres transaction as the source change. Garden checks the source Meeting and notes Document access and revision again before approval and publication. The resulting Brain scope is the intersection of the Meeting and notes Document audiences.
 
-The proposal and publish job are committed in one Postgres transaction. Brain writes occur through the publisher and use a stable operation identity so retries create one decision and one set of links. A failed link write must not leave a searchable partial decision.
+The proposal and publish job are committed in one Postgres transaction. Brain writes occur through the publisher and use a stable operation identity so retries create one decision and one set of links. The publisher holds the job row and notes file lock, checks workspace membership and reads the live source. It links a hidden Decision without claim text. A single Helix write checks the source revisions, the notes attachment and all approved links before adding the text, embedding, current audience and original approval time. A personal decision stays personal. Failed attempts can reuse the hidden item without deleting a completed decision.
+
+The publisher saves the job result, clears its lease and updates the proposal in one Postgres transaction. A temporary service failure schedules another attempt in five minutes. A changed source, revoked access or invalid link stops automatic retries. The reviewer can retry an available failed decision immediately unless another publisher already holds its lease.
 
 ## How to verify it
 
@@ -75,8 +77,8 @@ Proof must cover high-confidence decisions, unknown kinds, reviewer assignment, 
 
 - Run the local Postgres migration for the publish-job table before exercising
   approval and publication.
-- Run the local Brain integration path to prove that a link failure removes the
-  canonical decision before the retry becomes searchable.
+- Check that a link failure leaves the claim out of search and that a retry
+  publishes the same item with the original approval time.
 - Keep the approval record generic so C8 can publish Tasks through the same
   review contract. C8 still needs to add its Task discriminator, task-specific
   fields, and task publication job/dispatcher.
