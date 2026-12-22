@@ -21,6 +21,7 @@ Return one JSON object with two arrays: decisions and actionItems. Include every
 
 - decisions: only choices actually settled. Record outcome (the choice), ownerWording (who decided), project (only if explicitly named) and evidence.
 - actionItems: only concrete commitments to future work, including agreed follow-ups without a named owner. Record deliverable (verb and work), ownerWording (who committed), recipients (list of those receiving the work), purpose, dependencies (list of prerequisites), deadline (exact date or relative phrase, never calculate a date) and evidence. Keep these details separate. Never infer ownership from attendance or receipt of work.
+- When the notes label work as unassigned or name no owner, set ownerWording to null.
 - Skip suggestions, open questions, discussion, completed work and vague promises with no identifiable deliverable. Use nearby context to identify referenced work. Count each distinct finding once, even if repeated. A follow-up alone is not a decision.
 - Copy ownerWording exactly, including qualifiers, groups, ambiguous names or pronouns. Do not resolve identities or expand names from attendance.
 - For each finding copy one contiguous, verbatim passage into evidence. Preserve punctuation, quotes and line breaks. Include the owner wording and enough surrounding context to support the full finding.`
@@ -160,6 +161,9 @@ export async function extractMeetingNotes(
           profile.maxOutputTokens,
           Math.max(1, profile.compaction.responseReserveTokens),
         ),
+        // DeepSeek V4.1 Flash used all 16,000 output tokens on reasoning for real notes at high or low effort.
+        // Cloudflare lists max, high, low and none: https://developers.cloudflare.com/workers-ai/models/deepseek-v4.1-flash-1017/
+        providerOptions: { 'workers-ai': { reasoning_effort: 'none' } },
         temperature: 0,
         onEnd: (event) => {
           rawFinishReason = event.rawFinishReason
