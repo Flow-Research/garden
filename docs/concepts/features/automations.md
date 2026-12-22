@@ -41,7 +41,7 @@ Both paths reach the same engine:
 
 The [run engine](../architecture/run-engine.md) page explains resume, cancel, and the shared status model.
 
-Each run saves a timeline in `result_json.observability.trace`. It records turn starts, tool starts and finishes, step summaries, usage snapshots, and terminal status. Text previews are cut at 1,200 characters. The automation page shows the timeline when debug mode is on.
+Each run saves a timeline in `result_json.observability.trace`. It records turn starts, tool starts and finishes, step summaries, usage snapshots, and terminal status. Entries hold no tool input, tool output or model text because workspace members can read `result_json`, and it outlives a revoked Brain grant. The automation page shows the timeline when debug mode is on.
 
 ![Automation run](../../diagrams/automation-run.drawio.svg)
 

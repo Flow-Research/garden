@@ -102,9 +102,6 @@ type AutomationTraceEvent = {
   durationMs?: number
   ok?: boolean
   finishReason?: string
-  textPreview?: string
-  inputPreview?: string
-  outputPreview?: string
   error?: string
   usage?: RunUsageSnapshot | null
 }
@@ -173,23 +170,6 @@ const completeAutomationInputSchema = z
 class AutomationRunSubAgentError extends TaggedError(
   'AutomationRunSubAgentError',
 )<RunSubAgentErrorFields>() {}
-
-function previewString(value: string, maxLength = 1200) {
-  const trimmed = value.trim()
-  return trimmed.length > maxLength
-    ? `${trimmed.slice(0, maxLength)}…`
-    : trimmed
-}
-
-function previewUnknown(value: unknown) {
-  if (typeof value === 'string') return previewString(value)
-  const result = Result.try({
-    try: () => JSON.stringify(value),
-    catch: () => null,
-  })
-  if (result.isErr() || result.value === null) return String(value)
-  return previewString(result.value)
-}
 
 function isActiveAutomationRunStatus(status: string) {
   return (ACTIVE_AUTOMATION_RUN_STATUSES as readonly string[]).includes(status)
@@ -506,8 +486,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       ts: new Date().toISOString(),
       kind: 'step_finished',
       finishReason: ctx.finishReason,
-      textPreview:
-        typeof ctx.text === 'string' ? previewString(ctx.text) : undefined,
       usage,
     })
   }
@@ -733,7 +711,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       step: ctx.stepNumber,
       toolName: ctx.toolName,
       toolCallId: ctx.toolCallId,
-      inputPreview: previewUnknown(ctx.input),
     })
 
     return undefined
@@ -767,7 +744,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       toolCallId: ctx.toolCallId,
       durationMs: ctx.durationMs,
       ok: ctx.success,
-      outputPreview: ctx.success ? previewUnknown(ctx.output) : undefined,
       error: ctx.success ? undefined : errorMessage(ctx.error),
     })
   }
@@ -1359,8 +1335,9 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
    * Cloudflare Think already saves chat messages and emits telemetry, but the
    * automation detail page needs a simple run-local timeline for QA evals: tool
    * starts/finishes, step summaries, usage snapshots, and terminal status.
-   * The trace is intentionally lossy to avoid storing huge tool outputs or
-   * secrets; full connector/tool audits remain in `tool_call_audit`.
+   * Entries never hold tool input, tool output or model text, because
+   * `result_json` is readable by the workspace and outlives a revoked Brain
+   * grant. Full connector/tool audits remain in `tool_call_audit`.
    * References consulted: Cloudflare Agents Think lifecycle hooks and AI SDK
    * onStepFinish/tool-call docs.
    */
@@ -1466,7 +1443,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     await this.recordTrace(runId, {
       ts: now.toISOString(),
       kind: 'run_completed',
-      textPreview: previewString(output),
     })
     const result = await Result.tryPromise({
       try: async () =>
