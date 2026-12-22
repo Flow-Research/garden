@@ -56,6 +56,19 @@ describe('brain write proposal contract', () => {
     ).toBe(false)
   })
 
+  it.each(['decision', ' Decision '])(
+    'rejects %s as ordinary knowledge',
+    (kind) => {
+      expect(
+        brainWriteProposalPayloadSchema.safeParse({
+          proposalType: 'knowledge',
+          kind,
+          claim: decision.claim,
+        }).success,
+      ).toBe(false)
+    },
+  )
+
   it('represents recognized and unknown non-decision kinds as knowledge', () => {
     expect(
       brainWriteProposalPayloadSchema.parse({

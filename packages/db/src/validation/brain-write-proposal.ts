@@ -29,7 +29,15 @@ export const brainWriteProposalPayloadSchema = z.discriminatedUnion(
       .object({
         proposalType: z.literal('knowledge'),
         claim: z.string().trim().min(1).max(2000),
-        kind: z.string().trim().min(1).max(60),
+        kind: z
+          .string()
+          .trim()
+          .min(1)
+          .max(60)
+          .refine(
+            (kind) => kind.toLowerCase() !== 'decision',
+            'Decisions require a decision proposal with source evidence.',
+          ),
       })
       .strict(),
   ],

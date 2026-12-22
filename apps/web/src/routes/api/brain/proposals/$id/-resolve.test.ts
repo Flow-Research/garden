@@ -91,6 +91,7 @@ const proposalRow = () => ({
   claimHash: 'hash-1',
   claim: 'Alice prefers short replies.',
   kind: 'preference',
+  proposalType: 'knowledge',
   confidence: 0.9,
   scope: { kind: 'user' as const, userId: ownerId },
   assignedReviewerId: ownerId,
@@ -203,6 +204,14 @@ describe('resolveBrainProposal user scope', () => {
       scope: { kind: 'user', userId: ownerId },
     })
     expect(updates).toMatchObject([{ status: 'approved', decidedBy: ownerId }])
+  })
+
+  it('refuses to publish a decision misclassified as knowledge', async () => {
+    const { db, updates } = fakeDb({ ...proposalRow(), kind: ' Decision ' })
+    const response = await postResolve({ db, userId: ownerId })
+    expect(response.status).toBe(409)
+    expect(mockAddText).not.toHaveBeenCalled()
+    expect(updates).toHaveLength(0)
   })
 
   it('returns 404 and writes nothing when another user approves', async () => {

@@ -177,3 +177,49 @@ describe('brain proposal reviewer backfill', () => {
     })
   })
 })
+
+it('supersedes only pending legacy decisions while retaining their history', async (test) => {
+  const db = await startTestDb({ migrationsUpTo: 81 })
+  test.onTestFinished(() => db.cleanup())
+  const workspaceId = randomUUID()
+  const reviewerId = randomUUID()
+  await db.pool.query(
+    "INSERT INTO organization (id, name, slug) VALUES ($1, 'Garden', 'garden')",
+    [workspaceId],
+  )
+  await db.pool.query('INSERT INTO "user" (id, email) VALUES ($1, $2)', [
+    reviewerId,
+    'owner@example.test',
+  ])
+  await db.pool.query(
+    "INSERT INTO member (id, organization_id, user_id, role) VALUES ($1, $2, $3, 'owner')",
+    [randomUUID(), workspaceId, reviewerId],
+  )
+  await db.pool.query(
+    `
+    INSERT INTO brain_write_proposal
+      (workspace_id, run_id, operation_key, claim_hash, claim, kind, confidence, scope, status)
+    SELECT $1, 'run', claim, claim, claim, kind, 0.5, '{"kind":"org"}', status
+    FROM (VALUES
+      ('A', 'decision', 'pending'),
+      ('B', ' Decision ', 'pending'),
+      ('C', 'decision', 'approved'),
+      ('D', 'decision', 'rejected'),
+      ('E', 'fact', 'pending')
+    ) AS legacy(claim, kind, status)
+  `,
+    [workspaceId],
+  )
+  await migrate(db.db, { migrationsFolder: MIGRATIONS_DIR })
+  const result = await db.pool.query(
+    'SELECT claim, status, assigned_reviewer_id FROM brain_write_proposal WHERE workspace_id = $1 ORDER BY claim',
+    [workspaceId],
+  )
+  expect(result.rows).toEqual([
+    { claim: 'A', status: 'superseded', assigned_reviewer_id: reviewerId },
+    { claim: 'B', status: 'superseded', assigned_reviewer_id: reviewerId },
+    { claim: 'C', status: 'approved', assigned_reviewer_id: null },
+    { claim: 'D', status: 'rejected', assigned_reviewer_id: null },
+    { claim: 'E', status: 'pending', assigned_reviewer_id: reviewerId },
+  ])
+})

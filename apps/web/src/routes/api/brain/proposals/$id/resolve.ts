@@ -108,6 +108,16 @@ export const resolveBrainProposal = async ({
       409,
     )
   }
+  if (
+    action === 'approve' &&
+    row.proposalType === 'knowledge' &&
+    row.kind.trim().toLowerCase() === 'decision'
+  ) {
+    return json(
+      { error: 'This decision needs a new proposal with meeting evidence.' },
+      409,
+    )
+  }
   const env = appEnv as AppEnv & {
     HELIX_URL?: string
     HELIX_API_KEY?: string
