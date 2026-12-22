@@ -19,9 +19,7 @@ Use the local Garden stack with local Postgres and Brain services. Create one wo
 10. Save meeting notes longer than 4,000 characters and run a write-back that needs a passage past the first page. Confirm `brain_neighborhood` returns `bodyLength` and `nextBodyOffset`, and that a second call with `bodyOffset` returns the later passage needed for the proposal.
 11. From an issue run, propose against attendee-only notes, then against the shared Meeting's approved snapshot. Only the snapshot should reach Inbox. Edit the private notes and confirm the snapshot proposal stays reviewable. Publish the replacement snapshot and check that only outstanding proposals for the previous snapshot are retired.
 12. Seed a pending decision before migration 0082, then upgrade through 0086. Confirm the original claim remains superseded, cannot publish as knowledge, and can be proposed again with fresh meeting evidence.
-
-13. Submit a live meeting finding with no run owner. Check membership, evidence and notes access, including a non-reader and an explicit null reviewer. Replay with the same finding key and different wording. Confirm one pending row and no reassignment or publication.
-
+13. Submit a live meeting finding with no run owner. Check membership, evidence and notes access, including a non-reader and an explicit null reviewer. Replay with the same finding key and different wording. Confirm one pending row per key and no reassignment. Verify only the assigned reviewer can approve and the published Decision credits that reviewer.
 14. Route a second test-only destination through the registry. Confirm stale versions, changed evidence and denied destination permissions prevent its write. Confirm the valid handler receives the approval and operation key without invoking Decision publication.
 
 Record `PASS`, `FAIL`, or `INCONCLUSIVE` for each path. A mocked Brain cannot prove the no-partial-search guarantee; use the local Brain integration path for that case. If the test runner cannot spawn workers, record that environment limitation separately rather than treating it as a product pass.

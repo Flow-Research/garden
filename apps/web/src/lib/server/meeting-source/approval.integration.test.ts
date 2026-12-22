@@ -207,6 +207,39 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           .from(brainPublishJob)
           .where(eq(brainPublishJob.workspaceId, f.workspaceId)),
       ).toHaveLength(0)
+
+      const approve = async (id: string, user: typeof f.ada) => {
+        const request = new Request('https://garden.test/resolve', {
+          method: 'POST',
+          headers: { 'X-Workspace-ID': f.workspaceId },
+          body: JSON.stringify({ action: 'approve', reviewVersion: 0 }),
+        })
+        const context = {
+          request,
+          db: async () => f.db,
+          auth: { getSession: async () => ({ user }) },
+        } as AppRequestContext
+        return resolveBrainProposal({ request, context, params: { id } })
+      }
+      const unassigned = rows.find((row) => row.assignedReviewerId === null)
+      const review = rows.find((row) => row.assignedReviewerId === f.ada.id)
+      if (!unassigned || !review) throw new Error('Missing proposals')
+      expect((await approve(unassigned.id, f.ada)).status).toBe(404)
+      expect((await approve(review.id, f.tunde)).status).toBe(404)
+      expect((await approve(review.id, f.ada)).status).toBe(200)
+      expect(await drainBrainPublishJobs(f)).toMatchObject({ published: 1 })
+      expect(
+        await Effect.runPromise(
+          f.brain.readNoteByCanonicalKey({
+            tenantId: f.workspaceId,
+            type: 'decision',
+            key: review.id,
+          }),
+        ),
+      ).toMatchObject({
+        body: proposal.claim,
+        origin: { actor: { _tag: 'Human', userId: f.ada.id } },
+      })
     })
 
     it('routes a second destination through source, version and destination checks', async () => {

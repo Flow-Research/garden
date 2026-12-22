@@ -463,7 +463,7 @@ export const activeProposals = (workspaceId: string, userId: string) =>
     or(
       eq(schema.brainWriteProposal.status, 'pending'),
       and(
-        eq(schema.brainWriteProposal.proposalType, 'decision'),
+        ne(schema.brainWriteProposal.proposalType, 'knowledge'),
         eq(schema.brainWriteProposal.status, 'approved'),
         or(
           eq(schema.brainWriteProposal.publishStatus, 'pending'),
@@ -473,17 +473,17 @@ export const activeProposals = (workspaceId: string, userId: string) =>
     ),
   )
 
-export const activeDecisionProposals = (workspaceId: string, userId: string) =>
+export const activeMeetingProposals = (workspaceId: string, userId: string) =>
   and(
     activeProposals(workspaceId, userId),
-    eq(schema.brainWriteProposal.proposalType, 'decision'),
+    ne(schema.brainWriteProposal.proposalType, 'knowledge'),
   )
 
 export const proposalKey = sql<string>`'brain_proposal:' || ${schema.brainWriteProposal.id}`
 
-// Stored decision cards have no source content. Even a stale card left by
-// failed reconciliation must pass the live source check before it can show it.
-async function decisionDetails(
+// Stored meeting cards contain no source text. Only hydrate supported types
+// after rechecking live access, even if reconciliation left a stale card.
+async function meetingProposalDetails(
   db: Db,
   { workspaceId, userId }: { workspaceId: string; userId: string },
   keys: string[],
@@ -1020,16 +1020,16 @@ async function computeInboxSourceItems(
   for (const proposal of pendingBrainProposals) {
     const ref = parseBrainWriteBackRunId(proposal.runId)
     const run = ref === null ? undefined : runOwnerById.get(ref.id)
-    const decision = proposal.proposalType === 'decision'
+    const knowledge = proposal.proposalType === 'knowledge'
     sources.push({
       key: `brain_proposal:${proposal.id}`,
       type: 'brain_proposal',
       severity: 'action_required',
       issueId: null,
-      title: decision
-        ? 'Review decision'
-        : `Review knowledge: ${proposal.claim.slice(0, 60)}`,
-      body: decision ? null : proposal.claim,
+      title: knowledge
+        ? `Review knowledge: ${proposal.claim.slice(0, 60)}`
+        : `Review ${proposal.proposalType}`,
+      body: knowledge ? proposal.claim : null,
       issueStatus: null,
       ...actorFromAgentId(run?.agentId ?? null),
       activityAt: proposal.createdAt ?? new Date(),
@@ -1243,7 +1243,7 @@ async function persistInboxSourceItems(
           db
             .select({ key: proposalKey })
             .from(schema.brainWriteProposal)
-            .where(activeDecisionProposals(workspaceId, userId)),
+            .where(activeMeetingProposals(workspaceId, userId)),
         ),
       ),
     )
@@ -1275,9 +1275,11 @@ async function persistInboxSourceItems(
     )
 }
 
-function isDecisionCard(item: InboxItem): boolean {
+function isMeetingProposalCard(item: InboxItem): boolean {
   return (
-    item.type === 'brain_proposal' && item.details?.proposal_type === 'decision'
+    item.type === 'brain_proposal' &&
+    typeof item.details?.proposal_type === 'string' &&
+    item.details.proposal_type !== 'knowledge'
   )
 }
 
@@ -1310,13 +1312,13 @@ async function readNewestInboxItems(
       .limit(pageSize)
     if (rows.length === 0) break
     const items = rows.map(rowToInboxItem)
-    const details = await decisionDetails(
+    const details = await meetingProposalDetails(
       db,
       scope,
-      items.filter(isDecisionCard).map((item) => item.id),
+      items.filter(isMeetingProposalCard).map((item) => item.id),
     )
     for (const item of items) {
-      if (isDecisionCard(item)) {
+      if (isMeetingProposalCard(item)) {
         const live = details.get(item.id)
         if (live)
           visible.push({
@@ -1422,13 +1424,13 @@ export async function computeInboxUnreadCount(args: {
   const [row] = await db
     .select({
       count: count(),
-      decisions: sql<
+      meetingProposals: sql<
         string[] | null
-      >`array_agg(${schema.inboxItem.itemKey}) filter (where ${schema.inboxItem.type} = 'brain_proposal' and ${schema.inboxItem.details}->>'proposal_type' = 'decision')`,
+      >`array_agg(${schema.inboxItem.itemKey}) filter (where ${schema.inboxItem.type} = 'brain_proposal' and ${schema.inboxItem.details}->>'proposal_type' <> 'knowledge')`,
     })
     .from(schema.inboxItem)
     .where(and(itemFilter, eq(schema.inboxItem.read, false)))
-  if (!row?.decisions) return row?.count ?? 0
-  const visible = await decisionDetails(db, args, row.decisions)
-  return row.count - row.decisions.length + visible.size
+  if (!row?.meetingProposals) return row?.count ?? 0
+  const visible = await meetingProposalDetails(db, args, row.meetingProposals)
+  return row.count - row.meetingProposals.length + visible.size
 }

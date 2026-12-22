@@ -2,7 +2,7 @@ import { and, eq, inArray, ne, notInArray, or } from 'drizzle-orm'
 import { getDb, schema } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import {
-  activeDecisionProposals,
+  activeMeetingProposals,
   computeVisibleInboxItemKeys,
   proposalKey,
 } from './inbox-compute'
@@ -36,17 +36,17 @@ async function updateInboxThread(args: DismissArgs & { archive: boolean }) {
   if (args.archive) {
     if (target.type === 'meeting_approval') return 'decision_required' as const
     if (target.type === 'brain_proposal') {
-      const [activeDecision] = await db
+      const [activeMeetingProposal] = await db
         .select({ id: schema.brainWriteProposal.id })
         .from(schema.brainWriteProposal)
         .where(
           and(
-            activeDecisionProposals(args.workspaceId, args.userId),
+            activeMeetingProposals(args.workspaceId, args.userId),
             eq(proposalKey, args.itemKey),
           ),
         )
         .limit(1)
-      if (activeDecision) return 'decision_required' as const
+      if (activeMeetingProposal) return 'decision_required' as const
     }
   }
 
@@ -125,7 +125,7 @@ export async function archiveInboxItems(args: {
             db
               .select({ key: proposalKey })
               .from(schema.brainWriteProposal)
-              .where(activeDecisionProposals(args.workspaceId, args.userId)),
+              .where(activeMeetingProposals(args.workspaceId, args.userId)),
           ),
         ),
         inArray(schema.inboxItem.itemKey, args.itemKeys),

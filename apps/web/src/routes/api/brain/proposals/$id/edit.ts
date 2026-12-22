@@ -1,4 +1,5 @@
 import { WorkspaceId } from '@garden/brain/domain'
+import { pendingReviewWhere } from '@/lib/server/brain-publish/review'
 import { BrainError } from '@garden/brain/errors'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
@@ -54,13 +55,12 @@ async function pendingReview({ context, params }: ProposalRequest) {
   const userId = session.user.id
   const db = await appContext.db()
   const proposals = schema.brainWriteProposal
-  const pending = and(
-    eq(proposals.id, params.id),
-    eq(proposals.workspaceId, workspaceId),
-    eq(proposals.assignedReviewerId, userId),
-    eq(proposals.proposalType, 'decision'),
-    eq(proposals.status, 'pending'),
-  )
+  const pending = pendingReviewWhere({
+    id: params.id,
+    workspaceId,
+    userId,
+    proposalType: 'decision',
+  })
   const [row] = await db.select().from(proposals).where(pending).limit(1)
   if (!row)
     return json({ error: 'This proposal is no longer available to edit.' }, 409)
