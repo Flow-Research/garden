@@ -25,7 +25,7 @@ describe('meeting notes proposal reconciliation (integration)', () => {
     await testDb?.cleanup()
   })
 
-  it('supersedes only pending proposals sourced from the changed Document', async () => {
+  it('supersedes only pending proposals from an older notes revision', async () => {
     const workspaceId = randomUUID()
     const sourceDocumentKey = 'gdrive:notes-file'
     await testDb.db.insert(organization).values({
@@ -33,7 +33,11 @@ describe('meeting notes proposal reconciliation (integration)', () => {
       name: 'Proposal reconciliation workspace',
       slug: `proposal-reconciliation-${workspaceId}`,
     })
-    const makeProposal = (claim: string, documentKey: string) => ({
+    const makeProposal = (
+      claim: string,
+      documentKey: string,
+      sourceDocumentRevision: string | null = 'revision-1',
+    ) => ({
       workspaceId,
       runId: 'meeting-extraction:meeting-1',
       operationKey: `${claim}:${documentKey}`,
@@ -45,7 +49,7 @@ describe('meeting notes proposal reconciliation (integration)', () => {
       scope: { kind: 'org' as const },
       sourceMeetingItemId: 'gcal:meeting-1',
       sourceDocumentKey: documentKey,
-      sourceDocumentRevision: 'revision-1',
+      sourceDocumentRevision,
       supportingPassage: 'The decision is supported by this passage.',
       links: { decidedByItemId: null, aboutProjectItemId: null },
     })
@@ -53,17 +57,33 @@ describe('meeting notes proposal reconciliation (integration)', () => {
       .insert(brainWriteProposal)
       .values(makeProposal('Matching decision', sourceDocumentKey))
       .returning({ id: brainWriteProposal.id })
+    const [current] = await testDb.db
+      .insert(brainWriteProposal)
+      .values(
+        makeProposal(
+          'Current revision decision',
+          sourceDocumentKey,
+          'revision-2',
+        ),
+      )
+      .returning({ id: brainWriteProposal.id })
+    const [legacy] = await testDb.db
+      .insert(brainWriteProposal)
+      .values(makeProposal('Legacy decision', sourceDocumentKey, null))
+      .returning({ id: brainWriteProposal.id })
     const [unrelated] = await testDb.db
       .insert(brainWriteProposal)
       .values(makeProposal('Unrelated decision', 'gdrive:other-file'))
       .returning({ id: brainWriteProposal.id })
-    if (!matching || !unrelated) throw new Error('Proposal insert failed')
+    if (!matching || !current || !legacy || !unrelated)
+      throw new Error('Proposal insert failed')
 
     await testDb.db.transaction((tx) =>
       notifyNotesChange(tx, {
         workspaceId,
         fileKey: sourceDocumentKey,
         change: 'saved',
+        revision: 'revision-2',
         modifiedTime: '2026-12-21T09:00:00.000Z',
         contentHash: 'source-version-hash',
         meetingKeys: ['gcal:meeting-1'],
@@ -78,7 +98,57 @@ describe('meeting notes proposal reconciliation (integration)', () => {
       id: matching.id,
       status: 'superseded',
     })
+    expect(proposals).toContainEqual({
+      id: legacy.id,
+      status: 'superseded',
+    })
+    expect(proposals).toContainEqual({ id: current.id, status: 'pending' })
     expect(proposals).toContainEqual({ id: unrelated.id, status: 'pending' })
+  })
+
+  it('supersedes every pending proposal when the Document is deleted', async () => {
+    const workspaceId = randomUUID()
+    const sourceDocumentKey = 'gdrive:deleted-notes-file'
+    await testDb.db.insert(organization).values({
+      id: workspaceId,
+      name: 'Deleted notes workspace',
+      slug: `proposal-delete-${workspaceId}`,
+    })
+    const [current] = await testDb.db
+      .insert(brainWriteProposal)
+      .values({
+        workspaceId,
+        runId: 'meeting-extraction:meeting-1',
+        operationKey: 'deleted-current',
+        claimHash: 'deleted-current',
+        claim: 'Current revision decision',
+        kind: 'decision',
+        proposalType: 'decision',
+        confidence: 0.5,
+        scope: { kind: 'org' },
+        sourceMeetingItemId: 'gcal:meeting-1',
+        sourceDocumentKey,
+        sourceDocumentRevision: 'revision-2',
+        supportingPassage: 'The decision is supported by this passage.',
+        links: { decidedByItemId: null, aboutProjectItemId: null },
+      })
+      .returning({ id: brainWriteProposal.id })
+    if (!current) throw new Error('Proposal insert failed')
+
+    await testDb.db.transaction((tx) =>
+      notifyNotesChange(tx, {
+        workspaceId,
+        fileKey: sourceDocumentKey,
+        change: 'deleted',
+        meetingKeys: ['gcal:meeting-1'],
+      }),
+    )
+
+    const [proposal] = await testDb.db
+      .select({ status: brainWriteProposal.status })
+      .from(brainWriteProposal)
+      .where(eq(brainWriteProposal.id, current.id))
+    expect(proposal?.status).toBe('superseded')
   })
 
   it.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(

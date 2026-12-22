@@ -35,7 +35,11 @@ export type MeetingNotesChange = {
   fileKey: `gdrive:${string}`
   meetingKeys: readonly string[]
 } & (
-  | ({ change: 'saved' } & NotesVersion)
+  | ({
+      change: 'saved'
+      /** Brain revision written by this save. */
+      revision: string
+    } & NotesVersion)
   | { change: 'detached' | 'deleted'; modifiedTime?: never }
 )
 
@@ -230,6 +234,14 @@ const reviewChange: Handler = async (tx, event) => {
         eq(brainWriteProposal.workspaceId, workspaceId),
         eq(brainWriteProposal.sourceDocumentKey, event.fileKey),
         eq(brainWriteProposal.status, 'pending'),
+        // A pending proposal already checked against this saved revision still
+        // names the live notes; older or unsourced proposals are stale.
+        event.change === 'saved'
+          ? or(
+              isNull(brainWriteProposal.sourceDocumentRevision),
+              ne(brainWriteProposal.sourceDocumentRevision, event.revision),
+            )
+          : undefined,
       ),
     )
   if (event.change !== 'saved') {

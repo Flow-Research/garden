@@ -109,6 +109,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         meetingKeys: [f.key],
         fileKey: `gdrive:${f.fileId}`,
         change: 'saved',
+        revision: expect.any(String),
         contentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
         modifiedTime: '2026-12-01T15:00:00.000Z',
       })

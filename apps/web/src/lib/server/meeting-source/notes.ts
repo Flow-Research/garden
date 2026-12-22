@@ -524,6 +524,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             workspaceId,
             fileKey: key,
             change: 'saved',
+            revision: saved.revision ?? '',
             ...version,
             meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
           })
