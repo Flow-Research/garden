@@ -954,6 +954,12 @@ export function registerBrainRunHooks() {
       rolesByScenario[
         'rejects automation cancellation substitution without ledger mutations'
       ] = ['AutomationRunSubAgent.executeWorkflowTurn']
+      rolesByScenario[
+        'closes an automation run whose Workflow uses up its retries'
+      ] = []
+      rolesByScenario[
+        'closes an automation run whose Workflow cannot reach its agent'
+      ] = []
       for (const mode of ['denied', 'allowed'])
         rolesByScenario[`guards failure records mode=${mode}`] = []
       for (const kind of ['issue', 'automation'])

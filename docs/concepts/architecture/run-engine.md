@@ -3,7 +3,7 @@ title: The run engine pairs Think submissions with Cloudflare Workflows
 description: How Garden turns an issue_run or automation_run row into a durable, resumable, cancellable Think agent loop, and which work does not belong there.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-22
 ---
 
 Garden runs two product surfaces, issues and automations, through one durable executor. The engine turns an `issue_run` or `automation_run` row into a Think agent loop that survives Durable Object eviction, waits for people, and stops when cancelled.
@@ -13,7 +13,7 @@ Garden runs two product surfaces, issues and automations, through one durable ex
 The engine has three parts:
 
 - **Think** (`@cloudflare/think`) is the agent loop. It owns messages, tool calls, streaming, and a durable submission ledger: `submitMessages()`, `inspectSubmission()`, `onSubmissionStatus()`, and `cancelSubmission()`.
-- **`RunWorkflow`** in `packages/agent-runtime/src/run-workflow.ts` extends `AgentWorkflow` from `agents/workflows`. There is one Workflow instance per run, and the instance id is the run id.
+- **`RunWorkflow`** in `packages/agent-runtime/src/run-workflow.ts` is the Workflow that Cloudflare starts. It runs `RunTurnsWorkflow`, which extends `AgentWorkflow` from `agents/workflows` and holds the turn loop. There is one Workflow instance per run, and the instance id is the run id.
 - **`AgentDO`** in `packages/agent-runtime/src/agent-do.ts` is the parent Durable Object. It hosts one Think facet per run (`IssueRunSubAgent` or `AutomationRunSubAgent`) and exposes the RPC methods the Workflow calls.
 
 The Workflow owns durability: retries, durable waits, resume, cancel, and terminal bookkeeping. The facet owns live state: tools, MCP connections, and streaming. Neither owns both. That split is the main design choice, and every rule on this page protects it.
@@ -38,6 +38,8 @@ A run moves through these steps:
 8. **Branch on the status.** A terminal status (`succeeded`, `completed`, `failed`, `cancelled`, `blocked`, or `skipped`) ends the Workflow. Before it ends, a run that finished `succeeded`, `blocked` or `completed` is written back to the Brain by a submitted write-back turn the Workflow waits for (see [When a run is written back](brain.md#when-a-run-is-written-back)). An awaiting status (`waiting_for_input`, or `waiting_for_approval`, which no code writes yet) makes the Workflow wait for a `run-control` event. An automation turn that returns `waitingOn: { kind: "decide_analysis", decideRunId }` makes the Workflow wait for `decide-analysis-finished:<decideRunId>`, bounded by `DECIDE_ANALYSIS_OWNER_WAIT_MS`, then run the next turn in resume mode. See [Decide](../features/decide.md#in-an-automation-the-run-pauses-and-resumes). Any other status means the run row is still live: the Workflow fails the run with cause `workflow_ended_with_live_run` before it ends, so an instance never completes while its run looks in progress.
 
 9. **Hit the cap.** After 200 turns with no end, the Workflow reports `max_turns_exceeded`.
+
+10. **Close a crash.** `RunWorkflow` wraps the turn loop, `RunTurnsWorkflow`. When a step uses up its retries, or the SDK cannot reach the agent before the loop starts, the Workflow of an automation run marks the row `failed` through `failAutomationRun` in a last step, `run-failed`. That step writes to Postgres and does not call `AgentDO`, which may be what crashed. The Workflow then throws the original error, so the instance ends as errored. Issue runs do not have this step yet ([known gaps](../../reference/known-gaps.md)).
 
 ## Failure data stays typed at each boundary
 

@@ -1,3 +1,4 @@
+import { WorkflowEntrypoint } from 'cloudflare:workers'
 import {
   AgentWorkflow,
   type AgentWorkflowEvent,
@@ -5,9 +6,11 @@ import {
 } from 'agents/workflows'
 import { Result, TaggedError } from 'better-result'
 import { disposeRpcResult } from '@garden/app-state/platform/rpc'
-import { createGardenLogger } from '@garden/observability/logger'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import { runFailure, type PublicRunFailure } from '@garden/core/runs/failure'
+import { failAutomationRun } from '@garden/server/automations/run-service'
 import type { AgentDO } from './agent-do'
+import { classifyRunFailure } from './run-failure-matchers'
 import {
   DECIDE_ANALYSIS_OWNER_WAIT_MS,
   getDecideAnalysisFinishedEventType,
@@ -51,6 +54,7 @@ export class RunWorkflowCreateError extends TaggedError(
 
 export type RunWorkflowEnv = Cloudflare.Env & {
   AgentDO: DurableObjectNamespace<AgentDO>
+  HYPERDRIVE: Hyperdrive
 }
 
 const TERMINAL_RUN_STATUSES = new Set([
@@ -146,7 +150,8 @@ export function getRunWorkflowTurnCompleteEventType(submissionId: string) {
   return `${RUN_WORKFLOW_TURN_COMPLETE_EVENT_PREFIX}-${submissionId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
 }
 
-export class RunWorkflow extends AgentWorkflow<
+/** Drives one run turn by turn through its agent. `RunWorkflow` creates it. */
+export class RunTurnsWorkflow extends AgentWorkflow<
   AgentDO,
   RunWorkflowParams,
   { runId: string; status: string },
@@ -613,3 +618,69 @@ export class RunWorkflow extends AgentWorkflow<
 
 export type RunWorkflowControlEvent = { kind: 'resume' | 'cancel' }
 export const RUN_WORKFLOW_CONTROL_EVENT_TYPE = 'run-control' as const
+
+/**
+ * The Workflow that Cloudflare starts for each run. It closes an automation run
+ * that crashes. `AgentWorkflow` contacts the agent before its own `run` body,
+ * and again on every replay, so only a caller outside it sees that call fail.
+ */
+export class RunWorkflow extends WorkflowEntrypoint<
+  RunWorkflowEnv,
+  RunWorkflowParams
+> {
+  override async run(
+    event: AgentWorkflowEvent<RunWorkflowParams>,
+    step: AgentWorkflowStep,
+  ): Promise<{ runId: string; status: string }> {
+    const outcome = await Result.tryPromise({
+      try: () => new RunTurnsWorkflow(this.ctx, this.env).run(event, step),
+      catch: (cause) => cause,
+    })
+    if (outcome.isOk()) return outcome.value
+    if (event.payload.kind === 'automation')
+      await this.closeCrashedAutomationRun({
+        runId: event.payload.runId,
+        error: outcome.error,
+        step,
+      })
+    // The original error keeps the instance Errored, so the crash stays visible.
+    throw outcome.error
+  }
+
+  /**
+   * Fails an automation run whose Workflow is about to end as errored. It must
+   * not call the agent, because that Durable Object may be what crashed. The write
+   * stays inside `step.do`, so an engine that is itself shutting down cannot
+   * fail a run that will replay.
+   */
+  private async closeCrashedAutomationRun(input: {
+    runId: string
+    error: unknown
+    step: AgentWorkflowStep
+  }) {
+    const failure = classifyRunFailure({ error: input.error })
+    const logFields = { kind: 'automation', runId: input.runId }
+    workflowLogger.error('run_workflow.crashed', {
+      ...logFields,
+      cause: failure.cause,
+      ...errorFields(input.error),
+    })
+    const closed = await Result.tryPromise({
+      try: () =>
+        input.step.do('run-failed', { retries: TURN_RETRIES }, async () => {
+          const result = await failAutomationRun(this.env, {
+            runId: input.runId,
+            failure,
+          })
+          if (result.isErr()) throw result.error
+          return result.value
+        }),
+      catch: (cause) => cause,
+    })
+    if (closed.isErr())
+      workflowLogger.error('run_workflow.crash_close_failed', {
+        ...logFields,
+        ...errorFields(closed.error),
+      })
+  }
+}
