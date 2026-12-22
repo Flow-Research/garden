@@ -1,0 +1,163 @@
+import { randomUUID } from 'node:crypto'
+import { eq } from 'drizzle-orm'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import type * as runtimeDb from '@garden/db/runtime'
+import * as schema from '@garden/db/schema'
+import { startTestDb, type TestDb } from '@garden/db/testing'
+import { AutomationRunSubAgent } from './automation-run-sub-agent'
+
+let testDb: TestDb
+
+vi.mock('@garden/db/runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof runtimeDb>()),
+  getPooledDb: () => testDb.db,
+}))
+vi.mock('@cloudflare/think', () => ({
+  Think: class {},
+  defaultContextOverflowClassifier: () => false,
+}))
+vi.mock('@cloudflare/think/tools/execute', () => ({}))
+vi.mock('@cloudflare/computer', () => ({ Workspace: class {} }))
+vi.mock('@cloudflare/computer/tools/ai-sdk', () => ({
+  createAITools: () => ({}),
+}))
+vi.mock('@cloudflare/sandbox', () => ({ getSandbox: vi.fn() }))
+vi.mock('agents', () => ({
+  Agent: class {},
+  getAgentByName: vi.fn(),
+  routeAgentRequest: vi.fn(),
+  callable: () => () => undefined,
+}))
+vi.mock('agents/mcp', () => ({ McpAgent: class {} }))
+vi.mock('agents/mcp/client', () => ({}))
+vi.mock('agents/skills', () => ({}))
+vi.mock('agents/workflows', () => ({ AgentWorkflow: class {} }))
+vi.mock('agents/browser/ai', () => ({}))
+vi.mock('agents/sessions', () => ({ createCompactFunction: () => () => ({}) }))
+vi.mock('agents/context', () => ({ ContextBlocks: class {} }))
+
+describe('automation run trace persistence', () => {
+  const workspaceId = randomUUID()
+  const ownerId = randomUUID()
+  const agentId = randomUUID()
+  const automationId = randomUUID()
+
+  beforeAll(async () => {
+    testDb = await startTestDb()
+    await testDb.db.insert(schema.organization).values({
+      id: workspaceId,
+      name: 'Trace tests',
+      slug: `trace-${workspaceId}`,
+    })
+    await testDb.db.insert(schema.user).values({
+      id: ownerId,
+      name: 'Trace owner',
+      email: `${ownerId}@example.com`,
+    })
+    await testDb.db.insert(schema.agent).values({
+      id: agentId,
+      workspaceId,
+      ownerUserId: ownerId,
+      name: 'Trace agent',
+      hostName: agentId,
+      permissions: { full_access: true },
+    })
+    await testDb.db.insert(schema.automation).values({
+      id: automationId,
+      workspaceId,
+      title: 'Trace automation',
+      assigneeAgentId: agentId,
+      createdBy: ownerId,
+    })
+  })
+
+  afterAll(async () => await testDb?.cleanup())
+
+  async function createRun(resultJson: Record<string, unknown> | null = null) {
+    const id = randomUUID()
+    await testDb.db.insert(schema.automationRun).values({
+      id,
+      workspaceId,
+      automationId,
+      source: 'manual',
+      status: 'running',
+      agentId,
+      hostName: agentId,
+      resultJson,
+    })
+    const facet = Object.create(AutomationRunSubAgent.prototype)
+    Object.assign(facet, { currentTrace: [], getDb: () => testDb.db })
+    const onTurnStarted: (runId: string) => Promise<void> = Reflect.get(
+      facet,
+      'onTurnStarted',
+    ).bind(facet)
+    return { id, start: () => onTurnStarted(id) }
+  }
+
+  async function readRun(id: string) {
+    return (
+      await testDb.db
+        .select()
+        .from(schema.automationRun)
+        .where(eq(schema.automationRun.id, id))
+    )[0]!
+  }
+
+  it.each([null, {}])(
+    'saves a turn_started event from %s',
+    async (resultJson) => {
+      const run = await createRun(resultJson)
+      await run.start()
+      const saved = (await readRun(run.id)).resultJson as {
+        observability: {
+          trace: { kind: string; ts: string }[]
+          traceUpdatedAt: string
+        }
+      }
+      expect(saved.observability.trace).toHaveLength(1)
+      expect(saved.observability.trace[0]).toMatchObject({
+        kind: 'turn_started',
+      })
+      expect(saved.observability.traceUpdatedAt).toBe(
+        saved.observability.trace[0]?.ts,
+      )
+    },
+  )
+
+  it('appends while keeping top-level and observability siblings', async () => {
+    const run = await createRun({
+      keepTop: { value: true },
+      observability: { keepNested: 'yes', trace: [{ kind: 'old' }] },
+    })
+    await run.start()
+    const saved = (await readRun(run.id)).resultJson as {
+      keepTop: unknown
+      observability: { keepNested: string; trace: { kind: string }[] }
+    }
+    expect(saved.keepTop).toEqual({ value: true })
+    expect(saved.observability.keepNested).toBe('yes')
+    expect(saved.observability.trace.map(({ kind }) => kind)).toEqual([
+      'old',
+      'turn_started',
+    ])
+  })
+
+  it('saves every concurrent turn_started event', async () => {
+    const run = await createRun()
+    await Promise.all(Array.from({ length: 8 }, () => run.start()))
+    const saved = (await readRun(run.id)).resultJson as {
+      observability: { trace: { kind: string }[] }
+    }
+    expect(saved.observability.trace).toHaveLength(8)
+  })
+
+  it('does not update a terminal run', async () => {
+    const run = await createRun({ original: true })
+    await testDb.db
+      .update(schema.automationRun)
+      .set({ status: 'failed' })
+      .where(eq(schema.automationRun.id, run.id))
+    await run.start()
+    expect((await readRun(run.id)).resultJson).toEqual({ original: true })
+  })
+})
