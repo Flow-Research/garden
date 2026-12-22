@@ -556,9 +556,9 @@ async function decisionDetails(
                 publish_status: proposal.publishStatus,
                 ...(proposal.status === 'approved' &&
                 proposal.decidedAt &&
-                reviewerName
+                proposal.decidedBy === userId
                   ? {
-                      approved_by: reviewerName,
+                      approved_by: reviewerName?.trim() || 'you',
                       approved_at: proposal.decidedAt.toISOString(),
                     }
                   : {}),

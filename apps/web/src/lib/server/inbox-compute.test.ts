@@ -601,6 +601,65 @@ describe('inbox recipient scoping (integration)', () => {
       scope: { kind: 'org' as const },
     })
 
+  it('keeps approval attribution when the reviewer has no display name', async () => {
+    const { workspaceId } = await decisionWorkspace()
+    const userId = randomUUID()
+    await testDb.db
+      .insert(schema.user)
+      .values({ id: userId, email: `${userId}@example.com` })
+    await testDb.db.insert(schema.member).values({
+      id: randomUUID(),
+      organizationId: workspaceId,
+      userId,
+      role: 'member',
+    })
+    const id = randomUUID()
+    const decidedAt = new Date('2026-12-21T13:30:00Z')
+    await testDb.db.insert(schema.brainWriteProposal).values({
+      id,
+      workspaceId,
+      runId: 'run',
+      claimHash: id,
+      operationKey: id,
+      claim: 'Ship on Friday',
+      kind: 'decision',
+      proposalType: 'decision',
+      scope: { kind: 'org' },
+      confidence: 1,
+      assignedReviewerId: userId,
+      sourceMeetingItemId: 'meeting',
+      sourceDocumentKey: 'gdrive:file',
+      sourceDocumentRevision: 'r1',
+      supportingPassage: 'Ship on Friday.',
+      status: 'approved',
+      approvedVersion: 0,
+      publishStatus: 'pending',
+      decidedBy: userId,
+      decidedAt,
+    })
+    mockSource.mockReturnValue(liveDecisionSource())
+    for (const publishStatus of ['pending', 'failed'] as const) {
+      if (publishStatus === 'failed') {
+        await testDb.db
+          .update(schema.user)
+          .set({ name: '   ' })
+          .where(eq(schema.user.id, userId))
+        await testDb.db
+          .update(schema.brainWriteProposal)
+          .set({ publishStatus })
+          .where(eq(schema.brainWriteProposal.id, id))
+      }
+      const cards = await reconcileInboxItems({ workspaceId, userId })
+      expect(
+        cards.find((item) => item.id === `brain_proposal:${id}`)?.details,
+      ).toMatchObject({
+        approved_by: 'you',
+        approved_at: decidedAt.toISOString(),
+        publish_status: publishStatus,
+      })
+    }
+  })
+
   it('blocks single and bulk archive of active decisions until publication succeeds', async () => {
     const { workspaceId, userId } = await decisionWorkspace()
     const id = randomUUID()
