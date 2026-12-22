@@ -206,6 +206,14 @@ const brainNeighborhoodInputSchema = z
       .enum(['incoming', 'outgoing'])
       .optional()
       .describe('Read links into the item or links from the item.'),
+    bodyOffset: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'Zero-based character offset into item bodies. Bodies return at most 4000 characters per call; pass nextBodyOffset to read the next page.',
+      ),
   })
   .strict()
   .refine(
@@ -268,33 +276,45 @@ const toHit = (raw: {
   ...(raw.cite === undefined ? {} : { cite: raw.cite }),
 })
 
-const toNeighborhoodItem = (item: {
-  id: string
-  label: string
-  kind: string
-  type?: BrainItemType
-  taskStatus?: string
-  assigneeAgentId?: string
-  summary?: string
-  body?: string
-  canonical?: { type: string; value: string }
-  revision?: string
-}) => ({
-  id: item.id,
-  label: item.label,
-  kind: item.kind,
-  ...(item.type === undefined ? {} : { type: item.type }),
-  ...(item.taskStatus === undefined ? {} : { taskStatus: item.taskStatus }),
-  ...(item.assigneeAgentId === undefined
-    ? {}
-    : { assigneeAgentId: item.assigneeAgentId }),
-  ...(item.summary === undefined ? {} : { summary: item.summary }),
-  ...(item.canonical === undefined ? {} : { canonical: item.canonical }),
-  ...(item.revision === undefined ? {} : { revision: item.revision }),
-  ...(item.body === undefined
-    ? {}
-    : { body: item.body.slice(0, MAX_HIT_BODY_CHARS) }),
-})
+const toNeighborhoodItem = (
+  item: {
+    id: string
+    label: string
+    kind: string
+    type?: BrainItemType
+    taskStatus?: string
+    assigneeAgentId?: string
+    summary?: string
+    body?: string
+    canonical?: { type: string; value: string }
+    revision?: string
+  },
+  bodyOffset = 0,
+) => {
+  const base = {
+    id: item.id,
+    label: item.label,
+    kind: item.kind,
+    ...(item.type === undefined ? {} : { type: item.type }),
+    ...(item.taskStatus === undefined ? {} : { taskStatus: item.taskStatus }),
+    ...(item.assigneeAgentId === undefined
+      ? {}
+      : { assigneeAgentId: item.assigneeAgentId }),
+    ...(item.summary === undefined ? {} : { summary: item.summary }),
+    ...(item.canonical === undefined ? {} : { canonical: item.canonical }),
+    ...(item.revision === undefined ? {} : { revision: item.revision }),
+  }
+  if (item.body === undefined) return base
+  const start = Math.min(Math.max(0, bodyOffset), item.body.length)
+  const end = Math.min(start + MAX_HIT_BODY_CHARS, item.body.length)
+  return {
+    ...base,
+    body: item.body.slice(start, end),
+    bodyOffset: start,
+    bodyLength: item.body.length,
+    ...(end < item.body.length ? { nextBodyOffset: end } : {}),
+  }
+}
 
 const toNeighborhoodEdge = (edge: {
   id: string
@@ -682,7 +702,9 @@ const makeBrainToolsService = (
         neighborhood(input),
         (value) => ({
           ok: true,
-          items: value.items.map(toNeighborhoodItem),
+          items: value.items.map((item) =>
+            toNeighborhoodItem(item, input.bodyOffset ?? 0),
+          ),
           edges: value.edges.map(toNeighborhoodEdge),
         }),
       ),
@@ -772,7 +794,7 @@ export function createBrainTools(deps: BrainToolDependencies): ToolSet {
 
     brain_neighborhood: tool({
       description:
-        'Explore visible Brain items in a bounded one- or two-hop view. Optionally filter to one exact relationship name and direction for a one-hop read.',
+        'Explore visible Brain items in a bounded one- or two-hop view. Item bodies return up to 4,000 characters per call with bodyOffset, bodyLength, and nextBodyOffset for longer documents. Optionally filter to one exact relationship name and direction for a one-hop read.',
       inputSchema: brainNeighborhoodInputSchema,
       execute: (input) => runService((service) => service.neighborhood(input)),
     }),
