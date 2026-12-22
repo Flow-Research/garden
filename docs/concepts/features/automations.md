@@ -30,12 +30,12 @@ automation_run.status: pending | queued | running | completed | failed | cancell
 
 ## Every trigger converges on one run path
 
-Runs start in two ways. `AutomationTriggerDO` (`packages/agent-runtime/src/automation-trigger-do.ts`) owns scheduled triggers. Its `scheduleAutomationTrigger` method uses Agents SDK schedules to set one-time alarms for timezone-aware cron expressions, then schedules the next one. Manual and API starts go through `POST /api/automations/$id/trigger`, which calls `dispatchAutomation` in `apps/web/src/lib/server/automations.ts`. It applies the same concurrency policy, then calls the run service. No route receives webhook triggers yet.
+Runs start in two ways. `AutomationTriggerDO` (`packages/agent-runtime/src/automation-trigger-do.ts`) owns scheduled triggers. Its `scheduleAutomationTrigger` method uses Agents SDK schedules to set one-time alarms for timezone-aware cron expressions, then schedules the next one. Manual and API starts go through `POST /api/automations/$id/trigger`, which calls `dispatchAutomation` in `apps/web/src/lib/server/automations.ts`. Both paths call the run service, which owns the concurrency decision. No route receives webhook triggers yet.
 
 Both paths reach the same engine:
 
-1. `packages/server/src/automations/run-service.ts` creates the `automation_run` row.
-2. `AgentDO.startAutomationRunWorkflow` starts a `RunWorkflow` instance.
+1. `packages/server/src/automations/run-service.ts` takes a transaction-scoped Postgres advisory lock for the automation, applies the concurrency policy, and creates the `automation_run` row in one transaction.
+2. `AgentDO.startAutomationRunWorkflow` starts a `RunWorkflow` instance for a started run.
 3. `RunWorkflow` calls `AgentDO.executeAutomationRunTurn` and `AgentDO.completeAutomationRunTurn` for each turn.
 4. The turn runs in `AutomationRunSubAgent` (`packages/agent-runtime/src/automation-run-sub-agent.ts`). Its prompt states that the run is not an issue and must not create a kanban card.
 
@@ -47,7 +47,9 @@ Every trigger, scheduled or manual, becomes one `automation_run` row and one `Ru
 
 ## Only `skip` and `replace` concurrency work today
 
-`AutomationTriggerDO` applies the automation's concurrency policy before it starts the next scheduled run, and `dispatchAutomation` applies it before a manual or API run. `skip` is the safe default: a new run is skipped while one is active. `replace` is also accepted. The schema allows `queue`, but `parseConcurrencyPolicy` rejects it with the `unsupported_policy` error "Automation queue concurrency policy is not implemented." Do not expose `queue` in the product until the runtime implements it end to end.
+`startAutomationRun` in `packages/server/src/automations/run-service.ts` applies the automation's concurrency policy for every source: scheduled, manual, and API. Inside a transaction it takes `pg_advisory_xact_lock(hashtextextended(automation_id))`, checks for an active `automation_run`, decides whether to skip or replace, and inserts the new run. Because scheduled fires and manual triggers use the same lock, concurrent triggers serialize instead of both observing no active run. `AutomationTriggerDO` owns schedule state and delegates each fire to this service; it no longer applies policy or records skipped runs itself.
+
+`skip` is the safe default: a new run is recorded as skipped while one is active. `replace` is also accepted: the transaction marks every live row for cancellation, and after commit each predecessor's runtime is aborted and Workflow signalled before the replacement starts. A row stays live with `cancel_requested_at` until its runtime abort succeeds, so a later dispatch retries an unfinished cancellation and a dispatch that arrives while an earlier replacement is cancelling waits for it; a superseded run never starts its Workflow. A failed runtime abort fails the replacement with `workflow_start_failed` and leaves the predecessor retryable. Each run is counted once in `run_count` when it reaches a terminal state, including replaced runs cancelled by the service. The schema allows `queue`, but `parseConcurrencyPolicy` rejects it with the `unsupported_policy` error "Automation queue concurrency policy is not implemented." Do not expose `queue` in the product until the runtime implements it end to end.
 
 ## The code is spread across four packages
 

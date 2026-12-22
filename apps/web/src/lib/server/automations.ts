@@ -1,12 +1,9 @@
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
 import { CronExpressionParser } from 'cron-parser'
-import {
-  cancelAutomationRun,
-  startAutomationRun,
-} from '@garden/server/automations/run-service'
+import { startAutomationRun } from '@garden/server/automations/run-service'
 import { runFailureCauseSchema } from '@garden/core/runs/failure'
-import { getDb, requireReturnedRow, schema, type Db } from '@/lib/server/db'
+import { getDb, schema, type Db } from '@/lib/server/db'
 import type { AppEnv } from '@/lib/server/env'
 
 type AutomationRow = typeof schema.automation.$inferSelect
@@ -30,14 +27,6 @@ type InstallScheduleInput = {
   automation: Pick<AutomationRow, 'id' | 'status' | 'concurrencyPolicy'>
   nextRunAt?: Date
 }
-
-type ActiveAutomationRun = {
-  automation_run_id: string
-  workspace_id: string
-  status: string
-}
-
-const LIVE_AUTOMATION_RUN_STATUSES = ['queued', 'running'] as const
 
 export class AutomationApiError extends TaggedError('AutomationApiError')<{
   code:
@@ -518,135 +507,6 @@ export async function syncAutomationSchedules(
   return Result.ok()
 }
 
-async function loadActiveAutomationRun(args: {
-  env: AppEnv
-  automationId: string
-}): Promise<ResultValue<ActiveAutomationRun | null, AutomationApiError>> {
-  const db = await getDb(args.env)
-  const result = await Result.tryPromise({
-    try: async () => {
-      const rows = await db.execute<ActiveAutomationRun>(sql`
-        select
-          ar.id as automation_run_id,
-          ar.workspace_id,
-          ar.status
-        from automation_run ar
-        where ar.automation_id = ${args.automationId}
-          and ar.status in (${sql.join(
-            LIVE_AUTOMATION_RUN_STATUSES.map((status) => sql`${status}`),
-            sql`, `,
-          )})
-        order by ar.triggered_at desc
-        limit 1
-      `)
-      return rows.rows[0] ?? null
-    },
-    catch: (cause) => dbError('load active automation run', cause),
-  })
-  if (result.isErr()) return Result.err(result.error)
-  return Result.ok(result.value)
-}
-
-async function applyDispatchConcurrency(args: {
-  env: AppEnv
-  automation: AutomationRow
-  source: AutomationRunSource
-  payload?: unknown
-  actorId: string
-}): Promise<ResultValue<'fire' | AutomationRunRow, AutomationApiError>> {
-  const policyResult = parseConcurrencyPolicy(args.automation.concurrencyPolicy)
-  if (policyResult.isErr()) return Result.err(policyResult.error)
-
-  const activeResult = await loadActiveAutomationRun({
-    env: args.env,
-    automationId: args.automation.id,
-  })
-  if (activeResult.isErr()) return Result.err(activeResult.error)
-  const active = activeResult.value
-  if (!active) return Result.ok('fire')
-
-  const db = await getDb(args.env)
-  const now = new Date()
-  if (policyResult.value === 'skip') {
-    const insertResult = await Result.tryPromise({
-      try: async () => {
-        const run = requireReturnedRow(
-          await db
-            .insert(schema.automationRun)
-            .values({
-              id: crypto.randomUUID(),
-              workspaceId: args.automation.workspaceId,
-              automationId: args.automation.id,
-              source: args.source,
-              status: 'skipped',
-              agentId: args.automation.assigneeAgentId,
-              hostName: args.automation.assigneeAgentId,
-              triggeredAt: now,
-              completedAt: now,
-              failureReason: 'concurrency_policy_skip',
-              triggerPayload: args.payload ?? null,
-              updatedAt: now,
-            })
-            .returning(),
-          'skipped automation run',
-        )
-        await db
-          .update(schema.automation)
-          .set({
-            lastRunAt: now,
-            updatedAt: now,
-            runCount: sql`${schema.automation.runCount} + 1`,
-            skipCount: sql`${schema.automation.skipCount} + 1`,
-          })
-          .where(eq(schema.automation.id, args.automation.id))
-        return run
-      },
-      catch: (cause) => dbError('record skipped automation run', cause),
-    })
-    if (insertResult.isErr()) return Result.err(insertResult.error)
-    return Result.ok(insertResult.value)
-  }
-
-  const cancelResult = await cancelAutomationRun(args.env, {
-    workspaceId: active.workspace_id,
-    runId: active.automation_run_id,
-    actor: { type: 'member', id: args.actorId },
-    reason: 'automation_replace',
-  })
-  if (cancelResult.isErr()) {
-    return Result.err(
-      automationError({
-        code: 'dispatch_failed',
-        message: cancelResult.error.message,
-        cause: cancelResult.error,
-      }),
-    )
-  }
-
-  const markResult = await Result.tryPromise({
-    try: async () => {
-      await db
-        .update(schema.automationRun)
-        .set({
-          status: 'cancelled',
-          completedAt: now,
-          failureReason: 'replaced_by_automation',
-          error: 'replaced_by_automation',
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(schema.automationRun.id, active.automation_run_id),
-            inArray(schema.automationRun.status, LIVE_AUTOMATION_RUN_STATUSES),
-          ),
-        )
-    },
-    catch: (cause) => dbError('mark replaced automation run', cause),
-  })
-  if (markResult.isErr()) return Result.err(markResult.error)
-  return Result.ok('fire')
-}
-
 export async function dispatchAutomation(
   input: DispatchAutomationInput,
 ): Promise<ResultValue<AutomationRunRow, AutomationApiError>> {
@@ -659,13 +519,6 @@ export async function dispatchAutomation(
     )
   }
 
-  const concurrencyResult = await applyDispatchConcurrency(input)
-  if (concurrencyResult.isErr()) return Result.err(concurrencyResult.error)
-  if (concurrencyResult.value !== 'fire')
-    return Result.ok(concurrencyResult.value)
-
-  const db = await getDb(input.env)
-  const now = new Date()
   const runId = crypto.randomUUID()
   const startResult = await startAutomationRun(input.env, {
     workspaceId: input.automation.workspaceId,
@@ -692,76 +545,23 @@ export async function dispatchAutomation(
     },
   })
   if (startResult.isErr()) {
-    const failedResult = await markAutomationRunFailed({
-      env: input.env,
-      runId,
-      message: startResult.error.message,
-    })
-    if (failedResult.isErr()) return Result.err(failedResult.error)
+    const code =
+      startResult.error.code === 'unsupported_policy' ||
+      startResult.error.code === 'invalid_config'
+        ? startResult.error.code
+        : 'dispatch_failed'
     return Result.err(
       automationError({
-        code: 'dispatch_failed',
+        code,
         message: startResult.error.message,
         cause: startResult.error,
       }),
     )
   }
 
-  const updateResult = await Result.tryPromise({
-    try: async () => {
-      await db
-        .update(schema.automation)
-        .set({ lastRunAt: now, updatedAt: now })
-        .where(eq(schema.automation.id, input.automation.id))
-      const [run] = await db
-        .select()
-        .from(schema.automationRun)
-        .where(eq(schema.automationRun.id, runId))
-      return run
-    },
-    catch: (cause) => dbError('mark automation last run', cause),
-  })
-  if (updateResult.isErr()) return Result.err(updateResult.error)
-  if (!updateResult.value) {
-    return Result.err(
-      automationError({
-        code: 'dispatch_failed',
-        message: 'Automation run was not persisted.',
-      }),
-    )
-  }
-  return Result.ok(updateResult.value)
-}
-
-async function markAutomationRunFailed(args: {
-  env: AppEnv
-  runId: string
-  message: string
-}): Promise<ResultValue<void, AutomationApiError>> {
-  const db = await getDb(args.env)
-  const now = new Date()
-  const result = await Result.tryPromise({
-    try: async () => {
-      await db
-        .update(schema.automationRun)
-        .set({
-          status: 'failed',
-          completedAt: now,
-          failureReason: args.message,
-          error: args.message,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(schema.automationRun.id, args.runId),
-            inArray(schema.automationRun.status, LIVE_AUTOMATION_RUN_STATUSES),
-          ),
-        )
-    },
-    catch: (cause) => dbError('mark automation run failed', cause),
-  })
-  if (result.isErr()) return Result.err(result.error)
-  return Result.ok()
+  // startAutomationRun serializes the concurrency decision and inserts the
+  // started or skipped run atomically, so the outcome row is already final.
+  return Result.ok(startResult.value.run)
 }
 
 export async function listAutomationRuns(args: {

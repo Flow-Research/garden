@@ -100,9 +100,11 @@ A `resume` payload starts the next turn in resume mode. A `cancel` payload, or a
 
 ## Schedules start runs but are not the engine
 
-`AutomationTriggerDO` in `packages/agent-runtime/src/automation-trigger-do.ts` owns schedule state. It computes the next fire time from the cron expression and time zone, and it sets a one-time Agents SDK schedule. When the schedule fires, it applies the automation's concurrency policy, inserts the `automation_run` row, and calls `AgentDO.startAutomationRunWorkflow`.
+`AutomationTriggerDO` in `packages/agent-runtime/src/automation-trigger-do.ts` owns schedule state. It computes the next fire time from the cron expression and time zone, and it sets a one-time Agents SDK schedule. When the schedule fires, it delegates dispatch to `startAutomationRun` in `packages/server/src/automations/run-service.ts`.
 
-Two policies work: `skip` and `replace`. The schema also lists `queue`, but `parseConcurrencyPolicy` rejects it as not implemented. Manual, webhook, and API runs skip this DO and join the same path at the `automation_run` row.
+The run service is the single concurrency gate. Its transaction takes `pg_advisory_xact_lock(hashtextextended(automation_id))`, checks for an active run, applies the policy, and inserts the `automation_run` row before committing and starting the Workflow. Scheduled, manual, webhook, and API runs all serialize on that lock, so a schedule fire racing a manual trigger cannot both start.
+
+Two policies work: `skip` and `replace`. `skip` records a skipped run; `replace` cancels the active row in the transaction and signals its Workflow and runtime before starting the replacement. The schema also lists `queue`, but `parseConcurrencyPolicy` rejects it as not implemented.
 
 ## Why Garden dropped its own waiters
 

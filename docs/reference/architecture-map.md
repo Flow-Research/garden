@@ -31,7 +31,7 @@ This page lists where each part of Garden lives in the code. For why the parts f
 | `RunWorkflow` | Durable turn, retry, wait, resume, and cancel for issue and automation runs | `packages/agent-runtime/src/run-workflow.ts` |
 | `DecideAnalysisWorkflow` | Durable Decide analysis | `apps/web/src/decide-analysis-workflow.ts` |
 | `GitHubRepoImportWorkflow` | Imports a linked repository's open GitHub issues onto a Team board | `apps/web/src/github-repo-import-workflow.ts` |
-| `AutomationTriggerDO` | Schedule alarms and trigger concurrency | `packages/agent-runtime/src/automation-trigger-do.ts` |
+| `AutomationTriggerDO` | Schedule alarms for automation triggers | `packages/agent-runtime/src/automation-trigger-do.ts` |
 | `WorkspaceRealtimeDO` | Workspace WebSocket hub | `packages/agent-runtime/src/workspace-realtime-do.ts` |
 | `ExecutorMcpSession`, `ExecutorMcpExecutionOwnerDirectory` | Executor MCP sessions hosted in the Garden Worker | `apps/web/src/lib/server/executor-engine/mcp.ts`, exported from `apps/web/src/server.ts` |
 | `Sandbox` | Cloudflare Sandbox container | `packages/agent-runtime/src/sandbox-tools.ts` |
