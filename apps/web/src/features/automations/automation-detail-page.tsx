@@ -170,7 +170,7 @@ const RUN_STATUS_CONFIG: Record<
  * Why this exists: QA automations need to be critiqued after the fact. A raw
  * markdown report can hide whether the agent actually used GitHub, Browser Run,
  * or only guessed. This timeline turns persisted trace events into an audit
- * strip with tool counts, failures, durations, and previews so dev/debug mode
+ * strip with tool counts, failures, and durations so dev/debug mode
  * can review agent behavior without opening the database.
  */
 function AutomationTraceTimeline({
@@ -206,11 +206,7 @@ function AutomationTraceTimeline({
           const finishReason = stringValue(event.finishReason)
           const duration = formatDuration(event.durationMs)
           const failed = event.ok === false || kind === 'run_failed'
-          const preview =
-            stringValue(event.textPreview) ??
-            stringValue(event.outputPreview) ??
-            stringValue(event.inputPreview) ??
-            stringValue(event.error)
+          const error = stringValue(event.error)
 
           return (
             <div
@@ -230,9 +226,9 @@ function AutomationTraceTimeline({
                 {duration ? <span>· {duration}</span> : null}
                 {finishReason ? <span>· {finishReason}</span> : null}
               </div>
-              {preview ? (
+              {error ? (
                 <div className="mt-1 line-clamp-3 whitespace-pre-wrap font-sans leading-5">
-                  {preview}
+                  {error}
                 </div>
               ) : null}
             </div>
