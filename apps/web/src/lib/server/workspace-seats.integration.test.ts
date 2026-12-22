@@ -5,6 +5,7 @@ import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { createBetterAuth } from '@/lib/auth/instance'
 import { MAX_TEAMMATES } from '@/lib/workspace-seats'
+import { signUpVerified } from '@/test/verified-sign-up'
 import { requireReturnedRow } from './db'
 
 vi.mock('@/lib/server/capability-sync', () => ({
@@ -15,16 +16,12 @@ const TEST_DB_HOOK_TIMEOUT_MS = 120_000
 
 type Auth = ReturnType<typeof createBetterAuth>
 
-async function signUp(auth: Auth, email: string) {
-  const result = (await auth.api.signUpEmail({
-    body: { name: 'Test User', email, password: 'correct-horse-9' },
-    returnHeaders: true,
-  })) as { headers: Headers; response: { user: { id: string } } }
-  const cookie = result.headers
-    .getSetCookie()
-    .map((entry) => entry.split(';')[0])
-    .join('; ')
-  return { headers: new Headers({ cookie }), userId: result.response.user.id }
+function signUp(auth: Auth, email: string) {
+  return signUpVerified(auth, {
+    name: 'Test User',
+    email,
+    password: 'correct-horse-9',
+  })
 }
 
 describe('workspace seat limit (integration)', () => {

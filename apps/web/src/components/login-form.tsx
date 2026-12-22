@@ -17,7 +17,8 @@ import {
 export type AuthMode = 'signin' | 'signup'
 /**
  * Email first, then the rest of the credentials (Penpot "Onboarding" page).
- * Sign-up checks the email with a code in between (EmailCodeScreen).
+ * After the credentials, an unverified email is checked with a code
+ * (EmailCodeScreen): always after sign-up, and on sign-in when needed.
  */
 export type AuthStep = 'email' | 'verify' | 'credentials'
 

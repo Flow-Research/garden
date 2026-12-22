@@ -16,7 +16,7 @@ import {
 import { and, count, eq } from 'drizzle-orm'
 import { createAccessControl } from 'better-auth/plugins/access'
 import { defaultStatements } from 'better-auth/plugins/organization/access'
-import { organization } from 'better-auth/plugins'
+import { emailOTP, organization } from 'better-auth/plugins'
 import { genericOAuth } from 'better-auth/plugins/generic-oauth'
 import { connectorRegistry } from '@garden/connectors'
 import { GARDEN_ANALYTICS_EVENTS } from '@garden/observability/analytics/events'
@@ -51,6 +51,10 @@ import {
 } from '@/lib/posthog-server'
 import type { Db } from '@/lib/server/db'
 import { sendPasswordResetEmail } from '@/lib/server/email/password-reset'
+import {
+  sendVerificationCodeEmail,
+  VERIFICATION_CODE_TTL_MINUTES,
+} from '@/lib/server/email/verification-code'
 import { hasPasswordSignInMethod } from '@/lib/auth/sign-in-methods'
 
 export type GardenAuthEnv = Pick<
@@ -578,6 +582,12 @@ export function createBetterAuth(db: AuthDatabase, env: GardenAuthRuntime) {
     },
     emailAndPassword: {
       enabled: true,
+      /**
+       * A password account gets no session until its email is verified with
+       * the emailed code: sign-up returns no session, and signing in while
+       * unverified is refused with EMAIL_NOT_VERIFIED and sends a new code.
+       */
+      requireEmailVerification: true,
       revokeSessionsOnPasswordReset: true,
       sendResetPassword: async ({ user: resetUser, url }) => {
         await sendPasswordResetEmail({
@@ -590,6 +600,15 @@ export function createBetterAuth(db: AuthDatabase, env: GardenAuthRuntime) {
           },
         })
       },
+    },
+    /**
+     * The emailOTP plugin below replaces the default verification link with a
+     * 6-digit code. Entering the code signs the person in.
+     */
+    emailVerification: {
+      sendOnSignUp: true,
+      sendOnSignIn: true,
+      autoSignInAfterVerification: true,
     },
     account: {
       encryptOAuthTokens: true,
@@ -633,6 +652,11 @@ export function createBetterAuth(db: AuthDatabase, env: GardenAuthRuntime) {
             .where(eq(memberTable.organizationId, workspace.id))
           return Math.max(0, MAX_WORKSPACE_MEMBERS - (row?.members ?? 0))
         },
+        /**
+         * Accepting, rejecting or opening an invitation by ID needs a verified
+         * email: a matching address alone does not prove mailbox ownership.
+         */
+        requireEmailVerificationOnInvitation: true,
         ac: gardenAccessControl,
         roles: {
           owner: gardenOwnerRole,
@@ -659,6 +683,18 @@ export function createBetterAuth(db: AuthDatabase, env: GardenAuthRuntime) {
               updatedAt: { type: 'date', required: false },
             },
           },
+        },
+      }),
+      emailOTP({
+        overrideDefaultEmailVerification: true,
+        otpLength: 6,
+        expiresIn: VERIFICATION_CODE_TTL_MINUTES * 60,
+        allowedAttempts: 5,
+        // Sign-up and password sign-in stay the only ways to make an account.
+        disableSignUp: true,
+        storeOTP: 'hashed',
+        sendVerificationOTP: async ({ email, otp }) => {
+          await sendVerificationCodeEmail({ env, email, code: otp })
         },
       }),
       ...(useOptionalProviders

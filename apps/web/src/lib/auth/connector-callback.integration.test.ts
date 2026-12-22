@@ -150,20 +150,37 @@ async function call(
 async function browser(rememberMe?: boolean): Promise<Browser> {
   const email = `${randomUUID()}@example.com`
   const cookies = new Map<string, string>()
-  const response = await call(
+  const signUp = await call(
     '/sign-up/email',
     { cookies },
     {
       email,
       password: 'test-password-12345',
       name: 'Test Person',
+    },
+  )
+  expect(signUp.status).toBe(200)
+  // Sign-up gives no session until the email is verified. Mark it verified
+  // (the code flow has its own tests), then sign in as the person would.
+  const actor = required(
+    (
+      await database.db
+        .update(user)
+        .set({ emailVerified: true })
+        .where(eq(user.email, email))
+        .returning()
+    )[0],
+  )
+  const response = await call(
+    '/sign-in/email',
+    { cookies },
+    {
+      email,
+      password: 'test-password-12345',
       ...(rememberMe === undefined ? {} : { rememberMe }),
     },
   )
   expect(response.status).toBe(200)
-  const actor = required(
-    (await database.db.select().from(user).where(eq(user.email, email)))[0],
-  )
   const workspace = required(
     (
       await database.db

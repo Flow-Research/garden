@@ -5,6 +5,7 @@ import * as schema from '@garden/db/schema'
 import type { TestDb } from '@garden/db/testing'
 import { createBetterAuth } from '@/lib/auth/instance'
 import type { AppEnv } from '@/lib/server/env'
+import { signUpVerified } from '@/test/verified-sign-up'
 
 export type WorkspaceRole = 'owner' | 'admin' | 'member'
 export const authTestOrigin = 'http://localhost:3000'
@@ -34,22 +35,13 @@ export async function seedWorkspaceActor(
   role: WorkspaceRole | null = 'member',
 ) {
   const auth = createBetterAuth(db, env)
-  const response = await auth.api.signUpEmail({
-    body: {
-      email: `${randomUUID()}@example.com`,
-      name: 'Workspace actor',
-      password: 'isolated-test-password',
-    },
-    asResponse: true,
+  const verified = await signUpVerified(auth, {
+    email: `${randomUUID()}@example.com`,
+    name: 'Workspace actor',
+    password: 'isolated-test-password',
   })
-  expect(response.status).toBe(200)
-  const { user } = z
-    .object({ user: z.object({ id: z.uuid() }) })
-    .parse(await response.json())
-  const cookie = response.headers
-    .getSetCookie()
-    .map((value) => value.split(';')[0])
-    .join('; ')
+  const user = { id: z.uuid().parse(verified.userId) }
+  const cookie = verified.cookie
   expect(cookie).toContain('better-auth.session_token=')
 
   const workspaceId: string = randomUUID()

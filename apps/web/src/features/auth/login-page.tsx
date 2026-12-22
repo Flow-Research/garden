@@ -17,7 +17,8 @@ import {
 
 /**
  * Owns Garden's public authentication surface: account mode (sign in or sign
- * up), the email-then-credentials step, and the Better Auth calls. Layout and
+ * up), the email, credentials and email-code steps, and the Better Auth calls.
+ * A password account only gets a session once its email code is entered. Layout and
  * copy follow the Penpot "Onboarding" page; privacy and terms stay linked in
  * the legal line because `/login` is the landing page for signed-out visitors.
  */
@@ -93,12 +94,36 @@ export function LoginPage({
     })
   }
 
+  /** Identifies the person in analytics and leaves the auth screens. */
+  const finishSignedIn = (signedInUser: {
+    id: string
+    email: string
+    name: string
+  }) => {
+    postHogBrowserClient.identify(signedInUser.id, {
+      email: signedInUser.email,
+      name: signedInUser.name,
+    })
+    capturePostHogBrowserEvent(
+      mode === 'signin'
+        ? GARDEN_ANALYTICS_EVENTS.userSignedIn
+        : GARDEN_ANALYTICS_EVENTS.userSignedUp,
+      { email: signedInUser.email, name: signedInUser.name },
+    )
+    toast.success(mode === 'signin' ? 'Signed in' : 'Account created')
+    onSuccess()
+  }
+
+  const failWith = (message: string) => {
+    setError(message)
+    toast.error(message)
+  }
+
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault()
     setError('')
     if (step === 'email') {
-      // Sign-up checks the email with a code before the account details.
-      setStep(mode === 'signup' ? 'verify' : 'credentials')
+      setStep('credentials')
       return
     }
     if (mode === 'signup' && password !== confirmPassword) {
@@ -116,39 +141,66 @@ export function LoginPage({
     void request
       .then((result) => {
         if (result?.error) {
-          const message = result.error.message || 'Authentication failed'
-          setError(message)
-          toast.error(message)
+          // The server sent a fresh code: an unverified account signs in by
+          // entering it.
+          if (result.error.code === 'EMAIL_NOT_VERIFIED') {
+            setStep('verify')
+            return
+          }
+          failWith(result.error.message || 'Authentication failed')
           return
         }
-
-        const authenticatedUser = result.data?.user
-        if (authenticatedUser) {
-          postHogBrowserClient.identify(authenticatedUser.id, {
-            email: authenticatedUser.email,
-            name: authenticatedUser.name,
-          })
-          capturePostHogBrowserEvent(
-            mode === 'signin'
-              ? GARDEN_ANALYTICS_EVENTS.userSignedIn
-              : GARDEN_ANALYTICS_EVENTS.userSignedUp,
-            {
-              email: authenticatedUser.email,
-              name: authenticatedUser.name,
-            },
-          )
+        // Sign-up never returns a session: the account stays unusable until
+        // the emailed code proves the address.
+        if (mode === 'signup') {
+          setStep('verify')
+          return
         }
-
-        toast.success(mode === 'signin' ? 'Signed in' : 'Account created')
-        onSuccess()
+        if (result.data?.user) finishSignedIn(result.data.user)
+        else onSuccess()
       })
       .catch((err: unknown) => {
-        const message =
-          err instanceof Error ? err.message : 'Authentication failed'
-        setError(message)
-        toast.error(message)
+        failWith(err instanceof Error ? err.message : 'Authentication failed')
       })
       .finally(() => setLoading(false))
+  }
+
+  /** Checks the emailed code; a correct code verifies and signs in. */
+  const handleVerifyCode = async (code: string) => {
+    setError('')
+    setLoading(true)
+    const result = await authClientOperation({
+      fallbackMessage: 'Could not verify the code',
+      operation: 'verify-email-code',
+      request: () => authClient.emailOtp.verifyEmail({ email, otp: code }),
+    })
+    setLoading(false)
+    result.match({
+      ok: (response) => {
+        if (response.data?.user) finishSignedIn(response.data.user)
+        else failWith('Could not verify the code')
+      },
+      err: (requestError) => failWith(requestError.message),
+    })
+  }
+
+  const handleResendCode = async () => {
+    setError('')
+    const result = await authClientOperation({
+      fallbackMessage: 'Could not send a new code',
+      operation: 'resend-email-code',
+      request: () =>
+        authClient.emailOtp.sendVerificationOtp({
+          email,
+          type: 'email-verification',
+        }),
+    })
+    result.match({
+      ok: () => {
+        toast.success(`New code sent to ${email}`)
+      },
+      err: (requestError) => failWith(requestError.message),
+    })
   }
 
   const toggleMode = () => {
@@ -178,8 +230,14 @@ export function LoginPage({
     return (
       <EmailCodeScreen
         email={email}
-        onBack={() => setStep('email')}
-        onContinue={() => setStep('credentials')}
+        error={error}
+        loading={loading}
+        onBack={() => {
+          setStep('credentials')
+          setError('')
+        }}
+        onSubmitCode={(code) => void handleVerifyCode(code)}
+        onResend={() => void handleResendCode()}
       />
     )
   }

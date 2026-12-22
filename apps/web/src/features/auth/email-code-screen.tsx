@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { MailIcon } from 'lucide-react'
 import { cn } from '@garden/ui/lib/utils'
+import { Spinner } from '@garden/ui/components/ui/spinner'
 import { BrandGmailIcon } from '@/components/icons/brand-gmail-icon'
 import {
   GoBackButton,
@@ -14,26 +15,39 @@ import {
 const CODE_LENGTH = 6
 
 /**
- * "Check your email" step of sign-up (Penpot Onboarding page): a 6-digit code
- * between the email and the account details.
+ * "Check your email" step (Penpot Onboarding page): the 6-digit code that
+ * proves the person owns the address. Shown after sign-up, and on sign-in
+ * while the address is unverified. The server checks the code; a wrong one
+ * clears the boxes and shows the server's message.
  *
- * Layout only for now: no code is sent or checked. Continue unlocks once six
- * digits are in and moves on. The design's second shortcut reads "Open GitHub";
- * an inbox shortcut makes more sense there, so it opens Outlook.
+ * The design's second shortcut reads "Open GitHub"; an inbox shortcut makes
+ * more sense there, so it opens Outlook.
  */
 export function EmailCodeScreen({
   email,
+  error,
+  loading = false,
   onBack,
-  onContinue,
+  onSubmitCode,
+  onResend,
 }: {
   email: string
+  error?: string
+  loading?: boolean
   onBack: () => void
-  onContinue: () => void
+  onSubmitCode: (code: string) => void
+  onResend: () => void
 }) {
   const [digits, setDigits] = useState<string[]>(() =>
     Array.from({ length: CODE_LENGTH }, () => ''),
   )
   const complete = digits.every((digit) => digit !== '')
+  const [lastError, setLastError] = useState(error)
+  // A new error from the server means the code was refused: start over.
+  if (error !== lastError) {
+    setLastError(error)
+    if (error) setDigits(Array.from({ length: CODE_LENGTH }, () => ''))
+  }
 
   return (
     <OnboardingPage className="flex flex-col px-6 pt-10 pb-14 lg:px-10">
@@ -47,8 +61,9 @@ export function EmailCodeScreen({
               Check your email
             </h1>
             <p className="body-main text-text-secondary">
-              Check your inbox and click the verification link to finish setting
-              up your account.
+              We sent a 6-digit code to{' '}
+              <span className="text-text-default">{email}</span>. Enter it to
+              finish setting up your account.
             </p>
           </div>
           <SetupCard>
@@ -56,7 +71,7 @@ export function EmailCodeScreen({
               className="flex flex-col gap-(--space-7)"
               onSubmit={(event) => {
                 event.preventDefault()
-                if (complete) onContinue()
+                if (complete && !loading) onSubmitCode(digits.join(''))
               }}
             >
               <div className="flex flex-col items-center gap-(--space-4)">
@@ -65,12 +80,20 @@ export function EmailCodeScreen({
                   className="text-center body-small text-text-secondary"
                 >
                   Enter the 6-digit authentication code sent to your email
-                  <span className="sr-only"> {email}</span>
                 </p>
                 <CodeInput digits={digits} onChange={setDigits} />
+                {error ? (
+                  <p
+                    role="alert"
+                    className="text-center body-small text-text-danger-default"
+                  >
+                    {error}
+                  </p>
+                ) : null}
               </div>
               <div className="flex flex-col gap-(--space-6)">
-                <PrimaryButton type="submit" disabled={!complete}>
+                <PrimaryButton type="submit" disabled={!complete || loading}>
+                  {loading ? <Spinner aria-hidden="true" /> : null}
                   Continue
                 </PrimaryButton>
                 <div className="grid grid-cols-2 gap-(--space-2)">
@@ -86,6 +109,16 @@ export function EmailCodeScreen({
                     Open Outlook
                   </InboxLink>
                 </div>
+                <p className="text-center body-small text-text-secondary">
+                  Didn&apos;t get it?{' '}
+                  <button
+                    type="button"
+                    onClick={onResend}
+                    className="cursor-pointer text-text-brand-secondary underline-offset-4 hover:underline"
+                  >
+                    Send a new code
+                  </button>
+                </p>
               </div>
             </form>
           </SetupCard>

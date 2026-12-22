@@ -12,6 +12,7 @@ import {
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { createBetterAuth } from '@/lib/auth/instance'
+import { signUpVerified } from '@/test/verified-sign-up'
 import type { AppRequestContext } from '@/lib/server/context'
 import { acceptInvitationWithSession } from '@/lib/server/invitation-acceptance'
 import { invokeRouteHandler } from '@/test/route-handler'
@@ -42,15 +43,11 @@ type SignedInUser = {
  * permission checks, and acceptance all run against real sessions and rows.
  */
 async function signUp(auth: Auth, email: string): Promise<SignedInUser> {
-  const result = (await auth.api.signUpEmail({
-    body: { name: email, email, password: 'correct-horse-9' },
-    returnHeaders: true,
-  })) as { headers: Headers }
-  const cookie = result.headers
-    .getSetCookie()
-    .map((entry) => entry.split(';')[0])
-    .join('; ')
-  const headers = new Headers({ cookie })
+  const { headers } = await signUpVerified(auth, {
+    name: email,
+    email,
+    password: 'correct-horse-9',
+  })
   const session = await auth.api.getSession({ headers })
   if (!session) throw new Error('expected a session after sign-up')
   return { id: session.user.id, email, headers }

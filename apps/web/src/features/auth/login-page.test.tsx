@@ -8,6 +8,8 @@ import { LoginPage } from './login-page'
 const mockSignIn = vi.hoisted(() => vi.fn())
 const mockSignInSocial = vi.hoisted(() => vi.fn())
 const mockSignUp = vi.hoisted(() => vi.fn())
+const mockVerifyEmail = vi.hoisted(() => vi.fn())
+const mockSendOtp = vi.hoisted(() => vi.fn())
 const mockToastSuccess = vi.hoisted(() => vi.fn())
 const mockToastError = vi.hoisted(() => vi.fn())
 const mockToastInfo = vi.hoisted(() => vi.fn())
@@ -21,8 +23,19 @@ vi.mock('@/lib/auth/client', () => ({
     signUp: {
       email: mockSignUp,
     },
+    emailOtp: {
+      verifyEmail: mockVerifyEmail,
+      sendVerificationOtp: mockSendOtp,
+    },
   },
 }))
+
+vi.mock('@/lib/posthog-browser', () => ({
+  postHogBrowserClient: { identify: vi.fn() },
+  capturePostHogBrowserEvent: vi.fn(),
+}))
+
+const ADA = { id: 'user-1', email: 'ada@example.com', name: 'Ada Lovelace' }
 
 vi.mock('sonner', () => ({
   toast: {
@@ -53,14 +66,23 @@ function renderLoginPage(props?: Partial<ComponentProps<typeof LoginPage>>) {
 
 type User = ReturnType<typeof userEvent.setup>
 
-/** Fills the first step's work email and moves on to the credentials. */
-/** Fills the sign-up email code (layout only: any six digits pass). */
-async function enterCode(user: User) {
+/** Fills the emailed code and submits it. */
+async function enterCode(user: User, code = '123456') {
   await user.click(screen.getByLabelText('Digit 1'))
-  await user.paste('123456')
+  await user.paste(code)
   await user.click(screen.getByRole('button', { name: /^continue$/i }))
 }
 
+/** Fills the sign-up details and submits them. */
+async function fillSignUpDetails(user: User, confirm = 'password123') {
+  await user.type(screen.getByLabelText(/^first name$/i), 'Ada')
+  await user.type(screen.getByLabelText(/^last name$/i), 'Lovelace')
+  await user.type(screen.getByLabelText(/^password$/i), 'password123')
+  await user.type(screen.getByLabelText(/^confirm password$/i), confirm)
+  await user.click(screen.getByRole('button', { name: /continue with email/i }))
+}
+
+/** Fills the first step's work email and moves on to the credentials. */
 async function continueWithEmail(user: User, email: string) {
   await user.type(screen.getByLabelText(/email/i), email)
   await user.click(screen.getByRole('button', { name: /continue with email/i }))
@@ -71,7 +93,12 @@ describe('LoginPage', () => {
     vi.clearAllMocks()
     mockSignIn.mockResolvedValue({})
     mockSignInSocial.mockResolvedValue({})
-    mockSignUp.mockResolvedValue({})
+    // Sign-up with required verification returns the user but no session.
+    mockSignUp.mockResolvedValue({ data: { token: null, user: ADA } })
+    mockVerifyEmail.mockResolvedValue({
+      data: { status: true, token: 'session-token', user: ADA },
+    })
+    mockSendOtp.mockResolvedValue({ data: { success: true } })
   })
 
   it('shows Google and GitHub without starting a sign-in the server lacks', async () => {
@@ -219,31 +246,90 @@ describe('LoginPage', () => {
     expect(emailInput).toHaveValue('invitee@example.com')
   })
 
-  it('creates an account from the sign-up details step', async () => {
+  it('creates the account, then signs in only after the emailed code', async () => {
     const user = userEvent.setup()
     const { onSuccess } = renderLoginPage({ initialMode: 'signup' })
 
     await continueWithEmail(user, 'ada@example.com')
-    await enterCode(user)
-    await user.type(screen.getByLabelText(/^first name$/i), 'Ada')
-    await user.type(screen.getByLabelText(/^last name$/i), 'Lovelace')
     expect(screen.getByLabelText(/company email/i)).toHaveValue(
       'ada@example.com',
     )
-    await user.type(screen.getByLabelText(/^password$/i), 'password123')
-    await user.type(screen.getByLabelText(/^confirm password$/i), 'password123')
-    await user.click(
-      screen.getByRole('button', { name: /continue with email/i }),
-    )
+    await fillSignUpDetails(user)
 
-    await waitFor(() => {
+    await waitFor(() =>
       expect(mockSignUp).toHaveBeenCalledWith({
         name: 'Ada Lovelace',
         email: 'ada@example.com',
         password: 'password123',
+      }),
+    )
+    expect(
+      await screen.findByRole('heading', { name: /check your email/i }),
+    ).toBeInTheDocument()
+    expect(onSuccess).not.toHaveBeenCalled()
+
+    await enterCode(user, '482913')
+    await waitFor(() => {
+      expect(mockVerifyEmail).toHaveBeenCalledWith({
+        email: 'ada@example.com',
+        otp: '482913',
       })
       expect(onSuccess).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it('keeps the person on the code step when the code is wrong', async () => {
+    const user = userEvent.setup()
+    mockVerifyEmail.mockResolvedValueOnce({
+      error: { message: 'Invalid OTP', code: 'INVALID_OTP' },
+    })
+    const { onSuccess } = renderLoginPage({ initialMode: 'signup' })
+
+    await continueWithEmail(user, 'ada@example.com')
+    await fillSignUpDetails(user)
+    await screen.findByRole('heading', { name: /check your email/i })
+    await enterCode(user, '000000')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid OTP')
+    expect(screen.getByLabelText('Digit 1')).toHaveValue('')
+    expect(onSuccess).not.toHaveBeenCalled()
+  })
+
+  it('sends a new code on request', async () => {
+    const user = userEvent.setup()
+    renderLoginPage({ initialMode: 'signup' })
+
+    await continueWithEmail(user, 'ada@example.com')
+    await fillSignUpDetails(user)
+    await screen.findByRole('heading', { name: /check your email/i })
+    await user.click(screen.getByRole('button', { name: /send a new code/i }))
+
+    await waitFor(() =>
+      expect(mockSendOtp).toHaveBeenCalledWith({
+        email: 'ada@example.com',
+        type: 'email-verification',
+      }),
+    )
+  })
+
+  it('asks an unverified account for its code on sign-in', async () => {
+    const user = userEvent.setup()
+    mockSignIn.mockResolvedValueOnce({
+      error: { message: 'Email not verified', code: 'EMAIL_NOT_VERIFIED' },
+    })
+    const { onSuccess } = renderLoginPage()
+
+    await continueWithEmail(user, 'ada@example.com')
+    await user.type(screen.getByLabelText(/^password$/i), 'password123')
+    await user.click(screen.getByRole('button', { name: /^continue$/i }))
+
+    expect(
+      await screen.findByRole('heading', { name: /check your email/i }),
+    ).toBeInTheDocument()
+    expect(mockToastError).not.toHaveBeenCalled()
+
+    await enterCode(user)
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1))
   })
 
   it('blocks sign-up when the passwords do not match', async () => {
@@ -251,14 +337,7 @@ describe('LoginPage', () => {
     renderLoginPage({ initialMode: 'signup' })
 
     await continueWithEmail(user, 'ada@example.com')
-    await enterCode(user)
-    await user.type(screen.getByLabelText(/^first name$/i), 'Ada')
-    await user.type(screen.getByLabelText(/^last name$/i), 'Lovelace')
-    await user.type(screen.getByLabelText(/^password$/i), 'password123')
-    await user.type(screen.getByLabelText(/^confirm password$/i), 'password124')
-    await user.click(
-      screen.getByRole('button', { name: /continue with email/i }),
-    )
+    await fillSignUpDetails(user, 'password124')
 
     expect(screen.getByText('Passwords do not match')).toBeInTheDocument()
     expect(mockSignUp).not.toHaveBeenCalled()
@@ -269,47 +348,52 @@ describe('LoginPage', () => {
     renderLoginPage({ initialMode: 'signup' })
 
     await continueWithEmail(user, 'ada@example.com')
-    await enterCode(user)
     await user.click(screen.getByRole('button', { name: /go back/i }))
 
     expect(screen.getByLabelText(/work email/i)).toHaveValue('ada@example.com')
     expect(screen.queryByLabelText(/^first name$/i)).not.toBeInTheDocument()
   })
 
-  it('asks for the emailed code before the sign-up details', async () => {
+  it('goes from the email straight to the details, with no code yet', async () => {
     const user = userEvent.setup()
     renderLoginPage({ initialMode: 'signup' })
 
     await continueWithEmail(user, 'ada@example.com')
 
-    expect(
-      screen.getByRole('heading', { name: /check your email/i }),
-    ).toBeInTheDocument()
+    expect(screen.getByLabelText(/^first name$/i)).toBeInTheDocument()
+    expect(screen.queryByText(/check your email/i)).not.toBeInTheDocument()
+  })
+
+  it('needs all six digits before the code can be sent', async () => {
+    const user = userEvent.setup()
+    renderLoginPage({ initialMode: 'signup' })
+
+    await continueWithEmail(user, 'ada@example.com')
+    await fillSignUpDetails(user)
+    await screen.findByRole('heading', { name: /check your email/i })
     const next = screen.getByRole('button', { name: /^continue$/i })
     expect(next).toBeDisabled()
 
     await user.click(screen.getByLabelText('Digit 1'))
     await user.keyboard('12345')
-    expect(screen.getByLabelText('Digit 5')).toHaveValue('5')
     expect(next).toBeDisabled()
     await user.keyboard('6')
     expect(next).toBeEnabled()
-
-    await user.click(next)
-    expect(screen.getByLabelText(/^first name$/i)).toBeInTheDocument()
   })
 
-  it('goes back from the code step to the email step', async () => {
+  it('goes back from the code step to the details', async () => {
     const user = userEvent.setup()
     renderLoginPage({ initialMode: 'signup' })
 
     await continueWithEmail(user, 'ada@example.com')
+    await fillSignUpDetails(user)
+    await screen.findByRole('heading', { name: /check your email/i })
     await user.click(screen.getByRole('button', { name: /go back/i }))
 
-    expect(screen.getByLabelText(/work email/i)).toHaveValue('ada@example.com')
+    expect(screen.getByLabelText(/^first name$/i)).toBeInTheDocument()
   })
 
-  it('skips the code step when signing in', async () => {
+  it('skips the code step when signing in to a verified account', async () => {
     const user = userEvent.setup()
     renderLoginPage()
 
