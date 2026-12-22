@@ -4,6 +4,7 @@ import {
   loadBrainRunAuthority,
   loadBrainRunTeamIds,
   type BrainRunOrigin,
+  isTransientBrainAuthorityFailure,
 } from './brain-run-authority'
 import type {
   ChatResponseResult,
@@ -251,7 +252,9 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         )
         if (binding.isErr())
           throw this.runError({
-            code: 'runtime_failed',
+            code: isTransientBrainAuthorityFailure(binding.error)
+              ? 'database_failed'
+              : 'runtime_failed',
             message: binding.error.message,
           })
         const access = await this.ensureBrainGrantHistory({
@@ -265,7 +268,9 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         })
         if (access.isErr())
           throw this.runError({
-            code: 'runtime_failed',
+            code: isTransientBrainAuthorityFailure(access.error)
+              ? 'database_failed'
+              : 'runtime_failed',
             message: access.error.message,
           })
       },
@@ -429,6 +434,12 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       catch: (cause) => cause,
     })
     if (grant.isErr()) {
+      // A failed query is retried by the Workflow step; a refusal is final.
+      if (
+        AutomationRunSubAgentError.is(grant.error) &&
+        grant.error.code === 'database_failed'
+      )
+        throw grant.error
       console.info('agent_runtime.brain_summary_denied', {
         runId,
         reason: 'brain_summary_authority_unavailable',
@@ -468,9 +479,7 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       },
       catch: (cause) => this.dbError('read automation run summary', cause),
     })
-    if (result.isErr()) {
-      return { workspaceId: null, ownerUserId: null, summary: '' }
-    }
+    if (result.isErr()) throw result.error
     return result.value
   }
 

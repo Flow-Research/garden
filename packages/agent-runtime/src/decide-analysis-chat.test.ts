@@ -10,18 +10,35 @@ import {
 
 const RUN_ID = '2f9d1c66-9b5e-4c8e-9a51-0c7a3c3d7e10'
 
-const stepWithToolCalls = (toolNames: string[]) =>
+const stepWithResults = (results: { toolName: string; output: unknown }[]) =>
   ({
-    toolCalls: toolNames.map((toolName, index) => ({
+    toolCalls: results.map((result, index) => ({
       type: 'tool-call',
       toolCallId: `call_${index}`,
-      toolName,
+      toolName: result.toolName,
       input: {},
+    })),
+    toolResults: results.map((result, index) => ({
+      type: 'tool-result',
+      toolCallId: `call_${index}`,
+      toolName: result.toolName,
+      input: {},
+      output: result.output,
     })),
   }) as unknown as StepResult<ToolSet>
 
-const stops = (toolNames: string[]) =>
-  stopAfterDecideAnalysisStarts({ steps: [stepWithToolCalls(toolNames)] })
+const stops = (results: { toolName: string; output: unknown }[]) =>
+  stopAfterDecideAnalysisStarts({ steps: [stepWithResults(results)] })
+
+const startedOutput = { structuredContent: { run_id: RUN_ID } }
+
+const refusedOutput = {
+  isError: true,
+  structuredContent: {
+    status: 'error',
+    userMessage: "Couldn't analyze your data.",
+  },
+}
 
 const completedRun = {
   runId: RUN_ID,
@@ -43,12 +60,27 @@ const completedRun = {
 }
 
 describe('stopAfterDecideAnalysisStarts', () => {
-  it('ends the turn after the step that started the analysis', async () => {
-    expect(await stops([DECIDE_ANALYZE_TOOL_KEY])).toBe(true)
+  it('ends the turn after the step where Decide accepted the run', () => {
+    expect(
+      stops([{ toolName: DECIDE_ANALYZE_TOOL_KEY, output: startedOutput }]),
+    ).toBe(true)
   })
 
-  it('lets other tool steps continue', async () => {
-    expect(await stops(['readDocument', 'tool_executor_execute'])).toBe(false)
+  it('keeps the turn going when Decide refused to start', () => {
+    // The refusal has no run to wait for, so the model must explain it in the
+    // same turn. Stopping here is what left the user with no reply.
+    expect(
+      stops([{ toolName: DECIDE_ANALYZE_TOOL_KEY, output: refusedOutput }]),
+    ).toBe(false)
+  })
+
+  it('lets other tool steps continue', () => {
+    expect(
+      stops([
+        { toolName: 'readDocument', output: { ok: true, text: 'rows' } },
+        { toolName: 'tool_executor_execute', output: { ok: true } },
+      ]),
+    ).toBe(false)
   })
 })
 

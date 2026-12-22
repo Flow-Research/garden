@@ -28,6 +28,7 @@ const threadMethods = [
   'debugThreadTools',
   'debugThreadPrompt',
   'runThreadFixtureTurn',
+  'getThreadAssistantReplyAttribution',
   'uploadThreadDocument',
   'readThreadDocumentBytes',
   'readThreadDocumentVersionBytes',
@@ -144,6 +145,52 @@ describe('parent thread methods are native RPC only', () => {
       expect.objectContaining({ error: 'nonchat body entered' }),
     )
     expect(entered).toHaveBeenCalledOnce()
+  })
+
+  it('looks up a rating target in the facet’s durable session and checks the role', async () => {
+    const agent = runtime(chatClass.prototype)
+    Object.defineProperty(agent, 'messages', { value: [] })
+    const getMessage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        id: 'stored-reply',
+        role: 'assistant',
+        metadata: {
+          turnMetadata: { modelId: 'model-one', traceId: 'trace-one' },
+        },
+      })
+      .mockResolvedValueOnce({ id: 'old-reply', role: 'assistant' })
+      .mockResolvedValueOnce({ id: 'user-message', role: 'user' })
+      .mockResolvedValueOnce(null)
+    Object.defineProperty(agent, 'sessions', {
+      value: { session: () => ({ getMessage }) },
+    })
+
+    const hasReply = chatClass.prototype.getPersistedAssistantReplyAttribution
+    if (typeof hasReply !== 'function') throw new Error('Missing reply lookup')
+    expect(await Reflect.apply(hasReply, agent, ['stored-reply'])).toEqual({
+      modelId: 'model-one',
+      traceId: 'trace-one',
+    })
+    expect(await Reflect.apply(hasReply, agent, ['old-reply'])).toEqual({
+      modelId: null,
+      traceId: null,
+    })
+    expect(await Reflect.apply(hasReply, agent, ['user-message'])).toBeNull()
+    expect(await Reflect.apply(hasReply, agent, ['missing'])).toBeNull()
+    expect(getMessage.mock.calls).toEqual([
+      ['stored-reply'],
+      ['old-reply'],
+      ['user-message'],
+      ['missing'],
+    ])
+    expect(
+      await dispatch(agent, 'getPersistedAssistantReplyAttribution'),
+    ).toContainEqual(
+      expect.objectContaining({
+        error: 'Method getPersistedAssistantReplyAttribution is not callable',
+      }),
+    )
   })
 
   it('warms the chat facet through its existing callable method', async () => {

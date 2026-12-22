@@ -19,6 +19,7 @@ import { createTrialIdentity } from './issue-run.ts'
 export type ChatTaskRunnerConfig = EvalConfiguration & {
   sessionCookie: string
   fetch?: typeof fetch
+  signal?: AbortSignal
 }
 
 export type ChatTaskRunResult = {
@@ -94,6 +95,7 @@ export async function runChatTask(input: {
     baseUrl: configuration.baseUrl,
     sessionCookie: input.config.sessionCookie,
     fetch: input.config.fetch,
+    signal: input.config.signal,
   })
 
   const result = await Result.gen(async function* () {
@@ -151,6 +153,7 @@ export async function runChatTask(input: {
         sessionCookie: input.config.sessionCookie,
         prompt: input.task.definition.prompt,
         documentContext,
+        signal: input.config.signal,
         deadlineAt,
         threadId: thread.id,
       }),
@@ -160,11 +163,16 @@ export async function runChatTask(input: {
       threadId: thread.id,
       assistantResponseDigest: responseDigest(turn.text),
     })
-    const checks = yield* gradeChatTask({
-      task: input.task.definition,
-      threadId: thread.id,
-      response: turn.text,
-    })
+    const checks = yield* Result.await(
+      gradeChatTask({
+        task: input.task.definition,
+        threadId: thread.id,
+        response: turn.text,
+        deadlineAt,
+        fetch: input.config.fetch,
+        signal: input.config.signal,
+      }),
+    )
     const outcome = checks.every((check) => check.passed) ? 'passed' : 'failed'
     const report = chatTrialReportSchema.safeParse({
       reportId: randomUUID(),
@@ -216,7 +224,7 @@ export function createInvalidChatTrialReport(input: {
     ...(input.error.runId ? { runId: input.error.runId } : {}),
     recordedAt: new Date().toISOString(),
     outcome: 'invalid',
-    checks: [],
+    checks: input.error.checks ?? [],
     invalidReason: input.error.invalidReason,
     diagnostic: {
       stage: input.error.stage,

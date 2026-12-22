@@ -9,6 +9,7 @@ import {
   decideFileKind,
   formatElapsed,
   extractMcpFailure,
+  getToolActivityItem,
   isInternalChatMessage,
   productToolLabel,
 } from './chat-message-model'
@@ -77,24 +78,248 @@ describe('chat integration tool presentation', () => {
     })
   })
 
-  it('shows a provider error nested in a completed Executor result', () => {
+  it('leaves a completed object error return value as normal data', () => {
     expect(
       extractMcpFailure({
         structuredContent: {
           status: 'completed',
           result: {
             ok: false,
-            error: {
-              code: 'mcp_tool_error',
-              message: 'Not enough Decide credits to run this request.',
-            },
+            error: { code: 'channel_not_found' },
+          },
+        },
+      }),
+    ).toBeNull()
+  })
+
+  it('ignores ok:false in a completed Executor return value', () => {
+    expect(
+      extractMcpFailure(
+        { ok: false, error: 'not_in_channel' },
+        'tool_executor_execute',
+      ),
+    ).toBeNull()
+  })
+
+  it('needs an error flag before a plain outcome is a failure', () => {
+    // A successful tool result may carry `userMessage` for its own copy, so the
+    // runtime envelope flag is what marks the call as failed.
+    expect(
+      extractMcpFailure({
+        structuredContent: {
+          userMessage: "Couldn't use Slack.",
+        },
+      }),
+    ).toBeNull()
+    expect(
+      extractMcpFailure({
+        isError: true,
+        structuredContent: {
+          status: 'error',
+          userMessage: "Couldn't use Slack.",
+        },
+      }),
+    ).toEqual({
+      message: 'The integration returned an error.',
+      stage: undefined,
+      userMessage: "Couldn't use Slack.",
+    })
+  })
+
+  it('reads the plain-language outcome alongside the raw error', () => {
+    expect(
+      extractMcpFailure({
+        isError: true,
+        structuredContent: {
+          status: 'error',
+          failureStage: 'mcp_handoff',
+          userMessage: "Couldn't create calendar event.",
+          error: {
+            message: 'insert.typeScriptDefinitions?.slice is not a function',
           },
         },
       }),
     ).toEqual({
-      message: 'Not enough Decide credits to run this request.',
-      stage: undefined,
+      message: 'insert.typeScriptDefinitions?.slice is not a function',
+      stage: 'mcp_handoff',
+      userMessage: "Couldn't create calendar event.",
     })
+  })
+})
+
+describe('failed tool activity', () => {
+  const rawError = 'insert.typeScriptDefinitions?.slice is not a function'
+  const part: ChatUiMessage['parts'][number] = {
+    type: 'tool-tool_executor_execute',
+    toolCallId: 'call_calendar',
+    state: 'output-available',
+    input: {
+      code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+    },
+    output: {
+      isError: true,
+      content: [{ type: 'text', text: "Couldn't create calendar event." }],
+      structuredContent: {
+        status: 'error',
+        failureStage: 'mcp_handoff',
+        userMessage: "Couldn't create calendar event.",
+        error: { message: rawError },
+        details: { status: 502, mcpCode: -32603 },
+      },
+    },
+  }
+
+  it('names the failed action in the expanded activity without raw errors', () => {
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part,
+    })
+
+    expect(item?.label).toBe("Couldn't create calendar event.")
+    expect(item?.detail).toBeNull()
+    expect(item?.tone).toBe('error')
+    const visible = `${item?.label} ${item?.detail ?? ''}`
+    expect(visible).not.toContain(rawError)
+    expect(visible).not.toContain('mcp_handoff')
+  })
+
+  it('keeps the raw error and stage in debug mode', () => {
+    const item = getToolActivityItem({
+      debugMode: true,
+      index: 0,
+      messageId: 'm1',
+      part,
+    })
+
+    expect(item?.label).toBe('tool_executor_execute')
+    expect(item?.detail).toContain(rawError)
+    expect(item?.detail).toContain('mcp_handoff')
+    expect(item?.detail).toContain('status 502')
+    expect(item?.detail).toContain('MCP code -32603')
+  })
+
+  it('never shows a legacy raw-only error in normal mode', () => {
+    const legacy: ChatUiMessage['parts'][number] = {
+      ...part,
+      output: {
+        isError: true,
+        structuredContent: {
+          status: 'error',
+          failureStage: 'mcp_handoff',
+          error: { message: rawError },
+        },
+      },
+    }
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part: legacy,
+    })
+
+    expect(item?.label).toBe("Couldn't create calendar event.")
+    expect(item?.detail).toBeNull()
+    expect(`${item?.label} ${item?.detail ?? ''}`).not.toContain(rawError)
+  })
+
+  it('names the failed action when a tool call has no MCP envelope', () => {
+    const partWithoutEnvelope: ChatUiMessage['parts'][number] = {
+      type: 'tool-readDocument',
+      toolCallId: 'call_read',
+      state: 'output-error',
+      input: { document_id: 'doc-1' },
+      errorText: rawError,
+    }
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part: partWithoutEnvelope,
+    })
+    const debugItem = getToolActivityItem({
+      debugMode: true,
+      index: 0,
+      messageId: 'm1',
+      part: partWithoutEnvelope,
+    })
+
+    expect(item?.label).toBe("Couldn't read the document.")
+    expect(item?.detail).toBeNull()
+    expect(`${item?.label} ${item?.detail ?? ''}`).not.toContain(rawError)
+    expect(debugItem?.detail).toContain(rawError)
+  })
+
+  it('shows a policy denial reason instead of a broken-connection label', () => {
+    const denial: ChatUiMessage['parts'][number] = {
+      type: 'tool-tool_executor_execute',
+      toolCallId: 'call_denied',
+      state: 'output-error',
+      input: {
+        code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+      },
+      errorText:
+        'The google-calendar connector is turned off by Acme Team policy.',
+    }
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part: denial,
+    })
+    const debugItem = getToolActivityItem({
+      debugMode: true,
+      index: 0,
+      messageId: 'm1',
+      part: denial,
+    })
+
+    expect(item?.label).toBe(
+      'The google-calendar connector is turned off by Acme Team policy.',
+    )
+    expect(item?.tone).toBe('error')
+    expect(debugItem?.detail).toContain('Acme Team policy')
+  })
+
+  it('still hides a raw exception behind the generic failed-action label', () => {
+    const exception: ChatUiMessage['parts'][number] = {
+      type: 'tool-tool_executor_execute',
+      toolCallId: 'call_exception',
+      state: 'output-error',
+      input: {
+        code: 'await tools.google_calendar.user.calendar.calendar.events.insert({})',
+      },
+      errorText: rawError,
+    }
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part: exception,
+    })
+
+    expect(item?.label).toBe("Couldn't create calendar event.")
+    expect(`${item?.label} ${item?.detail ?? ''}`).not.toContain(rawError)
+  })
+
+  it('keeps native tool identifiers out of failure labels', () => {
+    const partWithNativeFailure: ChatUiMessage['parts'][number] = {
+      type: 'tool-brain_search',
+      toolCallId: 'call_brain',
+      state: 'output-available',
+      input: { query: 'protocol' },
+      output: { ok: false, error: 'index unavailable' },
+    }
+    const item = getToolActivityItem({
+      debugMode: false,
+      index: 0,
+      messageId: 'm1',
+      part: partWithNativeFailure,
+    })
+
+    expect(item?.label).toBe("Couldn't complete that Brain action.")
+    expect(`${item?.label} ${item?.detail ?? ''}`).not.toContain('brain_search')
   })
 })
 

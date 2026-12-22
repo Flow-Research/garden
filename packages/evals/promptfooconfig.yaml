@@ -6,10 +6,17 @@ prompts:
 providers:
   - id: file://./src/promptfoo/garden-provider.ts
 
+extensions:
+  - file://./src/promptfoo/reset-hook.ts:beforeEach
+
 tests:
   - description: Answer a question from an uploaded project brief
     vars:
       taskId: answers.uploaded-brief-facts
+
+  - description: Complete an issue run
+    vars:
+      taskId: durability.issue-run-status-succeeds
 
 defaultTest:
   assert:
@@ -19,16 +26,12 @@ defaultTest:
         return {
           pass: report?.outcome === 'passed',
           score: report?.outcome === 'passed' ? 1 : 0,
-          reason: report ? [report.outcome, report.invalidReason, report.diagnostic?.message, ...(report.checks ?? []).map((check) => `${check.criterionId}: ${check.passed}`)].filter(Boolean).join('; ') : 'Garden did not return a trial report',
+          reason: report ? [report.outcome, report.invalidReason, report.diagnostic?.message, ...(report.checks ?? []).map((check) => `${check.criterionId}: ${check.passed}${check.details ? ` ${JSON.stringify(check.details)}` : ''}`)].filter(Boolean).join('; ') : 'Garden did not return a trial report',
         };
 
 evaluateOptions:
   cache: false
   maxConcurrency: 1
   repeat: 1
-
-commandLineOptions:
-  envPath:
-    - ../../.env
 
 writeLatestResults: false

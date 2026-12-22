@@ -9,20 +9,50 @@ import {
 } from 'istanbul-lib-coverage'
 import {
   mkdtemp,
+  rm,
   writeFile,
   readFile,
   cp,
   symlink,
   readdir,
+  chmod,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
+
+/**
+ * Decides which temp folders a finished case leaves behind. A failed case is
+ * kept only when `keepFailed` is set (`GARDEN_ITEST_KEEP_TMP=1`). A kept case
+ * runs from its test file's bundle, so it keeps the bundle too.
+ */
+export function tempFolderPlan(failed: boolean, keepFailed: boolean) {
+  const keep = failed && keepFailed
+  return {
+    caseFolder: keep ? 'keep' : 'remove',
+    bundleFolder: keep ? 'keep' : 'remove',
+  } as const
+}
+
+const keepFailedTemp = process.env.GARDEN_ITEST_KEEP_TMP === '1'
+let keepBundleFolders = false
+
+/** Applies the temp folder plan to one finished case folder. */
+export async function finishCaseDirectory(
+  directory: string,
+  failed: boolean,
+) {
+  const plan = tempFolderPlan(failed, keepFailedTemp)
+  if (plan.bundleFolder === 'keep') keepBundleFolders = true
+  if (plan.caseFolder === 'remove')
+    await rm(directory, { recursive: true, force: true })
+}
+
 // The run lifecycle (executeWorkflowTurn, completeWorkflowTurn,
 // onSubmissionStatus) lives in run-sub-agent-base.ts and is inherited by
 // IssueRunSubAgent, so the base must be instrumented before the issue facet.
@@ -140,8 +170,9 @@ export async function startInstrumentedHarness(
       fetch: (path: string, init?: Parameters<typeof harness.fetch>[1]) =>
         harness.fetch(path, init),
       getLogs: () => harness.getLogs(),
+      keptTempFolders: (): string[] => [],
       debug: () => console.info(JSON.stringify(harness.getLogs())),
-      close: async () => {
+      close: async (_options: { failed?: boolean } = {}) => {
         await harness.close()
         console.info(
           'G06 uninstrumented native parity run: no native coverage claimed',
@@ -149,182 +180,23 @@ export async function startInstrumentedHarness(
       },
     }
   }
-  const isBaseline = process.env.G06_NATIVE_BASELINE === '1'
-  const isG08Baseline = process.env.G08_NATIVE_BASELINE === '1'
-  if (
-    isG08Baseline &&
-    existsSync(join(root, 'packages/agent-runtime/src/brain-run-authority.ts'))
-  )
-    throw new Error('G08 baseline must not include candidate grant helper')
-  if (
-    isBaseline &&
-    existsSync(join(root, 'packages/agent-runtime/src/issue-brain-audience.ts'))
-  )
-    throw new Error(
-      'Native baseline requires original source without the new audience helper',
-    )
-  const productionFiles = candidateProductionFiles.filter(
-    (file) =>
-      (!isBaseline || file !== 'issue-brain-audience.ts') &&
-      (!isG08Baseline || file !== 'brain-run-authority.ts'),
-  )
-  const directory = await mkdtemp(join(tmpdir(), 'garden-g06-instrumented-'))
-  await cp(
-    join(root, 'packages/agent-runtime/src'),
-    join(directory, 'packages/agent-runtime/src'),
-    { recursive: true },
-  )
-  await cp(
-    join(root, 'packages/agent-runtime/fixtures/brain-run-worker.ts'),
-    join(directory, 'packages/agent-runtime/fixtures/brain-run-worker.ts'),
-    { recursive: true },
-  )
-  await cp(
-    join(root, 'packages/agent-runtime/package.json'),
-    join(directory, 'packages/agent-runtime/package.json'),
-  )
-  for (const name of [
-    'node_modules',
-    '.agents',
-    'apps',
-    'third_party',
-    'package.json',
-    'tsconfig.json',
-  ]) {
-    await symlink(join(root, name), join(directory, name))
-  }
-  for (const name of await readdir(join(root, 'packages'))) {
-    if (name !== 'agent-runtime')
-      await symlink(
-        join(root, 'packages', name),
-        join(directory, 'packages', name),
-      )
-  }
-  await symlink(
-    join(root, 'packages/agent-runtime/node_modules'),
-    join(directory, 'packages/agent-runtime/node_modules'),
-  )
-  await cp(
-    join(root, 'packages/agent-runtime/tsconfig.json'),
-    join(directory, 'packages/agent-runtime/tsconfig.json'),
-  )
-  const templates: CoverageMapData = {}
-  const metadata: Snapshot['metadata'] = {}
-  const lifecycleCounters: Record<string, { path: string; key: string }> = {}
-  for (const file of productionFiles) {
-    const path = join(root, 'packages/agent-runtime/src', file)
-    const source = await readFile(path, 'utf8')
-    const compiled = await transform(source, {
-      loader: 'ts',
-      format: 'esm',
-      target: 'es2022',
-      sourcemap: 'external',
-      sourcefile: path,
-    })
-    const instrumenter = createInstrumenter({
-      esModules: true,
-      produceSourceMap: true,
-      compact: false,
-      coverageGlobalScope: 'globalThis',
-      coverageGlobalScopeFunc: false,
-    })
-    let code = instrumenter.instrumentSync(
-      compiled.code,
-      path,
-      JSON.parse(compiled.map),
-    )
-    const coverage = instrumenter.lastFileCoverage()
-    const sourceMap = instrumenter.lastSourceMap()
-    if (!coverage || !sourceMap)
-      throw new Error(`Missing instrumentation maps for ${file}`)
-    templates[path] = coverage
-    metadata[path] = {
-      sourceHash: digest(source),
-      mapHash: digest(JSON.stringify(sourceMap)),
-    }
-    code += `\nglobalThis.__g06Metadata ??= {}; globalThis.__g06Metadata[${JSON.stringify(path)}] = ${JSON.stringify(metadata[path])};\n`
-    const className =
-      file === 'automation-run-sub-agent.ts'
-        ? 'AutomationRunSubAgent'
-        : file === 'issue-run-sub-agent.ts'
-          ? 'IssueRunSubAgent'
-          : 'BrainWriteBackSubAgent'
-    // Locate inherited lifecycle counters in the base and new origin guards in each facet.
-    const hasGrantGuard = !isBaseline && !isG08Baseline
-    const isRunFacet = file === 'issue-run-sub-agent.ts' || file === 'automation-run-sub-agent.ts'
-    const counterMethods =
-      file === 'run-sub-agent-base.ts'
-        ? lifecycleMethods
-        : isRunFacet && hasGrantGuard
-          ? ['validateBrainSummaryAccess']
-          : file === 'brain-write-back-sub-agent.ts'
-            ? ['runWriteBack']
-            : []
-    const methods =
-      isRunFacet
-        ? [...lifecycleMethods, ...(hasGrantGuard ? ['validateBrainSummaryAccess'] : [])]
-        : file === 'brain-write-back-sub-agent.ts'
-          ? ['runWriteBack']
-          : []
-    const targetCounters: Record<string, { path: string; key: string }> =
-      isRunFacet ? { ...lifecycleCounters } : {}
-    for (const method of counterMethods) {
-      const lines = compiled.code.split('\n')
-      const matching = lines.flatMap((line, index) =>
-        line.trimStart().startsWith(`async ${method}(`) ? [index + 1] : [],
-      )
-      if (matching.length !== 1)
-        throw new Error(`Ambiguous method location: ${method}`)
-      const functions = Object.entries(coverage.fnMap).filter(
-        ([, value]) => value.decl.start.line === matching[0],
-      )
-      if (functions.length !== 1)
-        throw new Error(`Missing native target counter: ${method}`)
-      targetCounters[method] = { path, key: functions[0]![0] }
-      if (file === 'run-sub-agent-base.ts')
-        lifecycleCounters[method] = { path, key: functions[0]![0] }
-    }
-    if (
-      file === 'issue-run-sub-agent.ts' &&
-      lifecycleMethods.some((method) => !lifecycleCounters[method])
-    )
-      throw new Error('Run lifecycle counters must be located before IssueRunSubAgent')
-    if (methods.length) code += wrapSource(className, methods, targetCounters)
-    code += `\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(sourceMap)).toString('base64')}\n`
-    await writeFile(join(directory, 'packages/agent-runtime/src', file), code)
-  }
-  const agentPath = join(directory, 'packages/agent-runtime/src/agent-do.ts')
-  await writeFile(
-    agentPath,
-    (await readFile(agentPath, 'utf8')) +
-      '\n' +
-      wrapSource('ChatSubAgent', ['onChatResponse']),
-  )
-  const fixturePath = join(
-    directory,
-    'packages/agent-runtime/fixtures/brain-run-worker.ts',
-  )
-  let fixture = await readFile(fixturePath, 'utf8')
-  if (fixture.split('    const url = new URL(request.url)').length !== 2)
-    throw new Error('Coverage entry insertion point is ambiguous')
-  fixture = fixture.replace(
-    '    const url = new URL(request.url)',
-    `    const url = new URL(request.url)\n    if (url.pathname === '/coverage') return Response.json(__g06Snapshot('Worker.fetch', 'fixture-root'))`,
-  )
-  await writeFile(fixturePath, fixture + '\n' + snapshotSource)
+  const bundle = await (instrumentedBundle ??= buildInstrumentedBundle(config))
+  const { templates, metadata } = bundle
+  const directory = await mkdtemp(join(tmpdir(), 'garden-g06-case-'))
   await writeFile(
     join(directory, 'instrumentation.json'),
     JSON.stringify(
       {
         scenario,
         expectedRoles,
-        isBaseline,
-        isG08Baseline,
-        absentBaselineFiles: isBaseline
+        isBaseline: bundle.isBaseline,
+        isG08Baseline: bundle.isG08Baseline,
+        absentBaselineFiles: bundle.isBaseline
           ? ['issue-brain-audience.ts']
-          : isG08Baseline
+          : bundle.isG08Baseline
             ? ['brain-run-authority.ts']
             : [],
+        bundle: bundle.files,
         metadata,
         templates,
       },
@@ -338,14 +210,13 @@ export async function startInstrumentedHarness(
       {
         config: {
           ...config,
-          main: fixturePath,
-          alias: {
-            ...config.alias,
-            '@garden/agent-runtime': join(
-              directory,
-              'packages/agent-runtime/src/index.ts',
-            ),
-          },
+          main: bundle.mainPath,
+          alias: undefined,
+          no_bundle: true,
+          rules: [
+            { type: 'ESModule', globs: ['**/*.js'] },
+            { type: 'Text', globs: ['**/*.md'] },
+          ],
         },
       },
     ],
@@ -380,83 +251,6 @@ export async function startInstrumentedHarness(
     listen: async () => {
       await harness.listen()
       listening = true
-      const buildRoot = join(directory, '.wrangler/tmp')
-      await cp(buildRoot, join(directory, 'executed-bundle'), {
-        recursive: true,
-      })
-      const builds = await readdir(buildRoot)
-      const identities: Array<{ path: string; sha256: string }> = []
-      for (const build of builds) {
-        for (const name of await readdir(join(buildRoot, build))) {
-          if (name.endsWith('.js') || name.endsWith('.js.map')) {
-            const path = join(buildRoot, build, name)
-            identities.push({
-              path,
-              sha256: digest(await readFile(path, 'utf8')),
-            })
-          }
-        }
-      }
-      if (
-        !identities.some((entry) => entry.path.endsWith('brain-run-worker.js'))
-      )
-        throw new Error('Executed native Worker bundle was not captured')
-      const workerBundle = identities.find((entry) =>
-        entry.path.endsWith('brain-run-worker.js'),
-      )!
-      const bundleText = await readFile(workerBundle.path, 'utf8')
-      const bundleMap = JSON.parse(
-        await readFile(`${workerBundle.path}.map`, 'utf8'),
-      ) as { sources: string[]; sourcesContent: string[] }
-      const resolutionProof = []
-      for (const file of productionFiles) {
-        const relative = `packages/agent-runtime/src/${file}`
-        const sourcePath = join(root, relative)
-        const sourceEntries = bundleMap.sources.flatMap((source, index) =>
-          source.endsWith(relative) ? [index] : [],
-        )
-        if (
-          sourceEntries.length !== 1 ||
-          digest(bundleMap.sourcesContent[sourceEntries[0]!]!) !==
-            metadata[sourcePath]!.sourceHash
-        )
-          throw new Error(
-            `Executed bundle has missing, duplicate or different source: ${file}`,
-          )
-        const moduleHeaders = bundleText
-          .split('\n')
-          .filter((line) => line.startsWith('// ') && line.endsWith(relative))
-        if (
-          !moduleHeaders.length ||
-          moduleHeaders.some((line) => line !== `// ${relative}`)
-        )
-          throw new Error(
-            `Executed bundle imported production outside overlay: ${file}`,
-          )
-        const marker = `globalThis.__g06Metadata[${JSON.stringify(sourcePath)}] =`
-        if (
-          bundleText.split(marker).length !== 2 ||
-          !bundleText.includes(metadata[sourcePath]!.mapHash)
-        )
-          throw new Error(
-            `Executed bundle lost unique instrumentation body: ${file}`,
-          )
-        resolutionProof.push({
-          file,
-          sourceIndex: sourceEntries[0],
-          sourceHash: metadata[sourcePath]!.sourceHash,
-          moduleHeaders,
-          instrumentedMapHash: metadata[sourcePath]!.mapHash,
-        })
-      }
-      await writeFile(
-        join(directory, 'bundle-resolution-proof.json'),
-        JSON.stringify(resolutionProof, null, 2),
-      )
-      await writeFile(
-        join(directory, 'bundle-identities.json'),
-        JSON.stringify(identities, null, 2),
-      )
     },
     fetch: (path: string, init?: Parameters<typeof harness.fetch>[1]) => {
       if (
@@ -555,6 +349,11 @@ export async function startInstrumentedHarness(
       return harness.fetch(path, init)
     },
     getLogs: () => harness.getLogs(),
+    /** The folders a failed case leaves behind, for the failure log. */
+    keptTempFolders: () =>
+      tempFolderPlan(true, keepFailedTemp).caseFolder === 'keep'
+        ? [directory, bundle.directory]
+        : [],
     debug: () =>
       console.info(
         JSON.stringify(
@@ -563,9 +362,14 @@ export async function startInstrumentedHarness(
             .filter((log) => !JSON.stringify(log).includes('__G06_COV__:')),
         ),
       ),
-    close: async () => {
+    /**
+     * Stops the worker, checks the coverage contract, then removes the case
+     * folder. Pass `failed` when the case itself failed.
+     */
+    close: async ({ failed = false }: { failed?: boolean } = {}) => {
       if (!listening) {
         await harness.close()
+        await finishCaseDirectory(directory, failed)
         return
       }
       const collected = await Promise.allSettled([
@@ -779,8 +583,326 @@ export async function startInstrumentedHarness(
         })(),
       ])
       await harness.close()
+      await finishCaseDirectory(
+        directory,
+        failed || collected[0]?.status === 'rejected',
+      )
       if (collected[0]?.status === 'rejected') throw collected[0].reason
-      console.info('G06 native instrumentation receipt', directory)
     },
+  }
+}
+
+
+/**
+ * The proven instrumented bundle, built once per test file (Vitest isolates
+ * module state per file). Cases share only these read-only files: each starts
+ * its own workerd from them, so isolate state and coverage counters begin at
+ * zero for every case.
+ */
+let instrumentedBundle: Promise<InstrumentedBundle> | undefined
+type InstrumentedBundle = Awaited<ReturnType<typeof buildInstrumentedBundle>>
+/** Recorded at creation, so a build that fails partway is still removed. */
+const bundleDirectories: string[] = []
+
+/**
+ * Removes this test file's bundle folders. Call it from the file's
+ * `afterAll`. A failed case kept for debugging runs from the bundle, so the
+ * bundle is kept with it.
+ */
+export async function removeInstrumentedBundle() {
+  instrumentedBundle = undefined
+  const directories = bundleDirectories.splice(0)
+  if (keepBundleFolders) return
+  await Promise.all(
+    directories.map((directory) =>
+      rm(directory, { recursive: true, force: true }),
+    ),
+  )
+}
+
+/**
+ * Instruments owned modules in a source overlay, lets Wrangler bundle it, and
+ * proves the bundle resolved production code from the overlay. Wrangler's
+ * test harness has no build-only entry point, so the build starts and closes
+ * one workerd.
+ */
+async function buildInstrumentedBundle(config: Unstable_RawConfig) {
+  const isBaseline = process.env.G06_NATIVE_BASELINE === '1'
+  const isG08Baseline = process.env.G08_NATIVE_BASELINE === '1'
+  if (
+    isG08Baseline &&
+    existsSync(join(root, 'packages/agent-runtime/src/brain-run-authority.ts'))
+  )
+    throw new Error('G08 baseline must not include candidate grant helper')
+  if (
+    isBaseline &&
+    existsSync(join(root, 'packages/agent-runtime/src/issue-brain-audience.ts'))
+  )
+    throw new Error(
+      'Native baseline requires original source without the new audience helper',
+    )
+  const productionFiles = candidateProductionFiles.filter(
+    (file) =>
+      (!isBaseline || file !== 'issue-brain-audience.ts') &&
+      (!isG08Baseline || file !== 'brain-run-authority.ts'),
+  )
+  const directory = await mkdtemp(join(tmpdir(), 'garden-g06-instrumented-'))
+  bundleDirectories.push(directory)
+  await cp(
+    join(root, 'packages/agent-runtime/src'),
+    join(directory, 'packages/agent-runtime/src'),
+    { recursive: true },
+  )
+  await cp(
+    join(root, 'packages/agent-runtime/fixtures/brain-run-worker.ts'),
+    join(directory, 'packages/agent-runtime/fixtures/brain-run-worker.ts'),
+    { recursive: true },
+  )
+  await cp(
+    join(root, 'packages/agent-runtime/package.json'),
+    join(directory, 'packages/agent-runtime/package.json'),
+  )
+  for (const name of [
+    'node_modules',
+    '.agents',
+    'apps',
+    'third_party',
+    'package.json',
+    'tsconfig.json',
+  ]) {
+    await symlink(join(root, name), join(directory, name))
+  }
+  for (const name of await readdir(join(root, 'packages'))) {
+    if (name !== 'agent-runtime')
+      await symlink(
+        join(root, 'packages', name),
+        join(directory, 'packages', name),
+      )
+  }
+  await symlink(
+    join(root, 'packages/agent-runtime/node_modules'),
+    join(directory, 'packages/agent-runtime/node_modules'),
+  )
+  await cp(
+    join(root, 'packages/agent-runtime/tsconfig.json'),
+    join(directory, 'packages/agent-runtime/tsconfig.json'),
+  )
+  const templates: CoverageMapData = {}
+  const metadata: Snapshot['metadata'] = {}
+  const lifecycleCounters: Record<string, { path: string; key: string }> = {}
+  for (const file of productionFiles) {
+    const path = join(root, 'packages/agent-runtime/src', file)
+    const source = await readFile(path, 'utf8')
+    const compiled = await transform(source, {
+      loader: 'ts',
+      format: 'esm',
+      target: 'es2022',
+      sourcemap: 'external',
+      sourcefile: path,
+    })
+    const instrumenter = createInstrumenter({
+      esModules: true,
+      produceSourceMap: true,
+      compact: false,
+      coverageGlobalScope: 'globalThis',
+      coverageGlobalScopeFunc: false,
+    })
+    let code = instrumenter.instrumentSync(
+      compiled.code,
+      path,
+      JSON.parse(compiled.map),
+    )
+    const coverage = instrumenter.lastFileCoverage()
+    const sourceMap = instrumenter.lastSourceMap()
+    if (!coverage || !sourceMap)
+      throw new Error(`Missing instrumentation maps for ${file}`)
+    templates[path] = coverage
+    metadata[path] = {
+      sourceHash: digest(source),
+      mapHash: digest(JSON.stringify(sourceMap)),
+    }
+    code += `\nglobalThis.__g06Metadata ??= {}; globalThis.__g06Metadata[${JSON.stringify(path)}] = ${JSON.stringify(metadata[path])};\n`
+    const className =
+      file === 'automation-run-sub-agent.ts'
+        ? 'AutomationRunSubAgent'
+        : file === 'issue-run-sub-agent.ts'
+          ? 'IssueRunSubAgent'
+          : 'BrainWriteBackSubAgent'
+    // Locate inherited lifecycle counters in the base and new origin guards in each facet.
+    const hasGrantGuard = !isBaseline && !isG08Baseline
+    const isRunFacet = file === 'issue-run-sub-agent.ts' || file === 'automation-run-sub-agent.ts'
+    const counterMethods =
+      file === 'run-sub-agent-base.ts'
+        ? lifecycleMethods
+        : isRunFacet && hasGrantGuard
+          ? ['validateBrainSummaryAccess']
+          : file === 'brain-write-back-sub-agent.ts'
+            ? ['runWriteBack']
+            : []
+    const methods =
+      isRunFacet
+        ? [...lifecycleMethods, ...(hasGrantGuard ? ['validateBrainSummaryAccess'] : [])]
+        : file === 'brain-write-back-sub-agent.ts'
+          ? ['runWriteBack']
+          : []
+    const targetCounters: Record<string, { path: string; key: string }> =
+      isRunFacet ? { ...lifecycleCounters } : {}
+    for (const method of counterMethods) {
+      const lines = compiled.code.split('\n')
+      const matching = lines.flatMap((line, index) =>
+        line.trimStart().startsWith(`async ${method}(`) ? [index + 1] : [],
+      )
+      if (matching.length !== 1)
+        throw new Error(`Ambiguous method location: ${method}`)
+      const functions = Object.entries(coverage.fnMap).filter(
+        ([, value]) => value.decl.start.line === matching[0],
+      )
+      if (functions.length !== 1)
+        throw new Error(`Missing native target counter: ${method}`)
+      targetCounters[method] = { path, key: functions[0]![0] }
+      if (file === 'run-sub-agent-base.ts')
+        lifecycleCounters[method] = { path, key: functions[0]![0] }
+    }
+    if (
+      file === 'issue-run-sub-agent.ts' &&
+      lifecycleMethods.some((method) => !lifecycleCounters[method])
+    )
+      throw new Error('Run lifecycle counters must be located before IssueRunSubAgent')
+    if (methods.length) code += wrapSource(className, methods, targetCounters)
+    code += `\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(sourceMap)).toString('base64')}\n`
+    await writeFile(join(directory, 'packages/agent-runtime/src', file), code)
+  }
+  const agentPath = join(directory, 'packages/agent-runtime/src/agent-do.ts')
+  await writeFile(
+    agentPath,
+    (await readFile(agentPath, 'utf8')) +
+      '\n' +
+      wrapSource('ChatSubAgent', ['onChatResponse']),
+  )
+  const fixturePath = join(
+    directory,
+    'packages/agent-runtime/fixtures/brain-run-worker.ts',
+  )
+  let fixture = await readFile(fixturePath, 'utf8')
+  if (fixture.split('    const url = new URL(request.url)').length !== 2)
+    throw new Error('Coverage entry insertion point is ambiguous')
+  fixture = fixture.replace(
+    '    const url = new URL(request.url)',
+    `    const url = new URL(request.url)\n    if (url.pathname === '/coverage') return Response.json(__g06Snapshot('Worker.fetch', 'fixture-root'))`,
+  )
+  await writeFile(fixturePath, fixture + '\n' + snapshotSource)
+  const harness = createTestHarness({
+    root: directory,
+    workers: [
+      {
+        config: {
+          ...config,
+          main: fixturePath,
+          alias: {
+            ...config.alias,
+            '@garden/agent-runtime': join(
+              directory,
+              'packages/agent-runtime/src/index.ts',
+            ),
+          },
+        },
+      },
+    ],
+  })
+  await harness.listen()
+  const buildRoot = join(directory, '.wrangler/tmp')
+  await cp(buildRoot, join(directory, 'executed-bundle'), {
+    recursive: true,
+  })
+  const builds = await readdir(buildRoot)
+  const identities: Array<{ path: string; sha256: string }> = []
+  for (const build of builds) {
+    for (const name of await readdir(join(buildRoot, build))) {
+      if (name.endsWith('.js') || name.endsWith('.js.map')) {
+        const path = join(buildRoot, build, name)
+        identities.push({
+          path,
+          sha256: digest(await readFile(path, 'utf8')),
+        })
+      }
+    }
+  }
+  if (
+    !identities.some((entry) => entry.path.endsWith('brain-run-worker.js'))
+  )
+    throw new Error('Executed native Worker bundle was not captured')
+  const workerBundle = identities.find((entry) =>
+    entry.path.endsWith('brain-run-worker.js'),
+  )!
+  const bundleText = await readFile(workerBundle.path, 'utf8')
+  const bundleMap = JSON.parse(
+    await readFile(`${workerBundle.path}.map`, 'utf8'),
+  ) as { sources: string[]; sourcesContent: string[] }
+  const resolutionProof = []
+  for (const file of productionFiles) {
+    const relative = `packages/agent-runtime/src/${file}`
+    const sourcePath = join(root, relative)
+    const sourceEntries = bundleMap.sources.flatMap((source, index) =>
+      source.endsWith(relative) ? [index] : [],
+    )
+    if (
+      sourceEntries.length !== 1 ||
+      digest(bundleMap.sourcesContent[sourceEntries[0]!]!) !==
+        metadata[sourcePath]!.sourceHash
+    )
+      throw new Error(
+        `Executed bundle has missing, duplicate or different source: ${file}`,
+      )
+    const moduleHeaders = bundleText
+      .split('\n')
+      .filter((line) => line.startsWith('// ') && line.endsWith(relative))
+    if (
+      !moduleHeaders.length ||
+      moduleHeaders.some((line) => line !== `// ${relative}`)
+    )
+      throw new Error(
+        `Executed bundle imported production outside overlay: ${file}`,
+      )
+    const marker = `globalThis.__g06Metadata[${JSON.stringify(sourcePath)}] =`
+    if (
+      bundleText.split(marker).length !== 2 ||
+      !bundleText.includes(metadata[sourcePath]!.mapHash)
+    )
+      throw new Error(
+        `Executed bundle lost unique instrumentation body: ${file}`,
+      )
+    resolutionProof.push({
+      file,
+      sourceIndex: sourceEntries[0],
+      sourceHash: metadata[sourcePath]!.sourceHash,
+      moduleHeaders,
+      instrumentedMapHash: metadata[sourcePath]!.mapHash,
+    })
+  }
+  await writeFile(
+    join(directory, 'bundle-resolution-proof.json'),
+    JSON.stringify(resolutionProof, null, 2),
+  )
+  await writeFile(
+    join(directory, 'bundle-identities.json'),
+    JSON.stringify(identities, null, 2),
+  )
+  const bundleRoot = join(directory, 'executed-bundle')
+  const mainPath = join(bundleRoot, relative(buildRoot, workerBundle.path))
+  await harness.close()
+  const files = []
+  for (const name of await readdir(dirname(mainPath))) {
+    const path = join(dirname(mainPath), name)
+    await chmod(path, 0o444)
+    files.push({ path, sha256: digest(await readFile(path, 'utf8')) })
+  }
+  return {
+    directory,
+    mainPath,
+    files,
+    templates,
+    metadata,
+    isBaseline,
+    isG08Baseline,
   }
 }

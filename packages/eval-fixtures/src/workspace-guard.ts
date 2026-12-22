@@ -1,10 +1,8 @@
 import { Result } from 'better-result'
 import { schema, type GardenDatabase } from '@garden/db'
-import { notLike, sql } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
+import { isEvalWorkspaceSlug } from '../../../deploy-targets.mjs'
 import { EvalTargetRefused } from './database-identity.ts'
-
-/** Every workspace in the eval database has a slug with this prefix. */
-export const EVAL_WORKSPACE_SLUG_PREFIX = 'garden-eval'
 
 /**
  * Refuses a database that holds any workspace whose slug lacks the eval
@@ -21,16 +19,17 @@ export async function checkOnlyEvalWorkspaces(
   )
   if (table.rows[0]?.name == null) return Result.ok(undefined)
 
-  const others = await db
-    .select({ count: sql<number>`count(*)::int` })
+  const workspaces = await db
+    .select({ slug: schema.organization.slug })
     .from(schema.organization)
-    .where(notLike(schema.organization.slug, `${EVAL_WORKSPACE_SLUG_PREFIX}%`))
-  const count = others[0]?.count ?? 0
+  const count = workspaces.filter(
+    ({ slug }) => !isEvalWorkspaceSlug(slug),
+  ).length
   if (count > 0) {
     return Result.err(
       new EvalTargetRefused({
         check: 'only_eval_workspaces',
-        message: `The database holds ${count} workspace(s) whose slug does not start with ${EVAL_WORKSPACE_SLUG_PREFIX}.`,
+        message: `The database holds ${count} workspace(s) outside the reserved eval slug namespace.`,
       }),
     )
   }

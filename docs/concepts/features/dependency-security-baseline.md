@@ -3,7 +3,7 @@ title: Dependency security baseline
 description: Patched dependency families, callback preservation, and required compatibility evidence.
 status: proposal
 owner: "@Umoren"
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-17
 ---
 
 ## Scope
@@ -44,8 +44,23 @@ The Executor OpenAPI importer reads YAML with the JSON schema of `js-yaml`, so i
 The empty-merge input therefore adds no merge work in the importer. The default `js-yaml` loader refuses that input.
 DOCX is a Word document format.
 The agent-runtime and brain document tests give Mammoth valid and malformed Word XML in a small archive.
-The malformed inputs have a repeated attribute, content after an end-tag name, or unterminated attribute values.
+The malformed inputs have a repeated attribute, content after an end-tag name, unterminated attribute values, or an unclosed processing instruction or CDATA section.
 Each malformed input returns the typed import or extraction error.
+
+Every DOCX read in Garden parses Word XML with Mammoth and `@xmldom/xmldom` 0.8.15.
+This covers the agent-runtime offline import, upload outline, and text extraction, and brain extraction.
+xmldom 0.8 recovers from a malformed tag by moving one character forward and parsing again.
+Crafted XML therefore made the parser do quadratic work. About 48 KB held a Worker for 16 seconds.
+Two [dependency patches](../../../patches/README.md) bound this work in the parser that every path shares.
+Mammoth stops at the first parser diagnostic. It previously rejected such a part only after the parse finished.
+xmldom reports an unclosed processing instruction or CDATA section, and its text-node merge is linear.
+Documents that parse without a diagnostic convert exactly as before.
+xmldom 0.9 is linear on these inputs, but Mammoth 1.12 declares `^0.8.6` and calls `parseFromString` without the MIME type that 0.9 requires.
+A timeout cannot stop this synchronous parse, and a size limit alone does not help because the crafted inputs are small.
+Regression tests run five crafted inputs through each DOCX path and require each import to finish within one second.
+The unpatched parser takes 5 to 25 seconds on each input.
+The parser transport test loads Mammoth's own xmldom and checks each patched path directly.
+It checks the first diagnostic, the two unclosed constructs, and the scaling of `normalize()`.
 
 The HTTP fixtures bind only to loopback addresses and use synthetic header values.
 TLS encrypts a network connection.
@@ -72,19 +87,23 @@ An override is a root `package.json` rule that makes pnpm install an exact versi
 | `nanoid` major 3           | `3.3.18`         | PostCSS                                         |
 | `source-map-js`            | `1.2.2`          | PostCSS                                         |
 | `postcss`                  | `8.5.26`         | Vite                                            |
-| `vite`                     | `8.2.4`          | `@garden/web` and Vitest                        |
+| `semver` major 6           | `6.3.2`          | Babel                                           |
+| `semver` major 7           | `7.8.6`          | Sharp and Executor                              |
+| `vite`                     | `8.2.6`          | `@garden/web` and Vitest                        |
 | `launch-editor`            | `2.14.2`         | TanStack devtools                               |
 | `sharp`                    | `0.35.5`         | Miniflare, the embedding library, root scripts  |
 
 The `brace-expansion` versions are the newest release of each branch.
 The first patched releases still have an open moderate advisory.
-All workspace packages now use one Vite version. The web build moved from Vite `8.0.16` to `8.2.4`, which uses Rolldown `1.2`.
-Vite `8.2.4` declares `postcss@^8.5.26`, so the PostCSS override moved from `8.5.23` to `8.5.26`.
-Vite `8.2.4` reads path aliases only from the TypeScript project that includes the importing file.
+All workspace packages now use one Vite version. The web build moved from Vite `8.0.16` to `8.2.6`, which uses Rolldown `1.2`.
+Vite `8.2.6` declares `postcss@^8.5.26`, so the PostCSS override moved from `8.5.23` to `8.5.26`.
+Vite `8.2.6` reads path aliases only from the TypeScript project that includes the importing file.
 The root `apps/web/tsconfig.json` now references `apps/web/tsconfig.test.json`, so web test files keep the `@/` aliases. The typecheck commands are unchanged.
 One Sharp version replaces the two earlier versions. Both Miniflare versions declare Sharp `0.35.2`, so `0.35.5` is in their branch.
 The embedding library `@xenova/transformers` declares Sharp `^0.32.0`. Sharp was already outside that range. A test reads and resizes an image through that library.
-The Vite and `launch-editor` advisory applies to Windows only. The local checks are the production build and the Vitest suites, not an exploit test.
+Vite 8.2.6 addresses [remote code execution on network-exposed development servers](https://github.com/advisories/GHSA-p4f5-76q4-ffq7).
+Both semver branches fix [excessive work when parsing ranges](https://github.com/advisories/GHSA-rfgr-cjwv-66j6).
+The earlier `launch-editor` advisory applies to Windows only. The local checks are the production build and the Vitest suites, not an exploit test.
 
 The compatibility tests use the installed owners.
 Each `minimatch` owner expands valid brace sets and returns from the nested brace inputs in the advisories.

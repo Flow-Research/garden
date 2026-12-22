@@ -71,3 +71,7 @@ export function helixEnvForTarget(
   target: DeploymentTarget,
   env?: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv
+
+export const EVAL_WORKSPACE_SLUG: string
+export const EVAL_WORKSPACE_SLUG_PREFIX: string
+export function isEvalWorkspaceSlug(slug: string): boolean

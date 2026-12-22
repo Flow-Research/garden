@@ -31,15 +31,18 @@
     "deploy:eval": "pnpm typecheck && node scripts/deploy-eval.mjs",
     "deploy:eval:alchemy": "GARDEN_DEPLOY_TARGET=eval ALCHEMY_TELEMETRY_DISABLED=1 alchemy deploy --stage eval --yes",
     "eval:reset": "turbo run reset --filter=@garden/eval-fixtures --log-prefix=none --",
+    "eval:nightly": "turbo run eval:nightly --filter=@garden/evals",
     "destroy:preview": "GARDEN_DEPLOY_TARGET=preview ALCHEMY_TELEMETRY_DISABLED=1 alchemy destroy --stage preview --yes",
     "verify:deploy-config": "node scripts/verify-deploy-config.mjs",
     "verify:docs": "node scripts/verify-docs.mjs",
     "verify:diagrams": "node scripts/diagrams.mjs check",
+    "verify:gated-suites": "node scripts/verify-gated-suites.mjs",
     "diagrams:export": "node scripts/diagrams.mjs export",
     "verify:code-policy": "node scripts/verify-code-policy.mjs",
+    "test:code-policy": "node --test scripts/verify-code-policy.test.mjs",
     "smoke": "node scripts/smoke.mjs",
     "test:smoke": "node --test scripts/smoke.test.mjs",
-    "test:pr-contract": "node --test scripts/brain-sync-cron.test.mjs scripts/pr-evidence.test.mjs scripts/diagram-contract.test.mjs scripts/diagrams.test.mjs",
+    "test:pr-contract": "node --test scripts/brain-sync-cron.test.mjs scripts/pr-evidence.test.mjs scripts/diagram-contract.test.mjs scripts/feature-doc-contract.test.mjs scripts/diagrams.test.mjs scripts/verify-gated-suites.test.mjs",
     "screenshot:webp": "node scripts/screenshot-webp.mjs",
     "typecheck": "turbo run typecheck --concurrency=1",
     "test": "turbo run test && pnpm run test:dependency-security",
@@ -114,6 +117,8 @@
       "postcss": "8.5.26",
       "promptfoo@0.125.1>js-yaml": "5.4.3",
       "qs": "6.16.2",
+      "semver@6": "6.3.2",
+      "semver@7": "7.8.6",
       "seroval": "1.6.11",
       "seroval-plugins": "1.6.8",
       "shell-quote": "1.11.0",
@@ -126,7 +131,7 @@
       "@xmldom/xmldom@0.8": "0.8.15",
       "smol-toml@1": "1.9.1",
       "source-map-js@1": "1.2.2",
-      "vite@8": "8.2.4",
+      "vite@8": "8.2.6",
       "tinypool@2": "2.1.2",
       "lodash@4": "4.18.1",
       "postcss-selector-parser@6": "6.1.6",
@@ -159,7 +164,9 @@
       "@executor-js/plugin-mcp@1.5.40": "patches/@executor-js__plugin-mcp@1.5.40.patch",
       "@executor-js/plugin-openapi@1.5.40": "patches/@executor-js__plugin-openapi@1.5.40.patch",
       "better-auth@1.7.16": "patches/better-auth@1.7.16.patch",
-      "@helix-db/helix-db@4.1.0": "patches/@helix-db__helix-db@4.1.0.patch"
+      "@helix-db/helix-db@4.1.0": "patches/@helix-db__helix-db@4.1.0.patch",
+      "mammoth@1.12.0": "patches/mammoth@1.12.0.patch",
+      "@xmldom/xmldom@0.8.15": "patches/@xmldom__xmldom@0.8.15.patch"
     }
   }
 }
