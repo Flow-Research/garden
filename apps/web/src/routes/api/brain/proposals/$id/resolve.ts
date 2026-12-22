@@ -85,6 +85,17 @@ export const resolveBrainProposal = async ({
 
   const action = bodyResult.value.action
   const reviewVersion = bodyResult.value.reviewVersion
+  if (
+    row.status !== 'pending' &&
+    !(
+      action === 'approve' &&
+      row.proposalType === 'decision' &&
+      row.status === 'approved' &&
+      row.publishStatus === 'failed'
+    )
+  ) {
+    return json({ error: 'This proposal is no longer awaiting review' }, 409)
+  }
   if (row.proposalType === 'decision' && reviewVersion !== row.reviewVersion) {
     return json(
       { error: 'Proposal changed; review it again before resolving' },

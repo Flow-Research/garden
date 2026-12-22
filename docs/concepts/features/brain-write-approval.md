@@ -28,6 +28,7 @@ In scope:
 - Allow the reviewer to edit the decision text and links before approval.
 - Track the source notes Document key and Brain revision with each proposal.
 - Recheck source Document access, audience, and revision at approval and publication.
+- Supersede pending proposals in the transaction that records a notes change.
 - Publish a Brain item with type `decision` and links through `linkItems`.
 - Record the approver and approval time on the proposal and Brain item.
 - Retry the same approved version without another approval.
@@ -60,7 +61,7 @@ The saved item uses the Brain item model and the core relationships documented i
 
 Decision proposals store the source Meeting, source notes Document key and revision, supporting passage, edited decision text, optional decision-maker and project targets, assigned reviewer, approved version, and publication state. The approval record stores the approver and approval time.
 
-The run owner is the default reviewer only when they can read the source. The proposal row can carry an explicit reviewer for automated producers without a run owner; only that reviewer can approve or reject. Garden checks the source Meeting and notes Document access and revision again before approval and publication. The resulting Brain scope is the intersection of the Meeting and notes Document audiences.
+The run owner is the default reviewer only when they can read the source. The proposal row can carry an explicit reviewer for automated producers without a run owner; only that reviewer can approve or reject. A notes save, detach, or deletion supersedes pending proposals in the same Postgres transaction as the source change. Garden checks the source Meeting and notes Document access and revision again before approval and publication. The resulting Brain scope is the intersection of the Meeting and notes Document audiences.
 
 The proposal and publish job are committed in one Postgres transaction. Brain writes occur through the publisher and use a stable operation identity so retries create one decision and one set of links. A failed link write must not leave a searchable partial decision.
 

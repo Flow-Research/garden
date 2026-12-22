@@ -14,6 +14,6 @@ Use the local Garden stack with local Postgres and Brain services. Create one wo
 6. Force publication to fail after item creation and before all links succeed. Confirm the canonical partial decision is removed and is not searchable. Retry the same job and confirm the same decision completes without another approval.
 7. Reject another pending proposal. Confirm no Brain decision or publish job is created and the Inbox card is archived.
 8. Propose an unknown kind and confirm it goes to review. Propose a recognized non-decision kind and confirm its current direct-write or review behavior remains unchanged.
-9. Change or detach the source notes after proposal creation and confirm approval is rejected. Confirm an unassigned proposal cannot be approved by a workspace member.
+9. Change or detach the source notes after proposal creation and confirm the pending proposal is superseded in Postgres and removed from actionable Inbox items. Confirm an unassigned proposal cannot be approved by a workspace member.
 
 Record `PASS`, `FAIL`, or `INCONCLUSIVE` for each path. A mocked Brain cannot prove the no-partial-search guarantee; use the local Brain integration path for that case. If the test runner cannot spawn workers, record that environment limitation separately rather than treating it as a product pass.

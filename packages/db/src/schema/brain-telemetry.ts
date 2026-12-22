@@ -119,7 +119,7 @@ export const brainWriteProposal = pgTable(
       .notNull()
       .default('not_required'),
     status: text('status', {
-      enum: ['pending', 'approved', 'rejected'],
+      enum: ['pending', 'approved', 'rejected', 'superseded'],
     })
       .notNull()
       .default('pending'),
@@ -142,7 +142,7 @@ export const brainWriteProposal = pgTable(
     ),
     check(
       'brain_write_proposal_status_check',
-      sql`${table.status} in ('pending', 'approved', 'rejected')`,
+      sql`${table.status} in ('pending', 'approved', 'rejected', 'superseded')`,
     ),
     check(
       'brain_write_proposal_confidence_check',

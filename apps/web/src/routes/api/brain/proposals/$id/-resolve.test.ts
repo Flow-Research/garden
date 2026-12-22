@@ -229,6 +229,19 @@ describe('resolveBrainProposal user scope', () => {
     expect(mockAddText).not.toHaveBeenCalled()
   })
 
+  it('does not allow resolving a superseded proposal', async () => {
+    const { db, updates } = fakeDb({
+      ...proposalRow(),
+      status: 'superseded',
+    })
+
+    const response = await postResolve({ db, userId: ownerId })
+
+    expect(response.status).toBe(409)
+    expect(updates).toHaveLength(0)
+    expect(mockAddText).not.toHaveBeenCalled()
+  })
+
   it('does not write to the brain when a concurrent approve already claimed the row', async () => {
     const { db, updates } = fakeDb(proposalRow(), {
       claimedRows: [],

@@ -1,4 +1,5 @@
 import {
+  brainWriteProposal,
   meetingApproval as approval,
   meetingNotes,
   calendarMeeting,
@@ -230,6 +231,16 @@ const latestReview = (tx: Transaction, workspaceId: string, fileId: string) =>
 const reviewChange: Handler = async (tx, event) => {
   const { workspaceId, meetingKeys } = event
   const fileId = event.fileKey.slice('gdrive:'.length)
+  await tx
+    .update(brainWriteProposal)
+    .set({ status: 'superseded' })
+    .where(
+      and(
+        eq(brainWriteProposal.workspaceId, workspaceId),
+        eq(brainWriteProposal.sourceDocumentKey, event.fileKey),
+        eq(brainWriteProposal.status, 'pending'),
+      ),
+    )
   if (event.change !== 'saved') {
     // `leavePendingReview` already moved the request off a detached Meeting.
     // A later import can recreate the Document with other text at the same
