@@ -114,9 +114,16 @@ const workerNodeBuiltins = [
 const workerNodeBuiltinPaths = Object.fromEntries(
   workerNodeBuiltins.map((specifier) => [specifier, `node:${specifier}`]),
 )
+const evalBuild = process.env.GARDEN_DEPLOY_TARGET === 'eval'
 const rootEnv = loadEnv(process.env.NODE_ENV ?? 'development', rootDir, '')
 for (const [key, value] of Object.entries(rootEnv)) {
   process.env[key] ??= value
+}
+if (evalBuild) {
+  // Vite loads the root env again for client replacement. Empty overrides
+  // keep inherited product analytics out of both client and Worker bundles.
+  process.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN = ''
+  process.env.VITE_PUBLIC_POSTHOG_HOST = ''
 }
 
 const enableDevtools =
@@ -141,7 +148,8 @@ const postHogReleaseVersion = [
   process.env.GITHUB_SHA,
 ].find((value) => value !== undefined && value.trim() !== '')
 const gardenReleaseVersion = postHogReleaseVersion ?? 'development'
-const requirePostHogSourcemaps = process.env.GARDEN_REQUIRE_POSTHOG === '1'
+const requirePostHogSourcemaps =
+  !evalBuild && process.env.GARDEN_REQUIRE_POSTHOG === '1'
 const baseLogger = createLogger()
 
 function isSandboxInfoLog(message: unknown) {

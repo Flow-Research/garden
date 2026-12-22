@@ -1,4 +1,8 @@
 import type { InboxItem } from '@garden/core/types'
+import type {
+  MeetingApprovalDecision,
+  MeetingApprovalReview,
+} from '@/lib/server/validation/meeting-approval'
 import { getApiTransport } from './state'
 
 export function listInbox(params?: {
@@ -80,5 +84,33 @@ export function resolvePermissionRequest(args: {
       method: 'POST',
       body: JSON.stringify({ approved: args.approved }),
     },
+  )
+}
+
+/** Loads private review content separately from persisted Inbox metadata. */
+export function getMeetingApproval(
+  id: string,
+  signal: AbortSignal,
+): Promise<MeetingApprovalReview> {
+  return getApiTransport().request(
+    `/api/meetings/approvals/${encodeURIComponent(id)}`,
+    { cache: 'no-store', signal },
+  )
+}
+
+/**
+ * Binds a reviewer’s decision to the Drive version they read. A `deferred`
+ * approval is committed; Calendar sync retries sharing it.
+ */
+export function resolveMeetingApproval(
+  id: string,
+  decision: MeetingApprovalDecision,
+): Promise<{
+  status: 'pending' | 'kept_private' | 'approved' | 'rejected'
+  deferred?: true
+}> {
+  return getApiTransport().request(
+    `/api/meetings/approvals/${encodeURIComponent(id)}/resolve`,
+    { method: 'POST', body: JSON.stringify(decision) },
   )
 }

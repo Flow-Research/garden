@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { toast } from 'sonner'
 import type { InboxItem } from '@garden/core/types'
 import { WorkspaceIdProvider } from '@garden/app-state/hooks'
-import { api } from '@/lib/api'
-import { inboxKeys } from '@/lib/inbox/queries'
+import { api, ApiError } from '@/lib/api'
+import { inboxKeys, meetingApprovalOptions } from '@/lib/inbox/queries'
 import { InboxPage } from './inbox-page'
 
 // A small URL store standing in for the router: the page reads its search
@@ -53,13 +54,19 @@ vi.mock('../../navigation', async () => {
 vi.mock('@/features/navigation/use-surface-navigation', () => ({
   useSurfaceNavigation: () => ({ openIssue: vi.fn() }),
 }))
+vi.mock('sonner', () => ({
+  toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
+}))
 vi.mock('@/lib/workspace/hooks', () => ({
   useActorName: () => ({ getActorName: () => 'Ada' }),
 }))
 vi.mock('./inbox-control-plane', () => ({ InboxControlPlane: () => null }))
 vi.mock('./inbox-item-preview', () => ({ InboxItemPreviewCard: () => null }))
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async () => ({
+  ApiError: (await import('@/lib/api/errors')).ApiError,
   api: {
+    getMeetingApproval: vi.fn(),
+    resolveMeetingApproval: vi.fn(),
     listInbox: vi.fn(async () => []),
     listGmail: vi.fn(async () => ({ items: [], nextCursor: null })),
     createComment: mocks.createComment,
@@ -99,14 +106,14 @@ const THREAD_B = inboxItem({
   created_at: '2026-10-20T11:00:00.000Z',
 })
 
-function renderInbox() {
+function renderInbox(items = [THREAD_A, THREAD_B]) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false, staleTime: Infinity },
       mutations: { retry: false },
     },
   })
-  queryClient.setQueryData(inboxKeys.list(WS_ID), [THREAD_A, THREAD_B])
+  queryClient.setQueryData(inboxKeys.list(WS_ID), items)
   const ui = () => (
     <QueryClientProvider client={queryClient}>
       <WorkspaceIdProvider wsId={WS_ID}>
@@ -116,6 +123,7 @@ function renderInbox() {
   )
   const result = render(ui())
   return {
+    queryClient,
     select(threadId: string) {
       nav.setSearch(new URLSearchParams({ item: threadId }).toString())
       result.rerender(ui())
@@ -256,5 +264,241 @@ describe('InboxPage detail overlay', () => {
     await waitFor(() =>
       expect(new URLSearchParams(nav.search).has('item')).toBe(false),
     )
+  })
+})
+
+describe('Inbox meeting approvals', () => {
+  const item = inboxItem({
+    id: 'meeting_approval:review-id',
+    issue_id: null,
+    type: 'meeting_approval',
+    severity: 'action_required',
+    title: 'Meeting notes ready to share',
+    body: null,
+    details: { approval_id: 'review-id' },
+  })
+  const review = {
+    stage: 'admin' as const,
+    meetings: [
+      {
+        key: 'gcal:first',
+        title: 'First meeting',
+        occurredAt: '2026-12-10T09:00:00.000Z',
+      },
+      { key: 'gcal:second', title: 'Second meeting', occurredAt: null },
+    ],
+    syncing: 0,
+    label: 'Planning - Notes by Gemini',
+    body: 'Notes for review',
+    modifiedTime: '2026-12-11T10:01:00.000Z',
+  }
+  const stale = new ApiError({
+    status: 409,
+    statusText: 'Conflict',
+    message: 'Reload',
+  })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    nav.setSearch('')
+    vi.mocked(api.getMeetingApproval).mockResolvedValue(review)
+  })
+
+  it.each([
+    ['Request workspace sharing', 'request', 'pending'],
+    ['Keep private', 'keep_private', 'kept_private'],
+  ] as const)(
+    'offers attendees %s without admin actions',
+    async (label, action, status) => {
+      vi.mocked(api.getMeetingApproval).mockResolvedValueOnce({
+        ...review,
+        stage: 'attendee',
+      })
+      vi.mocked(api.resolveMeetingApproval).mockResolvedValueOnce({ status })
+      nav.setSearch(`item=${item.id}`)
+      renderInbox([item])
+      const button = await screen.findByRole('button', { name: label })
+      expect(
+        screen.queryAllByRole('button', { name: /archive thread/i }),
+      ).toHaveLength(0)
+      expect(screen.getByText(/requesting sharing lets/i)).toBeInTheDocument()
+      expect(
+        screen.queryByRole('button', { name: /^(Approve|Reject)$/ }),
+      ).toBeNull()
+      fireEvent.click(button)
+      await waitFor(() =>
+        expect(api.resolveMeetingApproval).toHaveBeenCalledWith('review-id', {
+          action,
+          modifiedTime: review.modifiedTime,
+          meetingKeys: ['gcal:first', 'gcal:second'],
+        }),
+      )
+      await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
+    },
+  )
+
+  it.each(['approve', 'reject'] as const)(
+    'preloads only on intent and sends %s with the displayed version',
+    async (action) => {
+      vi.mocked(api.resolveMeetingApproval).mockResolvedValueOnce({
+        status: action === 'approve' ? 'approved' : 'rejected',
+      })
+      const { queryClient } = renderInbox([item])
+      expect(api.getMeetingApproval).not.toHaveBeenCalled()
+      const row = screen.getByRole('button', { name: /Garden\s*Meeting notes/ })
+      act(() => row.focus())
+      expect(row).toHaveFocus()
+      const key = meetingApprovalOptions(item, 'review-id').queryKey
+      await waitFor(() => expect(queryClient.getQueryData(key)).toEqual(review))
+      expect(screen.queryByText(review.body)).toBeNull()
+      fireEvent.click(row)
+      expect(await screen.findByText(review.body)).toBeInTheDocument()
+      expect(screen.getByText(review.label)).toBeInTheDocument()
+      expect(
+        screen.queryAllByRole('button', { name: /archive thread/i }),
+      ).toHaveLength(0)
+      expect(screen.getByText('First meeting')).toBeInTheDocument()
+      expect(screen.getByText('Second meeting')).toBeInTheDocument()
+      expect(screen.getByText(/everyone in the workspace/)).toBeInTheDocument()
+      expect(screen.queryByText(/still syncing/)).toBeNull()
+      expect(api.getMeetingApproval).toHaveBeenCalledTimes(1)
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: action === 'approve' ? 'Approve' : 'Reject',
+        }),
+      )
+      await waitFor(() =>
+        expect(api.resolveMeetingApproval).toHaveBeenCalledWith('review-id', {
+          action,
+          modifiedTime: review.modifiedTime,
+          meetingKeys: ['gcal:first', 'gcal:second'],
+        }),
+      )
+      await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
+      expect(queryClient.getQueryData(key)).toBeUndefined()
+    },
+  )
+
+  it('decides only on the listed Meetings while others still sync', async () => {
+    vi.mocked(api.getMeetingApproval).mockResolvedValue({
+      ...review,
+      meetings: review.meetings.slice(0, 1),
+      syncing: 1,
+    })
+    vi.mocked(api.resolveMeetingApproval).mockResolvedValueOnce({
+      status: 'approved',
+    })
+    nav.setSearch(`item=${item.id}`)
+    renderInbox([item])
+    expect(
+      await screen.findByText(
+        /1 more meeting with these notes is still syncing/,
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/shares this meeting/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() =>
+      expect(api.resolveMeetingApproval).toHaveBeenCalledWith('review-id', {
+        action: 'approve',
+        modifiedTime: review.modifiedTime,
+        meetingKeys: ['gcal:first'],
+      }),
+    )
+  })
+
+  it('refuses a stale review and never enables a decision', async () => {
+    vi.mocked(api.getMeetingApproval).mockRejectedValueOnce(stale)
+    nav.setSearch(`item=${item.id}`)
+    renderInbox([item])
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'no longer available',
+    )
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Inbox' }))
+    await waitFor(() => expect(api.listInbox).toHaveBeenCalled())
+  })
+
+  it('closes a deferred share even when the Inbox refresh fails', async () => {
+    vi.mocked(api.resolveMeetingApproval).mockResolvedValueOnce({
+      status: 'approved',
+      deferred: true,
+    })
+    nav.setSearch(`item=${item.id}`)
+    const { queryClient } = renderInbox([item])
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+    vi.mocked(api.listInbox).mockRejectedValueOnce(new Error('offline'))
+    fireEvent.click(approve)
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/retried/),
+      ),
+    )
+    await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
+    expect(
+      queryClient.getQueryData(
+        meetingApprovalOptions(item, 'review-id').queryKey,
+      ),
+    ).toBeUndefined()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+    expect(api.resolveMeetingApproval).toHaveBeenCalledTimes(1)
+  })
+
+  it('reviews again after Reload when a decision found the request unavailable', async () => {
+    vi.mocked(api.resolveMeetingApproval).mockRejectedValueOnce(stale)
+    vi.mocked(api.listInbox).mockResolvedValue([item])
+    onTestFinished(() => {
+      vi.mocked(api.listInbox).mockImplementation(async () => [])
+    })
+    nav.setSearch(`item=${item.id}`)
+    renderInbox([item])
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'no longer available',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Inbox' }))
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeEnabled()
+    expect(api.getMeetingApproval).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a decided card closed when an earlier read update fails late', async () => {
+    let failRead = (_error: Error) => {}
+    vi.mocked(api.markInboxRead).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failRead = reject
+        }),
+    )
+    vi.mocked(api.resolveMeetingApproval).mockResolvedValueOnce({
+      status: 'approved',
+    })
+    const { queryClient } = renderInbox([{ ...item, read: false }])
+    fireEvent.click(
+      screen.getByRole('button', { name: /Garden\s*Meeting notes/ }),
+    )
+    await waitFor(() => expect(api.markInboxRead).toHaveBeenCalled())
+    vi.mocked(api.listInbox).mockRejectedValueOnce(new Error('offline'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
+    act(() => failRead(new Error('offline')))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Failed to mark as read'),
+    )
+    expect(
+      queryClient
+        .getQueryData<InboxItem[]>(inboxKeys.list(WS_ID))
+        ?.some((entry) => entry.id === item.id),
+    ).toBe(false)
+    expect(
+      screen.queryByRole('button', { name: /Garden\s*Meeting notes/ }),
+    ).toBeNull()
+  })
+
+  it('discards the review and refreshes the list when another reviewer wins', async () => {
+    vi.mocked(api.resolveMeetingApproval).mockRejectedValueOnce(stale)
+    nav.setSearch(`item=${item.id}`)
+    renderInbox([item])
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(api.listInbox).toHaveBeenCalled())
+    await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
   })
 })

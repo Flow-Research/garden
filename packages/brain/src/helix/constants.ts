@@ -17,6 +17,7 @@ export const PROPS = {
   canonicalValue: 'canonical_value',
   taskStatus: 'task_status',
   assigneeAgentId: 'assignee_agent_id',
+  attendeeUserIds: 'attendee_user_ids',
   indexed: 'indexed',
   indexStatus: 'index_status',
   indexError: 'index_error',

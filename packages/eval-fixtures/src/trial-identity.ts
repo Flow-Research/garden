@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { EVAL_WORKSPACE_SLUG_PREFIX } from '../../../deploy-targets.mjs'
 
 const NAMESPACE = Buffer.from('612dbdaf166642cd82d21124165e179b', 'hex')
 
@@ -22,7 +23,7 @@ export function trialIdentity(runKey: string, taskId: string, repeat: number) {
     trialKey,
     workspaceId,
     agentId: uuidV5('agent:' + trialKey),
-    workspaceSlug: 'garden-eval-' + workspaceId.slice(0, 8),
+    workspaceSlug: EVAL_WORKSPACE_SLUG_PREFIX + workspaceId.slice(0, 8),
   }
 }
 

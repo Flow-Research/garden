@@ -1,294 +1,26 @@
 import { randomUUID } from 'node:crypto'
-import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
+import { Kind } from '@garden/brain/domain'
 import { membersScope } from '@garden/brain/domain/scope'
 import { HelixError, MeetingNotesTooLarge } from '@garden/brain/errors'
-import { LABELS, PROPS, SOURCE_KEY_PROP } from '@garden/brain/helix'
 import { Brain, type BrainShape } from '@garden/brain/services/brain'
-import { EMBEDDING_DIM } from '@garden/brain/services/embeddings'
-import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import {
   calendarMeeting,
   calendarSyncState,
   meetingNotes,
-  member,
-  organization,
-  user,
 } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq, sql } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { z } from 'zod'
-import type { Db } from '../db'
-import type { GoogleCalendarEvent } from '../google-calendar-reader'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import {
+  documentCount,
+  editedModifiedTime,
+  firstModifiedTime,
+  forgetAttendees,
+  setup,
+} from '@/test/meeting-notes'
 import { expireMeetingAccess } from './expire-access'
 import { readNotesDocument, saveMeetingNotes } from './notes'
-import { planMeeting } from './plan'
-import { writeMeeting } from './write-meeting'
-
-const helixUrl = 'http://localhost:6968'
-const firstModifiedTime = '2026-12-01T15:00:00Z'
-const editedModifiedTime = '2026-12-02T15:00:00Z'
-
-async function documentCount(workspaceId: WorkspaceId, fileId: string) {
-  const equals = (property: string, value: string) => ({
-    eq: { left: { property }, right: { constant: { string: value } } },
-  })
-  const response = await fetch(`${helixUrl}/v2/query`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      request_type: 'read',
-      query_name: 'brain.test_meeting_notes_count',
-      query: {
-        read: {
-          entries: [
-            {
-              query: {
-                name: 'notes',
-                root: {
-                  value_map: {
-                    input: {
-                      nodes_where: {
-                        predicate: {
-                          and: {
-                            predicates: [
-                              equals('$label', LABELS.Note),
-                              equals(PROPS.tenantId, workspaceId),
-                              equals(SOURCE_KEY_PROP, `gdrive:${fileId}`),
-                            ],
-                          },
-                        },
-                      },
-                    },
-                    properties: ['$id'],
-                  },
-                },
-              },
-            },
-          ],
-          returns: ['notes'],
-        },
-      },
-    }),
-  })
-  expect(response.ok).toBe(true)
-  return z
-    .object({ notes: z.array(z.record(z.string(), z.unknown())) })
-    .parse(await response.json()).notes.length
-}
-
-async function setup(db: Db) {
-  const workspaceId = WorkspaceId.make(randomUUID())
-  const ada = {
-    id: randomUUID(),
-    name: 'Ada',
-    email: `ada-${workspaceId}@example.test`,
-  }
-  const tunde = {
-    id: randomUUID(),
-    name: 'Tunde',
-    email: `tunde-${workspaceId}@example.test`,
-  }
-  const third = {
-    id: randomUUID(),
-    name: 'Third',
-    email: `third-${workspaceId}@example.test`,
-  }
-  const members = [ada, tunde, third]
-  const uid = randomUUID()
-  const fileId = randomUUID()
-  const key = `gcal:${uid}`
-  await db
-    .insert(organization)
-    .values({ id: workspaceId, name: 'Workspace', slug: workspaceId })
-  await db.insert(user).values(members)
-  await db
-    .insert(member)
-    .values(
-      members.map(({ id }) => ({ organizationId: workspaceId, userId: id })),
-    )
-  const cursor = (userId: string) => ({
-    runId: `notes-run-${userId}`,
-    calendarKey: userId,
-    syncToken: 'initial',
-    windowStart: new Date('2026-01-01'),
-  })
-  await db.insert(calendarSyncState).values(
-    members.map(({ id }) => ({
-      workspaceId,
-      userId: id,
-      ...cursor(id),
-      lastSyncedAt: new Date(),
-    })),
-  )
-  const brain = await Effect.runPromise(
-    Brain.pipe(
-      Effect.provide(
-        makeWorkerBrainLive({
-          baseUrl: helixUrl,
-          ai: {
-            run: async () => ({
-              data: [Array.from({ length: EMBEDDING_DIM }, () => 1)],
-            }),
-          },
-          files: { get: () => Promise.reject(new Error('unused files')) },
-        }),
-      ),
-    ),
-  )
-  await Effect.runPromise(brain.ensureIndexes())
-  const membersByEmail = new Map(
-    members.map(({ email, ...value }) => [email, value]),
-  )
-  const event = (
-    userId: string,
-    changes: Partial<GoogleCalendarEvent> = {},
-  ): GoogleCalendarEvent => ({
-    id: `${userId}-${changes.iCalUID ?? uid}`,
-    iCalUID: uid,
-    summary: 'Notes integration meeting',
-    status: 'confirmed',
-    start: { dateTime: '2026-12-01T14:00:00Z' },
-    organizer: { email: ada.email, self: userId === ada.id },
-    attendees: [ada, tunde].map(({ id, email }) => ({
-      email,
-      self: id === userId,
-      responseStatus: 'accepted',
-    })),
-    attachments: [
-      {
-        fileId,
-        title: 'Planning - Notes by Gemini',
-        mimeType: 'application/vnd.google-apps.document',
-      },
-    ],
-    ...changes,
-  })
-  const live = new Map<string, GoogleCalendarEvent>()
-  const readCopy = vi.fn<Parameters<typeof writeMeeting>[0]['readCopy']>(
-    async (userId, _calendarKey, googleEventId) => {
-      const copy = live.get(`${userId}:${googleEventId}`)
-      return copy === undefined
-        ? null
-        : planMeeting(copy, userId, membersByEmail)
-    },
-  )
-  const write = (userId: string, copy = event(userId), writer = brain) => {
-    live.set(`${userId}:${copy.id}`, copy)
-    return Effect.runPromise(
-      writeMeeting({
-        db,
-        brain: writer,
-        workspaceId,
-        userId,
-        googleEventId: copy.id,
-        cursor: cursor(userId),
-        plan: planMeeting(copy, userId, membersByEmail),
-        organizerUserId: membersByEmail.get(
-          copy.organizer?.email?.toLowerCase() ?? '',
-        )?.id,
-        readCopy,
-      }),
-    )
-  }
-  const rows = () =>
-    db
-      .select()
-      .from(meetingNotes)
-      .where(eq(meetingNotes.workspaceId, workspaceId))
-  const row = async (meetingKey = key) => {
-    const found = (await rows()).find(
-      (value) => value.meetingKey === meetingKey,
-    )
-    if (found === undefined) throw new Error('Missing notes row')
-    return found
-  }
-  const document = () =>
-    Effect.runPromise(readNotesDocument(brain, workspaceId, fileId))
-  const meeting = (meetingKey = key) =>
-    Effect.runPromise(
-      brain.readNoteByCanonicalKey({
-        tenantId: workspaceId,
-        key: meetingKey,
-        type: 'meeting',
-      }),
-    )
-  const save = async (
-    values: {
-      memberId?: string
-      name?: string
-      text?: string
-      modifiedTime?: string
-      writer?: BrainShape
-      meetingKey?: string
-    } = {},
-  ) =>
-    Effect.runPromise(
-      saveMeetingNotes(
-        { db, brain: values.writer ?? brain, workspaceId },
-        {
-          row: await row(values.meetingKey),
-          memberId: values.memberId ?? ada.id,
-          name: values.name ?? 'Planning - Notes by Gemini',
-          text: values.text ?? 'Decisions\nNext steps\n',
-          modifiedTime: values.modifiedTime ?? firstModifiedTime,
-        },
-      ),
-    )
-  const read = (itemId: string, userId: string) =>
-    Effect.runPromise(
-      brain.read(ItemId.make(itemId), workspaceId, {
-        userId,
-        teamIds: new Set(),
-      }),
-    )
-  const noteLinks = async (meetingKey = key) => {
-    const item = await meeting(meetingKey)
-    if (item === null) return []
-    const graph = await Effect.runPromise(
-      brain.neighborhood({
-        tenantId: workspaceId,
-        itemId: item.id,
-        viewer: null,
-        edge: 'HAS_NOTES',
-        direction: 'outgoing',
-      }),
-    )
-    return graph.edges.map((edge) => edge.to)
-  }
-  const decline = (userId: string) =>
-    event(userId, {
-      attendees: event(userId).attendees?.map((attendee) =>
-        attendee.email === tunde.email
-          ? { ...attendee, responseStatus: 'declined' }
-          : attendee,
-      ),
-    })
-  return {
-    db,
-    workspaceId,
-    brain,
-    ada,
-    tunde,
-    third,
-    uid,
-    key,
-    fileId,
-    event,
-    live,
-    readCopy,
-    write,
-    rows,
-    row,
-    document,
-    meeting,
-    save,
-    read,
-    noteLinks,
-    decline,
-  }
-}
 
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
   'Meeting notes persistence',
@@ -299,6 +31,36 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
     afterAll(async () => {
       await testDb?.cleanup()
+    })
+
+    it('tracks a Calendar attachment and saves the matching Drive notes', async () => {
+      const { ada, event, write, save, row, document, fileId } = await setup(
+        testDb.db,
+      )
+      const driveName = 'Planning - 2026-12-01 14:00 UTC - Notes by Gemini'
+
+      await write(
+        ada.id,
+        event(ada.id, {
+          attachments: [
+            {
+              fileId,
+              title: 'Notes by Gemini',
+              mimeType: 'application/vnd.google-apps.document',
+            },
+          ],
+        }),
+      )
+
+      await expect(row()).resolves.toMatchObject({
+        leadUserId: ada.id,
+        fileId,
+      })
+      await save({ name: driveName, text: 'Imported note text' })
+      await expect(document()).resolves.toMatchObject({
+        label: driveName,
+        body: 'Imported note text',
+      })
     })
 
     it('saves the canonical Document, exact audience and HAS_NOTES link; reruns and edits reuse it', async () => {
@@ -427,8 +189,18 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     )
 
     it('keeps notes, row and link when the whole meeting is cancelled', async () => {
-      const { ada, event, write, save, document, rows, noteLinks } =
-        await setup(testDb.db)
+      const {
+        ada,
+        tunde,
+        third,
+        read,
+        event,
+        write,
+        save,
+        document,
+        rows,
+        noteLinks,
+      } = await setup(testDb.db)
       await write(ada.id)
       await save()
       const original = await document()
@@ -438,6 +210,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         body: original?.body,
         scope: original?.scope,
       })
+      if (!original) throw new Error('Expected private notes')
+      expect(await read(original.id, tunde.id)).toMatchObject({
+        body: original.body,
+      })
+      expect(await read(original.id, third.id)).toBeNull()
       await expect(rows()).resolves.toHaveLength(1)
       await expect(noteLinks()).resolves.toEqual([original?.id])
     })
@@ -1605,6 +1382,46 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         null,
         null,
       ])
+    })
+
+    it('keeps shared notes when another Meeting predates attendee lists', async () => {
+      const { workspaceId, ada, third, event, write, save, document, read } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const other = randomUUID()
+      await write(
+        third.id,
+        event(third.id, {
+          iCalUID: other,
+          organizer: { email: third.email, self: true },
+          attendees: [{ email: ada.email, responseStatus: 'accepted' }],
+        }),
+      )
+      const shared = await document()
+      if (shared === null) throw new Error('Missing notes Document')
+      expect(shared.scope).toEqual(membersScope([ada.id]))
+      await forgetAttendees(workspaceId, `gcal:${other}`)
+      await write(ada.id)
+      await expect(document()).resolves.toMatchObject({
+        id: shared.id,
+        scope: membersScope([ada.id]),
+      })
+      await expect(read(shared.id, ada.id)).resolves.not.toBeNull()
+    })
+
+    it('keeps every attendee when a guest saves a Meeting that predates attendee lists', async () => {
+      const { workspaceId, key, ada, tunde, write, meeting } = await setup(
+        testDb.db,
+      )
+      await write(ada.id)
+      await write(tunde.id)
+      await forgetAttendees(workspaceId, key)
+      expect((await meeting())?.attendeeUserIds).toBeUndefined()
+      await write(tunde.id)
+      expect((await meeting())?.scope).toEqual(
+        membersScope([ada.id, tunde.id].sort()),
+      )
     })
 
     it('a saved reservation narrows an in-flight save before the second Meeting is written', async () => {

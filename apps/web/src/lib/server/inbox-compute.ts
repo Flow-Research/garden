@@ -10,10 +10,12 @@ import {
   notInArray,
   or,
   sql,
+  type SQLWrapper,
 } from 'drizzle-orm'
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
 import { appEnv } from '@/lib/server/env'
+import { reviewableMeetingApprovals } from '@/lib/server/queries/meetings/approval'
 import type {
   InboxItem,
   InboxItemType,
@@ -419,6 +421,47 @@ function rowToInboxItem(row: InboxItemRow): InboxItem {
   }
 }
 
+const meetingCardKey = (id: SQLWrapper) =>
+  sql<string>`'meeting_approval:' || ${id}`
+
+function pendingMeetingApprovals(
+  db: Db,
+  args: { workspaceId: string; userId: string },
+) {
+  const requests = reviewableMeetingApprovals({ ...args, db })
+  return db
+    .select({
+      id: requests.id,
+      key: meetingCardKey(requests.id).as('card_key'),
+      createdAt: requests.createdAt,
+      requestedAt: requests.requestedAt,
+      reviewer: requests.reviewer,
+    })
+    .from(requests)
+    .where(eq(requests.status, 'pending'))
+}
+
+// Dashboard and unread counts read stored cards between Inbox reconciliations.
+function visibleInboxItems(
+  db: Db,
+  args: { workspaceId: string; userId: string },
+) {
+  const pending = pendingMeetingApprovals(db, args).as('pending_meetings')
+  return and(
+    eq(schema.inboxItem.workspaceId, args.workspaceId),
+    eq(schema.inboxItem.recipientType, 'member'),
+    eq(schema.inboxItem.recipientId, args.userId),
+    eq(schema.inboxItem.archived, false),
+    or(
+      ne(schema.inboxItem.type, 'meeting_approval'),
+      inArray(
+        schema.inboxItem.itemKey,
+        db.select({ key: pending.key }).from(pending),
+      ),
+    ),
+  )
+}
+
 async function computeInboxSourceItems(args: {
   workspaceId: string
   userId: string
@@ -436,6 +479,7 @@ async function computeInboxSourceItems(args: {
     agentProposalRows,
     pendingWorkProducts,
     pendingBrainProposals,
+    meetingApprovals,
     pausedRuns,
     failedRuns,
     succeededRuns,
@@ -546,6 +590,7 @@ async function computeInboxSourceItems(args: {
       )
       .orderBy(desc(schema.brainWriteProposal.createdAt))
       .limit(100),
+    pendingMeetingApprovals(db, args),
     db
       .select()
       .from(schema.issueRun)
@@ -835,6 +880,24 @@ async function computeInboxSourceItems(args: {
     })
   }
 
+  for (const approval of meetingApprovals) {
+    sources.push({
+      key: approval.key,
+      type: 'meeting_approval',
+      severity: 'action_required',
+      issueId: null,
+      title: approval.reviewer
+        ? 'Meeting notes ready to share'
+        : 'Request workspace sharing for meeting notes?',
+      body: null,
+      issueStatus: null,
+      actorType: null,
+      actorId: null,
+      activityAt: approval.requestedAt ?? approval.createdAt,
+      details: { approval_id: approval.id },
+    })
+  }
+
   for (const run of pausedRuns) {
     if (!run.issueId) continue
     const issue = issuesById.get(run.issueId)
@@ -893,11 +956,15 @@ async function persistInboxSourceItems(args: {
   const now = new Date()
   const sourceKeys = args.sources.map((source) => source.key)
 
-  if (args.sources.length > 0) {
+  // A Calendar backfill can exceed Postgres's 65,535 bind parameters in one
+  // INSERT. Keep the full set of source keys for the archive pass.
+  const batchSize = 1000
+  for (let start = 0; start < args.sources.length; start += batchSize) {
+    const batch = args.sources.slice(start, start + batchSize)
     await db
       .insert(schema.inboxItem)
       .values(
-        args.sources.map((source) => ({
+        batch.map((source) => ({
           id: randomUUID(),
           workspaceId: args.workspaceId,
           recipientType: 'member',
@@ -934,10 +1001,16 @@ async function persistInboxSourceItems(args: {
           body: sql`excluded.body`,
           details: sql`excluded.details`,
           read: sql`case when excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.read} end`,
-          archived: sql`case when excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.archived} end`,
+          archived: sql`case when excluded.type = 'meeting_approval' or excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.archived} end`,
           activityAt: sql`greatest(${schema.inboxItem.activityAt}, excluded.activity_at)`,
           updatedAt: now,
         },
+        // Every reconcile resends each pending approval, so an unchanged
+        // card must not cost a row write.
+        setWhere: sql`excluded.activity_at > ${schema.inboxItem.activityAt}
+          or (excluded.type = 'meeting_approval' and ${schema.inboxItem.archived})
+          or (${schema.inboxItem.actorType}, ${schema.inboxItem.actorId}, ${schema.inboxItem.type}, ${schema.inboxItem.severity}, ${schema.inboxItem.issueId}, ${schema.inboxItem.issueStatus}, ${schema.inboxItem.title}, ${schema.inboxItem.body}, ${schema.inboxItem.details})
+            is distinct from (excluded.actor_type, excluded.actor_id, excluded.type, excluded.severity, excluded.issue_id, excluded.issue_status, excluded.title, excluded.body, excluded.details)`,
       })
   }
 
@@ -994,31 +1067,46 @@ async function persistInboxSourceItems(args: {
         like(schema.inboxItem.itemKey, `${prefix}%`),
       ),
     ),
-    keepKeys.length > 0
-      ? notInArray(schema.inboxItem.itemKey, keepKeys)
-      : undefined,
+    sql`${schema.inboxItem.itemKey} <> all(${sql.param(keepKeys)}::text[])`,
   )
 
   await db
     .update(schema.inboxItem)
     .set({ archived: true, read: true, updatedAt: now })
     .where(staleFilter)
-
-  const rows = await db
-    .select()
-    .from(schema.inboxItem)
+  // Losing the reviewer role only hides a card, so promotion restores it. A
+  // request that is no longer pending retires this recipient's card; claiming
+  // a decision archives every recipient's card at once.
+  await db
+    .update(schema.inboxItem)
+    .set({ archived: true, read: true, updatedAt: now })
     .where(
       and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
+        visibleFilter,
+        eq(schema.inboxItem.type, 'meeting_approval'),
+        notInArray(
+          schema.inboxItem.itemKey,
+          db
+            .select({
+              key: meetingCardKey(schema.meetingApproval.id),
+            })
+            .from(schema.meetingApproval)
+            .where(
+              and(
+                eq(schema.meetingApproval.workspaceId, args.workspaceId),
+                eq(schema.meetingApproval.status, 'pending'),
+              ),
+            ),
+        ),
       ),
     )
-    .orderBy(desc(schema.inboxItem.activityAt))
-    .limit(args.limit ?? 100)
 
-  return rows.map(rowToInboxItem)
+  return computeInboxItems({
+    db,
+    workspaceId: args.workspaceId,
+    userId: args.userId,
+    limit: args.limit,
+  })
 }
 
 export async function computeInboxItems(args: {
@@ -1028,21 +1116,28 @@ export async function computeInboxItems(args: {
   limit?: number
 }): Promise<InboxItem[]> {
   const db = args.db ?? (await getDb(appEnv))
-  const rows = await db
-    .select()
-    .from(schema.inboxItem)
-    .where(
-      and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
-      ),
-    )
-    .orderBy(desc(schema.inboxItem.activityAt))
-    .limit(args.limit ?? 100)
+  const visible = visibleInboxItems(db, args)
+  const newest = (approvals: boolean) =>
+    db
+      .select()
+      .from(schema.inboxItem)
+      .where(
+        and(
+          visible,
+          approvals
+            ? eq(schema.inboxItem.type, 'meeting_approval')
+            : ne(schema.inboxItem.type, 'meeting_approval'),
+        ),
+      )
+      .orderBy(desc(schema.inboxItem.activityAt))
+      .limit(args.limit ?? 100)
+  // Meeting approvals get their own budget, so a Calendar backfill cannot
+  // push every other notification out of the list.
+  const [approvals, others] = await Promise.all([newest(true), newest(false)])
 
-  return rows.map(rowToInboxItem)
+  return [...approvals, ...others]
+    .sort((a, b) => b.activityAt.getTime() - a.activityAt.getTime())
+    .map(rowToInboxItem)
 }
 
 export async function reconcileInboxItems(args: {
@@ -1083,14 +1178,6 @@ export async function computeInboxUnreadCount(args: {
   const [row] = await db
     .select({ count: count() })
     .from(schema.inboxItem)
-    .where(
-      and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
-        eq(schema.inboxItem.read, false),
-      ),
-    )
+    .where(and(visibleInboxItems(db, args), eq(schema.inboxItem.read, false)))
   return row?.count ?? 0
 }

@@ -601,11 +601,8 @@ function parseIssueIdentifier(value: string) {
 }
 
 /**
- * Builds the Team visibility condition for `viewerUserId` in a workspace.
- * Shared by every service entry point that acts for a human (`listIssues`,
- * `readIssue`, `resolveVisibleIssue`) so agent tools apply the same rule as
- * `requireIssueAccess` and `GET /api/issues`. Before, only `listIssues` did;
- * the others reached any Team issue by number.
+ * Team memberships can outlive workspace membership. Recheck workspace
+ * access on each lookup so an open chat loses access when its owner leaves.
  */
 async function issueVisibilityFor(
   db: IssueDb,
@@ -622,9 +619,10 @@ async function issueVisibilityFor(
       ),
     )
     .limit(1)
+  if (!viewer) return sql`false`
   return teamIssueVisibilityCondition({
     viewerId: viewerUserId,
-    manager: isWorkspaceManagerRole(viewer?.role),
+    manager: isWorkspaceManagerRole(viewer.role),
   })
 }
 
