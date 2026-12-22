@@ -79,6 +79,20 @@ export function resolveBrainProposal(args: {
   )
 }
 
+/** Search the current reviewer's visible Brain links by name. */
+export function searchDecisionLinks(args: {
+  id: string
+  type: 'person' | 'project'
+  q: string
+  signal: AbortSignal
+}): Promise<{ id: string; label: string }[]> {
+  const params = new URLSearchParams({ type: args.type, q: args.q })
+  return getApiTransport().request(
+    `/api/brain/proposals/${encodeURIComponent(args.id)}/edit?${params}`,
+    { cache: 'no-store', signal: args.signal },
+  )
+}
+
 export function editBrainProposal(args: {
   id: string
   claim: string
@@ -93,6 +107,8 @@ export function editBrainProposal(args: {
     id: string
     claim: string
     reviewVersion: number
+    decidedByLabel?: string
+    aboutProjectLabel?: string
     links: {
       decidedByItemId: string | null
       aboutProjectItemId: string | null

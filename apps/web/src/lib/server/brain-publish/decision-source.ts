@@ -44,27 +44,42 @@ export const readProposalSource = (
     return { ...source, scope, documentRevision: sourceDocumentRevision }
   })
 
-/** Validates optional targets both before recording approval and before linking. */
+/** Resolve names only for targets visible to this reviewer in the proposal workspace. */
+export const readDecisionLinks = (
+  brain: BrainShape,
+  proposal: Proposal,
+  viewer: ScopeViewer,
+) => {
+  const read = (id: string | null | undefined, type: 'person' | 'project') =>
+    id == null
+      ? Effect.succeed(null)
+      : brain
+          .read(ItemId.make(id), WorkspaceId.make(proposal.workspaceId), viewer)
+          .pipe(Effect.map((item) => (item?.type === type ? item : null)))
+  return Effect.all(
+    {
+      person: read(proposal.links?.decidedByItemId, 'person'),
+      project: read(proposal.links?.aboutProjectItemId, 'project'),
+    },
+    { concurrency: 2 },
+  )
+}
+
+/** Reject missing or mismatched link targets at edit, approval and publication. */
 export const checkDecisionLinks = (
   brain: BrainShape,
   proposal: Proposal,
   viewer: ScopeViewer,
 ) =>
   Effect.gen(function* () {
-    const targets = [
-      { id: proposal.links?.decidedByItemId, type: 'person' },
-      { id: proposal.links?.aboutProjectItemId, type: 'project' },
-    ] as const
-    for (const target of targets) {
-      if (target.id == null) continue
-      const item = yield* brain.read(
-        ItemId.make(target.id),
-        WorkspaceId.make(proposal.workspaceId),
-        viewer,
+    const targets = yield* readDecisionLinks(brain, proposal, viewer)
+    if (proposal.links?.decidedByItemId != null && !targets.person)
+      return yield* Effect.fail(
+        new Error('Choose an available decision-maker or clear the link.'),
       )
-      if (item?.type !== target.type)
-        return yield* Effect.fail(
-          new Error(`The ${target.type} link target is unavailable`),
-        )
-    }
+    if (proposal.links?.aboutProjectItemId != null && !targets.project)
+      return yield* Effect.fail(
+        new Error('Choose an available project or clear the link.'),
+      )
+    return targets
   })

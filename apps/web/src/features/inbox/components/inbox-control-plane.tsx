@@ -10,12 +10,24 @@ import type {
 } from '@garden/core/types'
 import { describeRunFailure } from '@garden/core/runs/failure'
 import { getConnectorById } from '@garden/connectors'
-import { api } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
 import { executorOAuthStartUrl } from '@/lib/api/executor'
 import type { ExecutorIntegrationItem } from '@/lib/executor-contract'
 import { connectionListOptions } from '@/lib/workspace/queries'
 import { Button } from '@garden/ui/components/ui/button'
-import { Input } from '@garden/ui/components/ui/input'
+import {
+  Command,
+  CommandInput,
+  CommandList,
+  CommandItem,
+} from '@garden/ui/components/ui/command'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@garden/ui/components/ui/popover'
+import { useDebouncedValue } from '@/lib/hooks/use-debounced-value'
+import { ChevronsUpDown, X } from 'lucide-react'
 import { Textarea } from '@garden/ui/components/ui/textarea'
 import {
   issueActiveRunOptions,
@@ -121,14 +133,128 @@ function workProductForItem(item: InboxItem, workProducts: IssueWorkProduct[]) {
   )
 }
 
+type LinkChoice = { id: string; label: string }
+
+function DecisionLinkPicker({
+  proposalId,
+  type,
+  value,
+  onChange,
+  disabled,
+}: {
+  proposalId: string
+  type: 'person' | 'project'
+  value: LinkChoice | null
+  onChange: (choice: LinkChoice | null) => void
+  disabled: boolean
+}) {
+  const workspaceId = useWorkspaceId()
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const q = useDebouncedValue(query.trim(), 300)
+  const label = type === 'person' ? 'Decision-maker' : 'Project'
+  const results = useQuery({
+    queryKey: ['decision-links', workspaceId, proposalId, type, q],
+    queryFn: ({ signal }) =>
+      api.searchDecisionLinks({ id: proposalId, type, q, signal }),
+    enabled: open && q.length > 0 && q === query.trim(),
+    retry: false,
+  })
+  const status = !query.trim()
+    ? 'Type a name to search'
+    : query.trim() !== q || results.isPending
+      ? 'Searching…'
+      : results.isError
+        ? 'Search unavailable. Try again.'
+        : !results.data.length
+          ? 'No matches'
+          : null
+  const changeOpen = (next: boolean) => {
+    setOpen(next)
+    if (!next) setQuery('')
+  }
+  return (
+    <div className="space-y-1">
+      <p className="text-xs font-medium">
+        {label}{' '}
+        <span className="font-normal text-muted-foreground">(optional)</span>
+      </p>
+      <div className="flex gap-1">
+        <Popover open={open} onOpenChange={changeOpen}>
+          <PopoverTrigger
+            disabled={disabled}
+            aria-label={label}
+            className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm"
+          >
+            <span className="truncate">
+              {value?.label ?? `Choose a ${type}`}
+            </span>
+            <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            className="w-(--anchor-width) min-w-52 p-0"
+          >
+            <Command shouldFilter={false}>
+              <CommandInput
+                aria-label={`Search ${label}`}
+                placeholder={
+                  type === 'person' ? 'Search people…' : 'Search projects…'
+                }
+                value={query}
+                onValueChange={setQuery}
+                maxLength={200}
+              />
+              <CommandList>
+                {status ? (
+                  <p
+                    role="status"
+                    className="p-3 text-sm text-muted-foreground"
+                  >
+                    {status}
+                  </p>
+                ) : (
+                  results.data?.map((choice) => (
+                    <CommandItem
+                      key={choice.id}
+                      value={choice.id}
+                      onSelect={() => {
+                        onChange(choice)
+                        changeOpen(false)
+                      }}
+                    >
+                      {choice.label}
+                    </CommandItem>
+                  ))
+                )}
+              </CommandList>
+            </Command>
+          </PopoverContent>
+        </Popover>
+        {value && (
+          <Button
+            size="icon"
+            variant="ghost"
+            disabled={disabled}
+            aria-label={`Clear ${label}`}
+            onClick={() => onChange(null)}
+          >
+            <X className="size-4" />
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function BrainProposalInboxAction({ item }: { item: InboxItem }) {
   const invalidate = useIssueActionInvalidation(item.issue_id)
   const proposalId = item.details?.proposal_id
   const proposalType = item.details?.proposal_type
   const [draft, setDraft] = useState<{
     claim: string
-    decidedByItemId: string
-    aboutProjectItemId: string
+    person: LinkChoice | null
+    project: LinkChoice | null
     reviewVersion: number
   } | null>(null)
   const [saved, setSaved] =
@@ -143,9 +269,24 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
   const aboutProjectItemId = latest
     ? (latest.links?.aboutProjectItemId ?? '')
     : (item.details?.about_project_item_id ?? '')
+  const person = decidedByItemId
+    ? {
+        id: decidedByItemId,
+        label:
+          (latest?.decidedByLabel ?? item.details?.decided_by_label) ||
+          'Unavailable person',
+      }
+    : null
+  const project = aboutProjectItemId
+    ? {
+        id: aboutProjectItemId,
+        label:
+          (latest?.aboutProjectLabel ?? item.details?.about_project_label) ||
+          'Unavailable project',
+      }
+    : null
   const reviewVersion = latest?.reviewVersion ?? serverVersion
-  const beginEditing = () =>
-    setDraft({ claim, decidedByItemId, aboutProjectItemId, reviewVersion })
+  const beginEditing = () => setDraft({ claim, person, project, reviewVersion })
   const isPublishing =
     proposalType === 'decision' && item.details?.publish_status === 'pending'
   const publishFailed =
@@ -157,8 +298,8 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
         claim: edit.claim,
         reviewVersion: edit.reviewVersion,
         links: {
-          decidedByItemId: edit.decidedByItemId.trim() || null,
-          aboutProjectItemId: edit.aboutProjectItemId.trim() || null,
+          decidedByItemId: edit.person?.id ?? null,
+          aboutProjectItemId: edit.project?.id ?? null,
         },
       }),
     onSuccess: ({ proposal }) => {
@@ -166,7 +307,7 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
       setDraft(null)
       invalidate()
     },
-    onError: () => toast.error("Couldn't save proposal edit"),
+    onError: () => invalidate(),
   })
   const resolveMutation = useMutation({
     mutationFn: (action: 'approve' | 'reject') =>
@@ -176,10 +317,12 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
         ...(proposalType === 'decision' ? { reviewVersion } : {}),
       }),
     onSuccess: invalidate,
-    onError: () => {
+    onError: (error) => {
       invalidate()
       toast.error(
-        'Could not update this proposal. Check the latest version and try again.',
+        error instanceof ApiError
+          ? error.message
+          : 'Could not update this proposal. Check the latest version and try again.',
       )
     },
   })
@@ -209,16 +352,16 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
             <dt className="inline font-medium">Visible to </dt>
             <dd className="inline">{item.details?.visibility}</dd>
           </div>
-          {!draft && decidedByItemId && (
+          {!draft && person && (
             <div>
               <dt className="inline font-medium">Decision-maker </dt>
-              <dd className="inline break-all">{decidedByItemId}</dd>
+              <dd className="inline break-all">{person.label}</dd>
             </div>
           )}
-          {!draft && aboutProjectItemId && (
+          {!draft && project && (
             <div>
               <dt className="inline font-medium">Project </dt>
-              <dd className="inline break-all">{aboutProjectItemId}</dd>
+              <dd className="inline break-all">{project.label}</dd>
             </div>
           )}
         </dl>
@@ -235,27 +378,40 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
         <div className="space-y-2">
           <Textarea
             aria-label="Decision text"
+            maxLength={2000}
+            disabled={editMutation.isPending}
             value={draft.claim}
             onChange={(event) =>
               setDraft({ ...draft, claim: event.target.value })
             }
           />
-          <Input
-            aria-label="Decision-maker Brain item ID"
-            value={draft.decidedByItemId}
-            placeholder="Decision-maker Brain item ID (optional)"
-            onChange={(event) =>
-              setDraft({ ...draft, decidedByItemId: event.target.value })
-            }
+          <DecisionLinkPicker
+            proposalId={proposalId}
+            type="person"
+            value={draft.person}
+            onChange={(person) => setDraft({ ...draft, person })}
+            disabled={editMutation.isPending}
           />
-          <Input
-            aria-label="Project Brain item ID"
-            value={draft.aboutProjectItemId}
-            placeholder="Project Brain item ID (optional)"
-            onChange={(event) =>
-              setDraft({ ...draft, aboutProjectItemId: event.target.value })
-            }
+          <DecisionLinkPicker
+            proposalId={proposalId}
+            type="project"
+            value={draft.project}
+            onChange={(project) => setDraft({ ...draft, project })}
+            disabled={editMutation.isPending}
           />
+          {!draft.claim.trim() ? (
+            <p className="text-sm text-destructive" role="alert">
+              Enter a decision before saving.
+            </p>
+          ) : (
+            editMutation.isError && (
+              <p className="text-sm text-destructive" role="alert">
+                {editMutation.error instanceof ApiError
+                  ? editMutation.error.message
+                  : "Couldn't save the edit. Try again."}
+              </p>
+            )
+          )}
         </div>
       ) : (
         <p className="whitespace-pre-wrap text-sm text-foreground">{claim}</p>
@@ -272,14 +428,17 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
               <Button
                 size="sm"
                 onClick={() => editMutation.mutate(draft)}
-                disabled={editMutation.isPending}
+                disabled={editMutation.isPending || !draft.claim.trim()}
               >
                 {editMutation.isPending ? 'Saving' : 'Save edit'}
               </Button>
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => setDraft(null)}
+                onClick={() => {
+                  editMutation.reset()
+                  setDraft(null)
+                }}
                 disabled={editMutation.isPending}
               >
                 Cancel

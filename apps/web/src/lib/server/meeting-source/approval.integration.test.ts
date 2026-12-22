@@ -1,3 +1,8 @@
+import { Kind, WorkspaceId } from '@garden/brain/domain'
+import {
+  editBrainProposal,
+  searchDecisionLinks,
+} from '@/routes/api/brain/proposals/$id/edit'
 import { createBrainWriteBackTools } from '@garden/agent-runtime/src/brain-write-back'
 import { bindAppEnv, type AppEnv } from '@/lib/server/env'
 import type { AppRequestContext } from '@/lib/server/context'
@@ -7,7 +12,13 @@ import { randomUUID } from 'node:crypto'
 import { membersScope, orgScope } from '@garden/brain/domain/scope'
 import { HelixError } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
-import { brainWriteProposal, meetingApproval, member } from '@garden/db/schema'
+import {
+  brainPublishJob,
+  brainWriteProposal,
+  meetingApproval,
+  member,
+} from '@garden/db/schema'
+import * as runtime from '@garden/db/runtime'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
@@ -88,6 +99,12 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     let database: TestDb
     beforeAll(async () => {
       database = await startTestDb()
+      bindAppEnv({
+        HELIX_URL: helixUrl,
+        DATABASE_URL: database.databaseUrl,
+        BETTER_AUTH_URL: 'https://garden.test',
+        BETTER_AUTH_SECRET: 'test',
+      } as AppEnv)
     })
     afterAll(async () => {
       await database?.cleanup()
@@ -102,7 +119,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       if (!snapshot?.revision || !live?.revision || !meeting)
         throw new Error('Missing notes')
       const env = { HELIX_URL: helixUrl }
-      bindAppEnv(env as AppEnv)
+      const pool = vi.spyOn(runtime, 'getPooledDb').mockReturnValue(database.db)
+      onTestFinished(() => pool.mockRestore())
       const tools = createBrainWriteBackTools({
         env,
         ai: { run: async () => ({ data: [] }) },
@@ -195,6 +213,118 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         { status: 'superseded' },
         { status: 'approved', publishStatus: 'published' },
       ])
+    })
+
+    it('searches by visible name, checks edited links and locks a rejected review', async () => {
+      const f = await ready(database.db)
+      const meeting = await f.meeting()
+      const live = await f.document()
+      if (!meeting || !live?.revision) throw new Error('Missing notes')
+      const base = {
+        kind: Kind.make('note'),
+        tenantId: f.workspaceId,
+        scope: orgScope(),
+        origin: live.origin,
+        label: 'Garden [North]',
+        type: 'person' as const,
+      }
+      const person = await Effect.runPromise(f.brain.addItem(base))
+      const project = await Effect.runPromise(
+        f.brain.addItem({ ...base, type: 'project' }),
+      )
+      const foreign = await Effect.runPromise(
+        f.brain.addItem({
+          ...base,
+          tenantId: WorkspaceId.make(crypto.randomUUID()),
+        }),
+      )
+      const hidden = await Effect.runPromise(
+        f.brain.addItem({ ...base, scope: membersScope([f.third.id]) }),
+      )
+      const id = crypto.randomUUID()
+      await f.db.insert(brainWriteProposal).values({
+        id,
+        workspaceId: f.workspaceId,
+        kind: 'decision',
+        proposalType: 'decision',
+        claim: 'Use green',
+        runId: 'run',
+        operationKey: id,
+        claimHash: id,
+        confidence: 1,
+        scope: orgScope(),
+        assignedReviewerId: f.ada.id,
+        sourceDocumentKey: `gdrive:${f.fileId}`,
+        sourceDocumentRevision: live.revision,
+        sourceMeetingItemId: meeting.id,
+        supportingPassage: 'Decisions',
+      })
+      const props = (request: Request, user = f.ada) => {
+        request.headers.set('X-Workspace-ID', f.workspaceId)
+        return {
+          context: {
+            request,
+            db: async () => f.db,
+            auth: { getSession: async () => ({ user }) },
+          } as AppRequestContext,
+          params: { id },
+          request,
+        }
+      }
+      const search = new Request(
+        'https://garden.test/edit?type=person&q=%5BnOr',
+      )
+      expect((await searchDecisionLinks(props(search, f.tunde))).status).toBe(
+        409,
+      )
+      const result = await searchDecisionLinks(props(search))
+      expect(await result.json()).toEqual([
+        { id: person.id, label: base.label },
+      ])
+      const edit = (
+        decidedByItemId: string,
+        claim = 'Use yellow',
+        reviewVersion = 0,
+      ) =>
+        editBrainProposal(
+          props(
+            new Request('https://garden.test/edit', {
+              method: 'PATCH',
+              body: JSON.stringify({
+                claim,
+                reviewVersion,
+                links: { decidedByItemId, aboutProjectItemId: project.id },
+              }),
+            }),
+          ),
+        )
+      for (const target of [foreign, hidden, project]) {
+        const denied = await edit(target.id)
+        expect(denied.status).toBe(400)
+        expect(await denied.json()).toMatchObject({
+          error: expect.stringContaining('decision-maker'),
+        })
+      }
+      expect((await edit(person.id, ' ')).status).toBe(400)
+      expect(await (await edit(person.id)).json()).toMatchObject({
+        proposal: {
+          reviewVersion: 1,
+          decidedByLabel: base.label,
+          aboutProjectLabel: base.label,
+        },
+      })
+      const reject = new Request('https://garden.test/resolve', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'reject', reviewVersion: 1 }),
+      })
+      expect((await resolveBrainProposal(props(reject))).status).toBe(200)
+      expect((await edit(person.id, 'Use blue', 1)).status).toBe(409)
+      expect(
+        await f.db
+          .select()
+          .from(brainPublishJob)
+          .where(eq(brainPublishJob.proposalId, id)),
+      ).toEqual([])
     })
 
     it('commits delivery with the checkpoint and retries without losing the reviewed version', async () => {

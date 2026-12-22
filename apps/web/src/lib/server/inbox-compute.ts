@@ -2,7 +2,10 @@ import { Brain } from '@garden/brain/services/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import { Effect, Exit } from 'effect'
-import { readProposalSource } from './brain-publish/decision-source'
+import {
+  readDecisionLinks,
+  readProposalSource,
+} from './brain-publish/decision-source'
 import { randomUUID } from 'node:crypto'
 import { Result } from 'better-result'
 import {
@@ -523,6 +526,11 @@ async function decisionDetails(
             )
             if (Exit.isFailure(checked)) return
             const { meeting, scope } = checked.value
+            const targets = proposal.links
+              ? yield* Effect.exit(readDecisionLinks(brain, proposal, viewer))
+              : undefined
+            const labels =
+              targets && Exit.isSuccess(targets) ? targets.value : undefined
             const audience =
               scope.kind === 'org'
                 ? 'Everyone in the workspace'
@@ -543,6 +551,8 @@ async function decisionDetails(
                 source_meeting_title: meeting.label,
                 visibility: audience,
                 supporting_passage: proposal.supportingPassage ?? '',
+                decided_by_label: labels?.person?.label ?? '',
+                about_project_label: labels?.project?.label ?? '',
                 decided_by_item_id: proposal.links?.decidedByItemId ?? '',
                 about_project_item_id: proposal.links?.aboutProjectItemId ?? '',
               },

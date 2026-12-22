@@ -8,6 +8,7 @@ import {
 } from 'effect'
 import {
   BatchCondition,
+  GrepPattern,
   IndexSpec,
   NodeRef,
   Predicate,
@@ -217,6 +218,8 @@ export type BrainShape = {
   readonly search: (input: {
     tenantId: WorkspaceId
     query: string
+    /** Match visible names literally for link pickers, without embedding the query. */
+    labelType?: 'person' | 'project'
     k: number
     viewer?: ScopeViewer
   }) => Effect.Effect<
@@ -2519,8 +2522,63 @@ export const makeBrain = Effect.gen(function* () {
             file.tenantId === tenantId && visibleTo(file, viewer ?? noViewer),
         )
       }),
-    search: ({ tenantId, query, k, viewer }) =>
+    search: ({ tenantId, query, k, viewer, labelType }) =>
       Effect.gen(function* () {
+        if (labelType) {
+          const matches: SearchHit[] = []
+          // Apply the requested limit after visibility checks. A team can
+          // have many private projects sharing the same name prefix.
+          for (let offset = 0; matches.length < k; offset += SEARCH_FETCH_K) {
+            const request = readBatch()
+              .varAs(
+                'targets',
+                g()
+                  .nWithLabelWhere(
+                    LABELS.Note,
+                    SourcePredicate.eq(PROPS.tenantId, tenantId),
+                  )
+                  .where(Predicate.eq(PROPS.type, labelType))
+                  .where(
+                    Predicate.matches(
+                      PROPS.label,
+                      GrepPattern.literal(query).caseInsensitive(),
+                    ),
+                  )
+                  .orderBy(PROPS.label, Order.Asc)
+                  .skip(offset)
+                  .limit(SEARCH_FETCH_K)
+                  .valueMap([
+                    '$id',
+                    PROPS.tenantId,
+                    PROPS.kind,
+                    PROPS.type,
+                    PROPS.label,
+                    PROPS.origin,
+                    PROPS.scopeKind,
+                    PROPS.scopeId,
+                    PROPS.scopeUserIds,
+                  ]),
+              )
+              .returning(['targets'])
+              .toQueryRequest({ queryName: QUERY.search })
+            const result = yield* helix.run(request)
+            const targets: readonly BrainItem[] = yield* Effect.forEach(
+              rows(result, 'targets'),
+              decodeRow,
+            )
+            for (const item of targets) {
+              if (
+                item.tenantId === tenantId &&
+                item.type === labelType &&
+                visibleTo(item, viewer ?? noViewer)
+              )
+                matches.push({ item, score: 1 })
+              if (matches.length === k) return matches
+            }
+            if (targets.length < SEARCH_FETCH_K) break
+          }
+          return matches
+        }
         const queryVectors = yield* embedBatched(embeddings, [query])
         const queryVector = yield* embeddingAt(queryVectors, 0)
         const request = readBatch()

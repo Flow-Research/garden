@@ -8,6 +8,7 @@ import { InboxControlPlane } from './inbox-control-plane'
 const mocks = vi.hoisted(() => ({
   listConnections: vi.fn(),
   edit: vi.fn(),
+  search: vi.fn(),
   resolve: vi.fn(),
 }))
 
@@ -17,6 +18,7 @@ vi.mock('@/lib/api', async (importActual) => ({
   listConnections: mocks.listConnections,
   api: {
     editBrainProposal: mocks.edit,
+    searchDecisionLinks: mocks.search,
     resolveBrainProposal: mocks.resolve,
     getActiveRun: vi.fn(async () => ({ run: null, events: [] })),
     getIssue: vi.fn(async () => null),
@@ -135,4 +137,69 @@ it('reviews the saved decision and retries without offering another edit or reje
   expect(screen.queryAllByRole('button')).toHaveLength(1)
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(mocks.resolve).toHaveBeenCalledTimes(2))
+})
+
+it('searches by name, replaces a person and clears a project without displaying raw IDs', async () => {
+  vi.clearAllMocks()
+  const details = {
+    proposal_id: 'd',
+    proposal_type: 'decision',
+    review_version: '1',
+    decided_by_item_id: 'pid',
+    decided_by_label: 'Ada',
+    about_project_item_id: 'project-id',
+    about_project_label: 'Garden',
+    supporting_passage: 'A short passage',
+  }
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WorkspaceIdProvider wsId="ws-1">
+        <InboxControlPlane
+          item={{ ...ITEM, type: 'brain_proposal', body: 'Use green', details }}
+        />
+      </WorkspaceIdProvider>
+    </QueryClientProvider>,
+  )
+  expect(screen.getByText('Ada')).toBeTruthy()
+  expect(screen.getByText('Garden')).toBeTruthy()
+  expect(screen.getByText('A short passage')).toBeTruthy()
+  expect(screen.queryByText('project-id')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Clear Project' }))
+  mocks.search.mockResolvedValueOnce([{ id: 'p2', label: 'Tunde' }])
+  fireEvent.click(screen.getByRole('button', { name: 'Decision-maker' }))
+  fireEvent.change(await screen.findByPlaceholderText('Search people…'), {
+    target: { value: 'Tun' },
+  })
+  fireEvent.click(await screen.findByText('Tunde'))
+  expect(mocks.search).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'd', q: 'Tun', type: 'person' }),
+  )
+  const save = screen.getByRole('button', { name: 'Save edit' })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Decision text' }), {
+    target: { value: ' ' },
+  })
+  expect(save).toBeDisabled()
+  fireEvent.change(screen.getByRole('textbox', { name: 'Decision text' }), {
+    target: { value: 'Use blue' },
+  })
+  const links = { decidedByItemId: 'p2', aboutProjectItemId: null }
+  mocks.edit.mockResolvedValueOnce({
+    proposal: {
+      claim: 'Use blue',
+      links,
+      reviewVersion: 2,
+      decidedByLabel: 'Tunde',
+    },
+  })
+  fireEvent.click(save)
+  expect(await screen.findByText('Use blue')).toBeTruthy()
+  expect(mocks.edit).toHaveBeenCalledWith({
+    id: 'd',
+    claim: 'Use blue',
+    reviewVersion: 1,
+    links,
+  })
+  expect(screen.queryByText('Garden')).toBeNull()
+  expect(screen.getByText('Tunde')).toBeTruthy()
 })
