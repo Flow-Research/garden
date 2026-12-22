@@ -28,7 +28,7 @@ In scope:
 - Allow the reviewer to edit the decision text and links before approval.
 - Track the source notes Document key and Brain revision with each proposal.
 - Recheck source Document access, audience, and revision at approval and publication.
-- Supersede pending proposals in the transaction that records a notes change.
+- Supersede stale pending proposals and stop unpublished jobs when the source revision changes.
 - Publish a Brain item with type `decision` and links through `linkItems`.
 - Record the approver and approval time on the proposal and Brain item.
 - Retry the same approved version without another approval.
@@ -48,7 +48,7 @@ Out of scope:
 1. An eligible reviewer sees the decision proposal in the Inbox with its supporting passage, source Meeting, visibility summary, editable decision text, and editable links.
 2. The reviewer approves or rejects the complete edited version. Only the assigned reviewer can take either action.
 3. After approval, the Inbox card shows `Saving` while Garden publishes the Brain item and links.
-4. A failed publish shows `Couldn't save` and offers retry for the same approved version. Active Decision cards cannot be archived by a single-item or bulk archive, and a refresh restores one archived by an older client. The card is archived only after publication succeeds.
+4. A failed publish shows `Couldn't save` and offers retry for the same approved version. Active Decision cards cannot be archived by a single-item or bulk archive, and a refresh restores one archived by an older client. Successful publication archives the card. If the source revision changes first, the superseded decision leaves the Inbox.
 5. If no eligible reviewer exists, the proposal remains unpublished and does not become an actionable Inbox item.
 
 ## Where it lives
@@ -61,9 +61,13 @@ The saved item uses the Brain item model and the core relationships documented i
 
 Decision proposals store the source Meeting, source notes Document key and revision, supporting passage, edited decision text, optional decision-maker and project targets, assigned reviewer, approved version, and publication state. The approval record stores the approver and approval time.
 
-The run owner is the default reviewer only when they can read the source. The proposal row can carry an explicit reviewer for automated producers without a run owner; only that reviewer can approve or reject. A notes save, detach, or deletion supersedes pending proposals in the same Postgres transaction as the source change. A save carries the new Brain Document revision and supersedes only proposals whose `sourceDocumentRevision` is missing or differs from it, so a proposal saved against the current notes stays reviewable; detach and deletion supersede every pending proposal for the Document. Garden checks the source Meeting and notes Document access and revision again before approval and publication. The resulting Brain scope is the intersection of the Meeting and notes Document audiences.
+The run owner is the default reviewer only when they can read the source. The proposal row can carry an explicit reviewer for automated producers without a run owner; only that reviewer can approve or reject.
 
-The proposal and publish job are committed in one Postgres transaction. Brain writes occur through the publisher and use a stable operation identity so retries create one decision and one set of links. The publisher holds the job row and notes file lock, checks workspace membership and reads the live source. It links a hidden Decision without claim text. A single Helix write checks the source revisions, the notes attachment and all approved links before adding the text, embedding, current audience and original approval time. A personal decision stays personal. Failed attempts can reuse the hidden item without deleting a completed decision.
+Helix writes the notes before Postgres records the checkpoint. In the checkpoint transaction, Garden supersedes pending reviews and unpublished approvals whose source revision is missing or differs from the live revision. It clears any outstanding publication lease and marks the job failed. A change to the audience alone can replace the Brain revision and triggers the same checks without requesting a new review of the Drive content. Detaching or deleting the notes retires all outstanding proposals for the file. Published decisions keep their approval record.
+
+Garden checks the source Meeting and notes Document access and revision again before approval and publication. The resulting Brain scope is the intersection of the Meeting and notes Document audiences.
+
+The proposal and publish job are committed in one Postgres transaction. Brain writes occur through the publisher and use a stable operation identity so retries create one decision and one set of links. The publisher locks the notes file before the job row, checks workspace membership and reads the live source. It links a hidden Decision without claim text. A single Helix write checks the source revisions, the notes attachment and all approved links before adding the text, embedding, current audience and original approval time. A personal decision stays personal. Failed attempts can reuse the hidden item without deleting a completed decision.
 
 The publisher saves the job result, clears its lease and updates the proposal in one Postgres transaction. A temporary service failure, including an interrupted Helix response body, schedules another attempt in five minutes. A malformed response, changed source, revoked access or invalid link stops automatic retries. The reviewer can retry an available failed decision immediately unless another publisher already holds its lease.
 

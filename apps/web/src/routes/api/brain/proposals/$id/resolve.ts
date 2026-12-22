@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { Kind, WorkspaceId } from '@garden/brain/domain'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
+import { lockNotesFile } from '@/lib/server/meeting-source/notes-change'
 import { archiveInboxItemsByKey } from '@garden/db/inbox'
 import { requireAppRequestContext } from '@/lib/server/context'
 import type { AppRequestContext } from '@/lib/server/context'
@@ -160,6 +161,26 @@ export const resolveBrainProposal = async ({
       row.publishStatus === 'failed'
     ) {
       const retried = await db.transaction(async (tx) => {
+        if (!row.sourceDocumentKey) return false
+        await lockNotesFile(
+          tx,
+          row.workspaceId,
+          row.sourceDocumentKey.slice('gdrive:'.length),
+        )
+        const proposals = schema.brainWriteProposal
+        const [active] = await tx
+          .select({ id: proposals.id })
+          .from(proposals)
+          .where(
+            and(
+              eq(proposals.id, row.id),
+              eq(proposals.status, 'approved'),
+              eq(proposals.approvedVersion, row.reviewVersion),
+              eq(proposals.publishStatus, 'failed'),
+            ),
+          )
+          .for('update')
+        if (!active) return false
         const jobs = schema.brainPublishJob
         const [job] = await tx
           .update(jobs)
@@ -182,15 +203,9 @@ export const resolveBrainProposal = async ({
           .returning({ id: jobs.id })
         if (!job) return false
         await tx
-          .update(schema.brainWriteProposal)
+          .update(proposals)
           .set({ publishStatus: 'pending' })
-          .where(
-            and(
-              eq(schema.brainWriteProposal.id, row.id),
-              eq(schema.brainWriteProposal.status, 'approved'),
-              eq(schema.brainWriteProposal.approvedVersion, row.reviewVersion),
-            ),
-          )
+          .where(eq(proposals.id, active.id))
         return true
       })
       if (!retried)

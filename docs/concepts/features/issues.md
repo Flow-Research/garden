@@ -114,7 +114,7 @@ Inbox uses one Postgres snapshot to find active notifications and archive stale 
 
 Inbox refresh creates a card for every active [Brain proposal](./brain-write-approval.md) assigned to the reviewer, even when more than 100 newer proposals exist. The 100-card limit applies when reading the list. A stored Decision card contains no claim or supporting passage. Garden checks current access to the Meeting and its linked notes before showing the card or counting it as unread. Approval keeps the card visible until the publisher saves the Decision and all approved links. Rejection archives it immediately. Single-item and bulk archive skip active Decision cards, stale reconciliation keeps them unarchived, and a refresh restores a Decision card that an older client archived early. Hidden Decision cards do not consume the 100-card list limit: the query pages past them until it returns enough visible cards.
 
-A saved notes change supersedes pending proposals for that Document only when their stored `sourceDocumentRevision` is missing or differs from the revision the save wrote. Pending proposals already checked against that saved revision stay reviewable.
+When text or audience changes replace the notes revision, pending proposals and unpublished approvals tied to a different or missing revision leave the Inbox. Proposals already checked against the live revision stay reviewable.
 
 ## The UI polls active runs and listens for issue events
 

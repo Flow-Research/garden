@@ -1,6 +1,7 @@
 import { lockNotesFile } from '@garden/db/runtime'
 export { lockNotesFile } from '@garden/db/runtime'
 import {
+  brainPublishJob,
   brainWriteProposal,
   meetingApproval as approval,
   meetingNotes,
@@ -12,6 +13,7 @@ import {
   desc,
   eq,
   exists,
+  inArray,
   isNotNull,
   isNull,
   ne,
@@ -40,6 +42,7 @@ export type MeetingNotesChange = {
       /** Brain revision written by this save. */
       revision: string
     } & NotesVersion)
+  | { change: 'revised'; revision: string }
   | { change: 'detached' | 'deleted'; modifiedTime?: never }
 )
 
@@ -223,27 +226,82 @@ const latestReview = (tx: Transaction, workspaceId: string, fileId: string) =>
     .orderBy(desc(approval.modifiedTime), desc(approval.seq))
     .limit(1)
 
+const supersededProposals = (
+  workspaceId: string,
+  fileKey: string,
+  revision: string | undefined,
+) =>
+  and(
+    eq(brainWriteProposal.workspaceId, workspaceId),
+    eq(brainWriteProposal.sourceDocumentKey, fileKey),
+    or(
+      eq(brainWriteProposal.status, 'pending'),
+      and(
+        eq(brainWriteProposal.status, 'approved'),
+        inArray(brainWriteProposal.publishStatus, ['pending', 'failed']),
+      ),
+    ),
+    revision !== undefined
+      ? or(
+          isNull(brainWriteProposal.sourceDocumentRevision),
+          ne(brainWriteProposal.sourceDocumentRevision, revision),
+        )
+      : undefined,
+  )
+
+/** Lists the source revisions that a checkpoint would retire, in stable order. */
+export const conflictingProposalRevisions = (
+  db: Db,
+  workspaceId: string,
+  fileKey: string,
+  revision: string,
+) =>
+  db
+    .selectDistinct({ revision: brainWriteProposal.sourceDocumentRevision })
+    .from(brainWriteProposal)
+    .where(supersededProposals(workspaceId, fileKey, revision))
+    .orderBy(brainWriteProposal.sourceDocumentRevision)
+
 const reviewChange: Handler = async (tx, event) => {
   const { workspaceId, meetingKeys } = event
   const fileId = event.fileKey.slice('gdrive:'.length)
-  await tx
+  const retired = await tx
     .update(brainWriteProposal)
-    .set({ status: 'superseded' })
+    .set({
+      status: 'superseded',
+      publishStatus: sql`case when ${brainWriteProposal.status} = 'approved'
+        then 'failed' else ${brainWriteProposal.publishStatus} end`,
+    })
     .where(
-      and(
-        eq(brainWriteProposal.workspaceId, workspaceId),
-        eq(brainWriteProposal.sourceDocumentKey, event.fileKey),
-        eq(brainWriteProposal.status, 'pending'),
-        // A pending proposal already checked against this saved revision still
-        // names the live notes; older or unsourced proposals are stale.
-        event.change === 'saved'
-          ? or(
-              isNull(brainWriteProposal.sourceDocumentRevision),
-              ne(brainWriteProposal.sourceDocumentRevision, event.revision),
-            )
-          : undefined,
+      supersededProposals(
+        workspaceId,
+        event.fileKey,
+        'revision' in event ? event.revision : undefined,
       ),
     )
+    .returning({ id: brainWriteProposal.id })
+  if (retired.length > 0)
+    await tx
+      .update(brainPublishJob)
+      .set({
+        status: 'failed',
+        lastError: 'Decision or source unavailable',
+        leaseToken: null,
+        leaseUntil: null,
+      })
+      .where(
+        and(
+          eq(brainPublishJob.workspaceId, workspaceId),
+          inArray(
+            brainPublishJob.proposalId,
+            retired.map((row) => row.id),
+          ),
+          eq(brainPublishJob.status, 'pending'),
+        ),
+      )
+  // An access rewrite changes the Brain revision without introducing a
+  // Drive version for the meeting-sharing review.
+  if (event.change === 'revised') return
   if (event.change !== 'saved') {
     // `leavePendingReview` already moved the request off a detached Meeting.
     // A later import can recreate the Document with other text at the same

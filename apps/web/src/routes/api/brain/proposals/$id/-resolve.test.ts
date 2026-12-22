@@ -3,6 +3,10 @@ import * as schema from '@garden/db/schema'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { HelixError } from '@garden/brain/errors'
+import {
+  lockNotesFile,
+  notifyNotesChange,
+} from '@/lib/server/meeting-source/notes-change'
 import { drainBrainPublishJobs } from '@/lib/server/brain-publish/drain'
 import { editBrainProposal } from './edit'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -354,10 +358,10 @@ it('publishes only the reviewed version and retries the same approval after a tr
         }),
       }),
     })
-  const approve = (reviewVersion: number) =>
+  const approve = (reviewVersion: number, id = proposalId) =>
     resolveBrainProposal({
       context: {} as AppRequestContext,
-      params: { id: proposalId },
+      params: { id },
       request: new Request('https://garden.test/resolve', {
         method: 'POST',
         body: JSON.stringify({ action: 'approve', reviewVersion }),
@@ -471,4 +475,50 @@ it('publishes only the reviewed version and retries the same approval after a tr
   expect(await db.select().from(schema.brainPublishJob)).toMatchObject([
     { status: 'published', attempts: 6, leaseToken: null },
   ])
+
+  // Source validation can race supersession before the retry takes the file lock.
+  const failedId = crypto.randomUUID()
+  await db.insert(schema.brainWriteProposal).values({
+    ...source,
+    id: failedId,
+    kind: 'decision',
+    proposalType: 'decision',
+    status: 'approved',
+    publishStatus: 'failed',
+    approvedVersion: 0,
+    operationKey: failedId,
+    claimHash: failedId,
+    sourceMeetingItemId: 'meeting',
+    sourceDocumentKey: 'gdrive:file',
+    sourceDocumentRevision: 'v1',
+    supportingPassage: 'Use blue',
+  })
+  await db.insert(schema.brainPublishJob).values({
+    workspaceId,
+    proposalId: failedId,
+    operationKey: failedId,
+    approvedVersion: 0,
+    status: 'failed',
+  })
+  mockNotes.mockReturnValueOnce(
+    Effect.promise(async () => {
+      await db.transaction(async (tx) => {
+        await lockNotesFile(tx, workspaceId, 'file')
+        await notifyNotesChange(tx, {
+          workspaceId,
+          fileKey: 'gdrive:file',
+          change: 'revised',
+          revision: 'v2',
+          meetingKeys: ['meeting'],
+        })
+      })
+      return { id: 'notes', scope, body: 'Use blue', revision: 'v1' }
+    }),
+  )
+  expect((await approve(0, failedId)).status).toBe(409)
+  expect(
+    await db.query.brainPublishJob.findFirst({
+      where: (job, { eq }) => eq(job.proposalId, failedId),
+    }),
+  ).toMatchObject({ status: 'failed' })
 })

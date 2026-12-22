@@ -13,6 +13,7 @@ import { DateTime, Effect, Schedule, Schema } from 'effect'
 import type { Db } from '../db'
 import {
   attachedMeetingKeys,
+  conflictingProposalRevisions,
   hasPublishedParent,
   lockNotesFile,
   notifyNotesChange,
@@ -404,6 +405,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   let saved = document
   if (
     newer !== undefined ||
+    !document.revision ||
     restricts ||
     document.scope === undefined ||
     scopeKey(document.scope) !== scopeKey(scope)
@@ -462,6 +464,13 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       )
     }
   }
+  const revision = saved.revision
+  if (!revision) return yield* Effect.fail(conflict())
+  // Snapshot before the live read. Any proposal for a newer revision must
+  // either be visible to that read or change this set before we take the lock.
+  const conflicts = yield* notesQuery(() =>
+    conflictingProposalRevisions(db, workspaceId, key, revision),
+  )
   const latestDocument = yield* readNotesDocument(brain, workspaceId, fileId)
   const latestMeetings = yield* Effect.forEach(attached, (row) =>
     brain.readNoteByCanonicalKey({
@@ -472,62 +481,75 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   )
   if (
     JSON.stringify(latestLedger) !== JSON.stringify(ledger) ||
-    latestDocument?.revision !== saved.revision ||
+    latestDocument?.revision !== revision ||
     latestMeetings.some(
       (item, index) => item?.revision !== meetings[index]?.revision,
     )
   ) {
     return yield* Effect.fail(conflict())
   }
-  if (text !== undefined) {
-    const occurredAt = saved.occurredAt
-    const version =
-      occurredAt &&
-      DateTime.toEpochMillis(occurredAt) === Date.parse(text.modifiedTime)
-        ? {
-            modifiedTime: DateTime.formatIso(occurredAt),
-            contentHash: contentHash(saved),
-          }
-        : undefined
+  if (
+    text !== undefined ||
+    conflicts.length > 0 ||
+    revision !== document.revision
+  ) {
     const outcome = yield* notesQuery(() =>
       db.transaction(async (tx) => {
         await lockNotesFile(tx, workspaceId, fileId)
-        // A concurrent reset or another lead's checkpoint can land while
-        // we wait for the file lock. Never advance from that stale ledger.
         if (
+          JSON.stringify(
+            await conflictingProposalRevisions(tx, workspaceId, key, revision),
+          ) !== JSON.stringify(conflicts) ||
           JSON.stringify(await ledgerQuery(tx, workspaceId, fileId)) !==
-          JSON.stringify(ledger)
+            JSON.stringify(ledger)
         )
           return 'conflict' as const
-        const [checkpoint] = await tx
-          .update(meetingNotes)
-          .set({ modifiedTime: text.modifiedTime })
-          .where(
-            and(
-              notesMeetingFilter(workspaceId, text.row.meetingKey),
-              eq(meetingNotes.fileId, fileId),
-              eq(meetingNotes.detaching, false),
-              eq(meetingNotes.leadUserId, text.row.leadUserId),
-              eq(meetingNotes.calendarKey, text.row.calendarKey),
-              eq(meetingNotes.googleEventId, text.row.googleEventId),
-              // The body never moves to an older version, so neither may a
-              // checkpoint written late by a slower save.
-              or(
-                isNull(meetingNotes.modifiedTime),
-                sql`${meetingNotes.modifiedTime}::timestamptz < ${text.modifiedTime}::timestamptz`,
+
+        const source = {
+          workspaceId,
+          fileKey: key,
+          revision,
+          meetingKeys: attached.map((row) => row.meetingKey),
+        }
+        if (text !== undefined) {
+          const [checkpoint] = await tx
+            .update(meetingNotes)
+            .set({ modifiedTime: text.modifiedTime })
+            .where(
+              and(
+                notesMeetingFilter(workspaceId, text.row.meetingKey),
+                eq(meetingNotes.fileId, fileId),
+                eq(meetingNotes.detaching, false),
+                eq(meetingNotes.leadUserId, text.row.leadUserId),
+                eq(meetingNotes.calendarKey, text.row.calendarKey),
+                eq(meetingNotes.googleEventId, text.row.googleEventId),
+                // The body never moves to an older version, so neither may a
+                // checkpoint written late by a slower save.
+                or(
+                  isNull(meetingNotes.modifiedTime),
+                  sql`${meetingNotes.modifiedTime}::timestamptz < ${text.modifiedTime}::timestamptz`,
+                ),
               ),
-            ),
-          )
-          .returning({ key: meetingNotes.meetingKey })
-        if (checkpoint && version)
-          await notifyNotesChange(tx, {
-            workspaceId,
-            fileKey: key,
-            change: 'saved',
-            revision: saved.revision ?? '',
-            ...version,
-            meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
-          })
+            )
+            .returning({ key: meetingNotes.meetingKey })
+          if (
+            checkpoint &&
+            saved.occurredAt &&
+            DateTime.toEpochMillis(saved.occurredAt) ===
+              Date.parse(text.modifiedTime)
+          ) {
+            await notifyNotesChange(tx, {
+              ...source,
+              change: 'saved',
+              modifiedTime: DateTime.formatIso(saved.occurredAt),
+              contentHash: contentHash(saved),
+            })
+            return 'saved' as const
+          }
+        }
+        // Also repair a rewrite that reached Helix before a failed transaction.
+        if (conflicts.length > 0)
+          await notifyNotesChange(tx, { ...source, change: 'revised' })
         return 'saved' as const
       }),
     )

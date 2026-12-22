@@ -41,6 +41,24 @@ export const publishBrainDecision = async ({
   db.transaction(async (tx) => {
     const job = schema.brainPublishJob
     const proposals = schema.brainWriteProposal
+    // Reconciliation takes the file lock before retiring jobs. Take locks
+    // in the same order, then recheck eligibility after any wait.
+    const [source] = await tx
+      .select({
+        workspaceId: job.workspaceId,
+        key: proposals.sourceDocumentKey,
+      })
+      .from(job)
+      .innerJoin(proposals, eq(job.proposalId, proposals.id))
+      .where(and(eq(job.id, jobId), eq(job.leaseToken, leaseToken)))
+    if (!source) return 'skipped' as const
+    if (source.key)
+      await lockNotesFile(
+        tx,
+        source.workspaceId,
+        source.key.slice('gdrive:'.length),
+      )
+
     const [row] = await tx
       .select({ proposal: proposals })
       .from(job)
@@ -65,13 +83,7 @@ export const publishBrainDecision = async ({
       .for('update', { of: job })
     if (!row) return 'skipped' as const
     const { proposal } = row
-    const { workspaceId, decidedBy, decidedAt, sourceDocumentKey } = proposal
-    if (sourceDocumentKey)
-      await lockNotesFile(
-        tx,
-        workspaceId,
-        sourceDocumentKey.slice('gdrive:'.length),
-      )
+    const { workspaceId, decidedBy, decidedAt } = proposal
     const [membership] = decidedBy
       ? await tx
           .select({ id: schema.member.id })
