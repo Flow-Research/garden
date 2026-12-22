@@ -13,6 +13,7 @@ vi.mock('@garden/db/runtime', async (importOriginal) => ({
   ...(await importOriginal<typeof runtimeDb>()),
   getPooledDb: () => testDb.db,
 }))
+vi.mock('cloudflare:workers', () => ({ WorkflowEntrypoint: class {} }))
 vi.mock('@cloudflare/think', () => ({
   Think: class {},
   defaultContextOverflowClassifier: () => false,

@@ -49,7 +49,7 @@ Every trigger, scheduled or manual, becomes one `automation_run` row and one `Ru
 
 ## A crashed run ends as failed
 
-A Workflow step can use up its retries, for example when the Agent Durable Object runs out of memory each time it starts. `RunWorkflow` then marks the run `failed` directly in Postgres, without calling that Durable Object, and throws the original error again so the Workflow instance shows as errored. The run shows why it stopped, and the next **Run now** is not skipped. A run that had already ended is left as it is.
+A run's Workflow can fail, for example when the Agent Durable Object runs out of memory on every try, or cannot be reached at all. `RunWorkflow` then marks the run `failed` directly in Postgres, without calling that Durable Object, and throws the original error again so the Workflow instance shows as errored. The run shows why it stopped, and the next **Run now** is not skipped. A run that had already ended is left as it is.
 
 ## Only `skip` and `replace` concurrency work today
 

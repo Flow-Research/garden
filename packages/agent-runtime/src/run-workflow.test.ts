@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Result } from 'better-result'
 import {
   getRunWorkflowTurnCompleteEventType,
+  RunTurnsWorkflow,
   RunWorkflow,
 } from './run-workflow'
 import { runFailure } from '@garden/core/runs/failure'
@@ -17,8 +18,16 @@ vi.mock('@garden/server/automations/run-service', () => ({
   failAutomationRun: mockFailAutomationRun,
 }))
 
+vi.mock('cloudflare:workers', () => ({ WorkflowEntrypoint: class {} }))
+
+/** The real class reads the agent from `env` too, by its binding name. */
 vi.mock('agents/workflows', () => ({
-  AgentWorkflow: class {},
+  AgentWorkflow: class {
+    agent: unknown
+    constructor(_ctx: unknown, env: { agent?: unknown }) {
+      this.agent = env.agent
+    }
+  },
 }))
 
 type FakeAgent = {
@@ -67,7 +76,9 @@ function fakeStep(eventArrives: (waitIndex: number) => boolean) {
 }
 
 function setup(statuses: Array<string | null>) {
-  const workflow = Object.create(RunWorkflow.prototype) as WorkflowInternals
+  const workflow = Object.create(
+    RunTurnsWorkflow.prototype,
+  ) as WorkflowInternals
   const agent: FakeAgent = {
     completeRunTurn: vi.fn(async () => ({ status: 'succeeded' })),
     readRunTurnStatus: vi.fn(async () => ({
@@ -193,7 +204,7 @@ function automationSetup(input: {
   decideSettled: boolean
   missedEvents?: readonly string[]
 }) {
-  const workflow = Object.create(RunWorkflow.prototype) as {
+  const workflow = Object.create(RunTurnsWorkflow.prototype) as {
     agent: AutomationAgent
     run: (
       event: { payload: { kind: 'automation'; runId: string } },
@@ -305,7 +316,7 @@ describe('RunWorkflow Decide pause', () => {
 describe('RunWorkflow run status invariant', () => {
   it('fails the run instead of completing while the run row is still live', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const workflow = Object.create(RunWorkflow.prototype) as {
+    const workflow = Object.create(RunTurnsWorkflow.prototype) as {
       agent: Record<string, ReturnType<typeof vi.fn>>
       run: (
         event: {
@@ -367,7 +378,7 @@ function finishedIssueRun(input: {
   submit?: ReturnType<typeof vi.fn>
   finish?: ReturnType<typeof vi.fn>
 }) {
-  const workflow = Object.create(RunWorkflow.prototype) as {
+  const workflow = Object.create(RunTurnsWorkflow.prototype) as {
     agent: Record<string, ReturnType<typeof vi.fn>>
     run: (
       event: { payload: { kind: 'issue'; runId: string; issueId: string } },
@@ -603,11 +614,12 @@ describe('RunWorkflow Brain write-back', () => {
 })
 
 type CrashWorkflow = {
-  agent: {
-    executeAutomationRunTurn: ReturnType<typeof vi.fn>
-    executeRunTurn: ReturnType<typeof vi.fn>
+  env: {
+    agent: {
+      executeAutomationRunTurn: ReturnType<typeof vi.fn>
+      executeRunTurn: ReturnType<typeof vi.fn>
+    }
   }
-  env: object
   run: (
     event: {
       payload:
@@ -620,11 +632,9 @@ type CrashWorkflow = {
 
 function crashingWorkflow() {
   const workflow = Object.create(RunWorkflow.prototype) as CrashWorkflow
-  workflow.agent = {
-    executeAutomationRunTurn: vi.fn(),
-    executeRunTurn: vi.fn(),
+  workflow.env = {
+    agent: { executeAutomationRunTurn: vi.fn(), executeRunTurn: vi.fn() },
   }
-  workflow.env = {}
   const step = fakeStep(() => false)
   return { workflow, step }
 }
@@ -641,7 +651,7 @@ describe('RunWorkflow crash close', () => {
     const error = new Error(
       "Durable Object's isolate exceeded its memory limit and was reset.",
     )
-    workflow.agent.executeAutomationRunTurn.mockRejectedValue(error)
+    workflow.env.agent.executeAutomationRunTurn.mockRejectedValue(error)
     mockFailAutomationRun.mockResolvedValue(Result.ok({ closed: true }))
 
     await expect(workflow.run(automationEvent, step)).rejects.toBe(error)
@@ -659,7 +669,7 @@ describe('RunWorkflow crash close', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const { workflow, step } = crashingWorkflow()
     const error = new Error('unexpected failure')
-    workflow.agent.executeAutomationRunTurn.mockRejectedValue(error)
+    workflow.env.agent.executeAutomationRunTurn.mockRejectedValue(error)
     mockFailAutomationRun.mockResolvedValue(Result.ok({ closed: true }))
 
     await expect(workflow.run(automationEvent, step)).rejects.toBe(error)
@@ -676,7 +686,7 @@ describe('RunWorkflow crash close', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const { workflow, step } = crashingWorkflow()
     const error = new Error('submit failed')
-    workflow.agent.executeAutomationRunTurn.mockRejectedValue(error)
+    workflow.env.agent.executeAutomationRunTurn.mockRejectedValue(error)
     mockFailAutomationRun.mockResolvedValue(
       Result.err(new Error('database unavailable')),
     )
@@ -689,7 +699,7 @@ describe('RunWorkflow crash close', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const { workflow, step } = crashingWorkflow()
     const error = new Error('issue submit failed')
-    workflow.agent.executeRunTurn.mockRejectedValue(error)
+    workflow.env.agent.executeRunTurn.mockRejectedValue(error)
 
     await expect(
       workflow.run(

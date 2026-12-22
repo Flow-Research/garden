@@ -905,7 +905,7 @@ export default {
         id: input.runId,
         params: {
           __agentName: input.agentId,
-          __agentBinding: 'AgentDO',
+          __agentBinding: input.agentBinding ?? 'AgentDO',
           __workflowName: 'RUN_WORKFLOW',
           kind: 'automation',
           runId: input.runId,

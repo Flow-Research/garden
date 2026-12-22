@@ -81,13 +81,13 @@ describe('dispatchAutomation after a crashed run', () => {
       workflowInstanceId: runningRunId,
     })
     const startAutomationRunWorkflow = vi.fn(async () => undefined)
-    const env = {
+    const env = Object.assign({} as AppEnv, {
       HYPERDRIVE: { connectionString: testDb.databaseUrl },
       AgentDO: {
         idFromName: (name: string) => ({ toString: () => name }),
         get: () => ({ startAutomationRunWorkflow }),
       },
-    } as AppEnv
+    })
     const [automation] = await testDb.db
       .select()
       .from(schema.automation)
