@@ -134,7 +134,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           readAudience: 'org',
         }),
       })
-      const propose = (source: typeof snapshot, claim: string) =>
+      const propose = (
+        source: typeof snapshot,
+        claim: string,
+        decidedByItemId: string | null = null,
+      ) =>
         tools.propose_brain_item.execute?.(
           {
             kind: 'decision',
@@ -142,6 +146,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             confidence: 1,
             sensitive: false,
             claim,
+            links: { decidedByItemId, aboutProjectItemId: null },
             sourceMeetingItemId: meeting.id,
             supportingPassage: 'Decisions',
             sourceDocumentKey: source.canonical?.value,
@@ -152,7 +157,38 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(propose(live, 'Private')).resolves.toMatchObject({
         ok: false,
       })
-      await expect(propose(snapshot, 'Release in May')).resolves.toMatchObject({
+      const person = {
+        kind: Kind.make('note'),
+        type: 'person' as const,
+        label: 'Review lead',
+        origin: snapshot.origin,
+        tenantId: f.workspaceId,
+        scope: orgScope(),
+      }
+      const foreign = await Effect.runPromise(
+        f.brain.addItem({
+          ...person,
+          tenantId: WorkspaceId.make(randomUUID()),
+        }),
+      )
+      const privatePerson = await Effect.runPromise(
+        f.brain.addItem({
+          ...person,
+          scope: membersScope([f.third.id]),
+        }),
+      )
+      for (const id of [foreign.id, privatePerson.id, meeting.id]) {
+        await expect(
+          propose(snapshot, 'Invalid link', id),
+        ).resolves.toMatchObject({
+          ok: false,
+          error: expect.stringContaining('readable'),
+        })
+      }
+      const visible = await Effect.runPromise(f.brain.addItem(person))
+      await expect(
+        propose(snapshot, 'Release in May', visible.id),
+      ).resolves.toMatchObject({
         action: 'proposed',
       })
       await expect(propose(snapshot, 'Release in June')).resolves.toMatchObject(
@@ -175,6 +211,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ).toBe(true)
       const proposal = proposals.find((row) => row.claim === 'Release in May')
       if (!proposal) throw new Error('Missing proposal')
+      expect(proposal.links?.decidedByItemId).toBe(visible.id)
       const request = new Request('https://garden.test/resolve', {
         method: 'POST',
         headers: { 'X-Workspace-ID': f.workspaceId },
