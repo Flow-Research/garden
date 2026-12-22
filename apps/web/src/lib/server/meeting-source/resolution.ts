@@ -12,6 +12,7 @@ import {
   meetingExtractionForNotes,
   type meetingExtractionSchema,
 } from './extraction'
+import { CANCELLED_SUMMARY } from './write-meeting'
 
 type Member = { userId: string; name: string }
 
@@ -128,7 +129,7 @@ const readLinkedNotes = Effect.fn('MeetingResolution.readLinkedNotes')(
       )
     )
       return unavailable
-    if (meeting.summary === 'Cancelled')
+    if (meeting.summary === CANCELLED_SUMMARY)
       return { kind: 'ineligible', reason: 'cancelled' } as const
     if (!document.body?.trim())
       return { kind: 'ineligible', reason: 'empty_notes' } as const
