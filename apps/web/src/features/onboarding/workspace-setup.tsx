@@ -11,6 +11,7 @@ import { cn } from '@garden/ui/lib/utils'
 import { api } from '@/lib/api'
 import { useCreateWorkspace } from '@/lib/workspace/mutations'
 import { workspaceKeys } from '@/lib/workspace/queries'
+import { MAX_TEAMMATES } from '@/lib/workspace-seats'
 import { ProviderLogoBitmap } from '@/features/connections/components/provider-icon'
 import { useFeaturedAppConnect } from '@/features/connections/use-featured-app-connect'
 import { useImmersiveMode } from '@/features/platform'
@@ -820,22 +821,21 @@ function InviteScreen({ onContinue }: { onContinue: () => void }) {
     }
 
     setSending(true)
-    const outcomes = await Promise.all(
-      filled.map(async (row) => ({
-        row,
-        result: await Result.tryPromise({
-          try: () =>
-            api.createMember(workspaceId, {
-              email: row.email.trim(),
-              role: row.role ?? 'member',
-            }),
-          catch: (cause) =>
-            cause instanceof Error
-              ? cause.message
-              : 'Failed to send invitation',
-        }),
-      })),
-    )
+    // One at a time: the server checks free seats per invite, and parallel
+    // requests could all pass that check before any of them is saved.
+    const outcomes = []
+    for (const row of filled) {
+      const result = await Result.tryPromise({
+        try: () =>
+          api.createMember(workspaceId, {
+            email: row.email.trim(),
+            role: row.role ?? 'member',
+          }),
+        catch: (cause) =>
+          cause instanceof Error ? cause.message : 'Failed to send invitation',
+      })
+      outcomes.push({ row, result })
+    }
     setSending(false)
     const failed = outcomes.flatMap(({ row, result }) =>
       result.isErr() ? [{ ...row, error: result.error }] : [],
@@ -904,19 +904,25 @@ function InviteScreen({ onContinue }: { onContinue: () => void }) {
                   ))}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setRows((current) => [
-                    ...current,
-                    blankRow(nextKey.current++),
-                  ])
-                }
-                className="inline-flex h-10 cursor-pointer items-center gap-(--space-1) self-start rounded-md px-(--space-2) body-small text-text-secondary outline-none transition-colors hover:bg-(--ob-field) hover:text-text-default focus-visible:ring-3 focus-visible:ring-border-brand-secondary/30"
-              >
-                <PlusIcon className="size-4" />
-                Add a team member
-              </button>
+              {rows.length < MAX_TEAMMATES ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRows((current) => [
+                      ...current,
+                      blankRow(nextKey.current++),
+                    ])
+                  }
+                  className="inline-flex h-10 cursor-pointer items-center gap-(--space-1) self-start rounded-md px-(--space-2) body-small text-text-secondary outline-none transition-colors hover:bg-(--ob-field) hover:text-text-default focus-visible:ring-3 focus-visible:ring-border-brand-secondary/30"
+                >
+                  <PlusIcon className="size-4" />
+                  Add a team member
+                </button>
+              ) : (
+                <p className="px-(--space-2) py-(--space-2) body-small text-text-secondary">
+                  Up to {MAX_TEAMMATES} teammates per workspace
+                </p>
+              )}
             </div>
           </div>
           <PrimaryButton type="submit" disabled={sending}>

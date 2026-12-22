@@ -13,7 +13,7 @@ import {
   connectorAccountAdapter,
   connectorCallbackBinding,
 } from './connector-account-adapter'
-import { and, eq } from 'drizzle-orm'
+import { and, count, eq } from 'drizzle-orm'
 import { createAccessControl } from 'better-auth/plugins/access'
 import { defaultStatements } from 'better-auth/plugins/organization/access'
 import { organization } from 'better-auth/plugins'
@@ -38,6 +38,7 @@ import {
   syncCapabilities,
   type CapabilitySyncError,
 } from '@/lib/server/capability-sync'
+import { MAX_WORKSPACE_MEMBERS } from '@/lib/workspace-seats'
 import {
   ConnectorCallbackDatabaseError,
   recordConnectorCallbackEvent,
@@ -613,6 +614,25 @@ export function createBetterAuth(db: AuthDatabase, env: GardenAuthRuntime) {
     socialProviders: useOptionalProviders ? googleAuthProvider(env) : undefined,
     plugins: [
       organization({
+        /**
+         * Seat cap: owner plus MAX_TEAMMATES. Checked when an invitation is
+         * accepted and when a member is added directly. A function, not a
+         * number: Better Auth also uses a numeric limit as the page size for
+         * member lists, which would hide members of older, larger workspaces.
+         */
+        membershipLimit: () => MAX_WORKSPACE_MEMBERS,
+        /**
+         * Pending invitations hold a seat too: a new invite is refused once
+         * members plus live pending invitations fill the workspace. Better
+         * Auth refuses when its pending count reaches this number.
+         */
+        invitationLimit: async ({ organization: workspace }) => {
+          const [row] = await db
+            .select({ members: count() })
+            .from(memberTable)
+            .where(eq(memberTable.organizationId, workspace.id))
+          return Math.max(0, MAX_WORKSPACE_MEMBERS - (row?.members ?? 0))
+        },
         ac: gardenAccessControl,
         roles: {
           owner: gardenOwnerRole,

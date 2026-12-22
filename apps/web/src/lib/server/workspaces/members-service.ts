@@ -18,8 +18,16 @@ import {
   updatePendingInvitationExpiresAt,
 } from '@/lib/server/queries/workspaces/invitations'
 import { githubIdentityByMemberId } from '@/lib/server/queries/workspaces/members-github'
+import { WORKSPACE_FULL_MESSAGE } from '@/lib/workspace-seats'
 
 const logger = createLogger('workspace-members-service')
+
+/** Better Auth's refusal when members plus pending invites fill the seats. */
+function isWorkspaceFullError(cause: unknown): boolean {
+  if (!cause || typeof cause !== 'object' || !('body' in cause)) return false
+  const body = (cause as { body?: { code?: unknown } }).body
+  return body?.code === 'INVITATION_LIMIT_REACHED'
+}
 
 export class WorkspaceInvitationRequestError extends TaggedError(
   'WorkspaceInvitationRequestError',
@@ -303,13 +311,18 @@ export async function createAndSendInvitation(
             },
           })) as AuthInvitation,
         catch: (cause) =>
-          new WorkspaceInvitationRequestError({
-            message:
-              cause instanceof Error
-                ? cause.message
-                : 'Failed to create invitation',
-            status: 400,
-          }),
+          isWorkspaceFullError(cause)
+            ? new WorkspaceInvitationRequestError({
+                message: WORKSPACE_FULL_MESSAGE,
+                status: 403,
+              })
+            : new WorkspaceInvitationRequestError({
+                message:
+                  cause instanceof Error
+                    ? cause.message
+                    : 'Failed to create invitation',
+                status: 400,
+              }),
       }),
     )
 
