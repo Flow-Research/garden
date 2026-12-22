@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { Kind } from '@garden/brain/domain'
-import { membersScope } from '@garden/brain/domain/scope'
+import { Kind, WorkspaceId } from '@garden/brain/domain'
+import { membersScope, orgScope } from '@garden/brain/domain/scope'
 import { HelixError, MeetingNotesTooLarge } from '@garden/brain/errors'
 import { Brain, type BrainShape } from '@garden/brain/services/brain'
 import {
@@ -8,12 +8,22 @@ import {
   calendarSyncState,
   meetingApproval,
   meetingNotes,
+  member,
+  user,
   workspaceEvent,
 } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq, sql } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
 import {
   documentCount,
   editedModifiedTime,
@@ -22,7 +32,10 @@ import {
   setup,
 } from '@/test/meeting-notes'
 import { expireMeetingAccess } from './expire-access'
+import { meetingExtractionSchema } from './extraction'
+import { meetingExamples } from './extraction.fixtures'
 import { readNotesDocument, saveMeetingNotes } from './notes'
+import { resolveMeetingExtraction } from './resolution'
 
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
   'Meeting notes persistence',
@@ -1936,6 +1949,483 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         (event) => event.type === 'meeting.notes.deleted.v1',
       )
       expect(deleted).toEqual([])
+    })
+
+    describe('extraction source', () => {
+      const example = meetingExamples[0]
+
+      async function prepare() {
+        const context = await setup(testDb.db)
+        const { db, brain, workspaceId, key, fileId, ada, tunde } = context
+        await context.write(ada.id)
+        await context.save({ text: example.notes })
+        // The synced Person labels still have their old names.
+        await db
+          .update(user)
+          .set({ name: 'Rapture' })
+          .where(eq(user.id, ada.id))
+        await db
+          .update(user)
+          .set({ name: 'Julian Okeke' })
+          .where(eq(user.id, tunde.id))
+        const input = {
+          db,
+          brain,
+          readerUserId: ada.id,
+          source: {
+            workspaceId,
+            meetingKey: key,
+            documentKey: `gdrive:${fileId}`,
+            modifiedTime: firstModifiedTime,
+          },
+          extraction: meetingExtractionSchema.parse(example.expected),
+        }
+        const resolve = async (overrides: Partial<typeof input> = {}) =>
+          (await resolveMeetingExtraction({ ...input, ...overrides })).unwrap()
+        return { context, input, resolve }
+      }
+
+      const unavailable = { kind: 'ineligible', reason: 'unavailable' }
+
+      it('preserves every field, separates owners and rechecks actual Document access', async () => {
+        const { context, input, resolve } = await prepare()
+        const { ada, tunde, brain, read } = context
+        const { decisions, actionItems } = example.expected
+        const owner = (userId: string) => ({
+          kind: 'resolved',
+          userId,
+          personKey: `user:${userId}`,
+        })
+        const validated = {
+          kind: 'validated',
+          source: input.source,
+          decisions: [
+            { ...decisions[0], owner: owner(ada.id), sourceAccess: 'allowed' },
+          ],
+          actionItems: [
+            {
+              ...actionItems[0],
+              owner: owner(tunde.id),
+              sourceAccess: 'allowed',
+            },
+          ],
+        }
+        expect(await resolve()).toEqual(validated)
+        const asJulian = { readerUserId: tunde.id }
+        expect(await resolve(asJulian)).toEqual(validated)
+        const meeting = await context.meeting()
+        const doc = await context.document()
+        if (!doc || !meeting) throw new Error('Missing linked notes')
+        await Effect.runPromise(
+          brain.addItem(
+            { ...doc, scope: membersScope([ada.id]) },
+            { ifRevision: doc.revision ?? '' },
+          ),
+        )
+        expect(await read(meeting.id, tunde.id)).not.toBeNull()
+        expect(await read(doc.id, tunde.id)).toBeNull()
+        expect(await resolve(asJulian)).toEqual(unavailable)
+        expect(await resolve()).toEqual({
+          ...validated,
+          actionItems: [
+            {
+              ...actionItems[0],
+              owner: owner(tunde.id),
+              sourceAccess: 'denied',
+            },
+          ],
+        })
+      })
+
+      it('never breaks a tie by attendance or access and excludes former and foreign members', async () => {
+        const { context, input, resolve } = await prepare()
+        const { db, third, tunde } = context
+        const other = await setup(db)
+        await db
+          .update(user)
+          .set({ name: 'Julian' })
+          .where(eq(user.id, other.ada.id))
+        await db
+          .update(user)
+          .set({ name: 'Julian Lee' })
+          .where(eq(user.id, third.id))
+        expect(await resolve()).toMatchObject({
+          actionItems: [
+            { owner: { kind: 'ambiguous' }, sourceAccess: 'not_applicable' },
+          ],
+        })
+        await db.delete(member).where(eq(member.userId, third.id))
+        expect(await resolve()).toMatchObject({
+          actionItems: [{ owner: { kind: 'resolved', userId: tunde.id } }],
+        })
+        await db.delete(member).where(eq(member.userId, tunde.id))
+        expect(await resolve()).toMatchObject({
+          actionItems: [
+            { owner: { kind: 'unmatched' }, sourceAccess: 'not_applicable' },
+          ],
+        })
+        expect(await resolve({ readerUserId: tunde.id })).toEqual(unavailable)
+        expect(
+          await resolve({
+            readerUserId: other.ada.id,
+            source: { ...input.source, workspaceId: other.workspaceId },
+          }),
+        ).toEqual(unavailable)
+      })
+
+      it('honors an in-flight audience restriction before Brain scopes change', async () => {
+        const { context, resolve } = await prepare()
+        const { db, ada, tunde, workspaceId } = context
+        await db
+          .update(calendarMeeting)
+          .set({ pendingUserIds: [ada.id] })
+          .where(eq(calendarMeeting.workspaceId, workspaceId))
+        expect(await resolve()).toMatchObject({
+          actionItems: [
+            {
+              owner: { kind: 'resolved', userId: tunde.id },
+              sourceAccess: 'denied',
+            },
+          ],
+        })
+        expect(await resolve({ readerUserId: tunde.id })).toEqual(unavailable)
+      })
+
+      it('keeps a pending restriction when the save finishes during the graph read', async () => {
+        const { context, resolve } = await prepare()
+        const { db, brain, ada, workspaceId, write, event } = context
+        await db
+          .update(calendarMeeting)
+          .set({ pendingUserIds: [ada.id] })
+          .where(eq(calendarMeeting.workspaceId, workspaceId))
+
+        const result = await resolve({
+          brain: {
+            ...brain,
+            neighborhood: (args) =>
+              brain.neighborhood(args).pipe(
+                Effect.tap(() =>
+                  Effect.promise(() =>
+                    write(
+                      ada.id,
+                      event(ada.id, {
+                        attendees: [{ email: ada.email, self: true }],
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+          },
+        })
+        expect(result).toMatchObject({
+          kind: 'validated',
+          actionItems: [{ sourceAccess: 'denied' }],
+        })
+      })
+
+      it('holds shared findings for both Meetings and never widens the private audience', async () => {
+        const { context, input, resolve } = await prepare()
+        const { ada, tunde, third, event, write } = context
+        const uid = randomUUID()
+        const second = event(ada.id, {
+          iCalUID: uid,
+          attendees: [ada, third].map(({ id, email }) => ({
+            email,
+            self: id === ada.id,
+          })),
+        })
+        await write(ada.id, second)
+        for (const meetingKey of [context.key, `gcal:${uid}`]) {
+          expect(
+            await resolve({ source: { ...input.source, meetingKey } }),
+          ).toEqual({ kind: 'ineligible', reason: 'ambiguous_meeting' })
+        }
+        expect(await resolve({ readerUserId: tunde.id })).toEqual(unavailable)
+        await write(ada.id, { ...second, attachments: [] })
+        expect(await resolve()).toMatchObject({ kind: 'validated' })
+        expect(
+          await resolve({
+            source: { ...input.source, meetingKey: `gcal:${uid}` },
+          }),
+        ).toEqual(unavailable)
+      })
+
+      it('keeps repeated owners and empty extractions without extra Brain reads per finding', async () => {
+        const { context, input, resolve } = await prepare()
+        const { brain, tunde } = context
+        let reads = 0
+        const counted: BrainShape = {
+          ...brain,
+          readNoteByCanonicalKey: (args) => {
+            reads++
+            return brain.readNoteByCanonicalKey(args)
+          },
+          neighborhood: (args) => {
+            reads++
+            return brain.neighborhood(args)
+          },
+        }
+        const second = {
+          ...example.expected.actionItems[0],
+          deliverable: 'File the policy',
+          evidence: 'Julian will file it.',
+          recipients: [],
+          deadline: null,
+        }
+        await context.save({
+          text: example.notes + ' ' + second.evidence,
+          modifiedTime: editedModifiedTime,
+        })
+        const source = { ...input.source, modifiedTime: editedModifiedTime }
+        const actionItems = [...input.extraction.actionItems, second]
+        const finding = {
+          owner: { kind: 'resolved', userId: tunde.id },
+          sourceAccess: 'allowed',
+        }
+        expect(
+          await resolve({
+            brain: counted,
+            source,
+            extraction: { decisions: [], actionItems },
+          }),
+        ).toMatchObject({
+          actionItems: [finding, { ...second, ...finding }],
+        })
+        expect(reads).toBe(2)
+        expect(
+          await resolve({
+            source,
+            extraction: { decisions: [], actionItems: [] },
+          }),
+        ).toEqual({
+          kind: 'validated',
+          source,
+          decisions: [],
+          actionItems: [],
+        })
+      })
+
+      it('requires the specific recurring occurrence even after it moves', async () => {
+        const { context, input, resolve } = await prepare()
+        const { ada, event, write, uid, save } = context
+        await write(ada.id, event(ada.id, { attachments: [] }))
+        const occurrence = event(ada.id, {
+          id: randomUUID(),
+          recurringEventId: uid,
+          originalStartTime: { dateTime: '2026-11-30T09:00:00-05:00' },
+        })
+        const meetingKey = `gcal:${uid}:2026-11-30T14:00:00.000Z`
+        await write(ada.id, occurrence)
+        await save({ text: example.notes, meetingKey })
+        expect(await resolve()).toEqual(unavailable)
+        const source = { ...input.source, meetingKey }
+        expect(await resolve({ source })).toMatchObject({
+          kind: 'validated',
+          source,
+        })
+      })
+
+      it('rejects cancellation even with an intact link and readable notes', async () => {
+        const { context, resolve } = await prepare()
+        await context.write(context.ada.id, {
+          id: context.event(context.ada.id).id,
+          status: 'cancelled',
+        })
+        expect(await resolve()).toEqual({
+          kind: 'ineligible',
+          reason: 'cancelled',
+        })
+      })
+
+      it('requires both a live ledger row and its edge', async () => {
+        const { context, resolve } = await prepare()
+        const { db, workspaceId, brain } = context
+        const row = eq(meetingNotes.workspaceId, workspaceId)
+        await db.update(meetingNotes).set({ detaching: true }).where(row)
+        expect(await resolve()).toEqual(unavailable)
+        await db.update(meetingNotes).set({ detaching: false }).where(row)
+        const meeting = await context.meeting()
+        const doc = await context.document()
+        if (!meeting || !doc) throw new Error('Missing linked notes')
+        const link = {
+          tenantId: workspaceId,
+          from: meeting.id,
+          to: doc.id,
+          edge: 'HAS_NOTES',
+        }
+        await Effect.runPromise(brain.unlinkItems(link))
+        expect(await resolve()).toEqual(unavailable)
+        await Effect.runPromise(
+          brain.linkItems({ ...link, actor: doc.origin.actor }),
+        )
+        await db.delete(meetingNotes).where(row)
+        expect(await resolve()).toEqual(unavailable)
+      })
+
+      it('never substitutes an approved snapshot for private live notes', async () => {
+        const { context, input, resolve } = await prepare()
+        const { brain, workspaceId, third } = context
+        const meeting = await context.meeting()
+        const doc = await context.document()
+        if (!meeting || !doc) throw new Error('Missing linked notes')
+        await Effect.runPromise(
+          brain.addItem(
+            { ...meeting, scope: orgScope() },
+            { ifRevision: meeting.revision ?? '' },
+          ),
+        )
+        const documentKey = input.source.documentKey + '#approved'
+        const snapshot = await Effect.runPromise(
+          brain.addItem(
+            {
+              ...doc,
+              canonical: { type: 'gdrive_approved', value: documentKey },
+              scope: orgScope(),
+            },
+            { ifRevision: null },
+          ),
+        )
+        await Effect.runPromise(
+          brain.linkItems({
+            tenantId: workspaceId,
+            from: meeting.id,
+            to: snapshot.id,
+            edge: 'HAS_NOTES',
+            actor: doc.origin.actor,
+          }),
+        )
+        expect(await context.read(snapshot.id, third.id)).not.toBeNull()
+        expect(await resolve({ readerUserId: third.id })).toEqual(unavailable)
+        expect(
+          await resolve({ source: { ...input.source, documentKey } }),
+        ).toEqual(unavailable)
+        expect(await resolve()).toMatchObject({ kind: 'validated' })
+      })
+
+      it.each(['meeting', 'document'] as const)(
+        'rejects a deleted %s with a retained ledger row',
+        async (type) => {
+          const { context, resolve } = await prepare()
+          const { brain, workspaceId, key, fileId } = context
+          await Effect.runPromise(
+            brain.deleteItemByKey({
+              tenantId: workspaceId,
+              canonicalValue: type === 'meeting' ? key : `gdrive:${fileId}`,
+            }),
+          )
+          expect(await resolve()).toEqual(unavailable)
+        },
+      )
+
+      it('rejects an empty placeholder, then checks fresh IDs after recreation', async () => {
+        const { context, resolve } = await prepare()
+        const { brain, workspaceId, save } = context
+        const doc = await context.document()
+        if (!doc) throw new Error('Missing notes')
+        await Effect.runPromise(
+          brain.addItem(
+            { ...doc, label: 'Meeting notes', body: '' },
+            { ifRevision: doc.revision ?? '' },
+          ),
+        )
+        expect(await resolve()).toEqual({
+          kind: 'ineligible',
+          reason: 'empty_notes',
+        })
+        await Effect.runPromise(
+          brain.deleteItemByKey({
+            tenantId: workspaceId,
+            canonicalValue: `gdrive:${context.fileId}`,
+          }),
+        )
+        await save({ text: example.notes })
+        expect((await context.document())?.id).not.toBe(doc.id)
+        expect(await resolve()).toMatchObject({ kind: 'validated' })
+      })
+
+      it('rejects old checkpoints and changed passages independently', async () => {
+        const { context, input, resolve } = await prepare()
+        const { db, workspaceId } = context
+        const stale = { kind: 'ineligible', reason: 'stale_source' }
+        await context.save({
+          text: example.notes.replace('18 December', '19 December'),
+          modifiedTime: editedModifiedTime,
+        })
+        expect(await resolve()).toEqual(stale)
+        const source = { ...input.source, modifiedTime: editedModifiedTime }
+        expect(await resolve({ source })).toEqual({
+          kind: 'ineligible',
+          reason: 'invalid_extraction',
+        })
+        await db
+          .update(meetingNotes)
+          .set({ modifiedTime: firstModifiedTime })
+          .where(eq(meetingNotes.workspaceId, workspaceId))
+        expect(await resolve({ source })).toEqual(stale)
+        expect(await resolve()).toEqual(stale)
+      })
+
+      it('returns sanitized operational errors separately from ineligible sources', async () => {
+        const { input } = await prepare()
+        const log = vi
+          .spyOn(console, 'error')
+          .mockImplementation(() => undefined)
+        onTestFinished(() => log.mockRestore())
+        const failed = await resolveMeetingExtraction({
+          ...input,
+          brain: {
+            ...input.brain,
+            neighborhood: () =>
+              Effect.fail(
+                new HelixError({
+                  message: example.notes,
+                  status: 503,
+                  cause: Object.assign(new Error('guest@example.test'), {
+                    code: 'ECONNRESET',
+                  }),
+                }),
+              ),
+          },
+        })
+        expect(failed).toMatchObject({
+          status: 'error',
+          error: { _tag: 'MeetingResolutionError', service: 'brain' },
+        })
+        const invalidId = WorkspaceId.make('invalid-uuid')
+        const rejected = await resolveMeetingExtraction({
+          ...input,
+          source: { ...input.source, workspaceId: invalidId },
+        })
+        expect(rejected).toMatchObject({
+          status: 'error',
+          error: { _tag: 'MeetingResolutionError', service: 'database' },
+        })
+        expect(log.mock.calls).toEqual([
+          [
+            expect.objectContaining({
+              service: 'garden-staging',
+              event: 'meeting_resolution.read_failed',
+              dependency: 'brain',
+              errors: ['HelixError: 503', 'Error: ECONNRESET'],
+            }),
+          ],
+          [
+            expect.objectContaining({
+              service: 'garden-staging',
+              event: 'meeting_resolution.read_failed',
+              dependency: 'database',
+              errors: ['Error', 'error: 22P02'],
+            }),
+          ],
+        ])
+        const output = JSON.stringify([failed, rejected, log.mock.calls])
+        for (const text of [
+          JSON.stringify(example.notes).slice(1, -1),
+          'guest@example.test',
+          invalidId,
+        ])
+          expect(output).not.toContain(text)
+      })
     })
   },
 )
