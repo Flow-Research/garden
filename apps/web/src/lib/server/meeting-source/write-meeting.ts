@@ -154,7 +154,7 @@ export const eventLinkColumns = [
   calendarEventLink.googleEventId,
 ]
 
-const CANCELLED_SUMMARY = 'Cancelled'
+export const CANCELLED_SUMMARY = 'Cancelled'
 const CANCELLED_BODY_LINE = 'Status: cancelled'
 const CANCELLED_BODY_PREFIX = `${CANCELLED_BODY_LINE}\n`
 const ATTENDED_BY = 'ATTENDED_BY'

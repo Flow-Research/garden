@@ -3,7 +3,7 @@ title: Google Calendar meeting source
 description: Who can read a Google Calendar Meeting in the Brain before and after a workspace owner or admin approves sharing.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-21
 ---
 
 Related issue [#512](https://github.com/Flow-Research/garden/issues/512).
@@ -97,13 +97,15 @@ Joining leaves the version alone, so guests who join together do not cancel each
 
 ### How notes follow access
 
-Only the confirmed lead copy can add or remove a notes attachment. A non-lead guest’s private attachment is ignored. The event planner shares `isGeminiNotesTitle` with the Drive reader and returns file IDs only for matching Google Docs; an attachment without a file ID cannot be fetched. A confirmed attachment is reserved in a guarded Postgres write before Brain calls so a concurrent Meeting update can discover it. The final guarded transaction completes lead identity and attachment changes and notifies [notes change handlers](./meeting-notes.md#transactional-notes-changes) before Calendar can save its next token.
+Only the confirmed lead copy can add or remove a notes attachment. A non-lead guest’s private attachment is ignored. Calendar accepts a Google Doc whose title is the exact short Gemini label or ends with the full meeting-and-time title. Drive accepts only the full title ending and checks that a visible owner matches the event organizer. The event planner returns file IDs only for matching Calendar attachments; an attachment without a file ID cannot be fetched. A confirmed attachment is reserved in a guarded Postgres write before Brain calls so a concurrent Meeting update can discover it. The final guarded transaction completes lead identity and attachment changes and notifies [notes change handlers](./meeting-notes.md#transactional-notes-changes) before Calendar can save its next token.
 
 Every Meeting save attempt reconciles its live notes after writing the Meeting and before the final transaction, including unchanged and deleted Meetings. It reads each Document and its revision before reading the Meeting. It saves the Document’s current audience with `ifRevision`, or deletes a source Document whose Meeting is gone. Taking access away forces a revision write even if the stored scope already matches, so an in-flight notes save cannot restore the old audience. A conflict restarts from fresh reads using the Meeting writer’s retry. A save that removes members or attaches a file another Meeting already uses first stores its new audience as the Meeting’s pending audience, and narrows notes to it before writing the Meeting. Notes saves intersect with that pending audience until the save finishes, so a refresh that read the old Meeting cannot give access back. Another save keeps a pending audience it finds: it intersects its own narrowing with it, narrows notes to it before writing the Meeting, and clears it only after its own Meeting write. [Meeting notes access](./meeting-notes.md#saving-and-access).
 
 Declines, invite removals, single-copy cancellations and access expiry narrow live notes before the Meeting write. A shared file’s live Document requires an attendee common to all linked Meetings. An empty intersection deletes the live Document.
 
 Whole-Meeting cancellation preserves historical notes, attendee permissions, links and any published snapshot. Explicit permission changes and deletion still apply. Removing an attachment or deleting a Meeting removes its notes links. A surviving Meeting returns to `members` scope when it loses its last attachment with a published approval. Garden removes an unused live Document and deletes the snapshot when the last approved Meeting drops the file.
+
+The [source check for extracted findings](./meeting-notes.md#checking-the-source-of-a-finding) requires a readable live Document on one active Meeting. A cancelled Meeting can retain its notes link for history. A file attached to several Meetings can still be readable, but the attachment alone cannot identify which Meeting a finding came from.
 
 ## How to verify it
 

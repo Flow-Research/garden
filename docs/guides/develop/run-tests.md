@@ -3,7 +3,7 @@ title: Run the tests
 description: Run all Garden tests, one package's tests, a single test file, or the Postgres integration tests.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-17
 ---
 
 Garden uses Vitest in every package. The root `pnpm test` script runs `turbo run test`, which runs `vitest run` in each package that has a `test` script.
@@ -119,7 +119,7 @@ Some `@garden/brain` and `@garden/web` tests need HelixDB on port 6968. Vitest s
 
 ## Add a test that only runs with an environment variable
 
-A suite gated with `describe.skipIf(process.env.X !== '1')` passes silently wherever `X` is unset. `pnpm verify:gated-suites` fails CI unless a step in `.github/workflows/ci.yml` sets `X` to the gate's value and runs the file, either by naming it or by running its whole package. A suite that needs a service CI cannot run goes in `scripts/gated-suites-allowlist.json` with the reason. Today that is only the Ollama model test in `packages/agent-runtime/src/model.integration.test.ts`.
+A suite gated with `describe.skipIf(process.env.X !== '1')` passes silently wherever `X` is unset. `pnpm verify:gated-suites` fails CI unless a step in `.github/workflows/ci.yml` sets `X` to the gate's value and runs the file, either by naming it or by running its whole package. A suite that needs a service CI cannot run goes in `scripts/gated-suites-allowlist.json` with the reason. Examples include the Ollama model test and the [live meeting extraction evaluation](../../concepts/features/meeting-notes.md#how-to-verify-it).
 
 ## Run native Brain authority tests
 

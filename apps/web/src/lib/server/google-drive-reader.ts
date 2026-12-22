@@ -53,7 +53,7 @@ const authDetailsSchema = z.object({
 })
 
 /** Gemini names its notes `<meeting> - <date time> - Notes by Gemini`. */
-export function isGeminiNotesTitle(title: string): boolean {
+export function isGeminiDriveNotesTitle(title: string): boolean {
   return title.endsWith(' - Notes by Gemini')
 }
 
@@ -192,7 +192,7 @@ const readConnection = Effect.fn('GoogleDrive.readConnection')(function* (
   if (
     trashed ||
     mimeType !== 'application/vnd.google-apps.document' ||
-    !isGeminiNotesTitle(name) ||
+    !isGeminiDriveNotesTitle(name) ||
     !owners?.some(
       (owner) =>
         owner.emailAddress &&
