@@ -8,8 +8,18 @@ import {
   guardedMcpToolDescription,
   resolveEffectiveTrust,
 } from './capabilities'
+import googleCalendar from './google-calendar/connector'
 
 describe('connector capability helpers', () => {
+  it('classifies calendar event deletion as destructive', () => {
+    expect(googleCalendar.tools['calendar.events.delete']?.riskClass).toBe(
+      'destructive',
+    )
+    expect(googleCalendar.tools.delete_event?.riskClass).toBe('destructive')
+    expect(
+      defaultTrustLevelForRisk(googleCalendar.tools.delete_event?.riskClass),
+    ).toBe('ask')
+  })
   it('canonicalizes JSON object keys recursively', () => {
     expect(
       canonicalJsonString({

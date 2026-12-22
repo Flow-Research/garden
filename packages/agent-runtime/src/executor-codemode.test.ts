@@ -67,6 +67,21 @@ describe('extractExecutorToolRefs', () => {
     expect(extractExecutorToolRefsFromInput(null)).toEqual([])
   })
 
+  it('uses executable code after comments are removed', () => {
+    expect(
+      extractExecutorToolRefsFromInput({
+        code: '// tools.slack.user.work.slack_conversations_list({})\nawait tools.google_drive.user.docs.drive.files.list({})',
+      }),
+    ).toEqual([
+      {
+        executorSlug: 'google_drive',
+        owner: 'user',
+        connection: 'docs',
+        tool: 'drive.files.list',
+      },
+    ])
+  })
+
   it('extracts double-quoted discovery paths before serialization', () => {
     expect(
       extractExecutorToolFailure({

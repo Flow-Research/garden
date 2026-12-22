@@ -338,16 +338,29 @@ describe('executor tool approval gate (integration)', () => {
         .from(schema.capability)
         .where(
           and(
+            eq(schema.capability.connectorType, 'executor'),
+            eq(schema.capability.name, 'unclassified_tool'),
+          ),
+        )
+      expect(capability?.riskClass).toBe('destructive')
+      expect(capability?.id).toBeDefined()
+
+      const privateCapabilityRows = await testDb.db
+        .select({ id: schema.capability.id })
+        .from(schema.capability)
+        .where(
+          and(
             eq(schema.capability.connectorType, 'custom_crm'),
             eq(schema.capability.name, 'get_record'),
           ),
         )
-      expect(capability?.riskClass).toBe('destructive')
+      expect(privateCapabilityRows).toEqual([])
 
       const requests = await testDb.db
         .select({
           id: schema.permissionRequest.id,
           capabilityId: schema.permissionRequest.capabilityId,
+          context: schema.permissionRequest.context,
         })
         .from(schema.permissionRequest)
         .where(
@@ -358,6 +371,7 @@ describe('executor tool approval gate (integration)', () => {
         )
       expect(requests).toHaveLength(1)
       expect(requests[0]?.capabilityId).toBe(capability?.id)
+      expect(requests[0]?.context).toContain('custom_crm.get_record')
     } finally {
       await cleanupSeeded(seeded)
     }
@@ -444,6 +458,39 @@ describe('executor tool approval gate (integration)', () => {
     }
   })
 
+  it('keeps an unregistered tool pending on repeated calls', async () => {
+    const seeded = await seedBase('ask')
+    try {
+      const controller = makeController(seeded)
+      const toolCallId = `call-${randomUUID()}`
+      const auto = () => true
+      expect(
+        await needsApprovalForExecute(
+          controller,
+          UNKNOWN_CODE,
+          toolCallId,
+          auto,
+        ),
+      ).toBe(true)
+      expect(
+        await needsApprovalForExecute(
+          controller,
+          UNKNOWN_CODE,
+          toolCallId,
+          auto,
+        ),
+      ).toBe(true)
+      const rows = await testDb.db
+        .select({ status: schema.permissionRequest.status })
+        .from(schema.permissionRequest)
+        .where(eq(schema.permissionRequest.toolCallId, toolCallId))
+      expect(rows).toHaveLength(1)
+      expect(rows[0]?.status).toBe('pending')
+    } finally {
+      await cleanupSeeded(seeded)
+    }
+  })
+
   it('does not let unparsed Executor calls run silently and records the request', async () => {
     const seeded = await seedBase('ask')
     try {
@@ -466,7 +513,7 @@ describe('executor tool approval gate (integration)', () => {
         .where(
           and(
             eq(schema.capability.connectorType, 'executor'),
-            eq(schema.capability.name, 'unparsed'),
+            eq(schema.capability.name, 'unclassified_tool'),
           ),
         )
       expect(capability?.riskClass).toBe('destructive')

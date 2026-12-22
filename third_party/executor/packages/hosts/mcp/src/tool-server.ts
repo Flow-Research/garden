@@ -1166,11 +1166,16 @@ export const createExecutorMcpServer = <E extends Cause.YieldableError>(
           content: { reason: "user_approval_unavailable" },
         } satisfies ResumeResponse;
         let pendingExecutionId: string | undefined = executionId;
-        for (let attempt = 0; attempt < 3 && pendingExecutionId; attempt += 1) {
+        for (let attempt = 0; attempt < 4 && pendingExecutionId; attempt += 1) {
           const outcome: Effect.Success<ReturnType<typeof engine.resume>> =
             yield* resumeWithLifecycle(pendingExecutionId, response);
           pendingExecutionId =
-            outcome?.status === "paused" ? outcome.execution.id : undefined;
+            outcome?.status === "paused" && attempt < 3
+              ? outcome.execution.id
+              : undefined;
+          if (outcome?.status === "paused" && attempt === 3) {
+            yield* onExecutionPaused(outcome.execution.id, pauseDeadline());
+          }
         }
       }).pipe(Effect.catchCause(() => Effect.void));
 

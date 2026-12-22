@@ -29,9 +29,19 @@ function createDb(args: {
   }>
   /** Rows the UPDATE skipped, as they read back inside the same transaction. */
   omittedRows?: Array<{ status: string; toolCallId: string }>
+  /** Pending sibling requests sharing the resolved tool call. */
+  pendingSiblingRows?: Array<{ toolCallId: string }>
+  deniedSiblingRows?: Array<{
+    id: string
+    agentId: string
+    argsJson: unknown
+    capabilityId: string | null
+    toolCallId: string
+  }>
 }) {
   const insertedValues: unknown[] = []
   let selectCalls = 0
+  let updateCalls = 0
 
   return {
     insertedValues,
@@ -55,17 +65,36 @@ function createDb(args: {
       }),
       transaction: vi.fn(
         async (fn: (tx: unknown) => Promise<unknown>): Promise<unknown> => {
+          let txSelectCalls = 0
           const tx = {
-            update: () => ({
-              set: () => ({
-                where: () => ({
-                  returning: () => Promise.resolve(args.updatedRows),
+            execute: vi.fn(() => Promise.resolve([])),
+            update: () => {
+              updateCalls += 1
+              const updatedRows =
+                updateCalls === 1
+                  ? args.updatedRows
+                  : (args.deniedSiblingRows ?? [])
+              return {
+                set: () => ({
+                  where: () => ({
+                    returning: () => Promise.resolve(updatedRows),
+                  }),
                 }),
-              }),
-            }),
-            select: () => ({
-              from: () => chainableTerminal(args.omittedRows ?? []),
-            }),
+              }
+            },
+            select: () => {
+              txSelectCalls += 1
+              const hasOmittedLookup = (args.omittedRows?.length ?? 0) > 0
+              const rows =
+                hasOmittedLookup && txSelectCalls === 1
+                  ? args.omittedRows
+                  : (args.pendingSiblingRows ?? [])
+              return {
+                from: () => ({
+                  where: () => Promise.resolve(rows),
+                }),
+              }
+            },
             insert: () => ({
               values: (rows: unknown) => {
                 insertedValues.push(rows)
@@ -222,6 +251,90 @@ describe('resolveConnectorWritePermissionRequests audit', () => {
     expect(insertedValues[0]).toEqual([
       expect.objectContaining({ toolCallId: liveRow.toolCallId }),
     ])
+  })
+
+  it('does not return a mixed call as ready while another capability decision is pending', async () => {
+    const approvedRequest = baseRow({
+      id: 'approved',
+      toolCallId: 'mixed-call',
+    })
+    const pendingSibling = baseRow({
+      id: 'pending',
+      toolCallId: 'mixed-call',
+      capabilityId: 'capability-2',
+      argsJson: { comment: 'different capability action' },
+    })
+    const { db } = createDb({
+      referenceRow: approvedRequest,
+      matchingRows: [approvedRequest],
+      updatedRows: [
+        {
+          id: approvedRequest.id,
+          agentId: approvedRequest.agentId,
+          argsJson: approvedRequest.argsJson,
+          capabilityId: approvedRequest.capabilityId,
+          toolCallId: approvedRequest.toolCallId,
+        },
+      ],
+      pendingSiblingRows: [{ toolCallId: pendingSibling.toolCallId }],
+    })
+    const result = await resolveConnectorWritePermissionRequests({
+      approved: true,
+      actorUserId: 'user-1',
+      db: db as never,
+      permissionRequestId: approvedRequest.id,
+      workspaceId: 'workspace-1',
+    })
+    expect(result.isOk()).toBe(true)
+    if (result.isOk()) {
+      expect(result.value.toolCallIds).toEqual([])
+      expect(result.value.pendingToolCallIds).toEqual(['mixed-call'])
+      expect(result.value.retryToolCalls).toEqual([])
+    }
+  })
+
+  it('denying one decision denies pending sibling decisions for the call', async () => {
+    const first = baseRow({ id: 'deny-one', toolCallId: 'denied-mixed' })
+    const sibling = baseRow({
+      id: 'deny-two',
+      toolCallId: 'denied-mixed',
+      capabilityId: 'capability-2',
+      argsJson: { comment: 'another action' },
+    })
+    const { db } = createDb({
+      referenceRow: first,
+      matchingRows: [first],
+      updatedRows: [
+        {
+          id: first.id,
+          agentId: first.agentId,
+          argsJson: first.argsJson,
+          capabilityId: first.capabilityId,
+          toolCallId: first.toolCallId,
+        },
+      ],
+      deniedSiblingRows: [
+        {
+          id: sibling.id,
+          agentId: sibling.agentId,
+          argsJson: sibling.argsJson,
+          capabilityId: sibling.capabilityId,
+          toolCallId: sibling.toolCallId,
+        },
+      ],
+    })
+    const result = await resolveConnectorWritePermissionRequests({
+      approved: false,
+      actorUserId: 'user-1',
+      db: db as never,
+      permissionRequestId: first.id,
+      workspaceId: 'workspace-1',
+    })
+    expect(result.isOk()).toBe(true)
+    if (result.isOk()) {
+      expect(result.value.deniedToolCallIds).toEqual(['denied-mixed'])
+      expect(result.value.toolCallIds).toEqual([])
+    }
   })
 
   it('reports a request that expires before the update as expired, not resolved', async () => {

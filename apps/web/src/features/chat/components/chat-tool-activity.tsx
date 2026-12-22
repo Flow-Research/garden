@@ -155,6 +155,8 @@ export async function resolveToolApproval(args: {
       : []
   return {
     toolCallIds: stringIds(payload?.toolCallIds),
+    deniedToolCallIds: stringIds(payload?.deniedToolCallIds),
+    pendingToolCallIds: stringIds(payload?.pendingToolCallIds),
     settledToolCalls: settledToolCalls(payload?.settledToolCalls),
     expiredToolCallIds: stringIds(payload?.expiredToolCallIds),
   }

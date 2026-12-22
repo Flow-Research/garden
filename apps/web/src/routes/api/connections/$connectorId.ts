@@ -5,6 +5,7 @@ import {
   getGitHubAppInstallation,
 } from '@garden/connectors/github-app'
 import { GARDEN_ANALYTICS_EVENTS } from '@garden/observability/analytics/events'
+import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
 import {
   AuthTemplateSlug,
   ConnectionName,
@@ -68,6 +69,7 @@ const logger = createGardenLogger({
 const revokeCapabilityAccess = async (args: {
   connectorId: string
   workspaceId: string
+  ownerUserId?: string
 }) => {
   const revoked = await Effect.runPromise(
     Effect.result(revokeConnectorCapabilityAccess(args)),
@@ -600,7 +602,7 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
                 if (!personalOnly) {
                   yield* executor.integrations.remove(integration.slug)
                 }
-                return { kind: 'updated' as const }
+                return { kind: 'updated' as const, personalOnly }
               }
               if (bodyResult.value.action === 'connect') {
                 if (connections.length > 0) {
@@ -720,7 +722,7 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
                   { discard: true },
                 )
               }
-              return { kind: 'updated' as const }
+              return { kind: 'updated' as const, personalOnly }
             }),
         )
         if (outcome.kind === 'denied') {
@@ -742,7 +744,31 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
           await revokeCapabilityAccess({
             connectorId: params.connectorId,
             workspaceId: workspaceContext.workspaceId,
+            ownerUserId:
+              outcome.kind === 'updated' && outcome.personalOnly
+                ? workspaceContext.session.user.id
+                : undefined,
           })
+        }
+        if (bodyResult.value.action === 'resync') {
+          const connector = getConnectorByExecutorSlug(params.connectorId)
+          if (connector) {
+            const synced = await Effect.runPromise(
+              Effect.result(
+                syncCapabilities(
+                  connector.id,
+                  workspaceContext.session.user.id,
+                  workspaceContext.workspaceId,
+                ),
+              ),
+            )
+            if (Result.isFailure(synced)) {
+              return Response.json(
+                { error: synced.failure.message },
+                { status: 502 },
+              )
+            }
+          }
         }
         capturePostHogEvent(appContext, {
           distinctId: workspaceContext.session.user.id,

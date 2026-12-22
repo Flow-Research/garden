@@ -76,6 +76,8 @@ export type ResolveConnectorWritePermissionOutcome = {
     toolCallId: string
   }>
   toolCallIds: string[]
+  deniedToolCallIds: string[]
+  pendingToolCallIds: string[]
   /**
    * Siblings another approver settled between the lookup and the UPDATE. The
    * stored decision wins, so the client sends the SDK the decision the database
@@ -216,13 +218,13 @@ async function loadMatchingPendingRequests(args: {
         .where(
           and(
             eq(schema.permissionRequest.agentId, args.referenceRequest.agentId),
-            eq(
-              schema.permissionRequest.capabilityId,
-              args.referenceRequest.capabilityId,
-            ),
             eq(schema.permissionRequest.kind, 'connector_write'),
             isNotNull(schema.permissionRequest.capabilityId),
             eq(schema.permissionRequest.status, 'pending'),
+            eq(
+              schema.permissionRequest.toolCallId,
+              args.referenceRequest.toolCallId,
+            ),
             issueScope,
             args.teamId
               ? eq(schema.permissionRequest.teamId, args.teamId)
@@ -341,6 +343,8 @@ export async function resolveConnectorWritePermissionRequests(
       permissionRequestIds: [],
       retryToolCalls: [],
       toolCallIds: [],
+      deniedToolCallIds: [],
+      pendingToolCallIds: [],
       settledToolCalls: [],
       expiredToolCallIds,
     })
@@ -350,10 +354,13 @@ export async function resolveConnectorWritePermissionRequests(
   const updateResult = await Result.tryPromise({
     try: async () =>
       input.db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtext(${referenceRequestResult.value.agentId}), hashtext(${referenceRequestResult.value.toolCallId}))`,
+        )
         // Recheck status and expiry in the UPDATE: another approver may have
         // decided, or the request may have expired since the lookup. Only the
         // rows this statement actually updates are audited and returned.
-        const updated = await tx
+        let updated = await tx
           .update(schema.permissionRequest)
           .set({
             status: input.approved ? 'approved' : 'denied',
@@ -374,6 +381,21 @@ export async function resolveConnectorWritePermissionRequests(
             capabilityId: schema.permissionRequest.capabilityId,
             toolCallId: schema.permissionRequest.toolCallId,
           })
+        if (!input.approved && updated.length > 0) {
+          const deniedToolCallIds = [
+            ...new Set(updated.map((request) => request.toolCallId)),
+          ]
+          await tx
+            .update(schema.permissionRequest)
+            .set({ expiresAt: resolvedAt })
+            .where(
+              and(
+                eq(schema.permissionRequest.agentId, updated[0]!.agentId),
+                inArray(schema.permissionRequest.toolCallId, deniedToolCallIds),
+                eq(schema.permissionRequest.status, 'pending'),
+              ),
+            )
+        }
         const updatedIds = new Set(updated.map((request) => request.id))
         const settledRequests = updated.flatMap((request) =>
           request.capabilityId
@@ -405,8 +427,50 @@ export async function resolveConnectorWritePermissionRequests(
                 .from(schema.permissionRequest)
                 .where(inArray(schema.permissionRequest.id, omittedIds))
             : []
+        const updatedToolCallIds = [
+          ...new Set(updated.map((request) => request.toolCallId)),
+        ]
+        const pendingSiblings =
+          updatedToolCallIds.length > 0
+            ? await tx
+                .select({ toolCallId: schema.permissionRequest.toolCallId })
+                .from(schema.permissionRequest)
+                .where(
+                  and(
+                    eq(
+                      schema.permissionRequest.agentId,
+                      referenceRequestResult.value.agentId,
+                    ),
+                    inArray(
+                      schema.permissionRequest.toolCallId,
+                      updatedToolCallIds,
+                    ),
+                    eq(schema.permissionRequest.status, 'pending'),
+                    notExpiredInDatabase(),
+                  ),
+                )
+            : []
+        const pendingToolCallIds = new Set(
+          pendingSiblings.map((request) => request.toolCallId),
+        )
+        const completedApprovedToolCallIds = updated
+          .filter(
+            (request) =>
+              input.approved && !pendingToolCallIds.has(request.toolCallId),
+          )
+          .map((request) => request.toolCallId)
+        const deniedToolCallIds = [
+          ...new Set(
+            updated
+              .filter((request) => !input.approved)
+              .map((request) => request.toolCallId),
+          ),
+        ]
         return {
           updated,
+          completedApprovedToolCallIds,
+          deniedToolCallIds,
+          pendingToolCallIds: [...pendingToolCallIds],
           settledToolCalls: omitted.flatMap((request) =>
             request.status === 'approved' || request.status === 'denied'
               ? [
@@ -436,8 +500,11 @@ export async function resolveConnectorWritePermissionRequests(
   if (updateResult.isErr()) return Result.err(updateResult.error)
 
   const updated = updateResult.value.updated
+  const completedApprovedToolCallIds = new Set(
+    updateResult.value.completedApprovedToolCallIds,
+  )
   const retryToolCalls = updated.flatMap((request) =>
-    request.capabilityId
+    request.capabilityId && completedApprovedToolCallIds.has(request.toolCallId)
       ? [
           {
             argsJson: request.argsJson,
@@ -451,7 +518,9 @@ export async function resolveConnectorWritePermissionRequests(
   return Result.ok({
     permissionRequestIds: updated.map((request) => request.id),
     retryToolCalls,
-    toolCallIds: updated.map((request) => request.toolCallId),
+    toolCallIds: updateResult.value.completedApprovedToolCallIds,
+    deniedToolCallIds: updateResult.value.deniedToolCallIds,
+    pendingToolCallIds: updateResult.value.pendingToolCallIds,
     settledToolCalls: updateResult.value.settledToolCalls,
     expiredToolCallIds: [
       ...expiredToolCallIds,

@@ -175,6 +175,15 @@ export function useToolApprovals({
         return
       }
 
+      if (
+        !group.permissionRequestId &&
+        result.pendingToolCallIds.some((id) => group.toolCallIds.includes(id))
+      ) {
+        releaseInFlight()
+        clearResolving()
+        return
+      }
+
       setResolvedApprovalIds((current) => [
         ...new Set([...current, ...group.approvalIds]),
       ])
@@ -206,19 +215,24 @@ export function useToolApprovals({
             settled.approved,
           ]),
         )
+        const deniedToolCallIds = new Set(result.deniedToolCallIds)
         const resolvedToolCallIds = result.toolCallIds.filter(
           (toolCallId) => !expiredToolCallIds.has(toolCallId),
         )
         const targetToolCallIds =
           resolvedToolCallIds.length > 0 ||
+          deniedToolCallIds.size > 0 ||
           expiredToolCallIds.size > 0 ||
           settledDecisions.size > 0
             ? [
                 ...resolvedToolCallIds,
+                ...deniedToolCallIds,
                 ...settledDecisions.keys(),
                 ...expiredToolCallIds,
               ]
-            : group.toolCallIds
+            : result.pendingToolCallIds.length > 0
+              ? []
+              : group.toolCallIds
         for (const toolCallId of targetToolCallIds) {
           const approvalId = approvalByToolCallId.get(toolCallId)
           if (approvalId) {

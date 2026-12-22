@@ -214,3 +214,68 @@ it('revokes grants when a connection is removed by its Executor slug', async () 
     .where(eq(schema.permissionRequest.id, requestId))
   expect(request?.expiresAt).not.toBeNull()
 })
+
+it('scopes personal connection revocation to the owning member agent', async () => {
+  const owner = randomUUID()
+  const otherOwner = randomUUID()
+  await testDb.db.insert(schema.user).values([
+    { id: owner, email: `${owner}@example.test` },
+    { id: otherOwner, email: `${otherOwner}@example.test` },
+  ])
+  const first = await seedWorkspace(owner, 'Personal one')
+  const otherAgentId = randomUUID()
+  await testDb.db.insert(schema.agent).values({
+    id: otherAgentId,
+    workspaceId: first.workspaceId,
+    ownerUserId: otherOwner,
+    name: 'Other member agent',
+  })
+  const capabilityId = randomUUID()
+  await testDb.db.insert(schema.capability).values({
+    id: capabilityId,
+    connectorType: 'gmail',
+    name: 'send_email',
+    riskClass: 'send_external',
+  })
+  await testDb.db.insert(schema.permissionGrant).values([
+    {
+      id: randomUUID(),
+      agentId: first.agentId,
+      capabilityId,
+      trustLevel: 'ask',
+      grantedBy: owner,
+    },
+    {
+      id: randomUUID(),
+      agentId: otherAgentId,
+      capabilityId,
+      trustLevel: 'ask',
+      grantedBy: otherOwner,
+    },
+  ])
+  const pendingRequestId = randomUUID()
+  await testDb.db.insert(schema.permissionRequest).values({
+    id: pendingRequestId,
+    agentId: otherAgentId,
+    capabilityId,
+    status: 'pending',
+    argsJson: {},
+  })
+  await Effect.runPromise(
+    revokeConnectorCapabilityAccess({
+      connectorId: 'gmail',
+      workspaceId: first.workspaceId,
+      ownerUserId: owner,
+    }),
+  )
+  const grants = await testDb.db
+    .select({ agentId: schema.permissionGrant.agentId })
+    .from(schema.permissionGrant)
+    .where(eq(schema.permissionGrant.capabilityId, capabilityId))
+  expect(grants).toEqual([{ agentId: otherAgentId }])
+  const [otherRequest] = await testDb.db
+    .select({ expiresAt: schema.permissionRequest.expiresAt })
+    .from(schema.permissionRequest)
+    .where(eq(schema.permissionRequest.id, pendingRequestId))
+  expect(otherRequest?.expiresAt).toBeNull()
+})

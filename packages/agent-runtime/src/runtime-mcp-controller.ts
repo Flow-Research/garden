@@ -1456,6 +1456,14 @@ export class RuntimeMcpController {
     // grant or auto-approval may clear it. Keep forcing approval for this call
     // even after the row exists.
     const capabilityWasMissing = capability === undefined
+    const isUnregisteredConnector =
+      getConnectorById(args.connectorId) === undefined
+    const registeredRiskClass = getConnectorById(args.connectorId)?.tools[
+      args.toolName
+    ]?.riskClass
+    const capabilityKey = isUnregisteredConnector
+      ? { connectorType: 'executor', name: 'unclassified_tool' }
+      : { connectorType: args.connectorId, name: args.toolName }
     if (!capability) {
       // Missing capability row at call time: lazily record it as destructive
       // and continue through the normal approval workflow so the pending
@@ -1473,8 +1481,8 @@ export class RuntimeMcpController {
             .insert(schema.capability)
             .values({
               id: crypto.randomUUID(),
-              connectorType: args.connectorId,
-              name: args.toolName,
+              connectorType: capabilityKey.connectorType,
+              name: capabilityKey.name,
               riskClass: 'destructive',
               schemaHash: '',
               requiredScopes: [],
@@ -1488,8 +1496,11 @@ export class RuntimeMcpController {
             .from(schema.capability)
             .where(
               and(
-                eq(schema.capability.connectorType, args.connectorId),
-                eq(schema.capability.name, args.toolName),
+                eq(
+                  schema.capability.connectorType,
+                  capabilityKey.connectorType,
+                ),
+                eq(schema.capability.name, capabilityKey.name),
               ),
             )
             .limit(1)
@@ -1538,7 +1549,12 @@ export class RuntimeMcpController {
       teamPolicyResult.value,
       capability.riskClass,
     )
-    const forceApproval = args.forceApproval === true || capabilityWasMissing
+    const forceApproval =
+      args.forceApproval === true ||
+      capabilityWasMissing ||
+      isUnregisteredConnector ||
+      registeredRiskClass === undefined ||
+      capability.riskClass !== registeredRiskClass
 
     if (
       !forceApproval &&

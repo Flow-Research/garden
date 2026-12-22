@@ -24,7 +24,7 @@ An agent can act through direct tools, through codemode, and through connector t
 A Team can cap what any agent does for its members. The runtime loads the policies of every Team the acting user belongs to and combines them strictest-wins. The acting user is the chat owner, or the user who started the issue or automation run.
 
 - **Existence.** A tool exists only when the agent's permissions allow it and no applicable Team blocks its area, its connector, or its risk class. `evaluateRuntimeToolPermission` in `packages/agent-runtime/src/chat-permissions.ts` applies both, so a Team policy never grants a tool the agent lacks.
-- **Approval.** A connector call needs approval when trust resolution says `ask` or any applicable Team marks its risk class **Approval required**. A Team rule wins over the agent's `approval_overrides`. The request records `permission_request.team_id`, and that Team's current owner may decide it alongside `permissionManage` holders.
+- **Approval.** A connector call needs approval when trust resolution says `ask` or any applicable Team marks its risk class **Approval required**. A Team rule wins over the agent's `approval_overrides`. Unknown Executor tools are treated as destructive by Team policy. The request records `permission_request.team_id`, and that Team's current owner may decide it alongside `permissionManage` holders.
 
 [Teams](./teams.md#agent-policy-caps-what-agents-do-for-a-teams-members) describes the policy shape, the UI, and the approval routing.
 
@@ -60,12 +60,12 @@ Older planning documents used `ask_always`, `ask_on_risky`, and `never_ask`. Tho
 
 What changes when a tool's exposure changes:
 
-| Change                               | Grants                                                                   | Open requests              | Capability row |
-| ------------------------------------ | ------------------------------------------------------------------------ | -------------------------- | -------------- |
-| Risk class rises                     | Grants looser than the new default are reset to that default              | Approved reusable ones expire | Kept        |
-| Risk class drops                     | Kept                                                                      | Kept                        | Kept           |
-| Tool disappears from the connector    | Revoked for this workspace's agents                                       | Pending ones expire         | Kept           |
-| Connection or integration removed     | Revoked for this workspace's agents                                       | Pending ones expire         | Kept           |
+| Change                             | Grants                                                       | Open requests                 | Capability row |
+| ---------------------------------- | ------------------------------------------------------------ | ----------------------------- | -------------- |
+| Risk class rises                   | Grants looser than the new default are reset to that default | Approved reusable ones expire | Kept           |
+| Risk class drops                   | Kept                                                         | Kept                          | Kept           |
+| Tool disappears from the connector | Revoked for this workspace's agents                          | Pending ones expire           | Kept           |
+| Connection or integration removed  | Revoked for this workspace's agents                          | Pending ones expire           | Kept           |
 
 A reusable approval is honoured only while its `expiresAt` is in the future, and a pending request whose `expiresAt` has passed can no longer be approved. Capabilities are a global catalogue, so a risk rise resets every workspace's grants for the affected tools; removal and tool-disappearance cleanup only touch agents in the workspace that owns the connection.
 
@@ -75,12 +75,13 @@ A reusable approval is honoured only while its `expiresAt` is in the future, and
 
 Executor tool calls are resolved to their connector first and checked the same way. The preflight check fails closed:
 
-- **Unregistered Executor slugs** require approval — no tool runs without a Garden connector mapping.
+- **Unregistered Executor slugs** require approval — no tool runs without a Garden connector mapping. Their shared catalog row is generic; the exact connector and tool names stay in the scoped permission request.
 - **Missing capability rows** at call time require approval — a tool added after sync or from an unregistered source cannot run silently.
 - **Unparsed code references** (bracket/destructured/mixed calls the regex parser misses) require approval — the parser is not the enforcement boundary.
+- **Mixed calls** resume only after every approval for their outer tool-call ID is settled; one decision cannot release another pending capability action.
 - **Executor admin tools** (`policies.create`, `policies.update`, `policies.remove`) carry SDK `annotations.requiresApproval` and are gated through the same pause/resume mechanism.
 
-The model cannot self-approve an Executor tool pause. `ExecutorMcpSession.forwardModelResumeToOwner` returns `execution_forbidden`, and the model-facing `resume` tool never accepts an `action` or `content`. Chat message consent does not count. Garden does not yet serve the browser approval page that would record a human decision, so an Executor-level pause fails closed with `user_approval_unavailable` and the paused action does not run. The host declines the pause through the resume lifecycle before answering, so no approval lease stays open until its timeout. Garden's own approval cards above are unaffected.
+The model cannot self-approve an Executor tool pause. `ExecutorMcpSession.forwardModelResumeToOwner` returns `execution_forbidden`, and the model-facing `resume` tool never accepts an `action` or `content`. Chat message consent does not count. Garden does not yet serve the browser approval page that would record a human decision, so an Executor-level pause fails closed with `user_approval_unavailable` and the paused action does not run. The host declines consecutive pauses through the resume lifecycle; if a fourth pause remains, it is handed to the host's configured pause-cleanup lifecycle instead of being orphaned. Garden's own approval cards above are unaffected.
 
 An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
 

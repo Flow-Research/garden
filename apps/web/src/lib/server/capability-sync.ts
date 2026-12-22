@@ -185,13 +185,20 @@ const openCapabilityDb = Effect.fn('CapabilitySync.openDb')(function* () {
 })
 
 const loadWorkspaceAgentIds = Effect.fn('CapabilitySync.workspaceAgents')(
-  function* (db: Db, workspaceId: string) {
+  function* (db: Db, workspaceId: string, ownerUserId?: string) {
     const agents = yield* Effect.tryPromise({
       try: async () =>
         db
           .select({ id: schema.agent.id })
           .from(schema.agent)
-          .where(eq(schema.agent.workspaceId, workspaceId)),
+          .where(
+            and(
+              eq(schema.agent.workspaceId, workspaceId),
+              ownerUserId
+                ? eq(schema.agent.ownerUserId, ownerUserId)
+                : undefined,
+            ),
+          ),
       catch: (cause) =>
         new CapabilitySyncError({
           code: 'database_failed',
@@ -212,11 +219,19 @@ const loadWorkspaceAgentIds = Effect.fn('CapabilitySync.workspaceAgents')(
  */
 const revokeStaleCapabilityAccess = Effect.fn(
   'CapabilitySync.revokeStaleAccess',
-)(function* (staleCapabilityIds: string[], workspaceId: string) {
+)(function* (
+  staleCapabilityIds: string[],
+  workspaceId: string,
+  ownerUserId?: string,
+) {
   if (staleCapabilityIds.length === 0) return
 
   const db = yield* openCapabilityDb()
-  const workspaceAgentIds = yield* loadWorkspaceAgentIds(db, workspaceId)
+  const workspaceAgentIds = yield* loadWorkspaceAgentIds(
+    db,
+    workspaceId,
+    ownerUserId,
+  )
   if (workspaceAgentIds.length === 0) return
 
   yield* Effect.tryPromise({
@@ -259,7 +274,11 @@ const revokeStaleCapabilityAccess = Effect.fn(
  */
 export const revokeConnectorCapabilityAccess = Effect.fn(
   'CapabilitySync.revokeConnectorAccess',
-)(function* (args: { connectorId: string; workspaceId: string }) {
+)(function* (args: {
+  connectorId: string
+  workspaceId: string
+  ownerUserId?: string
+}) {
   const db = yield* openCapabilityDb()
   // Callers may pass either a Garden connector id (`gmail`) or the Executor
   // integration slug (`google_gmail`) the client uses. Capability rows are
@@ -285,6 +304,7 @@ export const revokeConnectorCapabilityAccess = Effect.fn(
   yield* revokeStaleCapabilityAccess(
     capabilities.map((capability) => capability.id),
     args.workspaceId,
+    args.ownerUserId,
   )
 })
 

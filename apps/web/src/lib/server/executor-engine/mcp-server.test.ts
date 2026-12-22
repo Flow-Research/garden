@@ -12,7 +12,16 @@ import { boundExecutionEngine } from './output-bound'
 const withMcpClient = async (
   engine: ExecutionEngine<never>,
   run: (client: Client) => Promise<void>,
-  options?: { browserApprovalAvailable?: boolean },
+  options?: {
+    browserApprovalAvailable?: boolean
+    pausedExecutionLeaseMs?: number
+    pausedExecutionHooks?: {
+      onExecutionPaused: (
+        executionId: string,
+        deadline: unknown,
+      ) => Effect.Effect<void>
+    }
+  },
 ) => {
   const server = await Effect.runPromise(
     createExecutorMcpServer({
@@ -218,5 +227,62 @@ describe('Garden Executor MCP tool surface', () => {
     )
     // The blocked action is declined, not left waiting for the lease timeout.
     expect(resumeResponses).toEqual([{ action: 'decline' }])
+  })
+
+  it('hands a fourth consecutive pause to the configured cleanup lease', async () => {
+    const resumeResponses: Array<{ executionId: string; action: string }> = []
+    const pausedExecutionIds: string[] = []
+    let resumeCount = 0
+    const engine: ExecutionEngine<never> = {
+      ...makeBehaviorEngine(),
+      executeWithPause: () =>
+        Effect.succeed({
+          status: 'paused',
+          execution: pausedExecution('exec_initial'),
+        }),
+      resume: (executionId, response) => {
+        resumeCount += 1
+        resumeResponses.push({ executionId, action: response.action })
+        return Effect.succeed(
+          resumeCount < 5
+            ? {
+                status: 'paused' as const,
+                execution: pausedExecution(`exec_${resumeCount}`),
+              }
+            : {
+                status: 'completed' as const,
+                result: { result: { executionId } },
+              },
+        )
+      },
+    }
+    await withMcpClient(
+      boundExecutionEngine(engine),
+      async (client) => {
+        const execution = await client.callTool({
+          name: 'execute',
+          arguments: { code: 'send' },
+        })
+        expect(execution.isError).toBe(true)
+        expect(execution.structuredContent).toMatchObject({
+          status: 'user_approval_unavailable',
+        })
+      },
+      {
+        browserApprovalAvailable: false,
+        pausedExecutionLeaseMs: 1,
+        pausedExecutionHooks: {
+          onExecutionPaused: (executionId) => {
+            pausedExecutionIds.push(executionId)
+            return Effect.void
+          },
+        },
+      },
+    )
+    expect(resumeResponses).toHaveLength(4)
+    expect(resumeResponses.every(({ action }) => action === 'decline')).toBe(
+      true,
+    )
+    expect(pausedExecutionIds).toEqual(['exec_4'])
   })
 })

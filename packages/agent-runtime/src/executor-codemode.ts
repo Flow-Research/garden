@@ -104,10 +104,15 @@ function inputCode(input: unknown): string | null {
 export function extractExecutorToolRefsFromInput(
   input: unknown,
 ): ExecutorToolRef[] {
-  if (typeof input === 'string') return extractExecutorToolRefs(input)
+  if (typeof input === 'string') {
+    return extractExecutorToolRefs(stripNonExecutableTokens(input))
+  }
   if (input && typeof input === 'object') {
     const code = inputCode(input)
-    const direct = code === null ? [] : extractExecutorToolRefs(code)
+    const direct =
+      code === null
+        ? []
+        : extractExecutorToolRefs(stripNonExecutableTokens(code))
     return direct.length > 0
       ? direct
       : extractExecutorToolRefs(serializedInput(input))

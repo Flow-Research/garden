@@ -11,7 +11,10 @@ import {
   type TeamAgentArea,
   type TeamPolicyToolTarget,
 } from '@garden/core/teams/agent-policy'
-import { extractExecutorToolRefsFromInput } from './executor-codemode'
+import {
+  extractExecutorToolRefsFromInput,
+  mentionsUnparsedExecutorTools,
+} from './executor-codemode'
 import { EXECUTOR_TOOL_KEY_PREFIX } from './runtime-mcp-controller'
 
 const GITHUB_HOSTED_TOOL_PREFIX = 'tool_githubmcp_'
@@ -154,12 +157,21 @@ export function evaluateExecutorCallTeamPolicy(
   teamPolicy: EffectiveTeamAgentPolicy,
   input: unknown,
 ): ToolPermissionDecision {
-  for (const ref of extractExecutorToolRefsFromInput(input)) {
+  const refs = extractExecutorToolRefsFromInput(input)
+  if (mentionsUnparsedExecutorTools(input)) {
+    const decision = evaluateTeamToolPolicy(teamPolicy, {
+      area: 'connections',
+      connectorId: null,
+      riskClass: 'destructive',
+    })
+    if (!decision.allowed) return decision
+  }
+  for (const ref of refs) {
     const connector = getConnectorByExecutorSlug(ref.executorSlug)
     const decision = evaluateTeamToolPolicy(teamPolicy, {
       area: 'connections',
       connectorId: connector?.id ?? null,
-      riskClass: connector?.tools[ref.tool]?.riskClass ?? null,
+      riskClass: connector?.tools[ref.tool]?.riskClass ?? 'destructive',
     })
     if (!decision.allowed) return decision
   }

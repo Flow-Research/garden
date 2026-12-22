@@ -137,4 +137,13 @@ describe('Team policy tool gate', () => {
         .allowed,
     ).toBe(true)
   })
+
+  it('blocks unknown Executor tools when a Team blocks destructive actions', () => {
+    const policy = teamPolicy({ blocked_risk_classes: ['destructive'] })
+    expect(
+      evaluateExecutorCallTeamPolicy(policy, {
+        code: 'await tools.custom_crm.user.main.get_record({})',
+      }).allowed,
+    ).toBe(false)
+  })
 })

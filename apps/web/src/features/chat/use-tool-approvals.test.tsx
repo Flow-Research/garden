@@ -57,6 +57,8 @@ describe('useToolApprovals', () => {
     vi.clearAllMocks()
     mocks.resolveToolApproval.mockResolvedValue({
       toolCallIds: ['call-1'],
+      deniedToolCallIds: [],
+      pendingToolCallIds: [],
       settledToolCalls: [],
       expiredToolCallIds: [],
     })
@@ -114,6 +116,8 @@ describe('useToolApprovals', () => {
     // Another approver denied call-2 while this click approved the group.
     mocks.resolveToolApproval.mockResolvedValue({
       toolCallIds: ['call-1'],
+      deniedToolCallIds: [],
+      pendingToolCallIds: [],
       settledToolCalls: [{ approved: false, toolCallId: 'call-2' }],
       expiredToolCallIds: [],
     })
@@ -145,5 +149,38 @@ describe('useToolApprovals', () => {
       id: 'approval-2',
       approved: false,
     })
+  })
+
+  it('does not answer a call while another capability approval is pending', async () => {
+    mocks.resolveToolApproval.mockResolvedValue({
+      toolCallIds: [],
+      deniedToolCallIds: [],
+      pendingToolCallIds: ['call-1'],
+      settledToolCalls: [],
+      expiredToolCallIds: [],
+    })
+    const addToolApprovalResponse = vi.fn()
+    const { result } = renderHook(
+      () =>
+        useToolApprovals({
+          sessionId: 'thread-1',
+          messages: [],
+          addToolApprovalResponse,
+          continueAfterGardenApproval: vi.fn(),
+        }),
+      { wrapper },
+    )
+    await act(async () => {
+      await result.current.handleResolveToolApproval(
+        {
+          approvalIds: ['approval-1'],
+          toolCallIds: ['call-1'],
+        } as ApprovalGroup,
+        true,
+      )
+    })
+    expect(addToolApprovalResponse).not.toHaveBeenCalled()
+    expect(result.current.resolvedApprovalIds).toEqual([])
+    expect(result.current.resolvingToolCallIds).toEqual([])
   })
 })

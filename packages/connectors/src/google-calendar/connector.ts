@@ -49,7 +49,7 @@ export default defineConnector({
       requiredScopes: [calendarEventsScope],
     },
     'calendar.events.delete': {
-      riskClass: 'write',
+      riskClass: 'destructive',
       requiredScopes: [calendarEventsScope],
     },
     // Friendly-name aliases that the sync might produce
@@ -70,7 +70,7 @@ export default defineConnector({
       requiredScopes: [calendarEventsScope],
     },
     delete_event: {
-      riskClass: 'write',
+      riskClass: 'destructive',
       requiredScopes: [calendarEventsScope],
     },
   },
