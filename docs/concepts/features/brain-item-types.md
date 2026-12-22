@@ -61,7 +61,7 @@ An approved decision can exist before its snapshot. Publication adds a second `H
 
 Server code uses `unlinkItems` to remove the edge that matches the source, target, and label in a workspace. Both nodes and all other links remain intact. A retry returns `removed: false` once the edge is gone. Removal skips type validation, and agent tools have no access to this operation.
 
-Agent tools cannot write the 13 listed names. They can write an unlisted name when the endpoint type pair is not covered, or when one endpoint has no core type. `brain_neighborhood` can return one exact relationship name in one direction. It applies the same tenant and scope filters as the regular neighborhood read.
+Agent tools cannot write the 13 listed names. They can write an unlisted name when the endpoint type pair is not covered, or when one endpoint has no core type. `brain_neighborhood` can return one exact relationship name in one direction. It applies the same tenant and scope filters as the regular neighborhood read. Each returned item body is capped at 4,000 characters per call; `bodyOffset` selects the starting character, and the page reports `bodyOffset`, `bodyLength`, and `nextBodyOffset` when a longer document needs another read.
 
 Future custom types can use a registry entry with a namespaced id, version, field schema, owner, and validation rules. C2 does not add that registry.
 

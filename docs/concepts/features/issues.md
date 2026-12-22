@@ -112,7 +112,9 @@ A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores
 
 Inbox uses one Postgres snapshot to find active notifications and archive stale ones. This keeps a change in [Team access](./teams.md#team-members-work-the-whole-team-board) during a refresh from marking a hidden mention as read. If a concurrent update causes a serialization failure, Inbox retries the entire refresh once with a fresh snapshot. After the transaction commits, Inbox checks current access again before returning saved notifications.
 
-The Inbox selects [Brain proposals](./brain-write-approval.md) for the assigned reviewer before applying the 100-proposal limit. A stored Decision card contains no claim or supporting passage. Garden checks current access to the Meeting and its linked notes before showing the card or counting it as unread. Approval keeps the card visible until the publisher saves the Decision and all approved links. Rejection archives it immediately.
+The Inbox selects [Brain proposals](./brain-write-approval.md) for the assigned reviewer before applying the 100-proposal limit. A stored Decision card contains no claim or supporting passage. Garden checks current access to the Meeting and its linked notes before showing the card or counting it as unread. Approval keeps the card visible until the publisher saves the Decision and all approved links. Rejection archives it immediately. Single-item and bulk archive skip active Decision cards, stale reconciliation keeps them unarchived, and a refresh restores a Decision card that an older client archived early. Hidden Decision cards do not consume the 100-card list limit: the query pages past them until it returns enough visible cards.
+
+A saved notes change supersedes pending proposals for that Document only when their stored `sourceDocumentRevision` is missing or differs from the revision the save wrote. Pending proposals already checked against that saved revision stay reviewable.
 
 ## The UI polls active runs and listens for issue events
 
