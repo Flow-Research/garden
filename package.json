@@ -165,7 +165,7 @@
       "@executor-js/plugin-openapi@1.5.40": "patches/@executor-js__plugin-openapi@1.5.40.patch",
       "better-auth@1.7.16": "patches/better-auth@1.7.16.patch",
       "@helix-db/helix-db@4.1.0": "patches/@helix-db__helix-db@4.1.0.patch",
-      "mammoth@1.12.0": "patches/mammoth@1.12.0.patch",
+      "mammoth@1.12.3": "patches/mammoth@1.12.3.patch",
       "@xmldom/xmldom@0.8.15": "patches/@xmldom__xmldom@0.8.15.patch"
     }
   }
