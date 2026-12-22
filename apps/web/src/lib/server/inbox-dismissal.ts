@@ -1,7 +1,11 @@
-import { and, eq, inArray, ne } from 'drizzle-orm'
+import { and, eq, inArray, ne, notInArray, or } from 'drizzle-orm'
 import { getDb, schema } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
-import { computeVisibleInboxItemKeys } from './inbox-compute'
+import {
+  activeDecisionProposals,
+  computeVisibleInboxItemKeys,
+  proposalKey,
+} from './inbox-compute'
 
 type DismissArgs = {
   workspaceId: string
@@ -29,8 +33,22 @@ async function updateInboxThread(args: DismissArgs & { archive: boolean }) {
       ),
     )
   if (!target) return 'missing' as const
-  if (args.archive && target.type === 'meeting_approval')
-    return 'decision_required' as const
+  if (args.archive) {
+    if (target.type === 'meeting_approval') return 'decision_required' as const
+    if (target.type === 'brain_proposal') {
+      const [activeDecision] = await db
+        .select({ id: schema.brainWriteProposal.id })
+        .from(schema.brainWriteProposal)
+        .where(
+          and(
+            activeDecisionProposals(args.workspaceId, args.userId),
+            eq(proposalKey, args.itemKey),
+          ),
+        )
+        .limit(1)
+      if (activeDecision) return 'decision_required' as const
+    }
+  }
 
   const threadFilter = target.issueId
     ? eq(schema.inboxItem.issueId, target.issueId)
@@ -100,6 +118,16 @@ export async function archiveInboxItems(args: {
         eq(schema.inboxItem.recipientType, 'member'),
         eq(schema.inboxItem.recipientId, args.userId),
         ne(schema.inboxItem.type, 'meeting_approval'),
+        or(
+          ne(schema.inboxItem.type, 'brain_proposal'),
+          notInArray(
+            schema.inboxItem.itemKey,
+            db
+              .select({ key: proposalKey })
+              .from(schema.brainWriteProposal)
+              .where(activeDecisionProposals(args.workspaceId, args.userId)),
+          ),
+        ),
         inArray(schema.inboxItem.itemKey, args.itemKeys),
       ),
     )

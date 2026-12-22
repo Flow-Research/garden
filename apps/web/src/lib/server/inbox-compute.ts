@@ -453,7 +453,7 @@ function pendingMeetingApprovals(
     .where(eq(requests.status, 'pending'))
 }
 
-const activeProposals = (workspaceId: string, userId: string) =>
+export const activeProposals = (workspaceId: string, userId: string) =>
   and(
     eq(schema.brainWriteProposal.workspaceId, workspaceId),
     eq(schema.brainWriteProposal.assignedReviewerId, userId),
@@ -470,7 +470,13 @@ const activeProposals = (workspaceId: string, userId: string) =>
     ),
   )
 
-const proposalKey = sql<string>`'brain_proposal:' || ${schema.brainWriteProposal.id}`
+export const activeDecisionProposals = (workspaceId: string, userId: string) =>
+  and(
+    activeProposals(workspaceId, userId),
+    eq(schema.brainWriteProposal.proposalType, 'decision'),
+  )
+
+export const proposalKey = sql<string>`'brain_proposal:' || ${schema.brainWriteProposal.id}`
 
 // Stored decision cards have no source content. Even a stale card left by
 // failed reconciliation must pass the live source check before it can show it.
@@ -575,10 +581,13 @@ async function loadInboxScope(args: {
     .select({ id: schema.issue.id })
     .from(schema.issue)
     .where(issueFilter)
-  const recipientFilter = and(
+  const recipientScope = and(
     eq(schema.inboxItem.workspaceId, workspaceId),
     eq(schema.inboxItem.recipientType, 'member'),
     eq(schema.inboxItem.recipientId, userId),
+  )
+  const recipientFilter = and(
+    recipientScope,
     eq(schema.inboxItem.archived, false),
   )
   const pending = pendingMeetingApprovals(db, args).as('pending_meetings')
@@ -614,6 +623,7 @@ async function loadInboxScope(args: {
     manager,
     issueFilter,
     visibleIssueIds,
+    recipientScope,
     recipientFilter,
     itemFilter,
   }
@@ -1176,12 +1186,39 @@ async function persistInboxSourceItems(
       ),
     ),
     sql`${schema.inboxItem.itemKey} <> all(${sql.param(keepKeys)}::text[])`,
+    // The source list is capped; an older active proposal still owns its card.
+    notInArray(
+      schema.inboxItem.itemKey,
+      db
+        .select({ key: proposalKey })
+        .from(schema.brainWriteProposal)
+        .where(activeProposals(workspaceId, userId)),
+    ),
   )
 
   await db
     .update(schema.inboxItem)
     .set({ archived: true, read: true, updatedAt: now })
     .where(staleFilter)
+  // Active decisions stay visible until publication succeeds. A stale client
+  // or reconciliation pass must not leave a decision card archived.
+  await db
+    .update(schema.inboxItem)
+    .set({ archived: false, updatedAt: now })
+    .where(
+      and(
+        scope.recipientScope,
+        eq(schema.inboxItem.type, 'brain_proposal'),
+        eq(schema.inboxItem.archived, true),
+        inArray(
+          schema.inboxItem.itemKey,
+          db
+            .select({ key: proposalKey })
+            .from(schema.brainWriteProposal)
+            .where(activeDecisionProposals(workspaceId, userId)),
+        ),
+      ),
+    )
   // Losing the reviewer role only hides a card, so promotion restores it. A
   // request that is no longer pending retires this recipient's card; claiming
   // a decision archives every recipient's card at once.
@@ -1210,53 +1247,78 @@ async function persistInboxSourceItems(
     )
 }
 
+function isDecisionCard(item: InboxItem): boolean {
+  return (
+    item.type === 'brain_proposal' && item.details?.proposal_type === 'decision'
+  )
+}
+
+async function readNewestInboxItems(
+  scope: InboxScope,
+  approvals: boolean,
+  limit: number,
+): Promise<InboxItem[]> {
+  const { db, itemFilter } = scope
+  if (approvals) {
+    const rows = await db
+      .select()
+      .from(schema.inboxItem)
+      .where(and(itemFilter, eq(schema.inboxItem.type, 'meeting_approval')))
+      .orderBy(desc(schema.inboxItem.activityAt), desc(schema.inboxItem.id))
+      .limit(limit)
+    return rows.map(rowToInboxItem)
+  }
+  // Hidden decision cards still have stored rows. Page past them so they do
+  // not consume the visible list budget.
+  const pageSize = Math.max(100, limit)
+  const visible: InboxItem[] = []
+  for (let offset = 0; visible.length < limit; offset += pageSize) {
+    const rows = await db
+      .select()
+      .from(schema.inboxItem)
+      .where(and(itemFilter, ne(schema.inboxItem.type, 'meeting_approval')))
+      .orderBy(desc(schema.inboxItem.activityAt), desc(schema.inboxItem.id))
+      .offset(offset)
+      .limit(pageSize)
+    if (rows.length === 0) break
+    const items = rows.map(rowToInboxItem)
+    const details = await decisionDetails(
+      db,
+      scope,
+      items.filter(isDecisionCard).map((item) => item.id),
+    )
+    for (const item of items) {
+      if (isDecisionCard(item)) {
+        const live = details.get(item.id)
+        if (live)
+          visible.push({
+            ...item,
+            ...live,
+            details: { ...item.details, ...live.details },
+          })
+      } else {
+        visible.push(item)
+      }
+      if (visible.length >= limit) break
+    }
+    if (rows.length < pageSize || visible.length >= limit) break
+  }
+  return visible
+}
+
 async function readInboxItems(
   scope: InboxScope,
   limit = 100,
 ): Promise<InboxItem[]> {
-  const { db, itemFilter } = scope
-  const newest = (approvals: boolean) =>
-    db
-      .select()
-      .from(schema.inboxItem)
-      .where(
-        and(
-          itemFilter,
-          approvals
-            ? eq(schema.inboxItem.type, 'meeting_approval')
-            : ne(schema.inboxItem.type, 'meeting_approval'),
-        ),
-      )
-      .orderBy(desc(schema.inboxItem.activityAt))
-      .limit(limit)
   // Meeting approvals get their own budget, so a Calendar backfill cannot
   // push every other notification out of the list.
-  const [approvals, others] = await Promise.all([newest(true), newest(false)])
-
-  const items = [...approvals, ...others]
-    .sort((a, b) => b.activityAt.getTime() - a.activityAt.getTime())
-    .map(rowToInboxItem)
-  const decisions = items.filter(
-    (item) =>
-      item.type === 'brain_proposal' &&
-      item.details?.proposal_type === 'decision',
+  const [approvals, others] = await Promise.all([
+    readNewestInboxItems(scope, true, limit),
+    readNewestInboxItems(scope, false, limit),
+  ])
+  return [...approvals, ...others].sort(
+    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
   )
-  const details = await decisionDetails(
-    db,
-    scope,
-    decisions.map((item) => item.id),
-  )
-  return items.flatMap((item) => {
-    if (
-      item.type !== 'brain_proposal' ||
-      item.details?.proposal_type !== 'decision'
-    )
-      return [item]
-    const live = details.get(item.id)
-    return live
-      ? [{ ...item, ...live, details: { ...item.details, ...live.details } }]
-      : []
-  })
 }
 
 /** Reads saved notifications with the recipient's current Team access. */
