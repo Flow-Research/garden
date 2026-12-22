@@ -82,7 +82,8 @@ const proposalRow = () => ({
 })
 
 function fakeDb(
-  row: Omit<ReturnType<typeof proposalRow>, 'scope'> & {
+  row: Omit<ReturnType<typeof proposalRow>, 'scope' | 'assignedReviewerId'> & {
+    assignedReviewerId: string | null
     scope: { kind: 'org' } | { kind: 'user'; userId: string }
   },
   options: {

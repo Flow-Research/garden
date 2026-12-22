@@ -137,15 +137,27 @@ it('repeats the reset without changing counts, trial IDs or the eval account', a
         query: 'fixture',
         scope: { teamIds: [], userId: null },
       })
+      const proposalId = randomUUID()
       await tx.insert(schema.brainWriteProposal).values({
+        id: proposalId,
         workspaceId: original.workspaceId,
         runId: 'fixture',
         operationKey: 'fixture',
         claimHash: 'fixture',
         claim: 'fixture',
-        kind: 'note',
+        proposalType: 'decision',
+        kind: 'decision',
+        status: 'approved',
+        approvedVersion: 0,
+        publishStatus: 'pending',
         confidence: 1,
         scope: { kind: 'org' },
+      })
+      await tx.insert(schema.brainPublishJob).values({
+        workspaceId: original.workspaceId,
+        proposalId,
+        operationKey: 'fixture',
+        approvedVersion: 0,
       })
     })
 
@@ -205,9 +217,8 @@ const BLOCKING_FOREIGN_KEYS = [
   'agent_proposal_request_agent_id_agent_id_fk',
   'agent_proposal_request_pending_agent_id_agent_id_fk',
   'automation_project_workspace_fk',
-  'brain_retrieval_workspace_id_organization_id_fk',
-  'brain_publish_job_proposal_id_brain_write_proposal_id_fk',
   'brain_publish_job_workspace_id_organization_id_fk',
+  'brain_retrieval_workspace_id_organization_id_fk',
   'brain_write_proposal_workspace_id_organization_id_fk',
   'connection_grant_agent_id_agent_id_fk',
   'document_version_document_id_document_id_fk',

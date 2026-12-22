@@ -160,7 +160,10 @@ export const resolveBrainProposal = async ({
       ),
     )
     if (EffectResult.isFailure(sourceResult)) {
-      return json({ error: 'The source meeting notes changed or are unavailable' }, 403)
+      return json(
+        { error: 'The source meeting notes changed or are unavailable' },
+        403,
+      )
     }
     const linkTargets = [
       { id: row.links?.decidedByItemId, type: 'person' },
