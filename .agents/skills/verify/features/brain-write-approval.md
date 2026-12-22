@@ -22,4 +22,6 @@ Use the local Garden stack with local Postgres and Brain services. Create one wo
 
 13. Submit a live meeting finding with no run owner. Check membership, evidence and notes access, including a non-reader and an explicit null reviewer. Replay with the same finding key and different wording. Confirm one pending row and no reassignment or publication.
 
+14. Route a second test-only destination through the registry. Confirm stale versions, changed evidence and denied destination permissions prevent its write. Confirm the valid handler receives the approval and operation key without invoking Decision publication.
+
 Record `PASS`, `FAIL`, or `INCONCLUSIVE` for each path. A mocked Brain cannot prove the no-partial-search guarantee; use the local Brain integration path for that case. If the test runner cannot spawn workers, record that environment limitation separately rather than treating it as a product pass.

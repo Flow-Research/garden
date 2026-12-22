@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import type { BrainShape } from '@garden/brain/services/brain'
 import type { Db } from '@/lib/server/db'
-import { publishBrainDecision } from './publish'
+import { publishApprovedProposal } from './publish'
 
 export const BRAIN_PUBLISH_DEFAULTS = {
   batchSize: 25,
@@ -43,7 +43,7 @@ export const drainBrainPublishJobs = async (input: {
   const jobs = await claimJobs(input.db, token, input.workspaceId)
   let published = 0
   for (const job of jobs) {
-    const result = await publishBrainDecision({
+    const result = await publishApprovedProposal({
       ...input,
       jobId: job.id,
       leaseToken: job.leaseToken,

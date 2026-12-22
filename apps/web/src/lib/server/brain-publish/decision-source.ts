@@ -5,7 +5,10 @@ import { readMeetingProposalSource } from '@garden/brain/services/write-back'
 import { Effect } from 'effect'
 import type { schema } from '../db'
 
-type Proposal = typeof schema.brainWriteProposal.$inferSelect
+type Proposal = Omit<
+  typeof schema.brainWriteProposal.$inferSelect,
+  'proposalType'
+>
 
 /** Resolves the live audience without exposing stored claims after access changes. */
 export const readProposalSource = (
@@ -28,7 +31,7 @@ export const readProposalSource = (
       proposal.assignedReviewerId !== viewer.userId ||
       !canViewScope(proposal.scope, viewer)
     ) {
-      return yield* Effect.fail(new Error('Decision source is unavailable'))
+      return yield* Effect.fail(new Error('Meeting source is unavailable'))
     }
     const source = yield* readMeetingProposalSource({
       brain,

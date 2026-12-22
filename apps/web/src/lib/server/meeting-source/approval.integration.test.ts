@@ -8,6 +8,11 @@ import { createBrainWriteBackTools } from '@garden/agent-runtime/src/brain-write
 import { bindAppEnv, type AppEnv } from '@/lib/server/env'
 import type { AppRequestContext } from '@/lib/server/context'
 import { resolveBrainProposal } from '@/routes/api/brain/proposals/$id/resolve'
+import {
+  dispatchPublication,
+  publishers,
+  type PublisherRegistry,
+} from '../brain-publish/publishers'
 import { drainBrainPublishJobs } from '../brain-publish/drain'
 import { randomUUID } from 'node:crypto'
 import { membersScope, orgScope } from '@garden/brain/domain/scope'
@@ -202,6 +207,95 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           .from(brainPublishJob)
           .where(eq(brainPublishJob.workspaceId, f.workspaceId)),
       ).toHaveLength(0)
+    })
+
+    it('routes a second destination through source, version and destination checks', async () => {
+      const f = await ready(database.db)
+      const meeting = await f.meeting()
+      const notes = await f.document()
+      if (!meeting || !notes?.revision) throw new Error('Missing source')
+      const id = randomUUID()
+      const decidedAt = new Date()
+      const [row] = await f.db
+        .insert(brainWriteProposal)
+        .values({
+          workspaceId: f.workspaceId,
+          runId: id,
+          claimHash: id,
+          operationKey: id,
+          proposalType: 'decision',
+          kind: 'decision',
+          claim: 'Use blue',
+          confidence: 1,
+          sourceMeetingItemId: meeting.id,
+          sourceDocumentKey: `gdrive:${f.fileId}`,
+          sourceDocumentRevision: notes.revision,
+          supportingPassage: 'Decisions',
+          assignedReviewerId: f.ada.id,
+          scope: orgScope(),
+          status: 'approved',
+          decidedBy: f.ada.id,
+          decidedAt,
+          approvedVersion: 0,
+          publishStatus: 'pending',
+        })
+        .returning()
+      if (!row) throw new Error('Missing proposal')
+      const validate = vi.fn(() => Effect.void)
+      const publish = vi.fn(() => Effect.void)
+      const decision = vi.fn(
+        publishers.decision.publish.bind(publishers.decision),
+      )
+      const registry: PublisherRegistry<'decision' | 'test-destination'> = {
+        decision: { ...publishers.decision, publish: decision },
+        'test-destination': { validate, publish },
+      }
+      const input = {
+        db: f.db,
+        brain: f.brain,
+        viewer: { userId: f.ada.id, teamIds: new Set<string>() },
+        proposal: { ...row, proposalType: 'test-destination' as const },
+        decidedBy: f.ada.id,
+        decidedAt,
+        approvedVersion: 0,
+        operationKey: id,
+      }
+      for (const invalid of [
+        { ...input, approvedVersion: 1 },
+        {
+          ...input,
+          proposal: { ...input.proposal, sourceDocumentRevision: 'stale' },
+        },
+      ]) {
+        expect(
+          (await Effect.runPromiseExit(dispatchPublication(registry, invalid)))
+            ._tag,
+        ).toBe('Failure')
+      }
+      expect(validate).not.toHaveBeenCalled()
+      const denied = {
+        ...registry,
+        'test-destination': {
+          publish,
+          validate: () => Effect.fail(new Error('Destination denied')),
+        },
+      }
+      expect(
+        (await Effect.runPromiseExit(dispatchPublication(denied, input)))._tag,
+      ).toBe('Failure')
+      expect(publish).not.toHaveBeenCalled()
+      await Effect.runPromise(dispatchPublication(registry, input))
+      expect(validate).toHaveBeenCalledBefore(publish)
+      expect(publish).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          operationKey: id,
+          approvedVersion: 0,
+          decidedBy: f.ada.id,
+          decidedAt,
+          source: expect.objectContaining({ scope: notes.scope }),
+        }),
+      )
+      expect(decision).not.toHaveBeenCalled()
     })
 
     it('takes an org-only issue proposal from an approved snapshot through human approval and publication', async () => {

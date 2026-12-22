@@ -76,6 +76,8 @@ Garden checks the source Meeting and notes Document access and revision again be
 
 The proposal and publish job are committed in one Postgres transaction. Brain writes occur through the publisher and use a stable operation identity so retries create one decision and one set of links. The publisher locks the notes file before the job row, checks workspace membership and reads the live source. It links a hidden Decision without claim text. A single Helix write checks the source revisions, the notes attachment and all approved links before adding the text, embedding, current audience and original approval time. A personal decision stays personal. Failed attempts can reuse the hidden item without deleting a completed decision.
 
+The worker dispatches by the stored proposal type through `publishers` in `apps/web/src/lib/server/brain-publish/publishers.ts`. Each registered destination validates its permissions and writes the approved version using the supplied transaction and stable operation key. Only the Decision publisher writes Brain items and relationships. The registry requires a handler for every meeting proposal type. Ordinary knowledge retains its own write policy.
+
 The publisher saves the job result, clears its lease and updates the proposal in one Postgres transaction. A temporary service failure, including an interrupted Helix response body, schedules another attempt in five minutes. A malformed response, changed source, revoked access or invalid link stops automatic retries. The reviewer can retry an available failed decision immediately unless another publisher already holds its lease.
 
 ## How to verify it
@@ -90,6 +92,4 @@ Proof must cover high-confidence decisions, unknown kinds, reviewer assignment, 
   approval and publication.
 - Check that a link failure leaves the claim out of search and that a retry
   publishes the same item with the original approval time.
-- Keep the approval record generic so C8 can publish Tasks through the same
-  review contract. C8 still needs to add its Task discriminator, task-specific
-  fields, and task publication job/dispatcher.
+- C8 adds Task storage and validation, its Inbox fields and a Task publisher to the registry. The shared job, version checks, lease and retry handling apply to each registered destination.

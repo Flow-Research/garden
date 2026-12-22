@@ -1,0 +1,130 @@
+import { DateTime, Effect } from 'effect'
+import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
+import type { ScopeViewer } from '@garden/brain/domain/scope'
+import type { BrainShape } from '@garden/brain/services/brain'
+import type { Db, schema } from '@/lib/server/db'
+import { checkDecisionLinks, readProposalSource } from './decision-source'
+
+type Row = typeof schema.brainWriteProposal.$inferSelect
+type Destination = Exclude<Row['proposalType'], 'knowledge'>
+type Proposal<K extends string> = Omit<Row, 'proposalType'> & {
+  proposalType: K
+}
+type Source = Effect.Success<ReturnType<typeof readProposalSource>>
+type Review<K extends string> = {
+  db: Db
+  brain: BrainShape
+  viewer: ScopeViewer
+  proposal: Proposal<K>
+}
+type Approval<K extends string> = Review<K> & {
+  operationKey: string
+  approvedVersion: number
+  decidedBy: string
+  decidedAt: Date
+}
+
+/** Each destination owns its permissions and writes. Review, evidence and job leases are shared. */
+export type PublisherRegistry<K extends string = Destination> = {
+  [P in K]: {
+    validate: (
+      input: Review<P> & { source: Source },
+    ) => Effect.Effect<unknown, unknown>
+    publish: (
+      input: Approval<P> & { source: Source },
+    ) => Effect.Effect<void, unknown>
+  }
+}
+
+/** Every meeting proposal type in storage must supply a publisher. */
+export const publishers: PublisherRegistry = {
+  decision: {
+    validate: ({ brain, proposal, viewer }) =>
+      checkDecisionLinks(brain, proposal, viewer),
+    publish: ({ brain, proposal, source, decidedBy, decidedAt }) =>
+      Effect.gen(function* () {
+        if (!source.meeting.revision)
+          return yield* Effect.fail(
+            new Error('Meeting revision is unavailable'),
+          )
+        const tenantId = WorkspaceId.make(proposal.workspaceId)
+        const actor = { _tag: 'Human' as const, userId: decidedBy }
+        const identity = {
+          tenantId,
+          kind: Kind.make('decision'),
+          type: 'decision' as const,
+          canonical: { type: 'brain_write_proposal', value: proposal.id },
+        }
+        // A retry reuses the linked node. The claim is written only by the
+        // conditional final write, so a failed attempt needs no destructive cleanup.
+        const decision = yield* brain.addItem(
+          {
+            ...identity,
+            label: '',
+            scope: { kind: 'user', userId: decidedBy },
+            origin: { actor, at: DateTime.makeUnsafe(decidedAt) },
+          },
+          'return',
+        )
+        const decidedByItemId = proposal.links?.decidedByItemId ?? null
+        const aboutProjectItemId = proposal.links?.aboutProjectItemId ?? null
+        for (const [edge, target] of [
+          ['DECIDED_IN', source.meeting.id],
+          ['DECIDED_BY', decidedByItemId],
+          ['ABOUT', aboutProjectItemId],
+        ] as const) {
+          if (target === null) continue
+          yield* brain.linkItems({
+            tenantId,
+            from: decision.id,
+            to: ItemId.make(target),
+            edge,
+            actor,
+          })
+        }
+        yield* brain.addText({
+          ...identity,
+          actor,
+          scope: source.scope,
+          body: proposal.claim,
+          label: proposal.claim.slice(0, 80),
+          publishDecision: {
+            id: decision.id,
+            approvedAt: decidedAt,
+            meetingId: source.meeting.id,
+            meetingRevision: source.meeting.revision,
+            documentId: source.document.id,
+            documentRevision: source.documentRevision,
+            decidedByItemId,
+            aboutProjectItemId,
+          },
+        })
+      }),
+  },
+}
+
+/** Recheck the approved version, audience and destination before any external write. */
+export function dispatchPublication<K extends string>(
+  registry: PublisherRegistry<K>,
+  input: Approval<NoInfer<K>>,
+) {
+  return Effect.gen(function* () {
+    const { proposal, brain, viewer, approvedVersion, decidedBy, decidedAt } =
+      input
+    const publisher = registry[proposal.proposalType]
+    if (
+      !publisher ||
+      proposal.status !== 'approved' ||
+      proposal.reviewVersion !== approvedVersion ||
+      proposal.approvedVersion !== approvedVersion ||
+      proposal.decidedBy !== decidedBy ||
+      viewer.userId !== decidedBy ||
+      proposal.decidedAt?.getTime() !== decidedAt.getTime()
+    )
+      return yield* Effect.fail(new Error('Approval is unavailable'))
+    const source = yield* readProposalSource(brain, proposal, viewer)
+    const context = { ...input, source }
+    yield* publisher.validate(context)
+    yield* publisher.publish(context)
+  })
+}

@@ -1,15 +1,14 @@
 import { and, eq, gt, sql } from 'drizzle-orm'
-import { Cause, DateTime, Effect, Exit } from 'effect'
+import { Cause, Effect, Exit } from 'effect'
 import { HttpClientError } from 'effect/unstable/http'
 import type { BrainShape } from '@garden/brain/services/brain'
-import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { EmbedError, HelixError, WriteConflict } from '@garden/brain/errors'
 import { decisionNotesFileId } from '@garden/brain/services/write-back'
 import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import { archiveInboxItemsByKey } from '@garden/db/inbox'
 import { lockNotesFile } from '@garden/db/runtime'
 import { schema, type Db } from '@/lib/server/db'
-import { checkDecisionLinks, readProposalSource } from './decision-source'
+import { dispatchPublication, publishers } from './publishers'
 
 type PublishInput = {
   db: Db
@@ -33,7 +32,7 @@ const retryable = (error: unknown) =>
           error.cause.reason._tag === 'DecodeError'))))
 
 /** Holds the claimed row until publication and both ledger updates commit. */
-export const publishBrainDecision = async ({
+export const publishApprovedProposal = async ({
   db,
   brain,
   jobId,
@@ -61,7 +60,11 @@ export const publishBrainDecision = async ({
       )
 
     const [row] = await tx
-      .select({ proposal: proposals })
+      .select({
+        proposal: proposals,
+        operationKey: job.operationKey,
+        approvedVersion: job.approvedVersion,
+      })
       .from(job)
       .innerJoin(
         proposals,
@@ -76,7 +79,7 @@ export const publishBrainDecision = async ({
           eq(job.status, 'pending'),
           eq(job.leaseToken, leaseToken),
           gt(job.leaseUntil, sql`now()`),
-          eq(proposals.proposalType, 'decision'),
+          eq(proposals.reviewVersion, job.approvedVersion),
           eq(proposals.status, 'approved'),
           eq(proposals.approvedVersion, job.approvedVersion),
         ),
@@ -105,64 +108,20 @@ export const publishBrainDecision = async ({
       Effect.gen(function* () {
         if (!membership || !decidedBy || !decidedAt)
           return yield* Effect.fail(new Error('The approver is unavailable'))
-        const viewer = { userId: decidedBy, teamIds: new Set(teamIds) }
-        const source = yield* readProposalSource(brain, proposal, viewer)
-        if (!source.meeting.revision)
+        if (proposal.proposalType === 'knowledge')
           return yield* Effect.fail(
-            new Error('Meeting revision is unavailable'),
+            new Error('Knowledge has no meeting publisher'),
           )
-        yield* checkDecisionLinks(brain, proposal, viewer)
-        const tenantId = WorkspaceId.make(workspaceId)
-        const actor = { _tag: 'Human' as const, userId: decidedBy }
-        const identity = {
-          tenantId,
-          kind: Kind.make('decision'),
-          type: 'decision' as const,
-          canonical: { type: 'brain_write_proposal', value: proposal.id },
-        }
-        // A retry reuses the linked node. The claim is written only by the
-        // conditional final write, so a failed attempt needs no destructive cleanup.
-        const decision = yield* brain.addItem(
-          {
-            ...identity,
-            label: '',
-            scope: { kind: 'user', userId: decidedBy },
-            origin: { actor, at: DateTime.makeUnsafe(decidedAt) },
-          },
-          'return',
-        )
-        const decidedByItemId = proposal.links?.decidedByItemId ?? null
-        const aboutProjectItemId = proposal.links?.aboutProjectItemId ?? null
-        for (const [edge, target] of [
-          ['DECIDED_IN', source.meeting.id],
-          ['DECIDED_BY', decidedByItemId],
-          ['ABOUT', aboutProjectItemId],
-        ] as const) {
-          if (target === null) continue
-          yield* brain.linkItems({
-            tenantId,
-            from: decision.id,
-            to: ItemId.make(target),
-            edge,
-            actor,
-          })
-        }
-        yield* brain.addText({
-          ...identity,
-          actor,
-          scope: source.scope,
-          body: proposal.claim,
-          label: proposal.claim.slice(0, 80),
-          publishDecision: {
-            id: decision.id,
-            approvedAt: decidedAt,
-            meetingId: source.meeting.id,
-            meetingRevision: source.meeting.revision,
-            documentId: source.document.id,
-            documentRevision: source.documentRevision,
-            decidedByItemId,
-            aboutProjectItemId,
-          },
+        const viewer = { userId: decidedBy, teamIds: new Set(teamIds) }
+        return yield* dispatchPublication(publishers, {
+          db: tx,
+          brain,
+          viewer,
+          proposal: { ...proposal, proposalType: proposal.proposalType },
+          operationKey: row.operationKey,
+          decidedBy,
+          decidedAt,
+          approvedVersion: row.approvedVersion,
         })
       }),
     )
@@ -176,8 +135,8 @@ export const publishBrainDecision = async ({
         lastError: published
           ? null
           : retry
-            ? 'Temporary Brain publication failure'
-            : 'Decision or source unavailable',
+            ? 'Temporary publication failure'
+            : 'Proposal or source unavailable',
         completedAt: published ? new Date() : null,
         leaseToken: null,
         leaseUntil: null,
