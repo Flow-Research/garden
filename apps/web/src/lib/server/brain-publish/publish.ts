@@ -26,7 +26,10 @@ const retryable = (error: unknown) =>
       (error.status !== undefined && error.status >= 500) ||
       Cause.isTimeoutError(error.cause) ||
       (HttpClientError.isHttpClientError(error.cause) &&
-        error.cause.reason._tag === 'TransportError')))
+        // HelixClient reads response.text before parsing JSON and validating
+        // its shape. Only the body read produces an HTTP DecodeError here.
+        (error.cause.reason._tag === 'TransportError' ||
+          error.cause.reason._tag === 'DecodeError'))))
 
 /** Holds the claimed row until publication and both ledger updates commit. */
 export const publishBrainDecision = async ({

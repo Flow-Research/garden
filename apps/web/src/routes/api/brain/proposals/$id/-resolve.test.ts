@@ -7,6 +7,7 @@ import { drainBrainPublishJobs } from '@/lib/server/brain-publish/drain'
 import { editBrainProposal } from './edit'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Cause, DateTime, Effect, Layer } from 'effect'
+import { HttpClientRequest, HttpClientResponse } from 'effect/unstable/http'
 import { ItemId, Kind } from '@garden/brain/domain'
 import type { AppRequestContext } from '@/lib/server/context'
 import { bindAppEnv, type AppEnv } from '@/lib/server/env'
@@ -407,19 +408,46 @@ it('publishes only the reviewed version and retries the same approval after a tr
     { status: 'pending', leaseToken: null },
   ])
   expect((await approve(1)).status).toBe(200)
-  mockLink.mockReturnValueOnce(
-    Effect.fail(
-      new HelixError({ message: 'invalid target', cause: new TypeError() }),
+  const interrupted = HttpClientResponse.fromWeb(
+    HttpClientRequest.get('https://helix.test'),
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new TypeError('connection reset'))
+        },
+      }),
     ),
   )
-  expect(await drainBrainPublishJobs({ db, brain })).toMatchObject({
+  const cause = await Effect.runPromise(Effect.flip(interrupted.text))
+  mockLink.mockReturnValueOnce(
+    Effect.fail(new HelixError({ message: 'helix request failed', cause })),
+  )
+  expect(await drainBrainPublishJobs({ db, brain })).toEqual({
+    claimed: 1,
     published: 0,
   })
   expect(await db.select().from(schema.brainPublishJob)).toMatchObject([
-    { status: 'failed', leaseToken: null },
+    { status: 'pending', leaseToken: null },
   ])
-  expect(mockAddText).not.toHaveBeenCalled()
   expect((await approve(1)).status).toBe(200)
+  for (const error of [
+    new HelixError({ message: 'invalid target', cause: new TypeError() }),
+    new HelixError({
+      message: 'helix returned an invalid JSON response',
+      cause: new SyntaxError(),
+      status: 200,
+    }),
+  ]) {
+    mockLink.mockReturnValueOnce(Effect.fail(error))
+    expect(await drainBrainPublishJobs({ db, brain })).toMatchObject({
+      published: 0,
+    })
+    expect(await db.select().from(schema.brainPublishJob)).toMatchObject([
+      { status: 'failed', leaseToken: null },
+    ])
+    expect(mockAddText).not.toHaveBeenCalled()
+    expect((await approve(1)).status).toBe(200)
+  }
   expect(await drainBrainPublishJobs({ db, brain })).toEqual({
     claimed: 1,
     published: 1,
@@ -441,6 +469,6 @@ it('publishes only the reviewed version and retries the same approval after a tr
   )
   expect((await approve(1)).status).toBe(409)
   expect(await db.select().from(schema.brainPublishJob)).toMatchObject([
-    { status: 'published', attempts: 4, leaseToken: null },
+    { status: 'published', attempts: 6, leaseToken: null },
   ])
 })

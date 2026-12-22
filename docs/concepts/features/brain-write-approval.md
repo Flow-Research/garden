@@ -65,7 +65,7 @@ The run owner is the default reviewer only when they can read the source. The pr
 
 The proposal and publish job are committed in one Postgres transaction. Brain writes occur through the publisher and use a stable operation identity so retries create one decision and one set of links. The publisher holds the job row and notes file lock, checks workspace membership and reads the live source. It links a hidden Decision without claim text. A single Helix write checks the source revisions, the notes attachment and all approved links before adding the text, embedding, current audience and original approval time. A personal decision stays personal. Failed attempts can reuse the hidden item without deleting a completed decision.
 
-The publisher saves the job result, clears its lease and updates the proposal in one Postgres transaction. A temporary service failure schedules another attempt in five minutes. A changed source, revoked access or invalid link stops automatic retries. The reviewer can retry an available failed decision immediately unless another publisher already holds its lease.
+The publisher saves the job result, clears its lease and updates the proposal in one Postgres transaction. A temporary service failure, including an interrupted Helix response body, schedules another attempt in five minutes. A malformed response, changed source, revoked access or invalid link stops automatic retries. The reviewer can retry an available failed decision immediately unless another publisher already holds its lease.
 
 ## How to verify it
 
