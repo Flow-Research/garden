@@ -185,6 +185,8 @@ The supplied time must match both the attachment checkpoint and the Document’s
 
 Validated findings keep the stable source keys and modification time. Each resolved owner has a separate `sourceAccess` of `allowed` or `denied`. Other attributions have `not_applicable`. A denied owner stays identified. This result describes access at read time. Check again before disclosing evidence or acting on a finding.
 
+Database and Brain read failures return a sanitized error and log only error types and codes.
+
 ## How to verify it
 
 Run `resolution.test.ts` in `apps/web/src/lib/server/meeting-source/` for name matching. The “extraction source” cases in `notes.integration.test.ts` exercise real membership, scope changes, shared attachments and stale evidence. Follow [Run the tests](../../guides/develop/run-tests.md) to enable Helix.

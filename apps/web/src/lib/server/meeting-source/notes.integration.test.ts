@@ -13,7 +13,15 @@ import {
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq, sql } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
 import {
   documentCount,
   editedModifiedTime,
@@ -2089,19 +2097,30 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
       it('returns sanitized operational errors separately from ineligible sources', async () => {
         const { input } = await prepare()
+        const log = vi
+          .spyOn(console, 'error')
+          .mockImplementation(() => undefined)
+        onTestFinished(() => log.mockRestore())
         const failed = await resolveMeetingExtraction({
           ...input,
           brain: {
             ...input.brain,
             neighborhood: () =>
-              Effect.fail(new HelixError({ message: example.notes })),
+              Effect.fail(
+                new HelixError({
+                  message: example.notes,
+                  status: 503,
+                  cause: Object.assign(new Error('guest@example.test'), {
+                    code: 'ECONNRESET',
+                  }),
+                }),
+              ),
           },
         })
         expect(failed).toMatchObject({
           status: 'error',
           error: { _tag: 'MeetingResolutionError', service: 'brain' },
         })
-        expect(JSON.stringify(failed)).not.toContain(example.notes)
         const invalidId = WorkspaceId.make('invalid-uuid')
         const rejected = await resolveMeetingExtraction({
           ...input,
@@ -2111,7 +2130,31 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           status: 'error',
           error: { _tag: 'MeetingResolutionError', service: 'database' },
         })
-        expect(JSON.stringify(rejected)).not.toContain(invalidId)
+        expect(log.mock.calls).toEqual([
+          [
+            expect.objectContaining({
+              service: 'garden-staging',
+              event: 'meeting_resolution.read_failed',
+              dependency: 'brain',
+              errors: ['HelixError: 503', 'Error: ECONNRESET'],
+            }),
+          ],
+          [
+            expect.objectContaining({
+              service: 'garden-staging',
+              event: 'meeting_resolution.read_failed',
+              dependency: 'database',
+              errors: ['Error', 'error: 22P02'],
+            }),
+          ],
+        ])
+        const output = JSON.stringify([failed, rejected, log.mock.calls])
+        for (const text of [
+          JSON.stringify(example.notes).slice(1, -1),
+          'guest@example.test',
+          invalidId,
+        ])
+          expect(output).not.toContain(text)
       })
     })
   },

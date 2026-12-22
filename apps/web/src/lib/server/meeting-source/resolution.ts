@@ -3,6 +3,7 @@ import { canViewScope } from '@garden/brain/domain/scope'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { personSourceKey } from '@garden/brain/services/person'
 import { calendarMeeting, meetingNotes, member, user } from '@garden/db/schema'
+import { createGardenLogger } from '@garden/observability/logger'
 import { Result, TaggedError } from 'better-result'
 import { and, eq } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
@@ -12,7 +13,13 @@ import {
   meetingExtractionForNotes,
   type meetingExtractionSchema,
 } from './extraction'
+import { failureFields } from './failure-fields'
 import { CANCELLED_SUMMARY } from './write-meeting'
+
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'meeting-resolution',
+})
 
 type Member = { userId: string; name: string }
 
@@ -80,11 +87,16 @@ class MeetingResolutionError extends TaggedError('MeetingResolutionError')<{
 const query = <T>(run: () => PromiseLike<T>) =>
   Result.tryPromise({
     try: async () => run(),
-    catch: () =>
-      new MeetingResolutionError({
+    catch: (cause) => {
+      logger.error('meeting_resolution.read_failed', {
+        dependency: 'database',
+        ...failureFields(cause),
+      })
+      return new MeetingResolutionError({
         service: 'database',
         message: 'Could not read meeting membership or attachments.',
-      }),
+      })
+    },
   })
 
 const unavailable = { kind: 'ineligible', reason: 'unavailable' } as const
@@ -211,11 +223,16 @@ export function resolveMeetingExtraction(input: {
       Result.tryPromise({
         try: () =>
           Effect.runPromise(readLinkedNotes(brain, source, readerUserId)),
-        catch: () =>
-          new MeetingResolutionError({
+        catch: (cause) => {
+          logger.error('meeting_resolution.read_failed', {
+            dependency: 'brain',
+            ...failureFields(cause),
+          })
+          return new MeetingResolutionError({
             service: 'brain',
             message: 'Could not read linked meeting notes.',
-          }),
+          })
+        },
       }),
     )
     if (notes.kind === 'ineligible') return Result.ok(notes)
