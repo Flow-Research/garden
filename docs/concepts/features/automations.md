@@ -3,7 +3,7 @@ title: Automations are their own product surface with their own run ledger
 description: How automations are modeled, how a trigger becomes a durable run, which concurrency policies work, and the rules that keep automations apart from issues.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-22
 ---
 
 An automation is a standing instruction for an agent: a prompt, an assignee agent, and one or more triggers. Each time a trigger fires, Garden records an `automation_run` and runs the agent through the same durable engine that issue runs use. The UI calls automations Workflows and shows them at `/workflows`.
@@ -40,6 +40,8 @@ Both paths reach the same engine:
 4. The turn runs in `AutomationRunSubAgent` (`packages/agent-runtime/src/automation-run-sub-agent.ts`). Its prompt states that the run is not an issue and must not create a kanban card.
 
 The [run engine](../architecture/run-engine.md) page explains resume, cancel, and the shared status model.
+
+Each run saves a timeline in `result_json.observability.trace`. It records turn starts, tool starts and finishes, step summaries, usage snapshots, and terminal status. Text previews are cut at 1,200 characters. The automation page shows the timeline when debug mode is on.
 
 ![Automation run](../../diagrams/automation-run.drawio.svg)
 

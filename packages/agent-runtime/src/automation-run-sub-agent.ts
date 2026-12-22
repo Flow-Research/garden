@@ -1375,19 +1375,18 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         await db
           .update(schema.automationRun)
           .set({
-            resultJson: sql`jsonb_set(
-              jsonb_set(
-                coalesce(${schema.automationRun.resultJson}, '{}'::jsonb),
-                '{observability,trace}',
+            // jsonb_set would drop the write: it never creates a missing parent key.
+            resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || jsonb_build_object(
+              'observability',
+              coalesce(${schema.automationRun.resultJson}->'observability', '{}'::jsonb) || jsonb_build_object(
+                'trace',
                 coalesce(
                   ${schema.automationRun.resultJson}->'observability'->'trace',
                   '[]'::jsonb
                 ) || jsonb_build_array(${JSON.stringify(event)}::jsonb),
-                true
-              ),
-              '{observability,traceUpdatedAt}',
-              to_jsonb(${event.ts}::text),
-              true
+                'traceUpdatedAt',
+                ${event.ts}::text
+              )
             )`,
             updatedAt: new Date(),
           })
