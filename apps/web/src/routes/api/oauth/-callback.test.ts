@@ -1,7 +1,10 @@
 import { Result } from 'better-result'
 import { Effect, Option } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { settleOAuthCallback } from './callback'
+import { encodeOAuthCallbackState } from '@executor-js/sdk/core'
+import type { AppRequestContext } from '@/lib/server/context'
+import { invokeRouteHandler } from '@/test/route-handler'
+import { Route, settleOAuthCallback } from './callback'
 
 const startCalendarSync = vi.hoisted(() => vi.fn())
 
@@ -54,4 +57,26 @@ describe('Google Calendar OAuth callback', () => {
       warning: expect.stringContaining('first sync could not start'),
     })
   })
+})
+
+vi.mock('@/lib/server/control-plane', () => ({
+  requireWorkspaceAccess: async () => ({ session: { user: { id: 'member' } } }),
+}))
+
+it('returns full-page OAuth to the workspace in the callback state', async () => {
+  startCalendarSync.mockResolvedValue(Result.ok())
+  const url = new URL('https://garden.test/api/oauth/callback')
+  url.searchParams.set(
+    'state',
+    encodeOAuthCallbackState({ state: 'state', orgSlug: 'workspace-a' }),
+  )
+  url.searchParams.set('code', 'code')
+  const request = new Request(url)
+  const response = await invokeRouteHandler(Route, 'GET', {
+    request,
+    context: { request } as AppRequestContext,
+  })
+  expect(await response.text()).toContain(
+    "window.location.replace('/home?workspace_id=workspace-a')",
+  )
 })

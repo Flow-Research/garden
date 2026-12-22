@@ -83,7 +83,9 @@ Clicking it opens a popover with one Connect button per app, or a bottom sheet o
 
 - `connected`: done, with a toast.
 - `oauth_ready`: authorization opens in a popup, and chat stays in place. The popup's `executor-oauth` message refreshes the connection list.
-- `authorization_redirect`: GitHub and Discord install as apps on their own sites, so the page navigates away and their callbacks land on `/connectors`.
+- `authorization_redirect`: GitHub and Discord install on their own sites. GitHub returns to `/connectors` and Discord returns to `/home`.
 - `credentials_required`, or an app whose setup was started and never finished: the popover sends you to `/connectors?connector_id=<slug>`, where the drawer collects the rest.
 
-The OAuth popup and the GitHub and Discord install URLs carry `workspace_id`. They are opened as popups or full-page navigations, which cannot send `X-Workspace-ID`. Without it, `requireWorkspaceContext` uses the session's active workspace if the user is a member of it, and otherwise the user's first membership. Another tab can switch the active workspace between the install and the authorization. A named workspace is binding: if the user is not a member of it, the request gets 403 and nothing is connected in any workspace. The Connections page builds these URLs the same way. The GitHub and Discord setup callbacks also return with the `workspace_id` they recorded the result in (`connectorCallbackSearchParams` requires it). Without it, the Connections page would open in the switched workspace and report a successful install as failed.
+OAuth popups and full-page installs carry `workspace_id` because browser navigation cannot send the `X-Workspace-ID` header. This keeps authorization in the workspace where you clicked Connect, even if another tab switches workspaces. If you no longer belong to that workspace, Garden returns 403 and stops the install.
+
+GitHub uses `connectorCallbackSearchParams` to return to the workspace that recorded the install. Discord includes the workspace from its signed state alongside the connection status on Home. Full-page OAuth flows such as Gmail in Inbox also return to Home in the workspace where authorization started.
