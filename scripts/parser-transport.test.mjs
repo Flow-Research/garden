@@ -570,7 +570,7 @@ extendedKeyUsage = serverAuth
     assert.deepEqual(diagnostics('<a><![CDATA[data]]></a>'), [])
   })
 
-  test('the Mammoth xmldom merges text runs in normalize() in linear time', () => {
+  test('the Mammoth xmldom re-indexes each surviving child once in normalize()', () => {
     const document = new DOMImplementation().createDocument(null, 'root', null)
     const parentWithRuns = (runs) => {
       const parent = document.createElement('p')
@@ -581,19 +581,6 @@ extendedKeyUsage = serverAuth
       }
       return parent
     }
-    // CPU time excludes shared-runner scheduling delays. The fastest of three
-    // runs filters GC and JIT noise from each size.
-    const normalizeMs = (runs) =>
-      Math.min(
-        ...[0, 1, 2].map(() => {
-          const parent = parentWithRuns(runs)
-          const started = process.cpuUsage()
-          parent.normalize()
-          const spent = process.cpuUsage(started)
-          return (spent.user + spent.system) / 1000
-        }),
-      )
-
     const merged = parentWithRuns(3)
     merged.normalize()
     assert.equal(merged.childNodes.length, 6)
@@ -601,13 +588,25 @@ extendedKeyUsage = serverAuth
     assert.equal(merged.childNodes[5].tagName, 'x')
     assert.equal(merged.lastChild, merged.childNodes[5])
 
-    // Eight times the runs costs about eight times the work when linear and
-    // about 64 times when quadratic. Unpatched 0.8.15 measured over 100 times.
-    normalizeMs(2_000)
-    const ratio = normalizeMs(16_000) / Math.max(normalizeMs(2_000), 0.5)
-    assert.ok(
-      ratio < 32,
-      `normalize() scaled ${ratio.toFixed(1)}x for 8x input`,
-    )
+    // Re-indexing after every merge rewrites the entire list per run.
+    // Count the actual index writes so GC and JIT work cannot skew the test.
+    for (const runs of [2_000, 16_000]) {
+      const parent = parentWithRuns(runs)
+      const survivors = runs * 2
+      let writes = 0
+      parent.childNodes = new Proxy(parent.childNodes, {
+        set(target, key, value) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) {
+            writes += 1
+            if (writes > survivors)
+              assert.fail('normalize() repeated child index writes')
+          }
+          return Reflect.set(target, key, value)
+        },
+      })
+      parent.normalize()
+      assert.equal(parent.childNodes.length, survivors)
+      assert.equal(writes, survivors)
+    }
   })
 }
