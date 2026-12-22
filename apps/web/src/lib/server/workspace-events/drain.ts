@@ -137,12 +137,19 @@ async function claimDeliveries(
   db: Db,
   runToken: string,
   options: WorkspaceEventDrainOptions,
+  consumerIds: readonly string[],
 ): Promise<ClaimedDelivery[]> {
+  if (consumerIds.length === 0) return []
+  const consumerFilter = sql.join(
+    consumerIds.map((consumerId) => sql`${consumerId}`),
+    sql`, `,
+  )
   const result = await db.execute<ClaimedRow>(sql`
     with due as (
       select d.consumer_id, d.event_id
       from public.workspace_event_delivery d
       where d.state in ('pending', 'leased')
+        and d.consumer_id in (${consumerFilter})
         and d.next_attempt_at <= now()
         and (d.lease_until is null or d.lease_until < now())
       order by d.event_seq
@@ -244,6 +251,15 @@ async function completeDelivery(
       returning event_id
     `)
     if ((completed.rowCount ?? 0) === 0) return false
+    // Wait for the consumer row in its own statement. Progress is computed by
+    // the next statement, so it gets a fresh snapshot after any lock wait and
+    // sees deliveries or emitter clamps committed while this transaction waited.
+    await tx.execute(sql`
+      select consumer_id
+      from public.workspace_event_consumer
+      where consumer_id = ${delivery.consumerId}
+      for update
+    `)
     await tx.execute(sql`
       with visible as (
         select coalesce(max(seq), 0)::bigint as max_seq
@@ -486,6 +502,7 @@ export async function drainWorkspaceEvents(input: {
   const consumers = new Map(
     input.consumers.map((consumer) => [consumer.id, consumer]),
   )
+  const consumerIds = [...consumers.keys()]
   const stats = new Map<string, ConsumerStat>()
   let batches = 0
   let claimed = 0
@@ -497,7 +514,12 @@ export async function drainWorkspaceEvents(input: {
 
   do {
     const runToken = randomUUID()
-    const deliveries = await claimDeliveries(input.db, runToken, options)
+    const deliveries = await claimDeliveries(
+      input.db,
+      runToken,
+      options,
+      consumerIds,
+    )
     processedInBatch = deliveries.length
     if (deliveries.length === 0) break
     batches += 1

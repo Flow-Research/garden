@@ -36,7 +36,11 @@ export type MeetingNotesChange = {
   meetingKeys: readonly string[]
   notesItemId?: string
   meetingItemIds?: Readonly<Record<string, string>>
+  /** Links confirmed in Brain; only these meetings receive a ready event. */
+  readyMeetingKeys?: readonly string[]
   leadUserId?: string
+  /** Per-meeting leads for a shared file; falls back to leadUserId when absent. */
+  leadUserIds?: Readonly<Record<string, string>>
   /** Set false when a no-op reset still needs review cleanup but no event. */
   notifyWorkspaceEvent?: boolean
 } & (
@@ -327,7 +331,7 @@ async function requestReview(
   meetingKeys: readonly string[],
   attachment = false,
 ) {
-  if (!meetingKeys.length) return
+  if (!meetingKeys.length) return false
   const file = approvalFile(workspaceId, fileId)
   const [latest] = await latestReview(tx, workspaceId, fileId)
   // Only a committed checkpoint can introduce a Drive version. The Calendar
@@ -337,8 +341,8 @@ async function requestReview(
     (latest?.modifiedTime !== modifiedTime ||
       latest.contentHash !== contentHash)
   )
-    return
-  if (latest && latest.modifiedTime > modifiedTime) return
+    return false
+  if (latest && latest.modifiedTime > modifiedTime) return false
   // A request or decision on this version covers only the Meetings it listed.
   // It need not be the latest row: a detach supersedes the request that added
   // a Meeting, which leaves an earlier decision for the rest in effect.
@@ -358,7 +362,7 @@ async function requestReview(
       ),
     )
     .limit(1)
-  if (covered) return
+  if (covered) return false
 
   await tx
     .update(approval)
@@ -386,6 +390,7 @@ async function requestReview(
     modifiedTime,
     contentHash,
   })
+  return true
 }
 
 /** Register transaction-local consumers here. Handlers may write only their own ledger. */
@@ -431,13 +436,27 @@ export async function reviewNewAttachment(
   fileId: string,
   version: NotesVersion,
   meetingKey: string,
+  ready?: { meetingItemId: string; leadUserId?: string },
 ) {
   const keys = await attachedMeetingKeys(tx, workspaceId, fileId)
-  await requestReview(tx, workspaceId, fileId, version, keys, true)
+  const created = await requestReview(
+    tx,
+    workspaceId,
+    fileId,
+    version,
+    keys,
+    true,
+  )
+  if (!created || !ready) return
   await notifyNotesChange(tx, {
     workspaceId,
     fileKey: `gdrive:${fileId}`,
     meetingKeys: [meetingKey],
+    readyMeetingKeys: [meetingKey],
+    meetingItemIds: { [meetingKey]: ready.meetingItemId },
+    ...(ready.leadUserId === undefined
+      ? {}
+      : { leadUserIds: { [meetingKey]: ready.leadUserId } }),
     change: 'saved',
     source: 'attach',
     ...version,

@@ -75,6 +75,13 @@ async function emitReady(
 ) {
   const fileId = event.fileKey.slice('gdrive:'.length)
   const base = await readyBase(tx, event.workspaceId, fileId, meetingKey, event)
+  // A repaired link can outlive the attempt that created it; the next ready
+  // event (or the repair itself) clears that pending marker.
+  await tx.execute(sql`
+    delete from public.workspace_event_occurrence
+    where workspace_id = ${event.workspaceId}
+      and key = ${`repair-pending:${meetingKey}:${fileId}`}
+  `)
   const markerKey = `ready-marker:${base}`
   let dedupeKey = base
   if (source === 'save' || source === 'attach') {
@@ -103,7 +110,9 @@ async function emitReady(
       notes_item_id: event.notesItemId ?? null,
       modified_time: event.modifiedTime,
       content_hash: event.contentHash,
-      lead_user_id: event.leadUserId ?? null,
+      lead_user_id: event.leadUserIds
+        ? (event.leadUserIds[meetingKey] ?? null)
+        : (event.leadUserId ?? null),
     },
   })
   await markReadyOccurrence(tx, event.workspaceId, markerKey)
@@ -116,7 +125,9 @@ export async function emitMeetingNotesChange(
   if (event.notifyWorkspaceEvent === false) return
   const fileId = event.fileKey.slice('gdrive:'.length)
   if (event.change === 'saved') {
+    const readyKeys = event.readyMeetingKeys ?? event.meetingKeys
     for (const meetingKey of event.meetingKeys) {
+      if (!readyKeys.includes(meetingKey)) continue
       await emitReady(tx, event, meetingKey, event.source ?? 'save')
     }
     return

@@ -546,4 +546,191 @@ describe('workspace events', () => {
       .where(eq(workspaceEventConsumer.consumerId, consumer.id))
     expect(position?.position).toBe(Math.max(Number(late.seq), higher.seq))
   })
+
+  it('does not park deliveries for consumers this worker has no handler for', async () => {
+    const workspaceId = await workspace()
+    const handledA: string[] = []
+    const handledB: string[] = []
+    const a = consumerWith(async (event) => {
+      handledA.push(event.id)
+    })
+    const b = consumerWith(async (event) => {
+      handledB.push(event.id)
+    })
+    await ensureWorkspaceEventConsumers(testDb.db, [a, b])
+    const emitted = await emitReady(workspaceId, 'worker-local-consumers')
+    if (!emitted.inserted) throw new Error('event was not inserted')
+
+    const firstPass = await drainWorkspaceEvents({
+      db: testDb.db,
+      consumers: [a],
+      options: { budgetMs: 0 },
+    })
+    expect(firstPass.parked).toBe(0)
+    expect(handledA).toEqual([emitted.eventId])
+    const deliveriesFor = () =>
+      testDb.db
+        .select()
+        .from(workspaceEventDelivery)
+        .where(
+          and(
+            eq(workspaceEventDelivery.consumerId, b.id),
+            eq(workspaceEventDelivery.eventId, emitted.eventId),
+          ),
+        )
+    expect((await deliveriesFor())[0]?.state).toBe('pending')
+
+    await drainWorkspaceEvents({
+      db: testDb.db,
+      consumers: [a, b],
+      options: { budgetMs: 0 },
+    })
+    expect(handledB).toEqual([emitted.eventId])
+    expect((await deliveriesFor())[0]?.state).toBe('done')
+  })
+
+  it('advances progress after concurrent acknowledgements commit', async () => {
+    const workspaceId = await workspace()
+    const handled: number[] = []
+    let started = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const consumer = consumerWith(async (event) => {
+      handled.push(event.seq)
+      started += 1
+      if (started === 2) release()
+      await gate
+    })
+    await ensureWorkspaceEventConsumers(testDb.db, [consumer])
+    const first = await emitReady(workspaceId, 'concurrent-ack-1')
+    const second = await emitReady(workspaceId, 'concurrent-ack-2')
+    if (!first.inserted || !second.inserted)
+      throw new Error('events were not inserted')
+
+    const summary = await drainWorkspaceEvents({
+      db: testDb.db,
+      consumers: [consumer],
+      options: { budgetMs: 0, concurrency: 4 },
+    })
+
+    expect(summary.done).toBe(2)
+    expect(handled.sort()).toEqual([first.seq, second.seq])
+    const deliveries = await testDb.db
+      .select()
+      .from(workspaceEventDelivery)
+      .where(eq(workspaceEventDelivery.consumerId, consumer.id))
+    expect(deliveries.map((delivery) => delivery.state)).toEqual([
+      'done',
+      'done',
+    ])
+    const [position] = await testDb.db
+      .select()
+      .from(workspaceEventConsumer)
+      .where(eq(workspaceEventConsumer.consumerId, consumer.id))
+    expect(position?.position).toBe(Math.max(first.seq, second.seq))
+  })
+
+  it('does not advance progress past a lower sequence held open by its producer', async () => {
+    const workspaceId = await workspace()
+    const consumerId = `consumer-${randomUUID()}`
+    const handled: number[] = []
+    const lateClient = await testDb.pool.connect()
+    let lockedResolve!: () => void
+    const locked = new Promise<void>((resolve) => {
+      lockedResolve = resolve
+    })
+    let releaseResolve!: () => void
+    const release = new Promise<void>((resolve) => {
+      releaseResolve = resolve
+    })
+    const consumer: WorkspaceEventConsumer = {
+      id: consumerId,
+      handle: async (event) => {
+        handled.push(event.seq)
+        await lateClient.query(
+          `select consumer_id from public.workspace_event_consumer
+           where consumer_id = $1 for update`,
+          [consumerId],
+        )
+        lockedResolve()
+        await release
+      },
+    }
+    await ensureWorkspaceEventConsumers(testDb.db, [consumer])
+    await lateClient.query('begin')
+    const lowerEvent = await lateClient.query(
+      `insert into public.workspace_event (workspace_id, type, payload, scope_kind, dedupe_key)
+       values ($1, 'meeting.notes.detached.v1', $2::jsonb, 'workspace', $3)
+       returning id, seq::text as seq`,
+      [
+        workspaceId,
+        JSON.stringify({ meeting_key: 'late-meeting', file_id: 'late-file' }),
+        'late-lower-event',
+      ],
+    )
+    const lower = lowerEvent.rows[0]
+    if (!lower) throw new Error('late event was not inserted')
+    await lateClient.query(
+      `insert into public.workspace_event_delivery (consumer_id, event_id, event_seq)
+       values ($1, $2::uuid, $3::bigint)`,
+      [consumerId, lower.id, lower.seq],
+    )
+    const highEvent = await testDb.pool.query(
+      `insert into public.workspace_event (workspace_id, type, payload, scope_kind, dedupe_key)
+       values ($1, 'meeting.notes.detached.v1', $2::jsonb, 'workspace', $3)
+       returning id, seq::text as seq`,
+      [
+        workspaceId,
+        JSON.stringify({
+          meeting_key: 'higher-meeting',
+          file_id: 'higher-file',
+        }),
+        'higher-event',
+      ],
+    )
+    const higher = highEvent.rows[0]
+    if (!higher) throw new Error('higher event was not inserted')
+    await testDb.pool.query(
+      `insert into public.workspace_event_delivery (consumer_id, event_id, event_seq)
+       values ($1, $2::uuid, $3::bigint)`,
+      [consumerId, higher.id, higher.seq],
+    )
+
+    const drain = drainWorkspaceEvents({
+      db: testDb.db,
+      consumers: [consumer],
+      options: { budgetMs: 0 },
+    })
+    await locked
+    releaseResolve()
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const waiting = await testDb.pool.query(
+        `select count(*)::int as count from pg_stat_activity
+         where datname = current_database() and wait_event_type = 'Lock'`,
+      )
+      if ((waiting.rows[0]?.count ?? 0) > 0) break
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    await lateClient.query('commit')
+    await drain
+    lateClient.release()
+
+    const deliveries = await testDb.db
+      .select()
+      .from(workspaceEventDelivery)
+      .where(eq(workspaceEventDelivery.consumerId, consumerId))
+      .orderBy(workspaceEventDelivery.eventSeq)
+    expect(deliveries.map((delivery) => delivery.state)).toEqual([
+      'pending',
+      'done',
+    ])
+    const [position] = await testDb.db
+      .select()
+      .from(workspaceEventConsumer)
+      .where(eq(workspaceEventConsumer.consumerId, consumerId))
+    expect(position?.position).toBe(Number(lower.seq) - 1)
+    expect(handled).toEqual([Number(higher.seq)])
+  })
 })
