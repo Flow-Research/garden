@@ -1,3 +1,5 @@
+import { lockNotesFile } from '@garden/db/runtime'
+export { lockNotesFile } from '@garden/db/runtime'
 import {
   brainWriteProposal,
   meetingApproval as approval,
@@ -38,17 +40,6 @@ export type MeetingNotesChange = {
 )
 
 type Handler = (tx: Transaction, event: MeetingNotesChange) => Promise<void>
-
-/** Serializes version decisions even before the first approval row exists. */
-export async function lockNotesFile(
-  tx: Transaction,
-  workspaceId: string,
-  fileId: string,
-) {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.meeting-notes', workspaceId, fileId])}, 0))`,
-  )
-}
 
 /**
  * Locks several files in code-unit order. Two transactions that take the same

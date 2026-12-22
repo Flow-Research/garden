@@ -3,7 +3,7 @@ title: Brain keeps HelixDB private behind a gateway and Garden's server
 description: How Garden's Brain reaches HelixDB through an authenticated Caddy gateway, and why workspace isolation lives in Garden's server code rather than the gateway.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-22
 ---
 
 Brain is Garden's graph and vector memory. It stores workspace knowledge in HelixDB. HelixDB accepts query payloads that the caller builds, so whoever can reach it can read or write any record. The whole design follows from that fact: HelixDB is never public, and only Garden's server builds queries.
@@ -63,7 +63,7 @@ The rules this layer follows:
 
 Brain stores a semantic `type` beside the free-text `kind`. The core values are `person`, `team`, `project`, `task`, `meeting`, `document`, and `decision`. The `file`, `section`, and `note` labels still identify Helix storage classes. They are separate from both fields.
 
-Garden validates `type` when it writes an item. A missing or unknown value on a read becomes no type, so old or malformed values do not make item reads fail. Agent notes stay untyped. Agent tools, write-back approval, and metadata updates cannot set the field.
+Garden validates `type` when it writes an item. A missing or unknown value on a read becomes no type, so old or malformed values do not make item reads fail. Agent notes stay untyped. Agent tools and metadata updates cannot set the field. The publisher sets `decision` for a [human-approved decision](../features/brain-write-approval.md).
 
 Uploaded file parents carry `type=document`. Their section children stay untyped and remain attached with `HAS_SECTION`. The manual backfill changes only `type` for every item under the File storage label, whatever its `kind`. It has dry-run and apply modes. Run it on garden-dev before production.
 
@@ -87,7 +87,7 @@ A run gets up to three write-back attempts, the same bound `TURN_RETRIES` gives 
 
 A turn that is still not terminal after the wait ends the write-back with the same log and no new attempt. Deleting its facet calls `ctx.facets.delete`, which the Agents SDK documents as aborting a running facet, but the SDK discards an error from that call and the runner only logs a failed release. Nothing proves the old turn stopped, so a second turn could otherwise run beside it.
 
-The same claim is filed at most once per run. Within an attempt, a retried submit reattaches to the same submission, and Think's submission recovery resumes a turn cut off by an eviction. Across attempts, the tool context keeps the per-run id `brain-write-back:<kind>:<runId>`. A proposal's operation key is that id plus the claim hash, and the unique `(workspace_id, claim_hash)` index stops a second proposal of the claim from any run. A direct write upserts on the claim hash as its canonical key. Both checks compare exact claim text, so an attempt that words a claim differently files it as a new claim. A completed write-back is not run again because the Workflow instance id is the run id, no Garden code restarts run Workflows, and replay returns each attempt's cached steps. A summary read that fails on the database throws, so the submit step retries it. A refused Brain grant skips the run.
+The same knowledge claim is filed at most once per run. A meeting decision also includes the Meeting ID, notes key and revision in its identity, so an existing fact or a superseded version cannot suppress a new decision. Within an attempt, a retried submit reattaches to the same submission, and Think's submission recovery resumes a turn cut off by an eviction. Across attempts, the tool context keeps the per-run id `brain-write-back:<kind>:<runId>`. A proposal's operation key is that id plus the claim hash, and the unique `(workspace_id, claim_hash)` index stops a second proposal of the claim from any run. A direct write upserts on the claim hash as its canonical key. Both checks compare exact claim text, so an attempt that words a claim differently files it as a new claim. A completed write-back is not run again because the Workflow instance id is the run id, no Garden code restarts run Workflows, and replay returns each attempt's cached steps. A summary read that fails on the database throws, so the submit step retries it. A refused Brain grant skips the run.
 
 The run's ledger row is final before this step starts. The facet writes `succeeded` or `completed` during the run's last turn, so the board shows a run as finished while its write-back may still be running. Read the Brain after the Workflow instance completes, not after the run row changes. [Known gaps](../../reference/known-gaps.md) tracks the visible half of this.
 

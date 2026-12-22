@@ -1,11 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createBrainWriteBackTools } from './brain-write-back'
+import {
+  BRAIN_WRITE_BACK_TOOL_NAMES,
+  createBrainWriteBackTools,
+} from './brain-write-back'
 
 const mockGetPooledDb = vi.hoisted(() => vi.fn())
 const mockSearch = vi.hoisted(() => vi.fn())
 const mockAddText = vi.hoisted(() => vi.fn())
 
-vi.mock('@garden/db/runtime', () => ({ getPooledDb: mockGetPooledDb }))
+const mockLock = vi.hoisted(() => vi.fn())
+const mockRead = vi.hoisted(() => vi.fn())
+const mockDocument = vi.hoisted(() => vi.fn())
+const mockNeighborhood = vi.hoisted(() => vi.fn())
+
+vi.mock('@garden/db/runtime', () => ({
+  getPooledDb: mockGetPooledDb,
+  lockNotesFile: mockLock,
+}))
 
 vi.mock('@garden/brain/services/worker', async () => {
   const { Layer } = await import('effect')
@@ -13,6 +24,9 @@ vi.mock('@garden/brain/services/worker', async () => {
   return {
     makeWorkerBrainLive: () =>
       Layer.succeed(Brain, {
+        read: mockRead,
+        readNoteByCanonicalKey: mockDocument,
+        neighborhood: mockNeighborhood,
         search: (...args: unknown[]) => mockSearch(...args),
         addText: (...args: unknown[]) => mockAddText(...args),
       } as never),
@@ -139,6 +153,80 @@ describe('createBrainWriteBackTools user scope without user context', () => {
     expect(result).toEqual({ ok: false, error: 'Invalid decision proposal.' })
     expect(mockAddText).not.toHaveBeenCalled()
     expect(mockGetPooledDb).not.toHaveBeenCalled()
+  })
+
+  it('checks the linked notes under the file lock and deduplicates by version', async () => {
+    const { Effect } = await import('effect')
+    const values = vi.fn((_row: { claimHash: string }) => ({
+      onConflictDoNothing: () => ({
+        returning: async () => [{ id: 'proposal' }],
+      }),
+    }))
+    const tx = { insert: () => ({ values }) }
+    mockGetPooledDb.mockReturnValue({
+      transaction: (run: (writer: typeof tx) => Promise<unknown>) => run(tx),
+    })
+    const scope = { kind: 'org' }
+    mockRead.mockReturnValue(
+      Effect.succeed({ id: 'meeting', type: 'meeting', scope }),
+    )
+    mockNeighborhood.mockReturnValue(
+      Effect.succeed({ edges: [{ to: 'notes' }] }),
+    )
+    const makeTools = (env: { HELIX_URL?: string }) =>
+      createBrainWriteBackTools({
+        env,
+        ai: { run: async () => ({ data: [] }) },
+        files: { get: async () => null },
+        databaseUrl: 'unused',
+        getContext: () => ({
+          workspaceId: 'ws',
+          agentId: 'agent',
+          runId: 'run',
+          userId: 'owner',
+        }),
+      })
+    const input = {
+      claim: 'Use blue',
+      kind: 'decision',
+      confidence: 1,
+      sensitive: false,
+      sourceMeetingItemId: 'meeting',
+      sourceDocumentKey: 'gdrive:file',
+      sourceDocumentRevision: 'r1',
+      supportingPassage: 'Use blue',
+    }
+    expect(BRAIN_WRITE_BACK_TOOL_NAMES).toContain('brain_neighborhood')
+    expect(
+      await execute(makeTools({}).propose_brain_item, input),
+    ).toMatchObject({ ok: false })
+    const tools = makeTools({ HELIX_URL: 'http://localhost:6968' })
+    const document = { id: 'notes', scope, body: input.claim }
+    for (const revision of ['r1', 'r1', 'r2']) {
+      mockDocument.mockReturnValue(Effect.succeed({ ...document, revision }))
+      expect(
+        await execute(tools.propose_brain_item, {
+          ...input,
+          sourceDocumentRevision: revision,
+        }),
+      ).toMatchObject({ action: 'proposed' })
+    }
+    expect(await execute(tools.propose_brain_item, input)).toMatchObject({
+      ok: false,
+    })
+    expect(mockLock).toHaveBeenCalledWith(tx, 'ws', 'file')
+    expect(mockLock).toHaveBeenCalledBefore(mockRead)
+    expect(mockSearch).not.toHaveBeenCalled()
+    expect(mockAddText).not.toHaveBeenCalled()
+    expect(values).toHaveBeenCalledTimes(3)
+    expect(values).toHaveBeenCalledWith(
+      expect.objectContaining({
+        links: { decidedByItemId: null, aboutProjectItemId: null },
+      }),
+    )
+    const [first, retry, next] = values.mock.calls.map(([row]) => row.claimHash)
+    expect(first).toBe(retry)
+    expect(first).not.toBe(next)
   })
 
   it('skips a claim differing only in surrounding whitespace', async () => {
