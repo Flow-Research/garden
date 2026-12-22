@@ -6,7 +6,7 @@ import { HelixError } from '@garden/brain/errors'
 import { drainBrainPublishJobs } from '@/lib/server/brain-publish/drain'
 import { editBrainProposal } from './edit'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DateTime, Effect, Layer } from 'effect'
+import { Cause, DateTime, Effect, Layer } from 'effect'
 import { ItemId, Kind } from '@garden/brain/domain'
 import type { AppRequestContext } from '@/lib/server/context'
 import { bindAppEnv, type AppEnv } from '@/lib/server/env'
@@ -394,7 +394,24 @@ it('publishes only the reviewed version and retries the same approval after a tr
     claimed: 0,
   })
   expect((await approve(1)).status).toBe(200)
-  mockLink.mockReturnValueOnce(Effect.fail(new Error('invalid target')))
+  mockLink.mockReturnValueOnce(
+    Effect.fail(
+      new HelixError({ message: 'timed out', cause: new Cause.TimeoutError() }),
+    ),
+  )
+  expect(await drainBrainPublishJobs({ db, brain })).toEqual({
+    claimed: 1,
+    published: 0,
+  })
+  expect(await db.select().from(schema.brainPublishJob)).toMatchObject([
+    { status: 'pending', leaseToken: null },
+  ])
+  expect((await approve(1)).status).toBe(200)
+  mockLink.mockReturnValueOnce(
+    Effect.fail(
+      new HelixError({ message: 'invalid target', cause: new TypeError() }),
+    ),
+  )
   expect(await drainBrainPublishJobs({ db, brain })).toMatchObject({
     published: 0,
   })
@@ -424,6 +441,6 @@ it('publishes only the reviewed version and retries the same approval after a tr
   )
   expect((await approve(1)).status).toBe(409)
   expect(await db.select().from(schema.brainPublishJob)).toMatchObject([
-    { status: 'published', attempts: 3, leaseToken: null },
+    { status: 'published', attempts: 4, leaseToken: null },
   ])
 })

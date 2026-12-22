@@ -1,5 +1,6 @@
 import { and, eq, gt, sql } from 'drizzle-orm'
 import { Cause, DateTime, Effect, Exit } from 'effect'
+import { HttpClientError } from 'effect/unstable/http'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { EmbedError, HelixError, WriteConflict } from '@garden/brain/errors'
@@ -20,9 +21,12 @@ const retryable = (error: unknown) =>
   error instanceof WriteConflict ||
   error instanceof EmbedError ||
   (error instanceof HelixError &&
-    (error.status === 429 ||
+    (error.status === 408 ||
+      error.status === 429 ||
       (error.status !== undefined && error.status >= 500) ||
-      (error.status === undefined && error.cause !== undefined)))
+      Cause.isTimeoutError(error.cause) ||
+      (HttpClientError.isHttpClientError(error.cause) &&
+        error.cause.reason._tag === 'TransportError')))
 
 /** Holds the claimed row until publication and both ledger updates commit. */
 export const publishBrainDecision = async ({
