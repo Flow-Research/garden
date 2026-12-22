@@ -3,18 +3,22 @@ import { api } from '@/lib/api'
 import { inboxKeys } from './queries'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import type { InboxItem } from '@garden/core/types'
+import type { InboxPage } from '@/lib/api/inbox'
 
 /**
- * Rolls back one field on entries still in the list. A full snapshot would
+ * Rolls back one field on entries still in the page. A full snapshot would
  * reinsert cards a later update removed, such as a resolved meeting approval.
  */
 const restore =
   (prev: InboxItem[] | undefined, field: 'read' | 'archived') =>
-  (old: InboxItem[] | undefined) =>
-    old?.map((item) => {
-      const before = prev?.find((entry) => entry.id === item.id)
-      return before ? { ...item, [field]: before[field] } : item
-    })
+  (old: InboxPage | undefined): InboxPage | undefined =>
+    old && {
+      ...old,
+      items: old.items.map((item) => {
+        const before = prev?.find((entry) => entry.id === item.id)
+        return before ? { ...item, [field]: before[field] } : item
+      }),
+    }
 
 export function useMarkInboxRead() {
   const qc = useQueryClient()
@@ -24,20 +28,25 @@ export function useMarkInboxRead() {
     mutationFn: (id: string) => api.markInboxRead(id),
     onMutate: async (id) => {
       await qc.cancelQueries({ queryKey: listKey })
-      const prev = qc.getQueryData<InboxItem[]>(listKey)
+      const prev = qc.getQueryData<InboxPage>(listKey)?.items
       const target = prev?.find((item) => item.id === id)
       const issueId = target?.issue_id
-      qc.setQueryData<InboxItem[]>(listKey, (old) =>
-        old?.map((item) =>
-          item.id === id || (issueId && item.issue_id === issueId)
-            ? { ...item, read: true }
-            : item,
-        ),
+      qc.setQueryData<InboxPage>(listKey, (old) =>
+        old
+          ? {
+              ...old,
+              items: old.items.map((item) =>
+                item.id === id || (issueId && item.issue_id === issueId)
+                  ? { ...item, read: true }
+                  : item,
+              ),
+            }
+          : old,
       )
       return { prev }
     },
     onError: (_err, _id, ctx) => {
-      qc.setQueryData<InboxItem[]>(listKey, restore(ctx?.prev, 'read'))
+      qc.setQueryData<InboxPage>(listKey, restore(ctx?.prev, 'read'))
     },
     onSuccess: () => {
       qc.invalidateQueries({
@@ -56,21 +65,26 @@ export function useArchiveInbox() {
     mutationFn: (id: string) => api.archiveInbox(id),
     onMutate: async (id) => {
       await qc.cancelQueries({ queryKey: listKey })
-      const prev = qc.getQueryData<InboxItem[]>(listKey)
+      const prev = qc.getQueryData<InboxPage>(listKey)?.items
       // The server applies the same issue-thread scope after resolving this id.
       const target = prev?.find((i) => i.id === id)
       const issueId = target?.issue_id
-      qc.setQueryData<InboxItem[]>(listKey, (old) =>
-        old?.map((item) =>
-          item.id === id || (issueId && item.issue_id === issueId)
-            ? { ...item, archived: true }
-            : item,
-        ),
+      qc.setQueryData<InboxPage>(listKey, (old) =>
+        old
+          ? {
+              ...old,
+              items: old.items.map((item) =>
+                item.id === id || (issueId && item.issue_id === issueId)
+                  ? { ...item, archived: true }
+                  : item,
+              ),
+            }
+          : old,
       )
       return { prev }
     },
     onError: (_err, _id, ctx) => {
-      qc.setQueryData<InboxItem[]>(listKey, restore(ctx?.prev, 'archived'))
+      qc.setQueryData<InboxPage>(listKey, restore(ctx?.prev, 'archived'))
     },
     onSuccess: () => {
       qc.invalidateQueries({
@@ -89,14 +103,21 @@ export function useMarkAllInboxRead() {
     mutationFn: () => api.markAllInboxRead(),
     onMutate: async () => {
       await qc.cancelQueries({ queryKey: listKey })
-      const prev = qc.getQueryData<InboxItem[]>(listKey)
-      qc.setQueryData<InboxItem[]>(listKey, (old) =>
-        old?.map((item) => (!item.archived ? { ...item, read: true } : item)),
+      const prev = qc.getQueryData<InboxPage>(listKey)?.items
+      qc.setQueryData<InboxPage>(listKey, (old) =>
+        old
+          ? {
+              ...old,
+              items: old.items.map((item) =>
+                !item.archived ? { ...item, read: true } : item,
+              ),
+            }
+          : old,
       )
       return { prev }
     },
     onError: (_err, _vars, ctx) => {
-      qc.setQueryData<InboxItem[]>(listKey, restore(ctx?.prev, 'read'))
+      qc.setQueryData<InboxPage>(listKey, restore(ctx?.prev, 'read'))
     },
     onSuccess: () => {
       qc.invalidateQueries({

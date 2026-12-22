@@ -5,7 +5,12 @@ import { toast } from 'sonner'
 import type { InboxItem } from '@garden/core/types'
 import { WorkspaceIdProvider } from '@garden/app-state/hooks'
 import { api, ApiError } from '@/lib/api'
-import { inboxKeys, meetingApprovalOptions } from '@/lib/inbox/queries'
+import type { InboxPage as InboxPageData } from '@/lib/api/inbox'
+import {
+  inboxKeys,
+  meetingApprovalOptions,
+  type InboxListData,
+} from '@/lib/inbox/queries'
 import { InboxPage } from './inbox-page'
 
 // A small URL store standing in for the router: the page reads its search
@@ -67,7 +72,7 @@ vi.mock('@/lib/api', async () => ({
   api: {
     getMeetingApproval: vi.fn(),
     resolveMeetingApproval: vi.fn(),
-    listInbox: vi.fn(async () => []),
+    listInbox: vi.fn(async () => ({ items: [], nextCursor: null })),
     listGmail: vi.fn(async () => ({ items: [], nextCursor: null })),
     createComment: mocks.createComment,
     markInboxRead: vi.fn(async () => undefined),
@@ -113,7 +118,10 @@ function renderInbox(items = [THREAD_A, THREAD_B]) {
       mutations: { retry: false },
     },
   })
-  queryClient.setQueryData(inboxKeys.list(WS_ID), items)
+  queryClient.setQueryData(inboxKeys.list(WS_ID), {
+    items,
+    nextCursor: null,
+  })
   const ui = () => (
     <QueryClientProvider client={queryClient}>
       <WorkspaceIdProvider wsId={WS_ID}>
@@ -158,7 +166,7 @@ describe('InboxPage list states', () => {
   it('says the inbox failed to load, and loads it on retry', async () => {
     vi.mocked(api.listInbox)
       .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce([THREAD_A])
+      .mockResolvedValueOnce({ items: [THREAD_A], nextCursor: null })
     render(
       <QueryClientProvider
         client={
@@ -180,6 +188,160 @@ describe('InboxPage list states', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
 
     expect((await screen.findAllByText('Issue A')).length).toBeGreaterThan(0)
+  })
+})
+
+describe('InboxPage paging', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    nav.setSearch('')
+    vi.mocked(api.listInbox).mockReset()
+    vi.mocked(api.listInbox).mockResolvedValue({ items: [], nextCursor: null })
+  })
+
+  it('loads older cards from the next page cursor', async () => {
+    const newest = inboxItem({
+      id: 'item-new',
+      issue_id: 'issue-new',
+      title: 'Newest card',
+      created_at: '2026-10-20T12:00:00.000Z',
+    })
+    const oldest = inboxItem({
+      id: 'item-old',
+      issue_id: 'issue-old',
+      title: 'Oldest card',
+      read: false,
+      created_at: '2026-10-19T12:00:00.000Z',
+    })
+    vi.mocked(api.listInbox)
+      .mockResolvedValueOnce({ items: [newest], nextCursor: 'next-page' })
+      .mockResolvedValueOnce({ items: [oldest], nextCursor: null })
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <WorkspaceIdProvider wsId={WS_ID}>
+          <InboxPage />
+        </WorkspaceIdProvider>
+      </QueryClientProvider>,
+    )
+
+    expect((await screen.findAllByText('Newest card')).length).toBeGreaterThan(
+      0,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+
+    expect((await screen.findAllByText('Oldest card')).length).toBeGreaterThan(
+      0,
+    )
+    expect(api.listInbox).toHaveBeenLastCalledWith({
+      workspace_id: WS_ID,
+      cursor: 'next-page',
+    })
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+
+    vi.mocked(api.listInbox).mockResolvedValueOnce({
+      items: [newest],
+      nextCursor: 'next-page',
+    })
+    await queryClient.refetchQueries({ queryKey: inboxKeys.list(WS_ID) })
+    expect(api.listInbox).toHaveBeenCalledTimes(3)
+    expect(api.listInbox).toHaveBeenLastCalledWith({ workspace_id: WS_ID })
+
+    vi.mocked(api.listInbox)
+      .mockResolvedValueOnce({
+        items: [newest],
+        nextCursor: 'next-page',
+      })
+      .mockResolvedValueOnce({
+        items: [{ ...oldest, read: true }],
+        nextCursor: null,
+      })
+    const oldestCard = (await screen.findAllByText('Oldest card'))[0]
+    if (!oldestCard) throw new Error('missing oldest card')
+    fireEvent.click(oldestCard)
+    await waitFor(() =>
+      expect(api.markInboxRead).toHaveBeenCalledWith('item-old'),
+    )
+    await waitFor(() =>
+      expect(
+        queryClient
+          .getQueryData<InboxListData>(inboxKeys.list(WS_ID))
+          ?.items.find((item) => item.id === 'item-old')?.read,
+      ).toBe(true),
+    )
+  })
+
+  it('hides Load more when an empty page returns no cursor', async () => {
+    const newest = inboxItem({
+      id: 'item-new',
+      issue_id: 'issue-new',
+      title: 'Newest card',
+      created_at: '2026-10-20T12:00:00.000Z',
+    })
+    vi.mocked(api.listInbox)
+      .mockResolvedValueOnce({ items: [newest], nextCursor: 'next-page' })
+      .mockResolvedValueOnce({ items: [], nextCursor: null })
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { queries: { retry: false } },
+          })
+        }
+      >
+        <WorkspaceIdProvider wsId={WS_ID}>
+          <InboxPage />
+        </WorkspaceIdProvider>
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
+
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull(),
+    )
+  })
+
+  it('keeps Load more in the filtered empty state', async () => {
+    nav.setSearch('filter=unread')
+    const read = inboxItem({
+      id: 'read-item',
+      issue_id: 'issue-read',
+      title: 'Already read',
+      read: true,
+    })
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    })
+    queryClient.setQueryData(inboxKeys.list(WS_ID), {
+      items: [read],
+      nextCursor: 'next-page',
+      pageCount: 1,
+    })
+    vi.mocked(api.listInbox).mockResolvedValueOnce({
+      items: [],
+      nextCursor: null,
+    })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <WorkspaceIdProvider wsId={WS_ID}>
+          <InboxPage />
+        </WorkspaceIdProvider>
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('Nothing matches')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+
+    await waitFor(() =>
+      expect(api.listInbox).toHaveBeenCalledWith({
+        workspace_id: WS_ID,
+        cursor: 'next-page',
+      }),
+    )
+    nav.setSearch('')
   })
 })
 
@@ -445,9 +607,15 @@ describe('Inbox meeting approvals', () => {
 
   it('reviews again after Reload when a decision found the request unavailable', async () => {
     vi.mocked(api.resolveMeetingApproval).mockRejectedValueOnce(stale)
-    vi.mocked(api.listInbox).mockResolvedValue([item])
+    vi.mocked(api.listInbox).mockResolvedValue({
+      items: [item],
+      nextCursor: null,
+    })
     onTestFinished(() => {
-      vi.mocked(api.listInbox).mockImplementation(async () => [])
+      vi.mocked(api.listInbox).mockImplementation(async () => ({
+        items: [],
+        nextCursor: null,
+      }))
     })
     nav.setSearch(`item=${item.id}`)
     renderInbox([item])
@@ -485,8 +653,8 @@ describe('Inbox meeting approvals', () => {
     )
     expect(
       queryClient
-        .getQueryData<InboxItem[]>(inboxKeys.list(WS_ID))
-        ?.some((entry) => entry.id === item.id),
+        .getQueryData<InboxPageData>(inboxKeys.list(WS_ID))
+        ?.items.some((entry) => entry.id === item.id),
     ).toBe(false)
     expect(
       screen.queryByRole('button', { name: /Garden\s*Meeting notes/ }),
@@ -500,5 +668,59 @@ describe('Inbox meeting approvals', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
     await waitFor(() => expect(api.listInbox).toHaveBeenCalled())
     await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
+  })
+
+  it('closes approval notes when a cursor-stable refresh drops access', async () => {
+    const freshOrdinary = inboxItem({
+      id: 'ordinary-new',
+      issue_id: 'issue-new',
+      title: 'Ordinary card',
+    })
+    const older = inboxItem({
+      id: 'ordinary-old',
+      issue_id: 'issue-old',
+      title: 'Older card',
+      read: false,
+    })
+    vi.mocked(api.listInbox)
+      .mockResolvedValueOnce({
+        items: [item, freshOrdinary],
+        nextCursor: 'page-2',
+      })
+      .mockResolvedValueOnce({ items: [older], nextCursor: null })
+      .mockResolvedValueOnce({
+        items: [freshOrdinary],
+        nextCursor: 'page-2',
+      })
+    nav.setSearch('')
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const ui = () => (
+      <QueryClientProvider client={queryClient}>
+        <WorkspaceIdProvider wsId={WS_ID}>
+          <InboxPage />
+        </WorkspaceIdProvider>
+      </QueryClientProvider>
+    )
+    const result = render(ui())
+    const approvalTitle = 'Meeting notes ready to share'
+
+    expect(await screen.findByText('Ordinary card')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByText('Older card')).toBeInTheDocument()
+    nav.setSearch(`item=${item.id}`)
+    result.rerender(ui())
+    expect(await screen.findByText(review.body)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument()
+
+    await queryClient.refetchQueries({ queryKey: inboxKeys.list(WS_ID) })
+
+    await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+    expect(screen.queryByText(approvalTitle)).toBeNull()
+    expect(api.listInbox).toHaveBeenCalledTimes(3)
+    expect(api.listInbox).toHaveBeenLastCalledWith({ workspace_id: WS_ID })
+    expect(screen.getAllByText('Older card').length).toBeGreaterThan(0)
   })
 })

@@ -3,15 +3,14 @@ import type { InboxItem } from '@garden/core/types'
 import { LoadError } from '@garden/ui/components/common/load-error'
 import { Button } from '@garden/ui/components/ui/button'
 import { toast } from 'sonner'
-import { api, ApiError } from '@/lib/api'
+import { api } from '@/lib/api'
 import type { MeetingApprovalDecision } from '@/lib/server/validation/meeting-approval'
-import { inboxKeys, meetingApprovalOptions } from '@/lib/inbox/queries'
-
-function reviewUnavailable(error: unknown) {
-  return (
-    error instanceof ApiError && (error.status === 404 || error.status === 409)
-  )
-}
+import {
+  inboxKeys,
+  isMeetingApprovalUnavailable,
+  meetingApprovalOptions,
+} from '@/lib/inbox/queries'
+import type { InboxPage } from '@/lib/api/inbox'
 
 const confirmation = {
   pending: 'Sent to workspace owners and admins for review',
@@ -36,8 +35,13 @@ export function MeetingApprovalDetail({
     mutationFn: (input: MeetingApprovalDecision) =>
       api.resolveMeetingApproval(approvalId, input),
     onSuccess: (result) => {
-      client.setQueryData<InboxItem[]>(listKey, (items) =>
-        items?.filter((entry) => entry.id !== item.id),
+      client.setQueryData<InboxPage>(listKey, (page) =>
+        page
+          ? {
+              ...page,
+              items: page.items.filter((entry) => entry.id !== item.id),
+            }
+          : page,
       )
       client.removeQueries({ queryKey: options.queryKey })
       if (result.deferred)
@@ -47,10 +51,10 @@ export function MeetingApprovalDetail({
       else toast.success(confirmation[result.status])
     },
     onError: (error) => {
-      if (reviewUnavailable(error))
+      if (isMeetingApprovalUnavailable(error))
         client.removeQueries({ queryKey: options.queryKey })
       toast.error(
-        reviewUnavailable(error)
+        isMeetingApprovalUnavailable(error)
           ? 'This request has changed. Reload your Inbox.'
           : 'Could not save your decision. Try again.',
       )
@@ -62,9 +66,12 @@ export function MeetingApprovalDetail({
     ...options,
     enabled:
       decision.isIdle ||
-      (decision.isError && !reviewUnavailable(decision.error)),
+      (decision.isError && !isMeetingApprovalUnavailable(decision.error)),
   })
-  if (reviewUnavailable(review.error) || reviewUnavailable(decision.error)) {
+  if (
+    isMeetingApprovalUnavailable(review.error) ||
+    isMeetingApprovalUnavailable(decision.error)
+  ) {
     return (
       <div className="space-y-3 text-sm">
         <p role="alert">These notes are no longer available for review.</p>

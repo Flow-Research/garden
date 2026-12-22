@@ -10,6 +10,8 @@ import { useWorkspaceId } from '@garden/app-state/hooks'
 import {
   inboxKeys,
   inboxListOptions,
+  mergeInboxItems,
+  type InboxListData,
   meetingApprovalOptions,
   groupInboxItems,
   type InboxThread,
@@ -43,6 +45,7 @@ import {
 import { InboxFooter } from './inbox-footer'
 import { GmailDetail, GmailErrorState, GmailListItem } from './gmail-views'
 import { InboxNotificationDetailV2 } from './inbox-details/inbox-notification-detail'
+import { markInboxToastItemsSeen } from '../inbox-toast'
 
 const NO_INBOX_ITEMS: InboxItem[] = []
 
@@ -356,6 +359,7 @@ export function InboxPage() {
   >([])
   const [moreCursor, setMoreCursor] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [inboxLoadingMore, setInboxLoadingMore] = useState(false)
   // Bumped on every view switch. A page that comes back for an older request
   // is dropped; it used to be appended to whichever view was showing by then.
   const loadMoreRequestRef = useRef(0)
@@ -395,7 +399,7 @@ export function InboxPage() {
 
   const wsId = useWorkspaceId()
   const inboxQuery = useQuery(inboxListOptions(wsId))
-  const queryItems = inboxQuery.data ?? NO_INBOX_ITEMS
+  const queryItems = inboxQuery.data?.items ?? NO_INBOX_ITEMS
   const gmailQuery = useQuery(gmailListOptions(wsId, gmailView))
   const allThreads = useMemo(() => groupInboxItems(queryItems), [queryItems])
 
@@ -457,6 +461,7 @@ export function InboxPage() {
 
   const activeCursor =
     moreItems.length > 0 ? moreCursor : (gmailQuery.data?.nextCursor ?? null)
+  const activeInboxCursor = inboxQuery.data?.nextCursor ?? null
 
   const selectedGmail =
     gmailView !== null
@@ -469,6 +474,7 @@ export function InboxPage() {
     setMoreItems([])
     setMoreCursor(null)
     setLoadingMore(false)
+    setInboxLoadingMore(false)
     setSelectedKey('', null, { filter: next })
   }
 
@@ -515,6 +521,56 @@ export function InboxPage() {
   const markReadMutation = useMarkInboxRead()
   const archiveMutation = useArchiveInbox()
   const queryClient = useQueryClient()
+  const handleLoadInboxMore = () => {
+    if (inboxLoadingMore || !activeInboxCursor) return
+    const cursor = activeInboxCursor
+    const request = ++loadMoreRequestRef.current
+    setInboxLoadingMore(true)
+    queryClient
+      // A refresh already in flight captured the old page count; cancel it so
+      // it cannot replace the cache after this page is appended.
+      .cancelQueries({ queryKey: inboxKeys.list(wsId) })
+      .then(() => api.listInbox({ workspace_id: wsId, cursor }))
+      .then(async (page) => {
+        if (request !== loadMoreRequestRef.current) return
+        await queryClient.cancelQueries({ queryKey: inboxKeys.list(wsId) })
+        if (request !== loadMoreRequestRef.current) return
+        const current = queryClient.getQueryData<InboxListData>(
+          inboxKeys.list(wsId),
+        )
+        if (!current || current.nextCursor !== cursor) {
+          setInboxLoadingMore(false)
+          return
+        }
+        // Older history loaded with Load more is not a new arrival.
+        markInboxToastItemsSeen(page.items)
+        queryClient.setQueryData<InboxListData>(
+          inboxKeys.list(wsId),
+          (latest) => {
+            // A refresh that changed the first page has already moved the
+            // cursor; dropping this page lets the next click use the new one.
+            if (!latest || latest.nextCursor !== cursor) return latest
+            return {
+              ...latest,
+              items: mergeInboxItems(latest.items, page.items),
+              nextCursor: page.nextCursor,
+              pageCount: (latest.pageCount ?? 1) + 1,
+            }
+          },
+        )
+        setInboxLoadingMore(false)
+      })
+      .catch((error: unknown) => {
+        if (request !== loadMoreRequestRef.current) return
+        setInboxLoadingMore(false)
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : 'Could not load more notifications.',
+        )
+      })
+  }
+
   const replyMutation = useMutation({
     mutationFn: ({ issueId, content }: { issueId: string; content: string }) =>
       api.createComment(issueId, content),
@@ -658,44 +714,61 @@ export function InboxPage() {
         onRetry={() => void inboxQuery.refetch()}
         retrying={inboxQuery.isFetching}
       />
-    ) : items.length === 0 ? (
-      allThreads.length === 0 ? (
-        <InboxEmptyState
-          title="No messages"
-          body="You don't have any messages in your inbox"
-        />
-      ) : (
-        <InboxEmptyState
-          title="Nothing matches"
-          body={
-            unreadsOnly
-              ? 'No unread notifications. Toggle Unreads off to see everything.'
-              : 'No notifications match that search. Try a different query.'
-          }
-        />
-      )
     ) : (
-      <div className="divide-y divide-border">
-        {items.map((thread) => (
-          <InboxListItemV2
-            key={thread.id}
-            item={thread.summary}
-            eventCount={thread.items.length}
-            isSelected={thread.id === selectedThread?.id}
-            onPreload={() => {
-              const item = thread.summary
-              const approvalId = item.details?.approval_id
-              if (item.type === 'meeting_approval' && approvalId) {
-                void queryClient.prefetchQuery(
-                  meetingApprovalOptions(item, approvalId),
-                )
+      <>
+        {items.length === 0 ? (
+          allThreads.length === 0 ? (
+            <InboxEmptyState
+              title="No messages"
+              body="You don't have any messages in your inbox"
+            />
+          ) : (
+            <InboxEmptyState
+              title="Nothing matches"
+              body={
+                unreadsOnly
+                  ? 'No unread notifications. Toggle Unreads off to see everything.'
+                  : 'No notifications match that search. Try a different query.'
               }
-            }}
-            onClick={() => handleSelect(thread)}
-            onArchive={() => handleArchive(thread)}
-          />
-        ))}
-      </div>
+            />
+          )
+        ) : (
+          <div className="divide-y divide-border">
+            {items.map((thread) => (
+              <InboxListItemV2
+                key={thread.id}
+                item={thread.summary}
+                eventCount={thread.items.length}
+                isSelected={thread.id === selectedThread?.id}
+                onPreload={() => {
+                  const item = thread.summary
+                  const approvalId = item.details?.approval_id
+                  if (item.type === 'meeting_approval' && approvalId) {
+                    void queryClient.prefetchQuery(
+                      meetingApprovalOptions(item, approvalId),
+                    )
+                  }
+                }}
+                onClick={() => handleSelect(thread)}
+                onArchive={() => handleArchive(thread)}
+              />
+            ))}
+          </div>
+        )}
+        {activeInboxCursor ? (
+          <div className="flex justify-center px-3 py-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={inboxLoadingMore}
+              onClick={handleLoadInboxMore}
+            >
+              {inboxLoadingMore ? 'Loading...' : 'Load more'}
+            </Button>
+          </div>
+        ) : null}
+      </>
     )
 
   const detailContent =

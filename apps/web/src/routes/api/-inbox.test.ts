@@ -28,6 +28,11 @@ vi.mock('@/lib/server/db', async (importOriginal) => {
 const TEST_DB_HOOK_TIMEOUT_MS = 120_000
 const ctx = {} as AppRequestContext
 
+type InboxPageBody = {
+  items: Array<{ id: string }>
+  nextCursor: string | null
+}
+
 describe('GET /api/inbox brain proposals', () => {
   let testDb: TestDb
   let workspaceId: string
@@ -83,6 +88,10 @@ describe('GET /api/inbox brain proposals', () => {
     await testDb?.cleanup()
   }, TEST_DB_HOOK_TIMEOUT_MS)
 
+  function inboxRequest(path = '/api/inbox') {
+    return new Request(`http://localhost${path}`)
+  }
+
   function setupRequest(userId: string) {
     mockRequireAppRequestContext.mockReturnValueOnce({
       db: async () => testDb.db,
@@ -96,27 +105,46 @@ describe('GET /api/inbox brain proposals', () => {
   it('returns the pending proposal card for the scoped owner', async () => {
     setupRequest(ownerId)
 
-    const response = await getInbox({ context: ctx })
+    const response = await getInbox({ context: ctx, request: inboxRequest() })
 
     expect(response.status).toBe(200)
-    const body = (await response.json()) as Array<{ id: string }>
+    const body = (await response.json()) as InboxPageBody
     expect(
-      body.filter((item) => item.id === `brain_proposal:${proposalId}`),
+      body.items.filter((item) => item.id === `brain_proposal:${proposalId}`),
     ).toHaveLength(1)
+    expect(body.nextCursor).toBeNull()
   })
 
-  it('returns an empty list when the workspace is missing', async () => {
+  it('returns an empty page when the workspace is missing', async () => {
     mockRequireAppRequestContext.mockReturnValueOnce({
       db: async () => testDb.db,
     })
     mockRequireWorkspaceContext.mockResolvedValueOnce(
-      Response.json([], { status: 200 }),
+      Response.json({ items: [], nextCursor: null }, { status: 200 }),
     )
 
-    const response = await getInbox({ context: ctx })
+    const response = await getInbox({ context: ctx, request: inboxRequest() })
 
     expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual([])
+    await expect(response.json()).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    })
+  })
+
+  it('rejects a malformed cursor', async () => {
+    mockRequireWorkspaceContext.mockClear()
+    mockRequireAppRequestContext.mockReturnValueOnce({
+      db: async () => testDb.db,
+    })
+
+    const response = await getInbox({
+      context: ctx,
+      request: inboxRequest('/api/inbox?cursor=not-a-cursor'),
+    })
+
+    expect(response.status).toBe(400)
+    expect(mockRequireWorkspaceContext).not.toHaveBeenCalled()
   })
 
   it('still returns persisted items when reconciliation fails', async () => {
@@ -124,11 +152,11 @@ describe('GET /api/inbox brain proposals', () => {
     mockGetDb.mockRejectedValueOnce(new Error('reconcile down'))
     setupRequest(fallbackId)
 
-    const response = await getInbox({ context: ctx })
+    const response = await getInbox({ context: ctx, request: inboxRequest() })
     vi.restoreAllMocks()
 
     expect(response.status).toBe(200)
-    const body = (await response.json()) as Array<{ id: string }>
-    expect(body.filter((item) => item.id === 'seeded:1')).toHaveLength(1)
+    const body = (await response.json()) as InboxPageBody
+    expect(body.items.filter((item) => item.id === 'seeded:1')).toHaveLength(1)
   })
 })

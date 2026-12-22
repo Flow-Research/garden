@@ -16,6 +16,12 @@ import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
 import { appEnv } from '@/lib/server/env'
 import { reviewableMeetingApprovals } from '@/lib/server/queries/meetings/approval'
+import {
+  EMPTY_INBOX_CURSOR,
+  encodeInboxCursor,
+  type InboxCursor,
+  type InboxCursorPosition,
+} from './inbox-paging'
 import type {
   InboxItem,
   InboxItemType,
@@ -1109,35 +1115,112 @@ async function persistInboxSourceItems(args: {
   })
 }
 
+const INBOX_PAGE_SIZE = 100
+
+type InboxBudget = 'approvals' | 'others'
+
+type InboxBudgetPage = {
+  rows: InboxItemRow[]
+  next: InboxCursorPosition | null
+}
+
+/** Reads one budget's page, peeking one row to know whether a cursor follows. */
+async function inboxBudgetPage(args: {
+  db: Db
+  visible: ReturnType<typeof visibleInboxItems>
+  budget: InboxBudget
+  position: InboxCursorPosition | undefined
+  limit: number
+}): Promise<InboxBudgetPage> {
+  const { db, visible, budget, position, limit } = args
+  const typeFilter =
+    budget === 'approvals'
+      ? eq(schema.inboxItem.type, 'meeting_approval')
+      : ne(schema.inboxItem.type, 'meeting_approval')
+  const after =
+    position === undefined
+      ? undefined
+      : sql`(${schema.inboxItem.activityAt}, ${schema.inboxItem.itemKey}) < (${position[0]}::timestamptz, ${position[1]})`
+  const rows = await db
+    .select()
+    .from(schema.inboxItem)
+    .where(and(visible, typeFilter, after))
+    .orderBy(desc(schema.inboxItem.activityAt), desc(schema.inboxItem.itemKey))
+    .limit(limit + 1)
+  const page = rows.slice(0, limit)
+  const last = page.at(-1)
+  return {
+    rows: page,
+    next:
+      rows.length > limit && last
+        ? ([last.activityAt.toISOString(), last.itemKey] as const)
+        : null,
+  }
+}
+
+function compareItemKeys(left: string, right: string): number {
+  if (left === right) return 0
+  return left < right ? 1 : -1
+}
+
+/**
+ * Reads one inbox page. Meeting approvals get their own budget, so a Calendar
+ * backfill cannot push every other notification out of the list; each budget
+ * has its own cursor position and reports when it is exhausted.
+ */
+export async function computeInboxPage(args: {
+  db?: Db
+  workspaceId: string
+  userId: string
+  limit?: number
+  cursor?: InboxCursor
+}): Promise<{ items: InboxItem[]; nextCursor: string | null }> {
+  const db = args.db ?? (await getDb(appEnv))
+  const visible = visibleInboxItems(db, args)
+  const limit = args.limit ?? INBOX_PAGE_SIZE
+  const cursor = args.cursor ?? EMPTY_INBOX_CURSOR
+  const [approvals, others]: [InboxBudgetPage, InboxBudgetPage] =
+    await Promise.all([
+      cursor.approvals === null
+        ? Promise.resolve({ rows: [], next: null })
+        : inboxBudgetPage({
+            db,
+            visible,
+            budget: 'approvals',
+            position: cursor.approvals,
+            limit,
+          }),
+      cursor.others === null
+        ? Promise.resolve({ rows: [], next: null })
+        : inboxBudgetPage({
+            db,
+            visible,
+            budget: 'others',
+            position: cursor.others,
+            limit,
+          }),
+    ])
+  const items = [...approvals.rows, ...others.rows]
+    .sort(
+      (left, right) =>
+        right.activityAt.getTime() - left.activityAt.getTime() ||
+        compareItemKeys(left.itemKey, right.itemKey),
+    )
+    .map(rowToInboxItem)
+  const nextCursor =
+    approvals.next === null && others.next === null
+      ? null
+      : encodeInboxCursor({ approvals: approvals.next, others: others.next })
+  return { items, nextCursor }
+}
+
 export async function computeInboxItems(args: {
   db?: Db
   workspaceId: string
   userId: string
   limit?: number
 }): Promise<InboxItem[]> {
-  const db = args.db ?? (await getDb(appEnv))
-  const visible = visibleInboxItems(db, args)
-  const newest = (approvals: boolean) =>
-    db
-      .select()
-      .from(schema.inboxItem)
-      .where(
-        and(
-          visible,
-          approvals
-            ? eq(schema.inboxItem.type, 'meeting_approval')
-            : ne(schema.inboxItem.type, 'meeting_approval'),
-        ),
-      )
-      .orderBy(desc(schema.inboxItem.activityAt))
-      .limit(args.limit ?? 100)
-  // Meeting approvals get their own budget, so a Calendar backfill cannot
-  // push every other notification out of the list.
-  const [approvals, others] = await Promise.all([newest(true), newest(false)])
-
-  return [...approvals, ...others]
-    .sort((a, b) => b.activityAt.getTime() - a.activityAt.getTime())
-    .map(rowToInboxItem)
+  return (await computeInboxPage(args)).items
 }
 
 export async function reconcileInboxItems(args: {

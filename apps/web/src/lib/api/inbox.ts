@@ -5,13 +5,25 @@ import type {
 } from '@/lib/server/validation/meeting-approval'
 import { getApiTransport } from './state'
 
+export interface InboxPage {
+  readonly items: InboxItem[]
+  readonly nextCursor: string | null
+}
+
 export function listInbox(params?: {
   workspace_id?: string
-}): Promise<InboxItem[]> {
+  cursor?: string
+}): Promise<InboxPage> {
   const search = new URLSearchParams()
   if (params?.workspace_id) search.set('workspace_id', params.workspace_id)
+  if (params?.cursor) search.set('cursor', params.cursor)
   const suffix = search.size ? `?${search}` : ''
-  return getApiTransport().request(`/api/inbox${suffix}`)
+  // A refresh can outlive a workspace switch. Pinning the header keeps every
+  // page of the query in the workspace named in its URL and cache key.
+  const init = params?.workspace_id
+    ? { headers: { 'X-Workspace-ID': params.workspace_id } }
+    : undefined
+  return getApiTransport().request(`/api/inbox${suffix}`, init)
 }
 
 export function markInboxRead(id: string): Promise<{ ok: true }> {
@@ -91,10 +103,15 @@ export function resolvePermissionRequest(args: {
 export function getMeetingApproval(
   id: string,
   signal: AbortSignal,
+  workspaceId?: string,
 ): Promise<MeetingApprovalReview> {
   return getApiTransport().request(
     `/api/meetings/approvals/${encodeURIComponent(id)}`,
-    { cache: 'no-store', signal },
+    {
+      cache: 'no-store',
+      signal,
+      ...(workspaceId ? { headers: { 'X-Workspace-ID': workspaceId } } : {}),
+    },
   )
 }
 

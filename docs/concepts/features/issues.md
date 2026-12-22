@@ -112,6 +112,8 @@ The Inbox has no table of items. `apps/web/src/lib/server/inbox-compute.ts` comp
 
 Computing the Inbox keeps it consistent with the data it summarizes. An item disappears when its cause is resolved, with no second record to clean up.
 
+`GET /api/inbox` pages the stored cards with a cursor on (`activity_at`, `item_key`). Meeting approvals keep their own budget of 100 cards per page and every other card keeps another, so a Calendar backfill cannot push other notifications off the first page. Each budget has its own cursor position; the response is `{ items, nextCursor }`, and the Inbox loads older pages from the Load more button. The unread count uses the same visibility filter, so every card it counts can be reached by paging.
+
 ## The UI polls active runs and listens for issue events
 
 While a run is active, the issue queries in `apps/web/src/lib/issues/queries.ts` refetch every two seconds (`refetchInterval: 2000`). Issue and comment changes outside a run reach the client through the workspace realtime hub. `apps/web/src/lib/realtime/invalidation.ts` turns `issue:*` and `comment:*` events into query invalidations. The [realtime](../architecture/realtime.md) page explains why the hub only tells clients to refetch.
