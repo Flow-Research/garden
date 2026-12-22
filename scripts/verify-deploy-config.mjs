@@ -9,7 +9,10 @@ import {
   helixEnvForTarget,
 } from '../deploy-targets.mjs'
 import * as deployTargetsModule from '../deploy-targets.mjs'
-import { optionalCredentialPairIsConfigured } from '../deploy-env.mjs'
+import {
+  optionalCredentialPairIsConfigured,
+  validateOptionalDiscordCredentials,
+} from '../deploy-env.mjs'
 import { brainSyncCronProblems } from './brain-sync-cron.mjs'
 
 const root = resolve(import.meta.dirname, '..')
@@ -310,6 +313,68 @@ assert.match(
 assert.doesNotMatch(alchemySource, /GOOGLE_AUTH_CLIENT_SECRET:\s*plainEnv/)
 assert.match(alchemySource, /BETTER_AUTH_URL:\s*Cloudflare\.Worker\.URL/)
 
+const discordValidationCall = alchemySource.match(
+  /^validateOptionalDiscordCredentials\(process\.env\)$/m,
+)
+assert.ok(
+  discordValidationCall,
+  'alchemy.run.ts must call validateOptionalDiscordCredentials(process.env)',
+)
+assert.ok(
+  discordValidationCall.index < alchemySource.indexOf('Cloudflare.R2.Bucket('),
+  'Discord credential validation must run before any resource is declared',
+)
+
+const webSourceStart = alchemySource.indexOf(
+  'export const web = Cloudflare.Website.Vite(',
+)
+const webSourceEnd = alchemySource.indexOf('export default Alchemy.Stack(')
+assert.ok(
+  webSourceStart !== -1 && webSourceEnd > webSourceStart,
+  'alchemy.run.ts must declare the web Website.Vite before the Stack',
+)
+const webSource = alchemySource.slice(webSourceStart, webSourceEnd)
+
+const optionalBindingNames = (helperName) =>
+  [
+    ...webSource.matchAll(
+      new RegExp(`${helperName}\\(\\[([\\s\\S]*?)\\]\\)`, 'g'),
+    ),
+  ].flatMap((match) =>
+    [
+      ...match[1]
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/.*$/gm, '')
+        .matchAll(/'([A-Z0-9_]+)'/g),
+    ].map((name) => name[1]),
+  )
+const optionalPlainBindingNames = optionalBindingNames('optionalPlainBindings')
+const optionalSecretBindingNames = optionalBindingNames(
+  'optionalSecretBindings',
+)
+assert.equal(
+  optionalPlainBindingNames.includes('DISCORD_CLIENT_ID'),
+  true,
+  'The web Worker must bind DISCORD_CLIENT_ID as an optional plain var',
+)
+assert.equal(
+  optionalSecretBindingNames.includes('DISCORD_CLIENT_ID'),
+  false,
+  'DISCORD_CLIENT_ID must not be bound as a secret',
+)
+for (const secret of ['DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN']) {
+  assert.equal(
+    optionalSecretBindingNames.includes(secret),
+    true,
+    `The web Worker must bind ${secret} as an optional secret`,
+  )
+  assert.equal(
+    optionalPlainBindingNames.includes(secret),
+    false,
+    `${secret} must not be bound as a plain var`,
+  )
+}
+
 assert.equal(
   optionalCredentialPairIsConfigured(
     {},
@@ -349,6 +414,55 @@ for (const env of [
         'GOOGLE_AUTH_CLIENT_SECRET',
       ),
     /must both be non-empty when configured/,
+  )
+}
+
+for (const env of [
+  {},
+  {
+    DISCORD_CLIENT_ID: '',
+    DISCORD_CLIENT_SECRET: '',
+    DISCORD_BOT_TOKEN: '',
+  },
+  {
+    DISCORD_CLIENT_ID: 'client-id',
+    DISCORD_CLIENT_SECRET: 'client-secret',
+    DISCORD_BOT_TOKEN: 'bot-token',
+  },
+]) {
+  validateOptionalDiscordCredentials(env)
+}
+for (const env of [
+  { DISCORD_CLIENT_ID: 'client-id' },
+  {
+    DISCORD_CLIENT_ID: 'client-id',
+    DISCORD_CLIENT_SECRET: 'client-secret',
+  },
+  {
+    DISCORD_CLIENT_ID: '',
+    DISCORD_CLIENT_SECRET: '',
+    DISCORD_BOT_TOKEN: 'bot-token',
+  },
+  {
+    DISCORD_CLIENT_ID: 'client-id',
+    DISCORD_CLIENT_SECRET: 'client-secret',
+    DISCORD_BOT_TOKEN: '   ',
+  },
+  { DISCORD_CLIENT_ID: '   ' },
+  {
+    DISCORD_CLIENT_ID: '   ',
+    DISCORD_CLIENT_SECRET: '',
+    DISCORD_BOT_TOKEN: '  ',
+  },
+  {
+    DISCORD_CLIENT_ID: '   ',
+    DISCORD_CLIENT_SECRET: '   ',
+    DISCORD_BOT_TOKEN: '  ',
+  },
+]) {
+  assert.throws(
+    () => validateOptionalDiscordCredentials(env),
+    /partially configured/,
   )
 }
 
@@ -547,6 +661,11 @@ const evalWorkflowSource = readFileSync(
 assert.doesNotMatch(evalWorkflowSource, /\bpull_request(_target)?\s*:/)
 assert.doesNotMatch(evalWorkflowSource, /^\s*-?\s*pull_request(_target)?\s*$/m)
 assert.match(evalWorkflowSource, /environment:\s*eval\b/)
+assert.match(evalWorkflowSource, /group:\s*eval\b/)
+assert.match(evalWorkflowSource, /cron:\s*'0 2 \* \* \*'/)
+assert.match(evalWorkflowSource, /run:\s*pnpm eval:nightly\b/)
+assert.match(evalWorkflowSource, /actions\/upload-artifact@/)
+assert.doesNotMatch(evalWorkflowSource, /VITE_PUBLIC_POSTHOG_/)
 assert.match(
   evalWorkflowSource,
   /github\.repository == 'Flow-Research\/garden'/,

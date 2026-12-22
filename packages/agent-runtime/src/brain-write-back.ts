@@ -39,6 +39,8 @@ export type BrainWriteBackRunInput = {
   readonly originGeneration: number
   readonly ownerUserId: string | null
   readonly summary: string
+  /** Which write-back attempt of the run this is, counted from 1. */
+  readonly attempt: number
 }
 
 export const BRAIN_WRITE_BACK_SYSTEM_PROMPT = [
@@ -66,6 +68,22 @@ export function createBrainWriteBackMessage(
   ].join('\n')
 }
 
+/**
+ * Think submission id of one write-back attempt. A repeated submit of the
+ * same attempt reattaches to its turn; each attempt gets its own id so a late
+ * turn-complete event from a failed attempt cannot settle the next one.
+ */
+export function brainWriteBackSubmissionId(
+  input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId' | 'attempt'>,
+) {
+  return `brain-write-back:${input.runKind}:${input.runId}:${input.attempt}`
+}
+
+/**
+ * Tool context of a run's write-back. Its run id is per run, not per attempt,
+ * because a proposal's operation key is that run id plus the claim hash: a
+ * retried attempt that proposes the same claim lands on the same row.
+ */
 export function brainWriteBackToolContext(
   input: BrainWriteBackRunInput,
 ): BrainToolContext {

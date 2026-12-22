@@ -27,11 +27,15 @@ export const Route = createFileRoute('/api/inbox/$id/archive')({
             ? forbidden('Workspace access denied')
             : unauthorized()
         }
-        await archiveInboxThread({
+        const outcome = await archiveInboxThread({
           workspaceId,
           userId: session.user.id,
           itemKey: decodeURIComponent(params.id),
         })
+        if (outcome === 'decision_required')
+          return forbidden(
+            'Meeting requests require a decision before archiving.',
+          )
         return Response.json({ ok: true })
       },
     },

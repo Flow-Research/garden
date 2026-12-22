@@ -1,8 +1,12 @@
 import { schema, type GardenDatabase } from '@garden/db'
+import { DEFAULT_AGENT_PERMISSIONS } from '@garden/core/agents/permissions'
 import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
 import { EvalTargetRefused } from './database-identity.ts'
 import type { trialIdentity } from './trial-identity.ts'
-import { EVAL_WORKSPACE_SLUG_PREFIX } from './workspace-guard.ts'
+import {
+  EVAL_WORKSPACE_SLUG,
+  EVAL_WORKSPACE_SLUG_PREFIX,
+} from '../../../deploy-targets.mjs'
 
 type ResetTransaction = Parameters<
   Parameters<GardenDatabase['transaction']>[0]
@@ -10,9 +14,9 @@ type ResetTransaction = Parameters<
 type ResetDatabase = GardenDatabase | ResetTransaction
 type Trial = ReturnType<typeof trialIdentity>
 
-const evalSlug = like(
-  schema.organization.slug,
-  EVAL_WORKSPACE_SLUG_PREFIX + '%',
+const evalSlug = or(
+  eq(schema.organization.slug, EVAL_WORKSPACE_SLUG),
+  like(schema.organization.slug, EVAL_WORKSPACE_SLUG_PREFIX + '%'),
 )
 
 function workspaceIds(db: ResetDatabase) {
@@ -192,6 +196,7 @@ export async function seedPostgres(
     hostName: trial.agentId,
     name: 'Garden Eval Agent',
     isDefault: true,
+    permissions: DEFAULT_AGENT_PERMISSIONS,
   })
 
   const owners = await tx.$count(
@@ -209,6 +214,7 @@ export async function seedPostgres(
       eq(schema.agent.ownerUserId, ownerId),
       eq(schema.agent.id, trial.agentId),
       eq(schema.agent.isDefault, true),
+      eq(schema.agent.permissions, DEFAULT_AGENT_PERMISSIONS),
     ),
   )
   const counts = await countPostgres(tx)

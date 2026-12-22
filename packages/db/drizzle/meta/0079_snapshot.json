@@ -1,5 +1,5 @@
 {
-  "id": "4b1c608d-e8ba-4468-9c90-9f47b9a14f3b",
+  "id": "0d8b192b-14da-4537-9568-55dbeb3ad350",
   "prevId": "3966e0bd-09bc-47ed-8c55-d0a05a4a82f1",
   "version": "7",
   "dialect": "postgresql",
@@ -1863,6 +1863,110 @@
         "agent_proposal_request_status_check": {
           "name": "agent_proposal_request_status_check",
           "value": "\"agent_proposal_request\".\"status\" in ('pending', 'approved', 'denied')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.chat_message_rating": {
+      "name": "chat_message_rating",
+      "schema": "",
+      "columns": {
+        "thread_id": {
+          "name": "thread_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "message_id": {
+          "name": "message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rating": {
+          "name": "rating",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "model_id": {
+          "name": "model_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "trace_id": {
+          "name": "trace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "chat_message_rating_thread_id_chat_thread_id_fk": {
+          "name": "chat_message_rating_thread_id_chat_thread_id_fk",
+          "tableFrom": "chat_message_rating",
+          "tableTo": "chat_thread",
+          "columnsFrom": [
+            "thread_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "chat_message_rating_user_id_user_id_fk": {
+          "name": "chat_message_rating_user_id_user_id_fk",
+          "tableFrom": "chat_message_rating",
+          "tableTo": "user",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "chat_message_rating_thread_id_user_id_message_id_pk": {
+          "name": "chat_message_rating_thread_id_user_id_message_id_pk",
+          "columns": [
+            "thread_id",
+            "user_id",
+            "message_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "chat_message_rating_value_check": {
+          "name": "chat_message_rating_value_check",
+          "value": "\"chat_message_rating\".\"rating\" in ('up', 'down')"
         }
       },
       "isRLSEnabled": false
@@ -4672,184 +4776,6 @@
         "issue_comment_author_id_check": {
           "name": "issue_comment_author_id_check",
           "value": "(\"issue_comment\".\"author_type\" = 'connector' and \"issue_comment\".\"author_id\" is null) or (\"issue_comment\".\"author_type\" in ('user', 'agent') and \"issue_comment\".\"author_id\" is not null)"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.issue_reaction": {
-      "name": "issue_reaction",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "issue_id": {
-          "name": "issue_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "comment_id": {
-          "name": "comment_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "actor_type": {
-          "name": "actor_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "actor_id": {
-          "name": "actor_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "emoji": {
-          "name": "emoji",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "issue_reaction_issue_actor_emoji_unique": {
-          "name": "issue_reaction_issue_actor_emoji_unique",
-          "columns": [
-            {
-              "expression": "issue_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "actor_type",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "actor_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "emoji",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "issue_reaction_comment_actor_emoji_unique": {
-          "name": "issue_reaction_comment_actor_emoji_unique",
-          "columns": [
-            {
-              "expression": "comment_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "actor_type",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "actor_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "emoji",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "issue_reaction_workspace_id_organization_id_fk": {
-          "name": "issue_reaction_workspace_id_organization_id_fk",
-          "tableFrom": "issue_reaction",
-          "tableTo": "organization",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "issue_reaction_issue_id_issue_id_fk": {
-          "name": "issue_reaction_issue_id_issue_id_fk",
-          "tableFrom": "issue_reaction",
-          "tableTo": "issue",
-          "columnsFrom": [
-            "issue_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "issue_reaction_comment_id_issue_comment_id_fk": {
-          "name": "issue_reaction_comment_id_issue_comment_id_fk",
-          "tableFrom": "issue_reaction",
-          "tableTo": "issue_comment",
-          "columnsFrom": [
-            "comment_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "issue_reaction_target_check": {
-          "name": "issue_reaction_target_check",
-          "value": "(\"issue_reaction\".\"issue_id\" is not null) <> (\"issue_reaction\".\"comment_id\" is not null)"
-        },
-        "issue_reaction_actor_type_check": {
-          "name": "issue_reaction_actor_type_check",
-          "value": "\"issue_reaction\".\"actor_type\" in ('member', 'agent')"
         }
       },
       "isRLSEnabled": false

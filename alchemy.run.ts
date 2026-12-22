@@ -20,7 +20,10 @@ import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Output from 'alchemy/Output'
 import * as Redacted from 'effect/Redacted'
-import { optionalCredentialPairIsConfigured } from './deploy-env.mjs'
+import {
+  optionalCredentialPairIsConfigured,
+  validateOptionalDiscordCredentials,
+} from './deploy-env.mjs'
 import { deploymentTargetFromEnv } from './deploy-targets.mjs'
 
 const rootEnvPath = fileURLToPath(new URL('./.env', import.meta.url))
@@ -39,6 +42,7 @@ if (!process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CF_ACCOUNT_ID) {
 }
 
 const deployTarget = deploymentTargetFromEnv()
+validateOptionalDiscordCredentials(process.env)
 const SANDBOX_IMAGE = 'docker.io/cloudflare/sandbox:0.12.4-python'
 
 const files = Cloudflare.R2.Bucket(deployTarget.filesId, {
@@ -192,9 +196,9 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
   // The Brain sync drain cron is per target and never runs locally.
   // Cloudflare replaces a Worker's crons with the full list it is given.
   crons: [
-    ...['0 */12 * * *', '0 8 * * *', '0 * * * *'].filter(
-      (cron) => calendarSyncEnabled || cron !== '0 * * * *',
-    ),
+    '0 */12 * * *',
+    '0 8 * * *',
+    ...(calendarSyncEnabled ? ['*/5 * * * *', '0 * * * *'] : []),
     ...(deployTarget.brainSyncCron === null
       ? []
       : [deployTarget.brainSyncCron]),
@@ -242,13 +246,15 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     SANDBOX_TRANSPORT: plainEnv('SANDBOX_TRANSPORT', 'rpc'),
     SANDBOX_LOG_LEVEL: plainEnv('SANDBOX_LOG_LEVEL', 'warn'),
     GARDEN_LOG_LEVEL: plainEnv('GARDEN_LOG_LEVEL', 'warn'),
-    // Public PostHog runtime config is still bound through Alchemy so the
-    // browser bundle and Worker-side event capture agree on the same project.
-    // The project token is not a secret, but it is required for this product.
-    VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: plainEnv(
-      'VITE_PUBLIC_POSTHOG_PROJECT_TOKEN',
-    ),
-    VITE_PUBLIC_POSTHOG_HOST: plainEnv('VITE_PUBLIC_POSTHOG_HOST'),
+    // The eval target does not emit product analytics.
+    ...(deployTarget.key === 'eval'
+      ? {}
+      : {
+          VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: plainEnv(
+            'VITE_PUBLIC_POSTHOG_PROJECT_TOKEN',
+          ),
+          VITE_PUBLIC_POSTHOG_HOST: plainEnv('VITE_PUBLIC_POSTHOG_HOST'),
+        }),
     // Alchemy resolves this self-reference before Vite builds: each remote
     // target receives its own workers.dev origin and local dev gets its URL.
     // https://alchemy.run/cloudflare/frontend/vite/#the-sites-own-url
@@ -266,6 +272,7 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       'GITHUB_APP_ID',
       'GITHUB_APP_SLUG',
       'SLACK_CLIENT_ID',
+      'DISCORD_CLIENT_ID',
       'GARDEN_ALERT_EMAIL',
     ]),
     GOOGLE_CLIENT_SECRET: Config.redacted('GOOGLE_CLIENT_SECRET'),
@@ -274,6 +281,8 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       'GITHUB_APP_PRIVATE_KEY',
       'GITHUB_WEBHOOK_SECRET',
       'SLACK_CLIENT_SECRET',
+      'DISCORD_CLIENT_SECRET',
+      'DISCORD_BOT_TOKEN',
     ]),
   },
 })

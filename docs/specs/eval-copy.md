@@ -5,13 +5,13 @@ Line numbers refer to `origin/dev` at `694b6b9e`, which includes PR #263. No cit
 
 ## Summary
 
-Garden's evals need a copy of Garden whose data is the same on every run and that shares nothing with dev or staging. This spec adds a fourth deploy target, `eval`. GitHub Actions deploys the current `dev` branch to it and runs PR #263's evals through promptfoo. Before each trial, it wipes the eval data and seeds a workspace, an agent and the eval account's membership. Phase 2 adds a made-up company to that seed. The run signs in with an eval account and saves the reports. It runs nightly and on demand.
+Garden's evals need a copy of Garden whose data is the same on every run and that shares nothing with dev or staging. This spec adds a fourth deploy target, `eval`. GitHub Actions deploys the current `dev` branch to it and runs PR #263's evals through promptfoo. Before each trial, it wipes the eval data and seeds a workspace, an agent and the eval account's membership. Phase 3 adds a made-up company to that seed. The run signs in with an eval account and saves the reports. It runs nightly and on demand.
 
 The target gets its own Worker and Cloudflare resources, its own Neon branch, and its own Helix stack. The reset script refuses to run unless every check says it is pointed at `eval`.
 
 ## Phases
 
-The work is split into two phases. Every part below is marked with its phase.
+The work is split into three phases. Every part below is marked with its phase.
 
 **Phase 1, built by Samuel:**
 
@@ -21,7 +21,11 @@ The work is split into two phases. Every part below is marked with its phase.
 - the nightly workflow, one promptfoo run with a `beforeEach` reset hook, covering the two tasks PR #263 has today (part 6);
 - CI checks and docs (part 7).
 
-**Phase 2, handed to the evals team:**
+**Phase 2, the broad task bank:**
+
+- about 20 tasks across five suites, as planned in [Garden eval suites](../features/evaluation-system-design.md#garden-eval-suites) and [Initial task bank](../features/evaluation-system-design.md#initial-task-bank); plus tasks for Automations, Decide, meeting notes, GitHub issue sync and Brain sync, starting from known failures.
+
+**Phase 3, handed to the evals team:**
 
 - the test company (part 3);
 - Brain seeding: fixtures, precomputed vectors and the embedding model check (part 4 "Seed" and decision 5);
@@ -32,7 +36,7 @@ Phase 1 does not need the test company, because neither current task reads seede
 - `answers.uploaded-brief-facts` uploads its own brief, `lark-migration-brief.md`, and asks "Read the attached project brief." (PR #263, `packages/evals/src/examples/chat-tasks.ts:19–21`; filename at `chat-tasks.ts:47–49`).
 - `durability.issue-run-status-succeeds` creates its own issue with the prompt "Write a short completion summary for this evaluation issue." (PR #263, `packages/evals/src/runner/issue-run.ts:215–230`).
 
-The Decide task was removed from PR #263 on purpose, with its grader, `decide-cleanup.ts` and `exceljs`. This spec does not cover Decide.
+The Decide task was removed from PR #263 on purpose, with its grader, `decide-cleanup.ts` and `exceljs`. Phase 1 does not cover Decide; it belongs in the phase 2 task bank.
 
 Phase 1's reset still wipes Helix. Trials write to the Brain (see decision 10), so the Helix wipe (`dropAllHelix` in `packages/eval-fixtures`) stays in phase 1. It deletes every edge before it deletes nodes.
 
@@ -86,14 +90,13 @@ Two Durable Objects (DOs) are named by agent and workspace IDs. If those IDs sta
 `AgentDO` is named by `agent.hostName ?? agent.id` (`packages/server/src/issues/run-service.ts:717`; `apps/web/src/lib/server/chat-agents.ts:26`). With a fixed agent UUID, every run talks to the same `AgentDO`. It keeps this state between runs:
 
 - One child "facet" per chat thread, per issue run (issue ID plus context generation) and per automation run (`packages/agent-runtime/src/agent-do.ts:9–18`). Each trial makes a new thread or issue, so a new trial does not read an old facet. Old facets stay in storage.
-- A `brain_write_back_runs` table in DO SQL that records which runs already wrote to the Brain (`agent-do.ts:938–955`). Keyed by run ID, so new runs are not blocked.
 - The MCP server list, added through `addMcpServer` (`agent-do.ts:3142–3160`). The Agents SDK (`agents` 0.34.0) stores it in DO SQL: `CREATE TABLE IF NOT EXISTS cf_agents_mcp_servers` (`node_modules/agents/dist/client-CkT8voRY.js:2104`, from `src/mcp/client/storage.ts`), read back with `SELECT … FROM cf_agents_mcp_servers` (same file, line 3105). This list holds the agent's connector connections.
 - Each chat facet's file store, which holds uploaded documents under 1.5 MB in the facet's DO SQL (see "R2 keys" above).
 - The sandbox for a facet is named from the facet path (`packages/agent-runtime/src/runtime-utils.ts:88–96`), so it is per thread, not per agent.
 
 `WORKSPACE_REALTIME` is named by `workspaceId` (`apps/web/src/lib/server/realtime.ts:37`). It only keeps per-connection state (`packages/agent-runtime/src/workspace-realtime-do.ts:49,92`) and writes nothing to DO storage, so reusing it carries nothing between runs.
 
-This is why decision 8 gives each trial its own agent. A reset can wipe Postgres, Helix and R2 from outside the Worker, but it cannot clear an `AgentDO`. Only Worker code can reach a Durable Object by name (decision 8). A new agent ID names a new, empty `AgentDO`, so the next trial starts with no facets, no write-back records and no MCP server list from an earlier trial. Decision 14 does the same for the workspace.
+This is why decision 8 gives each trial its own agent. A reset can wipe Postgres, Helix and R2 from outside the Worker, but it cannot clear an `AgentDO`. Only Worker code can reach a Durable Object by name (decision 8). A new agent ID names a new, empty `AgentDO`, so the next trial starts with no facets and no MCP server list from an earlier trial. Decision 14 does the same for the workspace.
 
 ### Auth
 
@@ -107,7 +110,7 @@ The runner reads `GARDEN_EVAL_BASE_URL`, `GARDEN_EVAL_WORKSPACE_ID`, `GARDEN_EVA
 
 The runner creates its own data per trial: one issue per issue-run trial, and one chat thread plus an uploaded file per chat trial. It deletes nothing. The design doc says so: "The runner does not delete Garden records" (`docs/features/evaluation-system-design.md:218`). There is no shared test company today.
 
-In the first live run against garden-dev, the issue-run trial ended "waiting for input" at its deadline. This is from the first live run's report, which is not in the repo. The result is still unexplained, and the first nightly runs should be read with it in mind.
+In the first live run against garden-dev, the issue-run trial ended "waiting for input" at its deadline. Its report is not in the repo, and the cause was never established. The same task passed on the eval target in Evals run 50740238954 on 21 Dec 2026.
 
 ### Where this summary differs from the task brief
 
@@ -197,7 +200,7 @@ Add two scripts to the root `package.json`:
 
 Files: `scripts/deploy-eval.mjs`, `package.json`. The checks live in `packages/eval-fixtures/src/database-identity.ts`, `workspace-guard.ts` and `check-database.ts`, which the deploy script starts as a child process.
 
-### 3. The test company (phase 2)
+### 3. The test company (phase 3)
 
 Add a package, `packages/eval-fixtures`, that holds the made-up company as typed TypeScript data with fixed UUIDs. The sizes below are a proposal for Samuel to change:
 
@@ -241,14 +244,14 @@ Before it touches anything, it runs these guards in order. If any fails, it exit
 2. `EVAL_DATABASE_URL` must be set and must pass `checkEvalDatabaseUrl`, the same function as deploy step 2: one pinned host, the `garden-eval` database, `sslmode=require` or stronger, and no option that could change the target. The script never reads `DATABASE_URL` or `DEV_DATABASE_URL`.
 3. `EVAL_HELIX_URL` must be set and must pass `helixUrlRefusal` against `helixHostSha256`, the same check as deploy step 3.
 4. Bucket names come from `deploymentTargets.eval`, never from the environment.
-5. Every row in `organization` must have a slug that starts with `garden-eval`. A dev or staging database has real workspaces, so this check fails there even if a URL is wrong. The check is a prefix check. A workspace like `garden-eval-test` passes it, and the wipe deletes it with the rest.
+5. Every row in `organization` must have a slug that starts with `garden-eval`. A dev or staging database has real workspaces, so this check fails there even if a URL is wrong. The check reserves the exact slug and its hyphen-delimited namespace. A workspace like `garden-eval-test` passes it, and the wipe deletes it with the rest.
 6. Helix must hold exactly one marker node: label `eval_target`, with properties `target: "eval"` and `marker_id: "garden-eval-helix-v1"`. The reset never drops it, so the check still passes after a wipe that stopped halfway. Dev and staging Helix never get this node, so the reset refuses there even if `EVAL_HELIX_URL` is wrong. Step M2 creates it.
 
 #### Wipe (phase 1)
 
 Then it wipes. Every store here belongs to eval alone, so the wipe is not scoped to one workspace ID.
 
-Postgres: it deletes every workspace whose slug starts with `garden-eval`, not one fixed ID. That includes any workspace someone made by hand with that prefix, such as `garden-eval-test`. Guard 5 has already checked that every workspace has such a slug. It first deletes rows that would block the cascade, for all of those workspaces. These are the rows in the two `brain-telemetry` tables that reference the workspace without `ON DELETE CASCADE` (`packages/db/src/schema/brain-telemetry.ts:27,85`). They also include every `document_version` row of the workspaces' documents, because `document_version.document_id` references `document` without `ON DELETE CASCADE` (`packages/db/src/schema/documents.ts:75–77`), while `document` itself cascades from the workspace (`documents.ts:23–25`). Then it deletes the `organization` rows, which cascade to the rest. The eval user's `auth_user` and `auth_account` rows stay.
+Postgres: it deletes every workspace whose slug is `garden-eval` or starts with `garden-eval-`, not one fixed ID. That includes any workspace someone made by hand with that prefix, such as `garden-eval-test`. Guard 5 has already checked that every workspace has such a slug. It first deletes rows that would block the cascade, for all of those workspaces. These are the rows in the two `brain-telemetry` tables that reference the workspace without `ON DELETE CASCADE` (`packages/db/src/schema/brain-telemetry.ts:27,85`). They also include every `document_version` row of the workspaces' documents, because `document_version.document_id` references `document` without `ON DELETE CASCADE` (`packages/db/src/schema/documents.ts:75–77`), while `document` itself cascades from the workspace (`documents.ts:23–25`). Then it deletes the `organization` rows, which cascade to the rest. The eval user's `auth_user` and `auth_account` rows stay.
 
 Helix: it drops every edge, then every `file`, `section` and `note` node, like the whole-bucket R2 wipe. It does not filter by `workspace_id`. The `eval_target` marker node from guard 6 has a different label, so the node drops never select it. `@garden/brain` has no query for this, and it should not get one. `@garden/brain` ships in the Worker on every target, so a delete-everything function there could be called against dev or staging Helix by mistake. The wipe lives in `packages/eval-fixtures/src/helix-wipe.ts` as `dropAllHelix(client)`. It uses the Helix client package `@helix-db/helix-db` directly, at the same catalog version `@garden/brain` uses (`packages/brain/package.json:38`). It imports only the label and property names from `@garden/brain/helix` (`packages/brain/package.json:19`), which are constants and delete nothing. It follows the query style of `deleteFile` (`Brain.ts:1537–1576`). It first drops edges, one write per edge label, with `eWithLabel(label).drop()` (`node_modules/@helix-db/helix-db/dist/dsl.d.ts:523`). The labels are the three in `EDGES` (`packages/brain/src/helix/constants.ts:41–45`) and every `name` in `CORE_RELATIONSHIPS` (`packages/brain/src/domain/relationships.ts:13`), both imported from `@garden/brain`. The query language has no single selection for every edge, so the wipe then checks, with `nWithLabel(label).outE()` for each node label, that no edge is left. If one is, the wipe fails, so a new edge label cannot be missed silently. It waits for the edge writes to finish before it drops nodes. It then runs one node write per label, so each query stays simple, like `deleteFile`:
 
@@ -271,9 +274,9 @@ The query name `'eval.drop_all'` and the small write-conflict retry are local to
 
 R2: after guard 4 confirms the bucket names, it empties all three eval buckets completely: `garden-files-eval`, `org-brain-eval` and `harnessy-connectors-blobs-eval`. It does not delete by prefix. The buckets belong to eval alone, and some keys hold no workspace ID (see "R2 keys"). Emptying them whole removes every kind of key, including large files from chat, issue-run and automation facets.
 
-#### Seed (phase 1 minimal seed; phase 2 company seed)
+#### Seed (phase 1 minimal seed; phase 3 company seed)
 
-Phase 1 seeds only what the two current tasks need: one workspace with the trial's workspace ID and slug `garden-eval-<short id>`, one agent named `Garden Eval Agent` with the trial's agent ID, and the eval account as the workspace owner. Phase 2 adds the test company. The seed writes Postgres rows in one transaction, then Helix nodes, then R2 objects. In both phases, it ends by reading counts back and comparing them with what it wrote.
+Phase 1 seeds only what the two current tasks need: one workspace with the trial's workspace ID and slug `garden-eval-<short id>`, one agent named `Garden Eval Agent` with the trial's agent ID, and the eval account as the workspace owner. Phase 3 adds the test company. The seed writes Postgres rows in one transaction, then Helix nodes, then R2 objects. In phases 1 and 3, it ends by reading counts back and comparing them with what it wrote.
 
 The dry run executes every guard and every read. It prints what it would delete, per store and per table, and exits without writing.
 
@@ -283,7 +286,7 @@ Files: `packages/eval-fixtures/src/reset.ts`, `packages/eval-fixtures/src/reset-
 
 ### 5. Script sign-in (phase 1)
 
-Add `packages/evals/src/runner/sign-in.ts` in the new PR, on top of #263. It posts `GARDEN_EVAL_EMAIL` and `GARDEN_EVAL_PASSWORD` to `/api/auth/sign-in/email` on the eval URL. It keeps the `__Secure-better-auth.session_token` cookie in memory and signs out at the end. Only the promptfoo provider uses it, when `GARDEN_EVAL_SESSION_COOKIE` is unset. The CLI path is removed (decision 12). The cookie is never written to disk or logs.
+The nightly launcher signs in once with the eval account through Garden's email and password endpoint before starting Promptfoo. It passes the session cookie in memory to the Promptfoo process and signs out with a separate deadline after that process exits, including a failed run. It confirms the original session no longer resolves using a server-side session read that bypasses the cookie cache. The cookie stays out of the test variables, logs and reports. The reset preserves the eval account and the runner checks each new workspace through the authenticated Garden API.
 
 ### 6. The GitHub Actions workflow (phase 1)
 
@@ -311,7 +314,7 @@ On the nightly schedule, `inputs.reset` is empty, so the workflow treats it as `
 
 #### The nightly promptfoo run (phase 1)
 
-`pnpm eval:nightly` runs PR #263's `eval:promptfoo` script (`packages/evals/scripts/eval-promptfoo.mjs`) with a nightly config. That script already writes `promptfoo.json` and `promptfoo.html` under `.artifacts/evals/` (lines 6–21). The nightly config adds three things to `promptfooconfig.yaml`:
+`pnpm eval:nightly` starts the nightly launcher in `packages/evals/scripts/eval-promptfoo.ts`. It runs Promptfoo once and writes `promptfoo.json` and `promptfoo.html` under `.artifacts/evals/`. Its config specifies:
 
 - both tasks as tests, the chat task and the issue-run task (decision 12);
 - a `beforeEach` extension, `packages/evals/src/promptfoo/reset-hook.ts` (new PR);
@@ -319,18 +322,18 @@ On the nightly schedule, `inputs.reset` is empty, so the workflow treats it as `
 
 Promptfoo calls the hook once for each test and each repeat. The hook:
 
-1. Checks whether the run is poisoned (step 6). If it is, it returns the test with `vars.resetError` set to "run poisoned by an earlier reset that could not be stopped", and does not reset.
+1. Checks for a poisoned run and for any active provider or reset from a prior trial. If cleanup is unconfirmed, it marks the run poisoned and returns `vars.resetError` without starting a reset.
 2. Starts the reset with `node --import tsx packages/eval-fixtures/src/reset.ts --run-key <runKey> --task <taskId> --repeat <n>`, not through `pnpm`. Plain `node --experimental-strip-types` cannot load `@garden/db`: its schema index imports `./users.js` (`packages/db/src/schema/index.ts:1`), and only `users.ts` exists. `tsx` maps those paths. `pnpm` would put its own process between the hook and the reset, and a signal to `pnpm` does not reliably reach the reset. `node --import tsx` loads `tsx` inside the same Node process, so the hook's child is the reset itself. The hook spawns it with `detached: true`, so the reset leads its own process group, and any process it starts joins that group. It reads the JSON line from the reset's stdout.
 
    Proof, run on `694b6b9e` with Node 24.4.1 from `packages/agent-runtime`, which depends on both packages: a one-line file, `import * as db from '@garden/db'; import * as brain from '@garden/brain'; console.log('ok', Object.keys(db).length > 0, Object.keys(brain).length > 0)`, printed `ok true true` under `node --import tsx`. The same file under `node --experimental-strip-types` failed with `ERR_MODULE_NOT_FOUND` for `packages/db/src/schema/index.js`. The file was deleted afterwards. `tsx` 4.23.15 is in the lockfile only as a transitive dependency (through `vite`), so `packages/eval-fixtures` must list it directly. The phase 1 PR repeats this proof as a test in `packages/eval-fixtures` with the exact spawn command.
 3. Gives the reset a deadline, `EVAL_RESET_DEADLINE_MS`. When it passes, the hook sends `SIGTERM` to the whole group (`process.kill(-pid, 'SIGTERM')`). If the group is still alive after a 10-second grace period, it sends `SIGKILL` to the group. It then waits up to 5 seconds for the leader's `exit` event, and checks that the group is gone (`process.kill(-pid, 0)` fails with `ESRCH`). Promptfoo cannot do this itself: on a step timeout it stops waiting, but it does not stop the hook.
-4. Checks that no provider call from an earlier trial is still running (see "Provider calls after a step timeout" below). If one is, it poisons the run as in step 5.
+4. Confirms the reset process group is gone before clearing its active marker. The next trial checks that marker before it can reset.
 5. On success, returns the test with `vars.agentId`, `vars.workspaceId`, `vars.resetStartedAt` and `vars.resetMs` set. On a failed or expired reset whose group is confirmed gone, it returns the test with `vars.resetError` set to a short message.
 6. If cleanup cannot be confirmed, the hook marks the run poisoned. It writes a file, `reset-poisoned`, in the run's output folder under `.artifacts/evals/`, and returns the test with `vars.resetError`. A file is used instead of a variable in memory, because the hook does not rely on promptfoo keeping its module loaded between tests. Every later hook in the run finds the file in step 1, so every later trial is `invalid`, with no reset and no Garden call. A stray reset could still be writing, so no later trial can trust the stores.
 
-The hook never throws. A thrown error would stop the whole promptfoo run (decision 11). It handles every failure with `better-result`, not `try/catch`, as the repo's code policy requires. `pnpm eval:reset` stays as an alias for people running the reset by hand.
+The hook never throws. A thrown error would stop the whole promptfoo run (decision 11). It handles every failure with `better-result`, not `try/catch`, as the repo's code policy requires. `pnpm eval:reset` stays as an alias for people running the reset by hand. Run it through `scripts/run-with-root-env.mjs` to load root environment values. Set the deployment target only on the command.
 
-The deadlines fit inside promptfoo's step timeout. The step timeout is `PROMPTFOO_EVAL_TIMEOUT_MS = GARDEN_EVAL_DEADLINE_MS + margin`, and the margin stays 5 minutes (decision 12). The runner's own deadline covers the trial. The margin must cover everything else in the step: the reset and its kill before the trial, sign-in and sign-out around it, and the issue-run cancellation after it. When the runner's deadline ends an issue run, the runner cancels the run and can wait up to one more poll interval to see it stop, so `GARDEN_EVAL_POLL_INTERVAL_MS` is part of the sum:
+The deadlines fit inside promptfoo's step timeout. The step timeout is `PROMPTFOO_EVAL_TIMEOUT_MS = GARDEN_EVAL_DEADLINE_MS + margin`, and the margin stays 5 minutes (decision 12). The runner's own deadline covers the trial. The margin must cover everything else in the step: the reset and its kill before the trial, sign-in and sign-out around it, and the issue-run cancellation after it. Sign-in and sign-out run outside Promptfoo. The margin still reserves their budgets. When the runner's deadline ends an issue run, the runner cancels the run and can wait up to one more poll interval to see it stop, so `GARDEN_EVAL_POLL_INTERVAL_MS` is part of the sum:
 
 `EVAL_RESET_DEADLINE_MS` + 10 s (`SIGTERM` grace) + 5 s (exit wait) + `EVAL_SIGN_IN_DEADLINE_MS` + `EVAL_SIGN_OUT_DEADLINE_MS` + `GARDEN_EVAL_POLL_INTERVAL_MS` ≤ margin.
 
@@ -340,7 +343,7 @@ The provider then:
 
 1. Reads `vars.agentId` and `vars.workspaceId` instead of `GARDEN_EVAL_AGENT_ID` and `GARDEN_EVAL_WORKSPACE_ID` (today `garden-provider.ts:18–19,72–73`).
 2. If `vars.resetError` is set, returns an `invalid` report with that message, and makes no Garden call.
-3. Signs in (part 5) within `EVAL_SIGN_IN_DEADLINE_MS`, runs the task, and signs out within `EVAL_SIGN_OUT_DEADLINE_MS`. Each deadline is enforced with `AbortSignal.timeout` combined with the step's abort signal through `AbortSignal.any`. Promptfoo builds the step's signal at `evaluator-BxCmvGtv.js:9631–9633`, aborts it when the step times out (`9652`), and passes a signal to the provider as `callApiOptions.abortSignal` (`7767–7779`). An earlier version of this spec cited line 6438, which is a red-team fetch, not the provider call. Whether the step's signal is the one that reaches the provider is not proven by reading; the phase 1 nightly-run PR proves it with a test. The task runner also gets the step's signal, so a step timeout stops sign-in, the trial and sign-out.
+3. Runs the selected task with the session established by the nightly launcher. The provider forwards Promptfoo's step abort signal to the task's HTTP requests and chat socket. Issue run cancellation has a separate bounded deadline so it can still attempt cleanup when the trial signal is aborted.
 4. Adds `agentId`, `workspaceId`, `resetStartedAt` and `resetMs` to the report in `metadata.garden`.
 
 Provider calls after a step timeout. Promptfoo stops waiting when a step times out, but the provider's code can still be running, for example a request that ignores the abort. The provider writes a file, `provider-active`, in the run's output folder when it starts and deletes it when it returns. The next trial's hook checks for that file (hook step 4). If it is there, the hook treats it like a reset whose cleanup cannot be confirmed: it poisons the run, and every later trial is `invalid` with no reset and no Garden call. A provider call that is still running could still write to the stores the next reset would wipe.
@@ -386,8 +389,6 @@ Samuel does the setup and every manual step below, not Michael. These steps need
   - `RESEND_API_KEY`
   - `GOOGLE_CLIENT_ID`
   - `GOOGLE_CLIENT_SECRET`
-  - `VITE_PUBLIC_POSTHOG_PROJECT_TOKEN`
-  - `VITE_PUBLIC_POSTHOG_HOST`
   - `GARDEN_EVAL_EMAIL`
   - `GARDEN_EVAL_PASSWORD`
 
@@ -396,10 +397,10 @@ Samuel does the setup and every manual step below, not Michael. These steps need
 - **M3. Create an R2 API token** limited to Object Read & Write on `garden-files-eval`, `org-brain-eval` and `harnessy-connectors-blobs-eval`. The buckets exist now, after M6. Add two more secrets to the `eval` environment:
   - `EVAL_R2_ACCESS_KEY_ID`
   - `EVAL_R2_SECRET_ACCESS_KEY`
-- **M7. Create the eval account.** Sign up once on the eval Worker's URL with `GARDEN_EVAL_EMAIL` and `GARDEN_EVAL_PASSWORD`. Use an address you control that no other Garden copy uses. Do not create a workspace in the UI after signing up. The reset script creates each trial's `garden-eval-<short id>` workspace and agent and adds this user as owner. Every reset deletes every workspace whose slug starts with `garden-eval`, including one made by hand such as `garden-eval-test`. A workspace without that prefix makes the reset guard refuse.
+- **M7. Create the eval account.** Sign up once on the eval Worker's URL with `GARDEN_EVAL_EMAIL` and `GARDEN_EVAL_PASSWORD`. Use an address you control that no other Garden copy uses. Do not create a workspace in the UI after signing up. The reset script creates each trial's `garden-eval-<short id>` workspace and agent and adds this user as owner. Every reset deletes every workspace whose slug is `garden-eval` or starts with `garden-eval-`, including one made by hand such as `garden-eval-test`. A workspace without that prefix makes the reset guard refuse.
 - **M8. Run the full workflow** once by hand. First run the reset with `--dry-run` against the real eval stores and read its plan, because the Helix proofs ran only against local Helix. Then run the workflow with `reset` set to `true`, and read the report.
 
-`alchemy.run.ts` also requires `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, the PostHog values and `RESEND_API_KEY` (lines 204, 223–232, 245). Open decision 6 covers whether eval reuses dev's values.
+The eval deploy needs the existing Google and Resend configuration. Eval omits PostHog (decision 6).
 
 ## Done when
 
@@ -426,7 +427,7 @@ Phase 1:
 17. The hook refuses to reset when the margin sum does not fit or `GARDEN_EVAL_POLL_INTERVAL_MS` is above 10 seconds. A sign-in or sign-out that passes its deadline, or a step abort, ends that call.
 18. After a reset stopped halfway, the next reset still passes guard 6 and finishes the wipe. A test kills a reset between the edge drop and the node drops.
 
-Phase 2:
+Phase 3:
 
 19. After a reset, the eval workspace holds exactly the fixture company's rows, Brain nodes and R2 objects, and check 6 still holds.
 20. The seed refuses fixture vectors whose stored model name is not `WORKERS_AI_MODEL`, or whose length is not `EMBEDDING_DIM`.
@@ -473,37 +474,39 @@ This adds the paid resources below. I have not priced them, because the prices d
 
 ## Open decisions
 
-Each decision has my proposed answer and the reason. Samuel decided decisions 8 and 10–16.
+The handover below lists the decisions Samuel approved and the remaining Phase 3 questions.
 
-**1. Deploy on every dev merge, or at the start of each eval run?**
-Proposed: at the start of each eval run, from GitHub Actions. The report then names the exact commit it tested, and a merge cannot change the Worker in the middle of a run. It also leaves Workers Builds and `deploy-ci.mjs` alone, because a branch can map to only one target there. The cost is a few extra minutes per run.
+**1. When to deploy. Decided: at the start of each eval run.**
+GitHub Actions deploys before the trials. The report then names the exact commit it tested, and a merge cannot change the Worker in the middle of a run. It also leaves Workers Builds and `deploy-ci.mjs` alone, because a branch can map to only one target there. The cost is a few extra minutes per run.
 
-**2. How the runner signs in.**
-Proposed: a password account. The script signs in through `/api/auth/sign-in/email` at the start of each run and signs out at the end. Garden already supports this (`instance.ts:578`), so no new sign-in code ships to staging. The session is new each run, so it cannot expire mid-run. The other option, Better Auth's API key plugin, would add a new auth path to every target to serve one test account.
+**2. How the runner signs in. Decided: one email and password session per run.**
+The launcher signs in at the start of each run and signs out at the end. It gets the existing account credentials from the GitHub `eval` environment.
 
-**3. Fixtures in code or as a database snapshot? (phase 2)**
-Proposed: in code (`packages/eval-fixtures`). A Neon snapshot breaks whenever a migration changes a table, and it cannot hold Helix or R2 data. Typed fixtures fail typecheck when the schema moves, and a reviewer can read them in a diff.
+**3. Fixtures in code or as a database snapshot? (phase 3) Decided: in code.**
+Samuel decided on 21 Dec 2026 that fixtures live in `packages/eval-fixtures`, not a database snapshot. A Neon snapshot breaks whenever a migration changes a table, and it cannot hold Helix or R2 data. Typed fixtures fail typecheck when the schema moves, and a reviewer can read them in a diff.
 
-**4. How PR #263's runner is pointed at the eval copy.**
-Proposed: do it in the phase 1 PR, now that PR #263 has merged. That PR replaces the `garden-dev` host in the URL allowlist (`packages/evals/src/index.ts:28`) with the eval host, and updates its test and design doc. Leaving `garden-dev` allowed would let the runner write test data next to the team's real data. The sign-in helper, the workflow and the reset script go in the same PR.
+**4. How the runner is pointed at the eval copy. Decided: allow the eval target and localhost.**
+The shared URL check in `packages/evals/src/index.ts` accepts the dedicated eval Worker and loopback. It refuses Garden dev.
 
-**5. Seed the Brain directly, or through Garden's upload path? (phase 2)**
+**5. Seed the Brain directly, or through Garden's upload path? (phase 3) Owned by the evals team.**
 Proposed: write Brain nodes directly through `@garden/brain` with fixed content. Uploading through Garden runs model extraction, which gives different nodes on each run. Evals that test ingestion should upload their own file inside the trial.
 
 `addItem` needs an embedding for every node, and the GitHub runner has no Workers AI binding. So the fixtures store precomputed vectors. They must come from the model the deployed Worker uses, Workers AI `@cf/baai/bge-small-en-v1.5` (`packages/brain/src/services/Embeddings.ts:5`). They must never come from `LocalEmbeddings`, which uses `Xenova/all-MiniLM-L6-v2` (`packages/brain/src/services/LocalEmbeddings.ts:7`). Both models return 384 numbers (`Embeddings.ts:4`), so the Brain's dimension check would accept the wrong model's vectors. Search would then quietly return poor matches, and nothing would fail.
 
 To prevent that, the fixtures store the model name next to the vectors. A small script makes the vectors by calling Workers AI's REST API with that model, and Samuel or CI runs it only when fixture text changes. The seed script compares the stored model name with `WORKERS_AI_MODEL` from `Embeddings.ts`. It refuses to seed on a mismatch, and on any vector whose length is not `EMBEDDING_DIM`. A unit test covers both refusals.
 
-**6. Which Google, Resend and PostHog values does eval use?**
-Proposed: reuse dev's Google OAuth client and add the eval URL as an allowed redirect. Use a separate PostHog project, so eval traffic does not count as product usage. Reuse the Resend key, since the eval account sends no email except a password reset.
+The evals team decides and records the decision here.
 
-**7. Do the Worker's cron jobs run on eval?**
-`alchemy.run.ts:179` sets the issue-run reconciler and the daily model health check on every target. Proposed: keep them, because they match what dev runs and the health check may catch a broken model before the eval does. The trade-off is a small daily model cost (see Rough cost). Turning them off needs a per-target `crons` field in `deploy-targets.mjs`.
+**6. Does eval send PostHog events? Decided: no.**
+The eval deployment omits PostHog bindings and disables build-time PostHog configuration and sourcemap uploads. Existing Google and Resend configuration stays as configured by the deployment owner.
+
+**7. Do the Worker's cron jobs run on eval? Decided: keep them for now.**
+Samuel will review their cost on 14 December.
 
 **8. What to do about the `AgentDO` state that carries over between trials. Decided: option A.**
 Samuel chose a new agent ID for every trial. The reason: common practice is that each trial starts from a clean, known state. Anthropic's "Demystifying evals for AI agents" says so, and Harbor, Inspect AI and SWE-bench isolate each trial, while tau-bench resets its database between runs. Option A gives a fresh `AgentDO` with no new runtime code. A fresh `AgentDO` alone does not give each trial a clean state, because the workspace, the Brain and Postgres are shared. Decisions 8 and 10 together do: decision 10 wipes the shared stores before each trial, and decision 8 gives each trial its own agent. Part 3, "The eval agent's and workspace's IDs", describes how the seed script makes the ID.
 
-Old `AgentDO` instances pile up. With decision 10, one is left behind per trial, so each night leaves one per task and repeat. Nothing reads them again, and nothing deletes them. Each one keeps the facets, the `brain_write_back_runs` table and the MCP server list from its run.
+Old `AgentDO` instances pile up. With decision 10, one is left behind per trial, so each night leaves one per task and repeat. Nothing reads them again, and nothing deletes them. Each one keeps the facets and the MCP server list from its run.
 
 Cleaning them up later is not cheap. The Agents SDK can delete one root AgentDO: its `destroy()` calls `this.ctx.storage.deleteAll()` (`agents` 0.34.0, `dist/src-BO1FdLK1.js:5887–5892`). Root `destroy()` does not clear facet storage. The SDK wipes facet storage with `ctx.facets.delete` (`dist/src-BO1FdLK1.js:5866–5879`), which its facet-destruction path calls (`dist/src-BO1FdLK1.js:3810–3822`). A cleanup needs code in the Worker to reach the named Durable Object and delete its root and facet storage. I found no Cloudflare API in the code or SDK that deletes one Durable Object from outside the Worker. Whether such an API exists is unverified.
 
@@ -515,13 +518,13 @@ Considered and not chosen:
 - **C. Accept the carry-over.** Not chosen because a run on a fixture issue would open last run's facet and its history (`issues.ts:153–168`, `issue-agent-context.ts:13–17`), and state would leak between runs.
 - **D. Accept the carry-over, plus a rule and a runner check.** Not chosen because it still leaks agent-level state such as the MCP server list, and it bans evals that work on existing fixture issues.
 
-**9. Where the eval workspace slug rule lives.**
-PR #263 checks for a `garden-eval` slug. The reset script uses the same rule as a guard. Proposed: keep the rule in one exported function in `packages/evals` and import it in the reset script, so the two cannot drift.
+**9. Where the eval workspace slug rule lives. Decided: the deploy target module.**
+The runner and reset guard use `isEvalWorkspaceSlug` from `deploy-targets.mjs`. The reserved slug is `garden-eval` or a slug starting with `garden-eval-`. The reset queries use the same exported slug and prefix.
 
 **10. Trials in one run can see each other's output. Decided: option A, reset before every trial.**
 Samuel chose to reset before every trial. The reason is the same standard as decision 8: each trial starts from a clean, known state, as tau-bench does when it reinitializes its database between runs. It reuses the reset script and needs no runtime code. Option B, one workspace per trial, is the upgrade path if nightly runs get too slow. Done-when check 9 measures that.
 
-Without a reset, trials share one workspace, one agent and one Brain, and earlier trials leave output that later trials can read. The Brain is the clearest case. When an issue run ends with status `succeeded` or `blocked`, `AgentDO.completeRunTurn` calls `triggerBrainWriteBack` (`packages/agent-runtime/src/agent-do.ts:1161`, statuses at line 447). That claims the run in `brain_write_back_runs` (`agent-do.ts:942–955`, called at line 1201) and starts `startBrainWriteBack` (`agent-do.ts:1210`). The write-back saves notes with `brain.addText` (`packages/agent-runtime/src/brain-write-back.ts:264`), in `org` scope unless the note is about a person or their preferences (`brain-write-back.ts:55, 116, 196–199`). Automation runs do the same when they end `completed` (`agent-do.ts:448`, `1273`). A chat turn does not trigger write-back, but the agent can write to the Brain itself with the `add_to_brain` tool (`packages/agent-runtime/src/agent-tools/brain.ts:525–562`). Later trials would read those notes through `brain_search` (`packages/agent-runtime/src/agent-tools/brain.ts:435–438`) and prompt injection (`packages/agent-runtime/src/brain-injection.ts:80–81`), which are scoped by workspace, not by trial. Issues and comments leak the same way, through `list_issues` and `read_issue` (`packages/agent-runtime/src/chat-sub-agent-tools.ts:1913–1920, 1892–1898`).
+Without a reset, trials share one workspace, one agent and one Brain, and earlier trials leave output that later trials can read. The Brain is the clearest case. When an issue run ends with status `succeeded` or `blocked`, `RunWorkflow` writes the run back (`writeBackBrain` in `packages/agent-runtime/src/run-workflow.ts`): it submits a write-back turn through `AgentDO.submitBrainWriteBack`, waits for it, and closes it with `AgentDO.finishBrainWriteBack` (`packages/agent-runtime/src/agent-do.ts`). The write-back saves notes with `brain.addText` through `createBrainWriteBackTools` in `packages/agent-runtime/src/brain-write-back.ts`, in `org` scope unless the note is about a person or their preferences. Automation runs do the same when they end `completed` (`AUTOMATION_WRITE_BACK_STATUSES` in `agent-do.ts`). A chat turn does not trigger write-back, but the agent can write to the Brain itself with the `add_to_brain` tool (`packages/agent-runtime/src/agent-tools/brain.ts:525–562`). Later trials would read those notes through `brain_search` (`packages/agent-runtime/src/agent-tools/brain.ts:435–438`) and prompt injection (`packages/agent-runtime/src/brain-injection.ts:80–81`), which are scoped by workspace, not by trial. Issues and comments leak the same way, through `list_issues` and `read_issue` (`packages/agent-runtime/src/chat-sub-agent-tools.ts:1913–1920, 1892–1898`).
 
 Considered and not chosen:
 
@@ -581,14 +584,14 @@ Considered, not chosen:
 - **Clear DO storage too.** Not chosen now because it needs a new Worker method (decision 8, option B).
 
 **14. A late Brain write-back can land after the next reset. Decided: a new workspace ID for every trial.**
-Samuel chose to give each trial its own workspace ID. It is derived from the trial key like the agent ID: a UUID version 5 under the same namespace, with slug `garden-eval-<short id>` (part 3, "The eval agent's and workspace's IDs"). The reason: Brain write-back runs in the background after a run reports done. `triggerBrainWriteBack` (`packages/agent-runtime/src/agent-do.ts:1179`) hands the work to `this.ctx.waitUntil` (`agent-do.ts:1206`), and nothing in the completion or provider path waits for it. So a late write-back can land after the next trial's reset. With a per-trial workspace, those late notes land under the old workspace ID. The next trial cannot see them, because Brain search and prompt injection are scoped by workspace (`packages/agent-runtime/src/brain-injection.ts:80–81`, `tenantId: WorkspaceId.make(args.workspaceId)`). The next reset drops them with the rest of Helix. No Garden runtime change is needed.
+Samuel chose to give each trial its own workspace ID. It is derived from the trial key like the agent ID: a UUID version 5 under the same namespace, with slug `garden-eval-<short id>` (part 3, "The eval agent's and workspace's IDs"). The reason: Brain write-back runs after a run's row reports done. The facet writes the final status during the run's last turn, and `RunWorkflow` writes the run back to the Brain in a later step (`writeBackBrain` in `packages/agent-runtime/src/run-workflow.ts`, [#523](https://github.com/Flow-Research/garden/issues/523)). A provider that waits on the run row does not wait for it. So a late write-back can land after the next trial's reset. With a per-trial workspace, those late notes land under the old workspace ID. The next trial cannot see them, because Brain search and prompt injection are scoped by workspace (`packages/agent-runtime/src/brain-injection.ts:80–81`, `tenantId: WorkspaceId.make(args.workspaceId)`). The next reset drops them with the rest of Helix. No Garden runtime change is needed.
 
-A late write-back may also fail outright, because the reset has already deleted its workspace in Postgres. That failure stays inside the old trial's background work and does not touch the next trial.
+A late write-back may also fail outright, because the reset has already deleted its workspace in Postgres. That failure stays inside the old trial's Workflow and does not touch the next trial.
 
 Considered, not chosen:
 
 - **Make run completion await the write-back.** Not chosen because it changes product code that ships to every target, and makes every run's completion wait on Brain writes.
-- **Make the hook wait for the write-back.** Not chosen because Garden exposes no signal that a run's write-back has finished.
+- **Make the hook wait for the write-back.** Not chosen when decided, because Garden had no signal that a run's write-back had finished. Since [#523](https://github.com/Flow-Research/garden/issues/523) the run's Workflow instance completes only after its write-back step, so a hook could wait on the instance instead of the run row.
 
 **15. How the reset and the deploy prove they have the eval database. Decided: pin the Neon endpoint ID and database name in the repo.**
 Samuel chose to pin them in `deploymentTargets.eval` (part 1): endpoint `ep-billowing-mode-abiagx2w` in `eu-west-2`, its full direct and pooled host names, and database `garden-eval`. `deploy-eval.mjs` and the reset refuse, before `deploy:migrate`, any URL that names another host or database, more than one host, no `sslmode=require` or stronger, or a query option that could change the target. Checking only the first label of the host was not enough, because another host could start with the same label. The reason: a URL comparison against `DATABASE_URL` and `DEV_DATABASE_URL` only helps when those are set, and in the `eval` GitHub environment they are not. A pinned identity needs no other URL to compare with. The check that every workspace slug starts with `garden-eval` stays as a second guard.
@@ -606,13 +609,28 @@ Considered, not chosen:
 - **Keep the shared-host denylist.** Not chosen because it refused a name production does not use.
 - **Pin the hostname in plain text.** Not chosen because it would publish the production server's IP.
 
+**17. How reset failures are reported. Decided: safe causes.**
+Report the stage and a classified reason such as timeout, authentication failure or foreign-key rejection. Do not print raw error messages, addresses or credentials.
+
+**18. When to retry the store safety checks. Decided: both read-only checks retry twice, with a 500 ms delay, for retryable errors.**
+The read-only Neon safety check retries transient connection failures. The read-only Helix marker check retries network failures and HTTP 429 or 5xx responses. Each check makes up to two retries, 500 ms apart. The Neon delay follows [Neon’s documented cold-start latency](https://neon.com/faster#cold-starts). A safety refusal or authentication failure stops at once. Once deletion begins there is no retry loop. Both reads use the same policy in `packages/eval-fixtures/src/reset-guards.ts`: `times: 2`, `delayMs: 500`, and retry only errors marked retryable.
+
+**19. How to grade the uploaded brief answer. Decided: a code gate followed by Jev with two thresholds.**
+The code gate requires the expected owner and date in an accepted format. It rejects any other written date. If the gate fails, the criterion fails without a model call. If it passes, Jev decides whether both facts are plainly stated, the date is the launch date, and the launch was not cancelled or moved. The question calls out go-live and release as names for launch.
+
+Jev must report model version `jev-1.13.0`. A missing response, error, unexpected response shape, or different model version makes the trial invalid with `grader_unavailable`. A score of `0.7` or higher passes. A score of `0.1` or lower fails. A score between those thresholds makes the trial invalid with `grader_unsure`. The check details record the score and model version for every Jev score, including unsure trials. They record a safe reason for code-gate rejections and unavailable calls.
+
+The two thresholds follow a 14-answer simulation. Every wrong answer scored at most `0.03`. Every right answer scored at least `0.77`, except the right go-live answer, which scored between `0.34` and `0.43`. The middle band keeps an unsure grade out of agent failure counts. Revisit the thresholds after a few weeks of nightly runs.
+
+The nightly workflow reads `EVAL_CLOUDFLARE_AI_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The token needs Workers AI Read access. The live check runs with `node --env-file=.env --experimental-strip-types packages/evals/scripts/check-jev-grader.ts` and prints one verdict per case.
+
 ## Handover to the evals team
 
 This section is for someone who has not read the discussion behind this spec. Read it first, then the parts it points to.
 
 ### Start here
 
-Garden's evals give Garden real tasks through its public APIs and score the results. They need a copy of Garden that shares nothing with dev or staging and starts every trial from the same state. That copy is the `eval` deploy target. Samuel builds phase 1. The evals team builds phase 2 on top of it.
+Garden's evals give Garden real tasks through its public APIs and score the results. They need a copy of Garden that shares nothing with dev or staging and starts every trial from the same state. That copy is the `eval` deploy target. Samuel builds phase 1. Phase 2 builds the broad task bank in the [evaluation system design](../features/evaluation-system-design.md). Phase 3 builds the context system on top of phase 1.
 
 ### What phase 1 delivers
 
@@ -626,12 +644,20 @@ Garden's evals give Garden real tasks through its public APIs and score the resu
 
 ### What phase 2 adds
 
+- The broad task bank: about 20 tasks across five suites, plus tasks for Automations, Decide, meeting notes, GitHub issue sync, and Brain sync. Start from known failures and follow the [initial task bank plan](../features/evaluation-system-design.md#initial-task-bank).
+
+### What phase 3 adds
+
 - The test company in `packages/eval-fixtures`: people, teams, projects, tasks, meetings, documents and decisions, with fixed IDs and dates relative to the run date (part 3).
 - Brain seeding with precomputed vectors from Workers AI `@cf/baai/bge-small-en-v1.5`, and a check that refuses any other model (decision 5).
 - New evals of the context system that read the company's data.
 
 ### Decided
 
+- **Decisions 1, 2 and 4:** deploy at the start of the run, sign in once per run, and restrict the runner to the eval Worker and loopback.
+- **Decisions 6, 7 and 9:** disable PostHog, keep the scheduled jobs for now, and share the workspace slug rule in the deploy target module.
+- **Decisions 17 and 18:** report safe causes; both read-only store checks retry twice, with a 500 ms delay, only for retryable errors.
+- **Decision 19:** the uploaded brief uses a code gate and Jev with pass, fail, and unsure thresholds.
 - **Decision 8:** a new agent ID for every trial.
 - **Decision 10:** reset before every trial.
 - **Decision 11:** the reset runs in a promptfoo `beforeEach` hook that never throws. A failed reset marks only its own trial `invalid`.
@@ -641,25 +667,19 @@ Garden's evals give Garden real tasks through its public APIs and score the resu
 - **Decision 15:** the eval database's full Neon host names and database name are pinned in `deploy-targets.mjs`, with `sslmode=require` and no target-changing options.
 - **Decision 16:** the eval Helix host is pinned by its SHA-256 in `deploy-targets.mjs`, over https on port 443 with no credentials, path, query or fragment.
 
-### Proposed, waiting for Samuel
+### Owned by the evals team
 
-- **Decision 1:** deploy at the start of each eval run, from GitHub Actions.
-- **Decision 2:** the runner signs in with a password account.
-- **Decision 3:** fixtures live in code, not a database snapshot.
-- **Decision 4:** the allowlist change to the eval host goes in the phase 1 PR.
-- **Decision 5:** seed the Brain directly with precomputed vectors.
-- **Decision 6:** which Google, Resend and PostHog values eval uses.
-- **Decision 7:** keep the Worker's cron jobs on eval.
-- **Decision 9:** the workspace slug rule lives in one exported function.
+- **Decision 5:** decide whether to seed the Brain directly with precomputed vectors or use Garden's upload path. The direct seed proposal and embedding-model warning above are the starting point. Record the decision here.
 
 Read each decision's entry for the reason.
 
 ### Still open
 
-- **Unexplained result:** the issue-run trial in the first live run ended "waiting for input" at its deadline. Nobody has explained this yet.
-- **Not run yet:** the `dropAllHelix` wipe and the `eval_target` marker in part 4. Confirm it against local Helix before relying on it.
-- **Not run yet:** check 10 in "Done when" must prove that two repeats produce separate reports with separate agent IDs. The other `beforeEach` facts in decision 11 are verified from Promptfoo's published source above.
-- **Proposed, not measured:** the promptfoo step timeout in decision 12. Set it from real reset times.
+- **Two repeats not proved:** Done-when check 10 has not been run. `packages/evals/promptfooconfig.yaml:35` sets `repeat: 1`. Run 50740238954 had one repeat of each of two different tasks, so it does not prove that two repeats of one task get separate IDs.
+- **Step timeout margin not set from measurements:** decision 12's margin is still the five-minute starting value, `STEP_MARGIN_MS = 300_000` (`packages/evals/src/promptfoo/nightly-config.ts:12`). Across the 16 trials in the eight Evals runs from 16 to 21 Dec 2026 that reached a reset, resets took 9,987 to 15,768 ms. Someone still needs to set the margin from these measurements.
+- **Queued forever:** an issue run whose workflow fails before its first turn stays queued. [PR #612](https://github.com/Flow-Research/garden/pull/612) fixed the cause that exposed this behavior, missing agent permissions, but it did not fix the stuck status. Nothing moves the run to a failed state.
+
+The first fully green run was Evals run 50740238954 on 21 Dec 2026.
 
 ### Where things live
 
@@ -672,7 +692,7 @@ Read each decision's entry for the reason.
 - **Secrets:** the GitHub environment `eval`. The full list is in "What Samuel must do by hand", step M5 and step M3. Samuel owns the Cloudflare, Neon, Coolify and GitHub access, and changes to secrets go through him.
 - **Reports:** promptfoo's JSON and HTML results in the GitHub Actions artifact of each run, kept 30 days.
 
-### First steps for phase 2
+### First steps for phase 3
 
 1. Read "What is true today" and parts 3 and 4 of this spec.
 2. Run one nightly workflow by hand and read promptfoo's results. Check each trial's reset time and the total nightly run time (Done-when check 9).

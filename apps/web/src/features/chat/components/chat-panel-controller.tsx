@@ -804,6 +804,7 @@ export function ConnectedChatPanelInteraction({
               <ChatTimeline
                 debugMode={debugModeEnabled}
                 sessionId={sessionId}
+                canRateReplies={activeSession.runtime_kind === 'chat'}
                 messages={visibleMessages}
                 error={error ?? null}
                 status={status}

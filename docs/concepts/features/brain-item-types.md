@@ -3,7 +3,7 @@ title: Brain item types
 description: How Brain uses semantic item types beside its storage labels.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-14
 ---
 
 ## What the feature does
@@ -14,7 +14,7 @@ Brain items can carry one of seven semantic types: `person`, `team`, `project`, 
 
 The semantic type is a separate top-level property. Garden validates it on write. A missing or unknown type on read becomes no type. Garden does not store a special value for an untyped item.
 
-The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write. `revision` identifies the last save of an item that several writers share, such as a Meeting. Tasks can also carry `taskStatus` and `assigneeAgentId`.
+The Brain item model keeps shared search and source fields. `label` holds the item name or title. `body` holds searchable text. `canonical.type` names the source, and `canonical.value` holds the id in that source. `occurredAt` holds an event time. `origin.actor` and `origin.at` identify the actor and time of a write. `revision` identifies the last save of an item that several writers share, such as a Meeting. Tasks can also carry `taskStatus` and `assigneeAgentId`. Only Meetings can carry `attendeeUserIds`.
 
 ## Scope
 
@@ -39,7 +39,7 @@ Out of scope:
 - **Team:** Use `team.id` as the source id, `team.name` as the searchable `label`, and `team.description` as searchable `body`. Links connect Teams to members and tasks.
 - **Project:** Declare the type. Do not create a copy in C2.
 - **Task:** Use `issue.id` as the source id. Map `issue.title` to the searchable `label`, `issue.description` to searchable `body`, and `issue.status` to `taskStatus`. Map `issue.assignee_id` to `assigneeAgentId` only when `issue.assignee_type` is `agent`. Links connect the Task to its Team, parent Task, Project, and human assignee.
-- **Meeting:** Store Meetings under the Note storage label. Set `canonical.type` to `gcal` and use `gcal:<iCalUID>` for a single event or `gcal:<iCalUID>:<originalStartTime>` for one recurring occurrence. Set `members` scope to the eligible workspace members. Put the title in `label`, the event time in `occurredAt`, and the title, time, and attendee names in searchable `body`. Omit the names when the organizer hides the guest list. See [Google Calendar meeting source](./meeting-source.md).
+- **Meeting:** Store Meetings under the Note storage label. Set `canonical.type` to `gcal` and use `gcal:<iCalUID>` for a single event or `gcal:<iCalUID>:<originalStartTime>` for one recurring occurrence. Calendar sync writes up to 50 eligible workspace user IDs to `attendeeUserIds` (Helix `attendee_user_ids`). A private Meeting repeats that list in `members` scope (`scope_user_ids`). A shared Meeting has `org` scope and keeps its attendee list. Put the title in `label`, the event time in `occurredAt`, and the title, time, and attendee names in searchable `body`. Omit the names when the organizer hides the guest list. See [Google Calendar meeting source](./meeting-source.md).
 - **Document:** Use `canonical.type` for the source and `canonical.value` for the source id. Use the title as the searchable `label` and text as searchable `body`. Garden uploads use their existing canonical key as the source id and their existing Brain file route for the link. Do not add a URL field in C2. See [Google Drive meeting notes](./meeting-notes.md) for the attached-notes Document mapping. Uploads do not use the chat `document` table.
 - **Decision:** Use the decision statement as the searchable title and supporting text as the searchable body. Create the item only after approval. Set `origin.actor` and `origin.at` to the approver and approval time.
 
@@ -47,9 +47,11 @@ Out of scope:
 
 ### Drive notes Documents
 
-Attached Gemini notes use Note storage, `canonical.type = gdrive` and `canonical.value = gdrive:<fileId>`. Their label is the Drive name and their body is the exported text, with emails removed and line breaks retained. The reading member is the Human origin actor. A Meeting links to these Documents through `linkItems` with `HAS_NOTES`.
+Live Gemini notes use Note storage, `canonical.type = gdrive` and `canonical.value = gdrive:<fileId>`. Their label is the Drive name and their body is the exported text, with emails removed and line breaks retained. The reading member is the Human origin actor. A Meeting links to these Documents through `linkItems` with `HAS_NOTES`.
 
-Their scope is limited to the Meeting audience, or to the intersection when several Meetings use one file. It can stay narrower, for example while a Meeting update is pending or when a wider audience would exceed the Helix request limit. See [saving and access](./meeting-notes.md#saving-and-access). New Documents start as empty, single-member placeholders before revision-guarded content saves. A narrow revision-guarded source delete matches only Note storage Documents with a `gdrive:` key and cannot delete uploaded Files.
+Their `members` scope is limited to the Meeting’s attendees, or to the intersection of attendee lists when several Meetings use one file. It can stay narrower, for example while a Meeting update is pending or when a wider audience would exceed the Helix request limit. See [saving and access](./meeting-notes.md#saving-and-access). New Documents start as empty, single-member placeholders before revision-guarded content saves. Live notes reconciliation and source deletion match canonical type `gdrive`.
+
+An approved decision can exist before its snapshot. Publication adds a second `HAS_NOTES` link from each covered Meeting still attached to the file to the file’s workspace snapshot. This Document uses Note storage, canonical type `gdrive_approved`, key `gdrive:<fileId>#approved` and `org` scope. The distinct key keeps `addItem` from overwriting the live Document. The distinct canonical type excludes the snapshot from live notes reconciliation. Its label, body and `occurredAt` come from the approved Drive version. Its Human origin records the approver and decision time.
 
 ## Core relationships
 
@@ -73,7 +75,7 @@ The type lives in `packages/brain/src/domain/items.ts`. The relationship list li
 
 ## Data and permissions
 
-Garden code validates types on write. It rejects task-only fields on items whose type is not `task`. Reads ignore unknown type values and malformed task fields. Agent tools, write-back approval, and `updateItemMetadata` do not accept or change the type field. Indexing writes extracted body, summary, index status, index error, embedding, and indexed state on the source file. It fills the summary from the extracted title only when the stored summary is absent at the indexing write. It preserves a summary changed while extraction or embedding runs. It leaves the source file's type, task fields, kind, label, scope, and origin to their write paths. Section items come from extracted chunks and inherit the source item's scope and origin. A file scope update changes all linked sections in the same write. Indexing checks the source scope when it saves and links sections. If the scope changed during extraction or embedding, the indexing write fails and can be retried with the current scope. The backfill selects every Brain node with the File storage label, whatever its `kind`, and changes only its `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
+Garden code validates types on write. Only a `task` can carry task fields, and only a `meeting` can carry `attendeeUserIds`. Reads ignore unknown type values and malformed type-specific fields. Agent tools, write-back approval, and `updateItemMetadata` do not accept or change the type field. Indexing writes extracted body, summary, index status, index error, embedding, and indexed state on the source file. It fills the summary from the extracted title only when the stored summary is absent at the indexing write. It preserves a summary changed while extraction or embedding runs. It leaves the source file's type, task fields, kind, label, scope, and origin to their write paths. Section items come from extracted chunks and inherit the source item's scope and origin. A file scope update changes all linked sections in the same write. Indexing checks the source scope when it saves and links sections. If the scope changed during extraction or embedding, the indexing write fails and can be retried with the current scope. The backfill selects every Brain node with the File storage label, whatever its `kind`, and changes only its `type` property. It supports dry-run and apply modes. Run it on garden-dev first, then production.
 
 Team-scoped items follow the Team issue rule in `packages/db/src/team-issue-visibility.ts`. `loadBrainViewerTeamIds` in `packages/db/src/brain-viewer.ts` gives workspace owners and admins every Team in the workspace, gives other members the Teams they belong to, and gives a user without a workspace `member` row no Teams. Chat runs, automation runs, and their write-back read the Brain with the run owner's Teams. This covers search, neighborhood reads, the visibility check before an agent links or annotates an item, per-turn Brain injection, and the write-back duplicate search. Issue runs read with the org audience, so they see no user or Team items. File reads (`brain_read_file` and Decide analysis) still pass no Teams, because no Team-scoped files exist.
 

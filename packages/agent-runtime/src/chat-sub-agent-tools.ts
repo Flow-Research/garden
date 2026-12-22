@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import { Workspace } from '@cloudflare/computer'
+import type { Workspace } from '@cloudflare/computer'
 import { createChatReadTool } from './legacy-chat-media'
 import { createAITools } from '@cloudflare/computer/tools/ai-sdk'
 import { createExecuteTool } from '@cloudflare/think/tools/execute'
@@ -636,27 +636,6 @@ async function loadRunIdentityContext(
     : Result.err('run agent not found in workspace.')
 }
 
-async function loadReadRunWorkspace(context: ReadRunToolContext): Promise<
-  ResultValue<
-    {
-      db: ReadRunDb
-      workspaceId: string
-      issuePrefix: string
-    },
-    string
-  >
-> {
-  const threadResult = await loadChatThreadContext(context)
-  if (threadResult.isErr()) {
-    return readRunErr(`read_run: ${threadResult.error}`)
-  }
-  return Result.ok({
-    db: threadResult.value.db,
-    workspaceId: threadResult.value.workspaceId,
-    issuePrefix: threadResult.value.issuePrefix,
-  })
-}
-
 function issueToolErr<T>(error: string): ResultValue<T, string> {
   return Result.err<T, string>(error)
 }
@@ -732,13 +711,7 @@ async function loadWorkspaceMemberCandidates(args: {
   return result.isErr() ? issueToolErr(result.error) : Result.ok(result.value)
 }
 
-/**
- * Resolves the issue for chat `assign_issue` and `update_issue_status` as the
- * chat owner sees it. Before, it matched any issue in the workspace, so an
- * owner outside a Team could reassign or close that Team's issues by number;
- * it now delegates to `resolveVisibleIssue`, which applies the Team rule and
- * reports a hidden issue as not found.
- */
+/** Keep hidden issues indistinguishable from missing ones for the chat owner. */
 async function resolveChatIssue(args: {
   db: ReadRunDb
   workspaceId: string
@@ -765,66 +738,63 @@ async function resolveChatIssue(args: {
 async function resolveIssueRun(args: {
   db: ReadRunDb
   workspaceId: string
+  viewerUserId: string
   issuePrefix: string
   runIdOrIssueIdentifier: string
 }): Promise<ResultValue<IssueRunRow, string>> {
-  const issueNumber = parseIssueIdentifier(args.runIdOrIssueIdentifier)
-  if (issueNumber !== null) {
-    const rowsResult = await readRunRows<IssueRunRow>(
-      args.db,
-      sql`
-        select
-          r.id,
-          r.issue_id,
-          r.agent_id,
-          r.host_name as agent_host_name,
-          r.status,
-          r.started_at
-        from issue i
-        join issue_run r on r.issue_id = i.id
-        where i.workspace_id = ${args.workspaceId}
-          and i.number = ${issueNumber}
-        order by r.created_at desc
-        limit 1
-      `,
-    )
-    if (rowsResult.isErr()) return readRunErr(rowsResult.error)
-    const [run] = rowsResult.value
-    return run
-      ? Result.ok(run)
-      : readRunErr(
-          `read_run: no run found for ${formatIssueIdentifier(args.issuePrefix, issueNumber)}`,
-        )
-  }
-
-  const runId = z.string().uuid().safeParse(args.runIdOrIssueIdentifier.trim())
-  if (!runId.success) {
+  const target = args.runIdOrIssueIdentifier.trim()
+  const runId = z.string().uuid().safeParse(target)
+  if (!runId.success && parseIssueIdentifier(target) === null) {
     return readRunErr(
       'read_run: expected an issue identifier like ISS-43 or a run UUID.',
     )
   }
 
-  const rowsResult = await readRunRows<IssueRunRow>(
-    args.db,
-    sql`
-      select
-        id,
-        issue_id,
-        agent_id,
-        host_name as agent_host_name,
-        status,
-        started_at
-      from issue_run
-      where workspace_id = ${args.workspaceId}
-        and id = ${runId.data}
-      limit 1
-    `,
-  )
-  if (rowsResult.isErr()) return readRunErr(rowsResult.error)
-  const [run] = rowsResult.value
-  return run
-    ? Result.ok(run)
-    : readRunErr(`read_run: no run found for ${runId.data}`)
+  return Result.gen(async function* () {
+    let issueIdOrIdentifier = target
+    if (runId.success) {
+      const [link] = yield* Result.await(
+        readRunRows<Pick<IssueRunRow, 'issue_id'>>(
+          args.db,
+          sql`
+            select issue_id from issue_run
+            where workspace_id = ${args.workspaceId} and id = ${runId.data}
+          `,
+        ),
+      )
+      if (!link) return Result.err('Issue not found.')
+      issueIdOrIdentifier = link.issue_id
+    }
+
+    const issue = yield* Result.await(
+      resolveChatIssue({
+        db: args.db,
+        workspaceId: args.workspaceId,
+        viewerUserId: args.viewerUserId,
+        issueIdOrIdentifier,
+      }),
+    )
+    const [run] = yield* Result.await(
+      readRunRows<IssueRunRow>(
+        args.db,
+        sql`
+          select id, issue_id, agent_id, host_name as agent_host_name, status, started_at
+          from issue_run
+          where workspace_id = ${args.workspaceId}
+            and issue_id = ${issue.id}
+            ${runId.success ? sql`and id = ${runId.data}` : sql``}
+          order by created_at desc
+          limit 1
+        `,
+      ),
+    )
+    if (run) return Result.ok(run)
+    return Result.err(
+      runId.success
+        ? 'Issue not found.'
+        : `read_run: no run found for ${formatIssueIdentifier(args.issuePrefix, issue.number)}`,
+    )
+  })
 }
 
 async function latestRunEvent(args: {
@@ -1004,13 +974,14 @@ async function readRun(
   context: ReadRunToolContext,
   runIdOrIssueIdentifier: string,
 ): Promise<ResultValue<ReadRunToolResult, string>> {
-  const workspaceResult = await loadReadRunWorkspace(context)
-  if (workspaceResult.isErr()) return readRunErr(workspaceResult.error)
-  const { db, workspaceId, issuePrefix } = workspaceResult.value
+  const thread = await loadChatThreadContext(context)
+  if (thread.isErr()) return readRunErr(`read_run: ${thread.error}`)
+  const { db, workspaceId, issuePrefix, ownerUserId } = thread.value
 
   const runResult = await resolveIssueRun({
     db,
     workspaceId,
+    viewerUserId: ownerUserId,
     issuePrefix,
     runIdOrIssueIdentifier,
   })

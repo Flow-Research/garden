@@ -6,10 +6,10 @@ import { createGardenApiClient } from '../runner/garden-api.ts'
 const workspaceId = '00000000-0000-4000-8000-000000000001'
 const agentId = '00000000-0000-4000-8000-000000000002'
 
-it('limits authenticated eval targets to local or Garden dev origins', () => {
+it('limits authenticated eval targets to local or Garden eval origins', () => {
   for (const baseUrl of [
     'http://localhost:3000/',
-    'https://garden-dev.flow-research.workers.dev/',
+    'https://garden-eval.flow-research.workers.dev/',
   ]) {
     assert.equal(
       evalConfigurationSchema.safeParse({
@@ -23,9 +23,10 @@ it('limits authenticated eval targets to local or Garden dev origins', () => {
     )
   }
   for (const baseUrl of [
-    'https://garden-dev.flow-research.workers.dev.evil.test/',
-    'https://garden-dev.flow-research.workers.dev/path',
-    'http://garden-dev.flow-research.workers.dev/',
+    'https://garden-eval.flow-research.workers.dev.evil.test/',
+    'https://garden-eval.flow-research.workers.dev/path',
+    'https://garden-dev.flow-research.workers.dev/',
+    'http://garden-eval.flow-research.workers.dev/',
     'http://localhost.evil.test/',
   ]) {
     assert.equal(
@@ -91,4 +92,42 @@ it('accepts a marked workspace and its active eval agent', async () => {
     'http://localhost:3000/api/workspaces',
     `http://localhost:3000/api/agents?workspace_id=${workspaceId}`,
   ])
+})
+
+it('records unreadable and server-error start replies as unconfirmed cleanup', async () => {
+  for (const response of [
+    new Response('{"kind":', { status: 202 }),
+    new Response(null, { status: 502 }),
+  ]) {
+    const client = createGardenApiClient({
+      baseUrl: 'http://localhost:3000',
+      sessionCookie: 'session=synthetic',
+      fetch: async () => response,
+    })
+    const result = await client.startIssueRun({
+      issueId: workspaceId,
+      deadlineAt: Date.now() + 1000,
+    })
+    assert.ok(result.isErr())
+    assert.equal(result.error.cleanupUnconfirmed, true)
+  }
+})
+
+it('does not indicate uncertain cleanup when the start deadline already expired', async () => {
+  let requests = 0
+  const client = createGardenApiClient({
+    baseUrl: 'http://localhost:3000',
+    sessionCookie: 'session=synthetic',
+    fetch: async () => {
+      requests += 1
+      return new Response(null, { status: 500 })
+    },
+  })
+  const result = await client.startIssueRun({
+    issueId: workspaceId,
+    deadlineAt: Date.now() - 1,
+  })
+  assert.ok(result.isErr())
+  assert.equal(requests, 0)
+  assert.equal(result.error.cleanupUnconfirmed, undefined)
 })
