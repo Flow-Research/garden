@@ -107,6 +107,8 @@
     },
     "meeting-notes": {
       "watches": [
+        "apps/web/src/lib/server/meeting-source/extract-meeting-notes.ts",
+        "apps/web/src/lib/server/meeting-source/extraction.ts",
         "apps/web/src/lib/server/meeting-source/notes.ts",
         "apps/web/src/lib/server/meeting-source/read-notes.ts",
         "apps/web/src/lib/server/meeting-source/plan.ts"
