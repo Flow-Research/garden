@@ -229,6 +229,84 @@ describe('createBrainWriteBackTools user scope without user context', () => {
     expect(first).not.toBe(next)
   })
 
+  it('checks each supplied link in the run audience and workspace before inserting', async () => {
+    const { Effect } = await import('effect')
+    const values = vi.fn(() => ({
+      onConflictDoNothing: () => ({
+        returning: async () => [{ id: 'proposal' }],
+      }),
+    }))
+    const tx = { insert: () => ({ values }) }
+    mockGetPooledDb.mockReturnValue({
+      transaction: (run: (writer: typeof tx) => Promise<unknown>) => run(tx),
+    })
+    const scope = { kind: 'org' }
+    mockRead.mockImplementation((id: string) =>
+      Effect.succeed(
+        ['meeting', 'person', 'project'].includes(id)
+          ? { id, type: id, scope }
+          : null,
+      ),
+    )
+    mockDocument.mockReturnValue(
+      Effect.succeed({ id: 'notes', scope, revision: 'r1', body: 'Use blue' }),
+    )
+    mockNeighborhood.mockReturnValue(
+      Effect.succeed({ edges: [{ to: 'notes' }] }),
+    )
+    const tools = createBrainWriteBackTools({
+      env: { HELIX_URL: 'http://localhost:6968' },
+      ai: { run: async () => ({ data: [] }) },
+      files: { get: async () => null },
+      databaseUrl: 'unused',
+      getContext: () => ({
+        workspaceId: 'ws',
+        agentId: 'agent',
+        runId: 'run',
+        userId: 'owner',
+        readAudience: 'org',
+      }),
+    })
+    const submit = (decidedByItemId: string, aboutProjectItemId: string) =>
+      execute(tools.propose_brain_item, {
+        claim: 'Use blue',
+        kind: 'decision',
+        confidence: 1,
+        sensitive: false,
+        sourceMeetingItemId: 'meeting',
+        sourceDocumentKey: 'gdrive:file#approved',
+        sourceDocumentRevision: 'r1',
+        supportingPassage: 'Use blue',
+        links: { decidedByItemId, aboutProjectItemId },
+      })
+    for (const [person, project] of [
+      ['project', 'project'],
+      ['person', 'person'],
+      ['private', 'project'],
+      ['person', 'foreign'],
+    ] as const) {
+      expect(await submit(person, project)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('readable'),
+      })
+    }
+    expect(values).not.toHaveBeenCalled()
+    expect(await submit('person', 'project')).toMatchObject({
+      action: 'proposed',
+    })
+    for (const id of ['person', 'project', 'private', 'foreign']) {
+      expect(mockRead).toHaveBeenCalledWith(id, 'ws', {
+        userId: undefined,
+        teamIds: new Set(),
+      })
+    }
+    expect(values).toHaveBeenCalledWith(
+      expect.objectContaining({
+        links: { decidedByItemId: 'person', aboutProjectItemId: 'project' },
+      }),
+    )
+  })
+
   it('skips a claim differing only in surrounding whitespace', async () => {
     const { Effect } = await import('effect')
     mockSearch.mockReturnValue(

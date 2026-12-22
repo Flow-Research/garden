@@ -7,6 +7,7 @@ Use the local Garden stack with local Postgres and Brain services. Create one wo
 ## User path
 
 1. Run an agent write-back that proposes a high-confidence Decision from the Meeting. Confirm it creates a pending proposal rather than writing directly to the Brain. Confirm the Meeting, linked notes Document key and revision, and supporting passage are present, while project and decision-maker links may be blank.
+   Repeat with a wrong-type, inaccessible or foreign workspace link. Confirm no proposal is stored. Reject a proposal with an incorrect Meeting and re-propose with the correct Meeting and passage.
 2. Confirm the eligible run owner receives the Inbox card and another member cannot approve or reject it. Remove the owner's source access and confirm the proposal is unpublished and not actionable.
 3. Restore access. Edit the decision text in the existing Inbox card. Search for people and projects by partial name, select and clear either link, then save. Confirm the card shows the chosen names. Verify that a wrong-type, private or foreign workspace target fails without changing the review version.
 4. Approve as the assigned reviewer. Confirm Postgres commits the approved version and one publish job together. Confirm the card shows `Saving` and is not archived yet. Try the single-item archive route and the bulk archive actions while the card is pending or saving; confirm the card remains visible and a stored `archived = true` row is restored on reconcile.

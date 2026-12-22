@@ -46,7 +46,7 @@ Out of scope:
 ## What the user sees
 
 1. An eligible reviewer sees the decision proposal in the Inbox with its supporting passage, source Meeting, visibility summary, editable decision text, and editable links.
-   The reviewer can search for a person or project by name, replace either link or clear it. The source Meeting stays fixed. Garden verifies the current source and selected Brain items before saving edits.
+   The reviewer can search for a person or project by name, replace either link or clear it. The source Meeting stays fixed because the passage and audience depend on it. Reject a proposal with the wrong Meeting and propose it again with the correct evidence. Garden verifies the current source and selected Brain items before saving edits.
 2. The reviewer approves or rejects the complete edited version. Only the assigned reviewer can take either action.
 3. After approval, the Inbox card shows `Saving` while Garden publishes the Brain item and links.
 4. A failed publish shows `Couldn't save` and offers retry for the same approved version. Active Decision cards cannot be archived by a single-item or bulk archive, and a refresh restores one archived by an older client. Successful publication archives the card. If the source revision changes first, the superseded decision leaves the Inbox.
@@ -60,7 +60,7 @@ The saved item uses the Brain item model and the core relationships documented i
 
 ## Data and permissions
 
-Decision proposals store the source Meeting, source notes Document key and revision, supporting passage, edited decision text, optional decision-maker and project targets, assigned reviewer, approved version, and publication state. The approval record stores the approver and approval time.
+Before storing a proposal, Garden checks each supplied person and project against the run’s Brain read permissions, workspace and expected item type. An unavailable or mismatched target blocks submission. Decision proposals store the source Meeting, source notes Document key and revision, supporting passage, edited decision text, optional decision-maker and project targets, assigned reviewer, approved version, and publication state. The approval record stores the approver and approval time.
 
 Issue runs can use the workspace-approved notes snapshot (`gdrive:<fileId>#approved`) linked to a shared Meeting. They cannot read attendee-only notes. Runs with access to live notes can still use the live Document. Both sources share the Drive file lock. A private edit leaves the snapshot reviewable. Replacing the snapshot retires proposals for its previous revision. Removing a Meeting link retires proposals from that Meeting.
 

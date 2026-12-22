@@ -2,7 +2,7 @@ import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { Effect } from 'effect'
 import { and, eq } from 'drizzle-orm'
-import { Kind, WorkspaceId } from '@garden/brain/domain'
+import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { orgScope, userScope } from '@garden/brain/domain/scope'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
@@ -65,7 +65,7 @@ export const BRAIN_WRITE_BACK_SYSTEM_PROMPT = [
   '4. Is it a decision, fact, rule, owner, definition, or gotcha?',
   'Never propose task status, task mechanics, intermediate tool output, or a restatement of what the run was asked to do.',
   'Search the brain first with brain_search. Skip duplicate knowledge. A matching fact does not replace a decision from the meeting.',
-  `Propose each durable item once with propose_brain_item, giving the claim in one or two sentences, a kind such as ${RECOGNIZED_BRAIN_WRITE_BACK_KINDS.join(', ')}, a confidence between 0 and 1, and whether the claim is sensitive or private. Decisions always go to human review; unknown kinds also go to review. For a meeting decision, use brain_search and brain_neighborhood to find the source Meeting's linked notes Document. For shared issue runs use the workspace-approved snapshot (canonical.type gdrive_approved, key ending in #approved). If no readable linked source supports the decision, skip it. Pass its exact canonical.value as sourceDocumentKey, its current revision as sourceDocumentRevision, and the exact supporting passage from its body. Long notes return bodies in 4,000-character pages; follow nextBodyOffset with bodyOffset when the passage is on a later page.`,
+  `Propose each durable item once with propose_brain_item, giving the claim in one or two sentences, a kind such as ${RECOGNIZED_BRAIN_WRITE_BACK_KINDS.join(', ')}, a confidence between 0 and 1, and whether the claim is sensitive or private. Decisions always go to human review; unknown kinds also go to review. For a meeting decision, use brain_search and brain_neighborhood to find the source Meeting's linked notes Document. For shared issue runs use the workspace-approved snapshot (canonical.type gdrive_approved, key ending in #approved). If no readable linked source supports the decision, skip it. Use existing, readable person and project IDs for links only when supported by the notes. Leave unknown links null. Pass the notes Document’s exact canonical.value as sourceDocumentKey, its current revision as sourceDocumentRevision, and the exact supporting passage from its body. Long notes return bodies in 4,000-character pages; follow nextBodyOffset with bodyOffset when the passage is on a later page.`,
   'Suggest scope per proposal: org unless the knowledge is about a person or their preferences, which is user scope.',
   'After at most three proposals, finish with one line saying what you proposed, or that you proposed nothing.',
 ].join('\n')
@@ -437,23 +437,45 @@ export function createBrainWriteBackTools(
                       'Issue decisions require workspace-approved meeting notes.',
                   }
                 const checked = await Effect.runPromiseExit(
-                  Effect.flatMap(Brain, (brain) =>
-                    readMeetingDecisionSource({
+                  Effect.gen(function* () {
+                    const brain = yield* Brain
+                    const viewer = brainToolViewer(reader)
+                    yield* readMeetingDecisionSource({
                       brain,
                       workspaceId: context.workspaceId,
                       meetingId: source.sourceMeetingItemId,
                       documentKey: source.sourceDocumentKey,
                       documentRevision: source.sourceDocumentRevision,
                       supportingPassage: source.supportingPassage,
-                      viewer: brainToolViewer(reader),
-                    }),
-                  ).pipe(Effect.provide(layer)),
+                      viewer,
+                    })
+                    const tenantId = WorkspaceId.make(context.workspaceId)
+                    for (const [id, type] of [
+                      [source.links.decidedByItemId, 'person'],
+                      [source.links.aboutProjectItemId, 'project'],
+                    ] as const) {
+                      if (id === null) continue
+                      const target = yield* brain.read(
+                        ItemId.make(id),
+                        tenantId,
+                        viewer,
+                      )
+                      if (target?.type !== type) return false
+                    }
+                    return true
+                  }).pipe(Effect.provide(layer)),
                 )
                 if (checked._tag === 'Failure')
                   return {
                     ok: false as const,
                     error:
                       'Decision source notes are not readable or have changed.',
+                  }
+                if (!checked.value)
+                  return {
+                    ok: false as const,
+                    error:
+                      'Choose a readable person and project in this workspace or leave the unavailable links blank.',
                   }
                 if ((await dependencies.getContext('add_to_brain')) === null)
                   return {
