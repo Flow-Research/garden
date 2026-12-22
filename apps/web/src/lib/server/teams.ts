@@ -864,6 +864,8 @@ type RemoveMemberOutcome =
       reassignedIssueCount: number
     }
   | { kind: 'not_found' }
+  | { kind: 'team_not_found' }
+  | { kind: 'access_denied' }
   | { kind: 'owner' }
 
 /**
@@ -891,27 +893,58 @@ export async function removeTeamMember(args: {
   const outcomeResult = await Result.tryPromise({
     try: async () =>
       args.db.transaction(async (tx): Promise<RemoveMemberOutcome> => {
+        // Lock and re-read the Team so a concurrent ownership transfer cannot
+        // leave the check and reassignment targeting a stale owner.
+        const [team] = await tx
+          .select()
+          .from(schema.team)
+          .where(eq(schema.team.id, args.team.id))
+          .for('update')
+        if (!team) return { kind: 'team_not_found' }
+
+        // Re-check the actor's management grant against the same locked Team
+        // ownership that governs the removal. A non-manager Team owner who
+        // passed the route guard before a concurrent transfer must not use the
+        // stale ownership snapshot to remove a membership. `FOR SHARE`
+        // serializes with a concurrent workspace membership removal: the grant
+        // only holds while the `member` row survives this transaction.
+        const [actorWorkspaceMembership] = await tx
+          .select({ role: schema.member.role })
+          .from(schema.member)
+          .where(
+            and(
+              eq(schema.member.organizationId, team.workspaceId),
+              eq(schema.member.userId, args.actorUserId),
+            ),
+          )
+          .for('share')
+        const actorCanManage =
+          actorWorkspaceMembership !== undefined &&
+          (isWorkspaceManager(actorWorkspaceMembership.role) ||
+            team.ownerUserId === args.actorUserId)
+        if (!actorCanManage) return { kind: 'access_denied' }
+
         const [membership] = await tx
           .select()
           .from(schema.teamMember)
           .where(
             and(
               eq(schema.teamMember.id, args.membershipId),
-              eq(schema.teamMember.teamId, args.team.id),
+              eq(schema.teamMember.teamId, team.id),
             ),
           )
         if (!membership) return { kind: 'not_found' }
 
-        if (membership.userId && membership.userId === args.team.ownerUserId) {
+        if (membership.userId && membership.userId === team.ownerUserId) {
           return { kind: 'owner' }
         }
 
         let reassignedIssueCount = 0
         if (membership.userId) {
           reassignedIssueCount = await reassignOpenTeamIssuesToOwner(tx, {
-            teamId: args.team.id,
+            teamId: team.id,
             fromUserId: membership.userId,
-            ownerUserId: args.team.ownerUserId,
+            ownerUserId: team.ownerUserId,
           })
         }
 
@@ -920,8 +953,8 @@ export async function removeTeamMember(args: {
           .where(eq(schema.teamMember.id, membership.id))
 
         await writeTeamActivity(tx, {
-          workspaceId: args.team.workspaceId,
-          teamId: args.team.id,
+          workspaceId: team.workspaceId,
+          teamId: team.id,
           actor: { type: 'user', id: args.actorUserId },
           eventType: 'team.member_removed',
           payload: {
@@ -942,6 +975,14 @@ export async function removeTeamMember(args: {
   if (outcome.kind === 'not_found') {
     return Result.err(
       serviceError('TEAM_MEMBER_NOT_FOUND', 404, 'Team member not found'),
+    )
+  }
+  if (outcome.kind === 'team_not_found') {
+    return Result.err(serviceError('TEAM_NOT_FOUND', 404, 'Team not found'))
+  }
+  if (outcome.kind === 'access_denied') {
+    return Result.err(
+      serviceError('TEAM_ACCESS_DENIED', 403, 'Team management denied'),
     )
   }
   if (outcome.kind === 'owner') {
