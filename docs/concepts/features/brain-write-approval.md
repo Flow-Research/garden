@@ -66,6 +66,8 @@ Issue runs can use the workspace-approved notes snapshot (`gdrive:<fileId>#appro
 
 The run owner is the default reviewer only when they can read the source. The proposal row can carry an explicit reviewer for automated producers without a run owner; only that reviewer can approve or reject.
 
+Migration 0085 assigns legacy pending knowledge proposals that predate `assigned_reviewer_id`. A user-scoped proposal goes to that user when they are still a workspace member. An org or team proposal goes to the workspace's earliest owner, then admin, then member. Rows without a safe recipient stay unassigned and are not actionable. Approved, rejected and decision proposals are untouched.
+
 Helix writes the notes before Postgres records the checkpoint. In the checkpoint transaction, Garden supersedes pending reviews and unpublished approvals whose source revision is missing or differs from the live revision. It clears any outstanding publication lease and marks the job failed. A change to the audience alone can replace the Brain revision and triggers the same checks without requesting a new review of the Drive content. Detaching or deleting the notes retires all outstanding proposals for the file. Published decisions keep their approval record.
 
 Garden checks the source Meeting and notes Document access and revision again before approval and publication. The resulting Brain scope is the intersection of the Meeting and notes Document audiences.
