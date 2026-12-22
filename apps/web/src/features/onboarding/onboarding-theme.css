@@ -24,10 +24,30 @@
 }
 
 /*
- * Full-page glow behind the auth and setup screens: the intro's green and
- * pink ellipses at page scale. Positions and sizes are fractions of the
- * 1728x1117 Penpot board so the glow keeps its place at any window size.
+ * Full-page light behind the auth and setup screens. It replaces Penpot's two
+ * neon ellipses (pure #00ff87 green and #e81cff magenta, comment #59 asked for
+ * a more natural look) with soft, overlapping pools of daylight in Garden's
+ * own palette: moss from the brand green, warm morning sun, a faint heather
+ * where the magenta was, and eucalyptus low on the page. Radial falloffs keep
+ * the edges soft, a fine grain stops the gradients banding, and the light
+ * drifts very slowly unless reduced motion is on.
  */
+.onboarding-theme {
+  --ob-glow-moss: rgb(122 160 112 / 0.3);
+  --ob-glow-sun: rgb(244 214 164 / 0.38);
+  --ob-glow-heather: rgb(184 168 210 / 0.26);
+  --ob-glow-eucalyptus: rgb(150 190 168 / 0.22);
+  --ob-glow-grain: 0.05;
+}
+
+:root.dark .onboarding-theme {
+  --ob-glow-moss: rgb(77 114 80 / 0.26);
+  --ob-glow-sun: rgb(170 128 72 / 0.12);
+  --ob-glow-heather: rgb(112 96 150 / 0.14);
+  --ob-glow-eucalyptus: rgb(70 120 100 / 0.14);
+  --ob-glow-grain: 0.08;
+}
+
 .onboarding-page-glow {
   position: absolute;
   inset: 0;
@@ -35,18 +55,47 @@
   pointer-events: none;
 }
 
-.onboarding-page-glow > .onboarding-intro-ellipse-green {
-  left: 15.89%;
-  top: -2.1%;
-  width: 67.35vw;
-  height: 67.35vw;
-  filter: blur(192.27px);
+.onboarding-page-glow::before {
+  content: '';
+  position: absolute;
+  inset: -10%;
+  background:
+    radial-gradient(50% 55% at 40% 10%, var(--ob-glow-moss), transparent 72%),
+    radial-gradient(40% 44% at 82% 16%, var(--ob-glow-sun), transparent 70%),
+    radial-gradient(
+      46% 50% at 74% 84%,
+      var(--ob-glow-heather),
+      transparent 72%
+    ),
+    radial-gradient(
+      40% 42% at 36% 94%,
+      var(--ob-glow-eucalyptus),
+      transparent 70%
+    );
+  animation: onboarding-glow-drift 48s ease-in-out infinite alternate;
 }
 
-.onboarding-page-glow > .onboarding-intro-ellipse-pink {
-  left: 46.02%;
-  top: 32.5%;
-  width: 39.04vw;
-  height: 39.04vw;
-  filter: blur(238.84px);
+/* Paper-like grain: an SVG noise tile, barely visible. */
+.onboarding-page-glow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: var(--ob-glow-grain);
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+@keyframes onboarding-glow-drift {
+  from {
+    transform: translate3d(-1.5%, -1%, 0) scale(1);
+  }
+  to {
+    transform: translate3d(1.5%, 1.5%, 0) scale(1.04);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-page-glow::before {
+    animation: none;
+  }
 }

@@ -34,12 +34,7 @@ export function OnboardingPage({
 }
 
 function PageGlow() {
-  return (
-    <div aria-hidden className="onboarding-page-glow -z-10">
-      <div className="onboarding-intro-ellipse onboarding-intro-ellipse-green" />
-      <div className="onboarding-intro-ellipse onboarding-intro-ellipse-pink" />
-    </div>
-  )
+  return <div aria-hidden className="onboarding-page-glow -z-10" />
 }
 
 /** Penpot "Input" fill: 40px tall, space-4 padding, radius-md, body-main. */
