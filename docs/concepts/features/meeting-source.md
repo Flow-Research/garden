@@ -105,6 +105,8 @@ Declines, invite removals, single-copy cancellations and access expiry narrow li
 
 Whole-Meeting cancellation preserves historical notes, attendee permissions, links and any published snapshot. Explicit permission changes and deletion still apply. Removing an attachment or deleting a Meeting removes its notes links. A surviving Meeting returns to `members` scope when it loses its last attachment with a published approval. Garden removes an unused live Document and deletes the snapshot when the last approved Meeting drops the file.
 
+The [source check for extracted findings](./meeting-notes.md#checking-the-source-of-a-finding) requires a readable live Document on one active Meeting. A cancelled Meeting can retain its notes link for history. A file attached to several Meetings can still be readable, but the attachment alone cannot identify which Meeting a finding came from.
+
 ## How to verify it
 
 Follow the [Calendar meeting verification path](../../../.agents/skills/verify/features/meeting-source.md). It covers invitees, an uninvited member, attendee submission, owner and admin review, edits after approval, and revocation.
