@@ -877,6 +877,11 @@ export function registerBrainRunHooks() {
             'IssueRunSubAgent.completeWorkflowTurn',
             'BrainWriteBackSubAgent.runWriteBack',
           ],
+        'records exhausted write-back retries on the run without changing its status':
+          [
+            'IssueRunSubAgent.completeWorkflowTurn',
+            'BrainWriteBackSubAgent.runWriteBack',
+          ],
         'retains owner-private retrieval in a real private chat': [
           'ChatSubAgent.onChatResponse',
           'BrainWriteBackSubAgent.runWriteBack',

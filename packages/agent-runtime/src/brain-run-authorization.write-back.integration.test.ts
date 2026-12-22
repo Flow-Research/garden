@@ -751,5 +751,42 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         )
       expect(proposals).toHaveLength(1)
     }, 120_000)
+
+    it('records exhausted write-back retries on the run without changing its status', async () => {
+      scenario.failWriteBackModelRequests = 10
+      const response = await harness!.fetch('/start', {
+        method: 'POST',
+        body: JSON.stringify({ agentId, issueId, runId }),
+      })
+      expect(response.status, await response.clone().text()).toBe(200)
+      await expect
+        .poll(
+          async () => {
+            const [run] = await database!.db
+              .select()
+              .from(schema.issueRun)
+              .where(eq(schema.issueRun.id, runId))
+            return run?.resultJson
+          },
+          { timeout: 120_000 },
+        )
+        .toMatchObject({
+          brainWriteBack: {
+            status: 'failed',
+            attempts: 3,
+            reason: 'failed',
+          },
+        })
+      const [run] = await database!.db
+        .select()
+        .from(schema.issueRun)
+        .where(eq(schema.issueRun.id, runId))
+      expect(run?.status).toBe('succeeded')
+      expect(JSON.stringify(run?.resultJson)).not.toContain(
+        'G523_WRITE_BACK_FAILURE',
+      )
+      const logs = JSON.stringify(harness!.getLogs())
+      expect(logs).toMatch(/run_workflow\.brain_write_back_failed/)
+    }, 150_000)
   },
 )
