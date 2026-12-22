@@ -14,6 +14,7 @@ import { api, ApiError } from '@/lib/api'
 import { executorOAuthStartUrl } from '@/lib/api/executor'
 import type { ExecutorIntegrationItem } from '@/lib/executor-contract'
 import { connectionListOptions } from '@/lib/workspace/queries'
+import { Badge } from '@garden/ui/components/ui/badge'
 import { Button } from '@garden/ui/components/ui/button'
 import {
   Command,
@@ -291,6 +292,8 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
     proposalType === 'decision' && item.details?.publish_status === 'pending'
   const publishFailed =
     proposalType === 'decision' && item.details?.publish_status === 'failed'
+  const approvedAt = item.details?.approved_at
+  const approvedBy = item.details?.approved_by
   const editMutation = useMutation({
     mutationFn: (edit: NonNullable<typeof draft>) =>
       api.editBrainProposal({
@@ -331,6 +334,18 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
 
   return (
     <div className="space-y-3 rounded-lg border bg-card px-3 py-3">
+      {(isPublishing || publishFailed) && approvedAt && approvedBy && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <Badge variant="secondary">Approved</Badge>
+          <span className="break-words">by {approvedBy}</span>
+          <time dateTime={approvedAt}>
+            {new Date(approvedAt).toLocaleString(undefined, {
+              dateStyle: 'medium',
+              timeStyle: 'short',
+            })}
+          </time>
+        </div>
+      )}
       {isPublishing && (
         <p className="text-sm text-muted-foreground">Saving decision…</p>
       )}

@@ -87,6 +87,7 @@ it('reviews the saved decision and retries without offering another edit or reje
     source_meeting_title: 'Launch review',
     visibility: 'Only you',
   }
+  const approvedAt = '2026-12-21T13:30:00.000Z'
   const show = (status: string, version = '0') => (
     <QueryClientProvider client={client}>
       <WorkspaceIdProvider wsId="ws-1">
@@ -98,6 +99,9 @@ it('reviews the saved decision and retries without offering another edit or reje
             details: {
               ...details,
               publish_status: status,
+              ...(status === 'not_required'
+                ? {}
+                : { approved_by: 'Ada Williams', approved_at: approvedAt }),
               review_version: version,
             },
           }}
@@ -106,6 +110,7 @@ it('reviews the saved decision and retries without offering another edit or reje
     </QueryClientProvider>
   )
   const ui = render(show('not_required'))
+  expect(screen.queryByText('Approved')).toBeNull()
   expect(screen.getByText('Launch review')).toBeTruthy()
   expect(screen.getByText('Only you')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
@@ -130,10 +135,24 @@ it('reviews the saved decision and retries without offering another edit or reje
       reviewVersion: 1,
     }),
   )
+  const checkApproval = () => {
+    expect(screen.getByText('Approved')).toBeTruthy()
+    expect(screen.getByText('by Ada Williams')).toBeTruthy()
+    expect(
+      screen.getByText(
+        new Date(approvedAt).toLocaleString(undefined, {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        }),
+      ),
+    ).toHaveAttribute('datetime', approvedAt)
+  }
   ui.rerender(show('pending', '1'))
+  checkApproval()
   expect(screen.getByText('Saving decision…')).toBeTruthy()
   expect(screen.queryByRole('button')).toBeNull()
   ui.rerender(show('failed', '1'))
+  checkApproval()
   expect(screen.queryAllByRole('button')).toHaveLength(1)
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(mocks.resolve).toHaveBeenCalledTimes(2))

@@ -652,10 +652,16 @@ describe('inbox recipient scoping (integration)', () => {
       (await computeInboxItems(reviewer)).some((item) => item.id === key),
     ).toBe(true)
 
+    const decidedAt = new Date('2026-12-21T13:30:00Z')
     for (const publishStatus of ['pending', 'failed'] as const) {
       await testDb.db
         .update(schema.brainWriteProposal)
-        .set({ status: 'approved', publishStatus })
+        .set({
+          status: 'approved',
+          publishStatus,
+          decidedBy: userId,
+          decidedAt,
+        })
         .where(eq(schema.brainWriteProposal.id, id))
       expect(await archiveInboxThread({ ...reviewer, itemKey: key })).toBe(
         'decision_required',
@@ -663,8 +669,13 @@ describe('inbox recipient scoping (integration)', () => {
       await insertConnector()
       expect(await archiveAllVisible(reviewer)).toBe(1)
       expect(
-        (await computeInboxItems(reviewer)).some((item) => item.id === key),
-      ).toBe(true)
+        (await computeInboxItems(reviewer)).find((item) => item.id === key)
+          ?.details,
+      ).toMatchObject({
+        approved_by: 'Owner',
+        approved_at: decidedAt.toISOString(),
+        publish_status: publishStatus,
+      })
     }
 
     // A stale client cannot leave an active decision archived.

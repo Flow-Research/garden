@@ -494,8 +494,15 @@ async function decisionDetails(
   >()
   if (!keys.length || !appEnv.HELIX_URL) return visible
   const proposals = await db
-    .select()
+    .select({
+      proposal: schema.brainWriteProposal,
+      reviewerName: schema.user.name,
+    })
     .from(schema.brainWriteProposal)
+    .leftJoin(
+      schema.user,
+      eq(schema.user.id, schema.brainWriteProposal.decidedBy),
+    )
     .where(
       and(
         activeProposals(workspaceId, userId),
@@ -519,7 +526,7 @@ async function decisionDetails(
       const brain = yield* Brain
       yield* Effect.forEach(
         proposals,
-        (proposal) =>
+        ({ proposal, reviewerName }) =>
           Effect.gen(function* () {
             const checked = yield* Effect.exit(
               readProposalSource(brain, proposal, viewer),
@@ -547,6 +554,14 @@ async function decisionDetails(
                 proposal_type: proposal.proposalType,
                 review_version: String(proposal.reviewVersion),
                 publish_status: proposal.publishStatus,
+                ...(proposal.status === 'approved' &&
+                proposal.decidedAt &&
+                reviewerName
+                  ? {
+                      approved_by: reviewerName,
+                      approved_at: proposal.decidedAt.toISOString(),
+                    }
+                  : {}),
                 source_meeting_item_id: meeting.id,
                 source_meeting_title: meeting.label,
                 visibility: audience,

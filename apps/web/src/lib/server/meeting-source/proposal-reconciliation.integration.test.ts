@@ -325,7 +325,8 @@ describe('meeting notes proposal reconciliation (integration)', () => {
         id: pending.id,
         indexed: true,
         body: claim,
-        origin: { actor },
+        type: 'decision',
+        origin: { actor, at: DateTime.makeUnsafe(decidedAt) },
         scope: notes.scope,
       })
       const graph = await Effect.runPromise(

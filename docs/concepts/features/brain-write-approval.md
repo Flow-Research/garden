@@ -48,7 +48,7 @@ Out of scope:
 1. An eligible reviewer sees the decision proposal in the Inbox with its supporting passage, source Meeting, visibility summary, editable decision text, and editable links.
    The reviewer can search for a person or project by name, replace either link or clear it. The source Meeting stays fixed because the passage and audience depend on it. Reject a proposal with the wrong Meeting and propose it again with the correct evidence. Garden verifies the current source and selected Brain items before saving edits.
 2. The reviewer approves or rejects the complete edited version. Only the assigned reviewer can take either action.
-3. After approval, the Inbox card shows `Saving` while Garden publishes the Brain item and links.
+3. After approval, the Inbox card shows an `Approved` badge with the reviewer’s name and local approval time. These stay visible during retries. The card shows `Saving` while Garden publishes the Brain item and links.
 4. A failed publish shows `Couldn't save` and offers retry for the same approved version. Active Decision cards cannot be archived by a single-item or bulk archive, and a refresh restores one archived by an older client. Successful publication archives the card. If the source revision changes first, the superseded decision leaves the Inbox.
 5. If no eligible reviewer exists, the proposal remains unpublished and does not become an actionable Inbox item.
 
