@@ -302,6 +302,97 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(brainRequests.length).toBe(initialReads)
     }, 90000)
 
+    it('closes an automation run whose Workflow uses up its retries', async () => {
+      const input = await seedAutomation()
+      const otherAgent = crypto.randomUUID()
+      await database!.db.insert(schema.agent).values({
+        id: otherAgent,
+        workspaceId,
+        ownerUserId: ownerId,
+        name: 'Other crash-close principal',
+        hostName: otherAgent,
+        permissions: { full_access: true },
+      })
+      await database!.db
+        .update(schema.automationRun)
+        .set({ agentId: otherAgent, hostName: otherAgent, status: 'running' })
+        .where(eq(schema.automationRun.id, input.runId))
+
+      const started = await harness!.fetch('/automation-crash', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      })
+      expect(started.status).toBe(200)
+      await expect
+        .poll(
+          async () =>
+            (
+              await database!.db
+                .select({
+                  status: schema.automationRun.status,
+                  failureReason: schema.automationRun.failureReason,
+                })
+                .from(schema.automationRun)
+                .where(eq(schema.automationRun.id, input.runId))
+            )[0],
+          { timeout: 90_000 },
+        )
+        .toMatchObject({ status: 'failed', failureReason: 'unknown' })
+      await expect
+        .poll(
+          async () => {
+            const response = await harness!.fetch(
+              `/workflow-status?runId=${input.runId}`,
+            )
+            const status = (await response.json()) as { status: string }
+            return status.status
+          },
+          { timeout: 90_000 },
+        )
+        .toBe('errored')
+    }, 90_000)
+
+    it('closes an automation run whose Workflow cannot reach its agent', async () => {
+      const input = await seedAutomation()
+      await database!.db
+        .update(schema.automationRun)
+        .set({ status: 'running' })
+        .where(eq(schema.automationRun.id, input.runId))
+
+      const started = await harness!.fetch('/automation-crash', {
+        method: 'POST',
+        body: JSON.stringify({ ...input, agentBinding: 'MissingAgent' }),
+      })
+      expect(started.status).toBe(200)
+      await expect
+        .poll(
+          async () =>
+            (
+              await database!.db
+                .select({
+                  status: schema.automationRun.status,
+                  failureReason: schema.automationRun.failureReason,
+                })
+                .from(schema.automationRun)
+                .where(eq(schema.automationRun.id, input.runId))
+            )[0],
+          { timeout: 60_000 },
+        )
+        .toMatchObject({ status: 'failed', failureReason: 'unknown' })
+      await expect
+        .poll(
+          async () => {
+            const response = await harness!.fetch(
+              `/workflow-status?runId=${input.runId}`,
+            )
+            const status = (await response.json()) as { status: string }
+            return status.status
+          },
+          { timeout: 30_000 },
+        )
+        .toBe('errored')
+    }, 90_000)
+
     for (const kind of ['issue', 'automation'] as const)
       for (const state of kind === 'automation'
         ? ([

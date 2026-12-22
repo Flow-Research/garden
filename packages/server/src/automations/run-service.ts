@@ -1,7 +1,8 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
 import { getPooledDb } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
+import type { RunFailure } from '@garden/core/runs/failure'
 import {
   RUN_WORKFLOW_CONTROL_EVENT_TYPE,
   isAgentRuntimeName,
@@ -89,7 +90,7 @@ function runtimeError(operation: string, cause: unknown) {
  * `getPooledDb` memoizes one node-postgres pool per connection string per
  * isolate so Hyperdrive owns origin pooling and reaps idle connections.
  */
-function getDb(env: AutomationRunEnv) {
+function getDb(env: Pick<AutomationRunEnv, 'HYPERDRIVE'>) {
   return getPooledDb(env.HYPERDRIVE.connectionString)
 }
 
@@ -219,6 +220,104 @@ async function markAutomationStartFailed(args: {
   })
   if (writeResult.isErr()) return Result.err(writeResult.error)
   return Result.ok()
+}
+
+/** One entry in a run's timeline, `result_json.observability.trace`. */
+export type AutomationTraceEvent = {
+  ts: string
+  kind:
+    | 'turn_started'
+    | 'tool_started'
+    | 'tool_finished'
+    | 'step_finished'
+    | 'run_completed'
+    | 'run_failed'
+  step?: number
+  toolName?: string
+  toolCallId?: string
+  durationMs?: number
+  ok?: boolean
+  finishReason?: string
+  error?: string
+  usage?: Record<string, unknown> | null
+}
+
+/**
+ * Builds the next `result_json` with one timeline entry appended. A status
+ * update uses it too, so a terminal entry and its status commit together.
+ * `jsonb_set` would drop the write: it never creates a missing parent key.
+ */
+export function appendAutomationTrace(event: AutomationTraceEvent) {
+  return sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || jsonb_build_object(
+    'observability',
+    coalesce(${schema.automationRun.resultJson}->'observability', '{}'::jsonb) || jsonb_build_object(
+      'trace',
+      coalesce(
+        ${schema.automationRun.resultJson}->'observability'->'trace',
+        '[]'::jsonb
+      ) || jsonb_build_array(${JSON.stringify(event)}::jsonb),
+      'traceUpdatedAt',
+      ${event.ts}::text
+    )
+  )`
+}
+
+/**
+ * Marks a live automation run failed and counts it on its automation. It
+ * writes only to Postgres, so `RunWorkflow` can close a run whose Agent
+ * Durable Object cannot start. `closed` is false when the run had already
+ * ended, which makes a retry or a race with a finished turn harmless.
+ */
+export async function failAutomationRun(
+  env: Pick<AutomationRunEnv, 'HYPERDRIVE'>,
+  input: { runId: string; failure: RunFailure },
+): Promise<ResultValue<{ closed: boolean }, AutomationRunServiceError>> {
+  const db = getDb(env)
+  const now = new Date()
+  const event: AutomationTraceEvent = {
+    ts: now.toISOString(),
+    kind: 'run_failed',
+    error: input.failure.cause,
+  }
+  const result = await Result.tryPromise({
+    try: async () =>
+      db.transaction(async (tx) => {
+        const [failedRun] = await tx
+          .update(schema.automationRun)
+          .set({
+            status: 'failed',
+            error: input.failure.cause,
+            failureReason: input.failure.cause,
+            completedAt: now,
+            updatedAt: now,
+            resultJson: sql`${appendAutomationTrace(event)} || ${JSON.stringify({ resolution: 'failed', reason: input.failure.cause })}::jsonb`,
+          })
+          .where(
+            and(
+              eq(schema.automationRun.id, input.runId),
+              inArray(
+                schema.automationRun.status,
+                LIVE_AUTOMATION_RUN_STATUSES,
+              ),
+            ),
+          )
+          .returning({ automationId: schema.automationRun.automationId })
+        if (!failedRun) return { closed: false }
+        await tx
+          .update(schema.automation)
+          .set({
+            lastRunAt: now,
+            updatedAt: now,
+            runCount: sql`${schema.automation.runCount} + 1`,
+            failureCount: sql`${schema.automation.failureCount} + 1`,
+          })
+          .where(eq(schema.automation.id, failedRun.automationId))
+        return { closed: true }
+      }),
+    catch: (cause) =>
+      serviceDbError('force close failed automation run', cause),
+  })
+  return result
 }
 
 export async function startAutomationRun(

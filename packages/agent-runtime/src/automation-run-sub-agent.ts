@@ -36,6 +36,11 @@ import {
   type GardenAnalyticsEventName,
 } from '@garden/observability/analytics/events'
 import { connectorRegistry } from '@garden/connectors'
+import {
+  appendAutomationTrace,
+  failAutomationRun,
+  type AutomationTraceEvent,
+} from '@garden/server/automations/run-service'
 import { connectorToolForName } from './chat-permissions'
 import {
   derivePermissions,
@@ -86,25 +91,6 @@ type AutomationRunEnv = RunSubAgentEnv & {
  * pause, naming the analysis whose outcome the turn hands to the agent.
  */
 type AutomationRunTurnInput = RunTurnInput & { decideRunId?: string }
-
-type AutomationTraceEvent = {
-  ts: string
-  kind:
-    | 'turn_started'
-    | 'tool_started'
-    | 'tool_finished'
-    | 'step_finished'
-    | 'run_completed'
-    | 'run_failed'
-  step?: number
-  toolName?: string
-  toolCallId?: string
-  durationMs?: number
-  ok?: boolean
-  finishReason?: string
-  error?: string
-  usage?: RunUsageSnapshot | null
-}
 
 type LoadedAutomationRunContext = {
   contextBlock: string
@@ -1353,19 +1339,7 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         await db
           .update(schema.automationRun)
           .set({
-            // jsonb_set would drop the write: it never creates a missing parent key.
-            resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || jsonb_build_object(
-              'observability',
-              coalesce(${schema.automationRun.resultJson}->'observability', '{}'::jsonb) || jsonb_build_object(
-                'trace',
-                coalesce(
-                  ${schema.automationRun.resultJson}->'observability'->'trace',
-                  '[]'::jsonb
-                ) || jsonb_build_array(${JSON.stringify(event)}::jsonb),
-                'traceUpdatedAt',
-                ${event.ts}::text
-              )
-            )`,
+            resultJson: appendAutomationTrace(event),
             updatedAt: new Date(),
           })
           .where(
@@ -1441,10 +1415,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         }),
       )
     }
-    await this.recordTrace(runId, {
-      ts: now.toISOString(),
-      kind: 'run_completed',
-    })
     const result = await Result.tryPromise({
       try: async () =>
         await db.transaction(async (tx) => {
@@ -1452,14 +1422,15 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
             .update(schema.automationRun)
             .set({
               status: 'completed',
-              resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || ${JSON.stringify(
-                {
-                  resolution: 'automation_completed',
-                  output,
-                  data: completion.data,
-                  source: completion.source,
-                },
-              )}::jsonb`,
+              resultJson: sql`${appendAutomationTrace({
+                ts: now.toISOString(),
+                kind: 'run_completed',
+              })} || ${JSON.stringify({
+                resolution: 'automation_completed',
+                output,
+                data: completion.data,
+                source: completion.source,
+              })}::jsonb`,
               completedAt: now,
               failureReason: null,
               error: null,
@@ -1575,66 +1546,20 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     failure: RunFailure,
     loaded?: LoadedAutomationRunContext,
   ): Promise<ResultValue<void, RunSubAgentError>> {
-    const db = this.getDb()
-    const now = new Date()
     this.logRunWarning('failed', {
       runId,
       cause: failure.cause,
       ...(failure.diagnostic ? { diagnostic: failure.diagnostic } : {}),
     })
-    await this.recordTrace(runId, {
-      ts: now.toISOString(),
-      kind: 'run_failed',
-      error: failure.cause,
-    })
-    const writeResult = await Result.tryPromise({
-      try: async () =>
-        await db.transaction(async (tx) => {
-          const [failedRun] = await tx
-            .update(schema.automationRun)
-            .set({
-              status: 'failed',
-              error: failure.cause,
-              resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || ${JSON.stringify(
-                {
-                  resolution: 'failed',
-                  reason: failure.cause,
-                },
-              )}::jsonb`,
-              completedAt: now,
-              failureReason: failure.cause,
-              updatedAt: now,
-            })
-            .where(
-              and(
-                eq(schema.automationRun.id, runId),
-                inArray(
-                  schema.automationRun.status,
-                  ACTIVE_AUTOMATION_RUN_STATUSES,
-                ),
-              ),
-            )
-            .returning({ automationId: schema.automationRun.automationId })
-          if (!failedRun) return false
-          await tx
-            .update(schema.automation)
-            .set({
-              lastRunAt: now,
-              updatedAt: now,
-              runCount: sql`${schema.automation.runCount} + 1`,
-              failureCount: sql`${schema.automation.failureCount} + 1`,
-            })
-            .where(eq(schema.automation.id, failedRun.automationId))
-          return true
-        }),
-      catch: (cause) =>
-        this.dbError('force close failed automation run', cause),
-    })
-    if (writeResult.isErr()) return Result.err(writeResult.error)
-    if (writeResult.value) {
+    const closeResult = await failAutomationRun(this.env, { runId, failure })
+    if (closeResult.isErr())
+      return Result.err(
+        this.dbError('force close failed automation run', closeResult.error),
+      )
+    if (closeResult.value.closed) {
       const properties = {
         cause: failure.cause,
-        completed_at: now.toISOString(),
+        completed_at: new Date().toISOString(),
       }
       if (loaded) {
         this.captureRunProduct(

@@ -269,6 +269,7 @@ export default {
         '/summary-probe',
         '/start',
         '/automation-start',
+        '/automation-crash',
         '/automation-turn',
         '/issue-turn',
         '/writeback-origin',
@@ -851,6 +852,7 @@ export default {
     }
     const input = await request.json<{
       agentId: string
+      agentBinding?: string
       issueId: string
       runId: string
       threadId?: string
@@ -897,6 +899,19 @@ export default {
     }
     if (url.pathname === '/automation-start') {
       await agent.startAutomationRunWorkflow({ runId: input.runId })
+      return Response.json({ started: input.runId })
+    }
+    if (url.pathname === '/automation-crash') {
+      await env.RUN_WORKFLOW.create({
+        id: input.runId,
+        params: {
+          __agentName: input.agentId,
+          __agentBinding: input.agentBinding ?? 'AgentDO',
+          __workflowName: 'RUN_WORKFLOW',
+          kind: 'automation',
+          runId: input.runId,
+        },
+      })
       return Response.json({ started: input.runId })
     }
     await agent.startIssueRunWorkflow({
