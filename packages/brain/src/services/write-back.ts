@@ -3,14 +3,15 @@ import { ItemId, WorkspaceId } from '../domain/items.ts'
 import type { BrainShape } from './Brain.ts'
 import { Effect } from 'effect'
 
-type DecisionSourceInput = {
+type MeetingSourceInput = {
   brain: BrainShape
   workspaceId: string
   meetingId: string
   documentKey: string
   documentRevision: string
   supportingPassage: string
-  viewer: { userId: string | undefined; teamIds: ReadonlySet<string> }
+  /** Only a trusted extractor recording an unassigned finding can read without a viewer. */
+  viewer: { userId: string | undefined; teamIds: ReadonlySet<string> } | null
 }
 
 const decisionScope = (
@@ -34,7 +35,7 @@ export const decisionNotesFileId = (key: string) =>
   key.slice('gdrive:'.length).replace(/#approved$/, '')
 
 /** Reads the exact linked notes version and audience the decision cites. */
-export const readMeetingDecisionSource = (input: DecisionSourceInput) =>
+export const readMeetingProposalSource = (input: MeetingSourceInput) =>
   Effect.gen(function* () {
     if (
       !/^gdrive:[^#]+(?:#approved)?$/.test(input.documentKey) ||
@@ -64,7 +65,7 @@ export const readMeetingDecisionSource = (input: DecisionSourceInput) =>
       document.scope === undefined ||
       (snapshot &&
         (document.scope.kind !== 'org' || meeting.scope.kind !== 'org')) ||
-      !canViewScope(document.scope, viewer) ||
+      (viewer !== null && !canViewScope(document.scope, viewer)) ||
       !document.body?.includes(input.supportingPassage)
     )
       return yield* Effect.fail(

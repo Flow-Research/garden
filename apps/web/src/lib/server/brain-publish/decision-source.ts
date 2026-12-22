@@ -1,7 +1,7 @@
 import { ItemId, WorkspaceId } from '@garden/brain/domain'
 import { canViewScope, type ScopeViewer } from '@garden/brain/domain/scope'
 import type { BrainShape } from '@garden/brain/services/brain'
-import { readMeetingDecisionSource } from '@garden/brain/services/write-back'
+import { readMeetingProposalSource } from '@garden/brain/services/write-back'
 import { Effect } from 'effect'
 import type { schema } from '../db'
 
@@ -30,7 +30,7 @@ export const readProposalSource = (
     ) {
       return yield* Effect.fail(new Error('Decision source is unavailable'))
     }
-    const source = yield* readMeetingDecisionSource({
+    const source = yield* readMeetingProposalSource({
       brain,
       workspaceId: proposal.workspaceId,
       meetingId: sourceMeetingItemId,

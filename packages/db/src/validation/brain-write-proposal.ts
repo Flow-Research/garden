@@ -9,22 +9,27 @@ const decisionLinksSchema = z
   })
   .strict()
 
+/** Meeting-backed submissions always carry verifiable source evidence. */
+export const meetingProposalSchema = z
+  .object({
+    proposalType: z.literal('decision'),
+    claim: z.string().trim().min(1).max(2000),
+    kind: z.literal('decision'),
+    sourceMeetingItemId: brainItemIdSchema,
+    sourceDocumentKey: brainItemIdSchema,
+    sourceDocumentRevision: brainItemIdSchema,
+    supportingPassage: z.string().trim().min(1).max(10000),
+    links: decisionLinksSchema,
+  })
+  .strict()
+
+export type MeetingProposal = z.infer<typeof meetingProposalSchema>
+
 /** Shared payload for Brain write-back proposals across runtime, database, and Inbox. */
 export const brainWriteProposalPayloadSchema = z.discriminatedUnion(
   'proposalType',
   [
-    z
-      .object({
-        proposalType: z.literal('decision'),
-        claim: z.string().trim().min(1).max(2000),
-        kind: z.literal('decision'),
-        sourceMeetingItemId: brainItemIdSchema,
-        sourceDocumentKey: brainItemIdSchema,
-        sourceDocumentRevision: brainItemIdSchema,
-        supportingPassage: z.string().trim().min(1).max(10000),
-        links: decisionLinksSchema,
-      })
-      .strict(),
+    meetingProposalSchema,
     z
       .object({
         proposalType: z.literal('knowledge'),

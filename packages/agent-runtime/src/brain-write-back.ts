@@ -1,27 +1,22 @@
+import { claimDigest, submitMeetingProposal } from './meeting-proposal'
 import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { Effect } from 'effect'
 import { and, eq } from 'drizzle-orm'
-import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
+import { Kind, WorkspaceId } from '@garden/brain/domain'
 import { orgScope, userScope } from '@garden/brain/domain/scope'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import {
   decideWriteBack,
-  decisionNotesFileId,
-  readMeetingDecisionSource,
   RECOGNIZED_BRAIN_WRITE_BACK_KINDS,
   type WriteCandidate,
 } from '@garden/brain/services/write-back'
 import type { WorkersAiBinding } from '@garden/brain/services/embeddings'
 import type { R2BucketLike } from '@garden/brain/services/raw-file-store'
-import { getPooledDb, lockNotesFile, type Db } from '@garden/db/runtime'
+import { getPooledDb } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
-import {
-  brainToolViewer,
-  createBrainTools,
-  type BrainToolContext,
-} from './agent-tools/brain'
+import { createBrainTools, type BrainToolContext } from './agent-tools/brain'
 import {
   brainWriteProposalPayloadSchema,
   type BrainWriteProposalPayload,
@@ -172,17 +167,6 @@ const proposeInputSchema = z
  */
 export const normalizeBrainWriteBackClaim = (claim: string): string =>
   claim.trim()
-
-/** Uses a collision-resistant digest because this value backs unique indexes. */
-const claimDigest = async (value: string): Promise<string> => {
-  const bytes = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(value),
-  )
-  return [...new Uint8Array(bytes)]
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('')
-}
 
 /** Confirms exact claim content after search narrows likely matches. */
 const matchesExistingClaim = (
@@ -391,20 +375,45 @@ export function createBrainWriteBackTools(
 
       if (decision.action === 'review') {
         const db = getPooledDb(dependencies.databaseUrl)
-        const insert = (writer: Db) =>
-          writer
+        let inserted
+        if (decisionSource && layer) {
+          const proposal = decisionSource
+          const result = await Effect.runPromise(
+            Effect.flatMap(Brain, (brain) =>
+              Effect.promise(() =>
+                submitMeetingProposal({
+                  db,
+                  brain,
+                  workspaceId: context.workspaceId,
+                  confidence: candidate.confidence,
+                  proposal,
+                  producer: {
+                    type: 'run',
+                    runId: context.runId,
+                    claimHash,
+                    reviewerId: context.userId ?? null,
+                    scope: resolvedScope,
+                    getContext: (toolName) => dependencies.getContext(toolName),
+                  },
+                }),
+              ),
+            ).pipe(Effect.provide(layer)),
+          )
+          if (result.isErr()) return { ok: false, error: result.error.message }
+          inserted = result.value.status === 'created'
+        } else {
+          const [row] = await db
             .insert(schema.brainWriteProposal)
             .values({
               workspaceId: context.workspaceId,
               runId: context.runId,
               operationKey: `${context.runId}:${candidate.claimHash}`,
-              claimHash: candidate.claimHash,
+              claimHash,
               claim: input.claim,
               kind: proposalKind,
-              proposalType,
-              confidence: input.confidence,
+              proposalType: 'knowledge',
+              confidence: candidate.confidence,
               scope: resolvedScope,
-              ...decisionSource,
               ...(context.userId === undefined
                 ? {}
                 : { assignedReviewerId: context.userId }),
@@ -412,86 +421,14 @@ export function createBrainWriteBackTools(
             })
             .onConflictDoNothing()
             .returning({ id: schema.brainWriteProposal.id })
-        const source = decisionSource
-        const outcome =
-          source && layer
-            ? await db.transaction(async (tx) => {
-                await lockNotesFile(
-                  tx,
-                  context.workspaceId,
-                  decisionNotesFileId(source.sourceDocumentKey),
-                )
-                const reader = await dependencies.getContext('brain_search')
-                if (!reader)
-                  return {
-                    ok: false as const,
-                    error: 'Brain read is not permitted.',
-                  }
-                if (
-                  reader.readAudience === 'org' &&
-                  !source.sourceDocumentKey.endsWith('#approved')
-                )
-                  return {
-                    ok: false as const,
-                    error:
-                      'Issue decisions require workspace-approved meeting notes.',
-                  }
-                const checked = await Effect.runPromiseExit(
-                  Effect.gen(function* () {
-                    const brain = yield* Brain
-                    const viewer = brainToolViewer(reader)
-                    yield* readMeetingDecisionSource({
-                      brain,
-                      workspaceId: context.workspaceId,
-                      meetingId: source.sourceMeetingItemId,
-                      documentKey: source.sourceDocumentKey,
-                      documentRevision: source.sourceDocumentRevision,
-                      supportingPassage: source.supportingPassage,
-                      viewer,
-                    })
-                    const tenantId = WorkspaceId.make(context.workspaceId)
-                    for (const [id, type] of [
-                      [source.links.decidedByItemId, 'person'],
-                      [source.links.aboutProjectItemId, 'project'],
-                    ] as const) {
-                      if (id === null) continue
-                      const target = yield* brain.read(
-                        ItemId.make(id),
-                        tenantId,
-                        viewer,
-                      )
-                      if (target?.type !== type) return false
-                    }
-                    return true
-                  }).pipe(Effect.provide(layer)),
-                )
-                if (checked._tag === 'Failure')
-                  return {
-                    ok: false as const,
-                    error:
-                      'Decision source notes are not readable or have changed.',
-                  }
-                if (!checked.value)
-                  return {
-                    ok: false as const,
-                    error:
-                      'Choose a readable person and project in this workspace or leave the unavailable links blank.',
-                  }
-                if ((await dependencies.getContext('add_to_brain')) === null)
-                  return {
-                    ok: false as const,
-                    error: 'Brain write is not permitted.',
-                  }
-                return { ok: true as const, inserted: await insert(tx) }
-              })
-            : { ok: true as const, inserted: await insert(db) }
-        if (!outcome.ok) return outcome
+          inserted = row !== undefined
+        }
         // Attribution permits owner-scoped submission, but the org read audience
         // cannot observe whether that owner's private pending claim exists.
         // Keep storage idempotent and acknowledge both outcomes identically.
         if (context.readAudience === 'org' && candidate.scope === 'user')
           return { ok: true, action: 'submitted' }
-        if (outcome.inserted.length === 0) {
+        if (!inserted) {
           const existing = await db.query.brainWriteProposal.findFirst({
             columns: { runId: true },
             where: and(

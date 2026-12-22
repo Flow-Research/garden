@@ -3,6 +3,7 @@ import {
   editBrainProposal,
   searchDecisionLinks,
 } from '@/routes/api/brain/proposals/$id/edit'
+import { submitMeetingProposal } from '@garden/agent-runtime/src/meeting-proposal'
 import { createBrainWriteBackTools } from '@garden/agent-runtime/src/brain-write-back'
 import { bindAppEnv, type AppEnv } from '@/lib/server/env'
 import type { AppRequestContext } from '@/lib/server/context'
@@ -108,6 +109,99 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
     afterAll(async () => {
       await database?.cleanup()
+    })
+
+    it('submits live meeting proposals without a run owner and never assigns a replay', async () => {
+      const f = await ready(database.db)
+      const meeting = await f.meeting()
+      const notes = await f.document()
+      if (!meeting || !notes?.revision) throw new Error('Missing source')
+      const proposal = {
+        proposalType: 'decision' as const,
+        kind: 'decision' as const,
+        claim: 'Release on Friday',
+        sourceMeetingItemId: meeting.id,
+        sourceDocumentKey: `gdrive:${f.fileId}`,
+        sourceDocumentRevision: notes.revision,
+        supportingPassage: 'Decisions',
+        links: { decidedByItemId: null, aboutProjectItemId: null },
+      }
+      const submit = (
+        reviewerId: string | null,
+        proposalKey: string,
+        fields = proposal,
+      ) =>
+        submitMeetingProposal({
+          db: f.db,
+          brain: f.brain,
+          workspaceId: f.workspaceId,
+          confidence: 1,
+          producer: {
+            type: 'extraction',
+            extractionId: randomUUID(),
+            proposalKey,
+            reviewerId,
+          },
+          proposal: fields,
+        })
+      expect((await submit(randomUUID(), 'foreign')).isErr()).toBe(true)
+      expect((await submit(f.third.id, 'non-reader')).isErr()).toBe(true)
+      expect(
+        (
+          await submit(f.ada.id, 'stale', {
+            ...proposal,
+            sourceDocumentRevision: 'old',
+          })
+        ).isErr(),
+      ).toBe(true)
+      expect(
+        (
+          await submit(null, 'unsupported', {
+            ...proposal,
+            supportingPassage: 'Not in notes',
+          })
+        ).isErr(),
+      ).toBe(true)
+      expect((await submit(null, 'unresolved')).unwrap()).toMatchObject({
+        status: 'created',
+      })
+      expect((await submit(f.ada.id, 'unresolved')).unwrap()).toEqual({
+        status: 'duplicate',
+      })
+      const assigned = (await submit(f.ada.id, 'assigned')).unwrap()
+      expect(assigned).toMatchObject({ status: 'created' })
+      expect(
+        (
+          await submit(f.tunde.id, 'assigned', {
+            ...proposal,
+            claim: 'Changed wording',
+          })
+        ).unwrap(),
+      ).toEqual({ status: 'duplicate' })
+      const rows = await f.db
+        .select()
+        .from(brainWriteProposal)
+        .where(eq(brainWriteProposal.workspaceId, f.workspaceId))
+      expect(rows).toHaveLength(2)
+      expect(rows).toEqual(
+        expect.arrayContaining(
+          [null, f.ada.id].map((assignedReviewerId) =>
+            expect.objectContaining({
+              assignedReviewerId,
+              status: 'pending',
+              claim: proposal.claim,
+              decidedBy: null,
+              sourceDocumentRevision: notes.revision,
+            }),
+          ),
+        ),
+      )
+      expect(
+        await f.db
+          .select()
+          .from(brainPublishJob)
+          .where(eq(brainPublishJob.workspaceId, f.workspaceId)),
+      ).toHaveLength(0)
     })
 
     it('takes an org-only issue proposal from an approved snapshot through human approval and publication', async () => {
