@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Result } from 'better-result'
 import {
   getRunWorkflowTurnCompleteEventType,
   RunWorkflow,
@@ -9,6 +10,12 @@ import {
   DECIDE_ANALYSIS_OWNER_WAIT_MS,
   DECIDE_ANALYSIS_TIME_LIMIT_MS,
 } from './decide-analysis-types'
+
+const mockFailAutomationRun = vi.hoisted(() => vi.fn())
+
+vi.mock('@garden/server/automations/run-service', () => ({
+  failAutomationRun: mockFailAutomationRun,
+}))
 
 vi.mock('agents/workflows', () => ({
   AgentWorkflow: class {},
@@ -592,5 +599,106 @@ describe('RunWorkflow Brain write-back', () => {
     expect(JSON.stringify(logged.mock.calls)).toContain(
       'run_workflow.brain_write_back_failed',
     )
+  })
+})
+
+type CrashWorkflow = {
+  agent: {
+    executeAutomationRunTurn: ReturnType<typeof vi.fn>
+    executeRunTurn: ReturnType<typeof vi.fn>
+  }
+  env: object
+  run: (
+    event: {
+      payload:
+        | { kind: 'automation'; runId: string }
+        | { kind: 'issue'; runId: string; issueId: string }
+    },
+    step: FakeStep,
+  ) => Promise<{ runId: string; status: string }>
+}
+
+function crashingWorkflow() {
+  const workflow = Object.create(RunWorkflow.prototype) as CrashWorkflow
+  workflow.agent = {
+    executeAutomationRunTurn: vi.fn(),
+    executeRunTurn: vi.fn(),
+  }
+  workflow.env = {}
+  const step = fakeStep(() => false)
+  return { workflow, step }
+}
+
+describe('RunWorkflow crash close', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    mockFailAutomationRun.mockReset()
+  })
+
+  it('closes an automation run with memory_limit and rethrows the same error', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { workflow, step } = crashingWorkflow()
+    const error = new Error(
+      "Durable Object's isolate exceeded its memory limit and was reset.",
+    )
+    workflow.agent.executeAutomationRunTurn.mockRejectedValue(error)
+    mockFailAutomationRun.mockResolvedValue(Result.ok({ closed: true }))
+
+    await expect(workflow.run(automationEvent, step)).rejects.toBe(error)
+    expect(mockFailAutomationRun).toHaveBeenCalledTimes(1)
+    expect(mockFailAutomationRun).toHaveBeenCalledWith(
+      workflow.env,
+      expect.objectContaining({
+        runId: 'automation-run-1',
+        failure: expect.objectContaining({ cause: 'memory_limit' }),
+      }),
+    )
+  })
+
+  it('uses unknown for an unrecognised automation error', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { workflow, step } = crashingWorkflow()
+    const error = new Error('unexpected failure')
+    workflow.agent.executeAutomationRunTurn.mockRejectedValue(error)
+    mockFailAutomationRun.mockResolvedValue(Result.ok({ closed: true }))
+
+    await expect(workflow.run(automationEvent, step)).rejects.toBe(error)
+    expect(mockFailAutomationRun).toHaveBeenCalledWith(
+      workflow.env,
+      expect.objectContaining({
+        runId: 'automation-run-1',
+        failure: expect.objectContaining({ cause: 'unknown' }),
+      }),
+    )
+  })
+
+  it('rethrows the original error when crash close returns an error', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { workflow, step } = crashingWorkflow()
+    const error = new Error('submit failed')
+    workflow.agent.executeAutomationRunTurn.mockRejectedValue(error)
+    mockFailAutomationRun.mockResolvedValue(
+      Result.err(new Error('database unavailable')),
+    )
+
+    await expect(workflow.run(automationEvent, step)).rejects.toBe(error)
+    expect(mockFailAutomationRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('rethrows an issue error and does not close an automation run', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { workflow, step } = crashingWorkflow()
+    const error = new Error('issue submit failed')
+    workflow.agent.executeRunTurn.mockRejectedValue(error)
+
+    await expect(
+      workflow.run(
+        {
+          payload: { kind: 'issue', runId: 'issue-run-1', issueId: 'issue-1' },
+        },
+        step,
+      ),
+    ).rejects.toBe(error)
+    expect(mockFailAutomationRun).not.toHaveBeenCalled()
   })
 })

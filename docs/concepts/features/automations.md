@@ -47,6 +47,10 @@ Each run saves a timeline in `result_json.observability.trace`. It records turn 
 
 Every trigger, scheduled or manual, becomes one `automation_run` row and one `RunWorkflow` instance that runs the agent in `AutomationRunSubAgent`. No issue or `issue_run` is created.
 
+## A crashed run ends as failed
+
+A Workflow step can use up its retries, for example when the Agent Durable Object runs out of memory each time it starts. `RunWorkflow` then marks the run `failed` directly in Postgres, without calling that Durable Object, and throws the original error again so the Workflow instance shows as errored. The run shows why it stopped, and the next **Run now** is not skipped. A run that had already ended is left as it is.
+
 ## Only `skip` and `replace` concurrency work today
 
 `AutomationTriggerDO` applies the automation's concurrency policy before it starts the next scheduled run, and `dispatchAutomation` applies it before a manual or API run. `skip` is the safe default: a new run is skipped while one is active. `replace` is also accepted. The schema allows `queue`, but `parseConcurrencyPolicy` rejects it with the `unsupported_policy` error "Automation queue concurrency policy is not implemented." Do not expose `queue` in the product until the runtime implements it end to end.

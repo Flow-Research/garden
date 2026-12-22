@@ -90,7 +90,7 @@ describe('automation run trace persistence', () => {
     Object.assign(facet, {
       currentRunId: id,
       currentLogContext: null,
-      aiObservation: { afterToolCall: vi.fn() },
+      aiObservation: { afterToolCall: vi.fn(), captureProduct: vi.fn() },
       ensureBrainOutputAuthority: async () => Result.ok(),
       getDb: () => testDb.db,
     })
@@ -102,7 +102,20 @@ describe('automation run trace persistence', () => {
       facet,
       'afterToolCall',
     ).bind(facet)
-    return { id, start: () => onTurnStarted(id), finishTool }
+    const finishCompleted: (
+      runId: string,
+      completion: {
+        output: string
+        data: unknown
+        source: 'assistant' | 'complete_automation'
+      },
+    ) => Promise<unknown> = Reflect.get(facet, 'finishCompleted').bind(facet)
+    return {
+      id,
+      start: () => onTurnStarted(id),
+      finishTool,
+      finishCompleted,
+    }
   }
 
   async function readRun(id: string) {
@@ -191,5 +204,41 @@ describe('automation run trace persistence', () => {
       .where(eq(schema.automationRun.id, run.id))
     await run.start()
     expect((await readRun(run.id)).resultJson).toEqual({ original: true })
+  })
+
+  it('saves completed status with a last run_completed trace entry', async () => {
+    const run = await createRun()
+    const result = await run.finishCompleted(run.id, {
+      output: 'Finished result',
+      data: { answer: 42 },
+      source: 'assistant',
+    })
+
+    expect(result).toEqual(Result.ok())
+    const saved = (await readRun(run.id)).resultJson as {
+      observability: { trace: { kind: string }[] }
+    }
+    expect((await readRun(run.id)).status).toBe('completed')
+    expect(saved.observability.trace.at(-1)).toMatchObject({
+      kind: 'run_completed',
+    })
+  })
+
+  it('does not append a completion trace to a failed run', async () => {
+    const run = await createRun({ original: true })
+    await testDb.db
+      .update(schema.automationRun)
+      .set({ status: 'failed' })
+      .where(eq(schema.automationRun.id, run.id))
+    const before = await readRun(run.id)
+
+    const result = await run.finishCompleted(run.id, {
+      output: 'Late result',
+      data: {},
+      source: 'assistant',
+    })
+
+    expect(result).toEqual(Result.ok())
+    expect(await readRun(run.id)).toEqual(before)
   })
 })

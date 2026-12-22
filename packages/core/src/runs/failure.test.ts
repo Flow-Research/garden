@@ -55,6 +55,18 @@ describe('run failure registry', () => {
     })
   })
 
+  it('maps memory exhaustion to the approved platform limit copy', () => {
+    expect(parseRunFailure({ reason: 'memory_limit' })).toEqual(
+      Result.ok({ cause: 'memory_limit' }),
+    )
+    expect(describeRunFailure({ cause: 'memory_limit' })).toEqual({
+      category: 'platform_limit',
+      retryable: true,
+      title: 'The run used too much memory and was stopped.',
+      nextStep: 'Try again. If it keeps happening, tell your workspace admin.',
+    })
+  })
+
   it('maps unknown legacy text to safe unknown copy', () => {
     const raw = 'provider secret: customer prompt and token abc123'
     const parsed = parseRunFailure({ error: raw, reason: raw })

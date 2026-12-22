@@ -5,9 +5,11 @@ import {
 } from 'agents/workflows'
 import { Result, TaggedError } from 'better-result'
 import { disposeRpcResult } from '@garden/app-state/platform/rpc'
-import { createGardenLogger } from '@garden/observability/logger'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import { runFailure, type PublicRunFailure } from '@garden/core/runs/failure'
+import { failAutomationRun } from '@garden/server/automations/run-service'
 import type { AgentDO } from './agent-do'
+import { classifyRunFailure } from './run-failure-matchers'
 import {
   DECIDE_ANALYSIS_OWNER_WAIT_MS,
   getDecideAnalysisFinishedEventType,
@@ -51,6 +53,7 @@ export class RunWorkflowCreateError extends TaggedError(
 
 export type RunWorkflowEnv = Cloudflare.Env & {
   AgentDO: DurableObjectNamespace<AgentDO>
+  HYPERDRIVE: Hyperdrive
 }
 
 const TERMINAL_RUN_STATUSES = new Set([
@@ -153,6 +156,62 @@ export class RunWorkflow extends AgentWorkflow<
   RunWorkflowEnv
 > {
   override async run(
+    event: AgentWorkflowEvent<RunWorkflowParams>,
+    step: AgentWorkflowStep,
+  ): Promise<{ runId: string; status: string }> {
+    const outcome = await Result.tryPromise({
+      try: () => this.runTurns(event, step),
+      catch: (cause) => cause,
+    })
+    if (outcome.isOk()) return outcome.value
+    if (event.payload.kind === 'automation')
+      await this.closeCrashedAutomationRun({
+        runId: event.payload.runId,
+        error: outcome.error,
+        step,
+      })
+    // The original error keeps the instance Errored, so the crash stays visible.
+    throw outcome.error
+  }
+
+  /**
+   * Fails an automation run after a step used up its retries. It must not call
+   * `this.agent`, because that Durable Object may be what crashed. The write
+   * stays inside `step.do`, so an engine that is itself shutting down cannot
+   * fail a run that will replay.
+   */
+  private async closeCrashedAutomationRun(input: {
+    runId: string
+    error: unknown
+    step: AgentWorkflowStep
+  }) {
+    const failure = classifyRunFailure({ error: input.error })
+    const logFields = { kind: 'automation', runId: input.runId }
+    workflowLogger.error('run_workflow.crashed', {
+      ...logFields,
+      cause: failure.cause,
+      ...errorFields(input.error),
+    })
+    const closed = await Result.tryPromise({
+      try: () =>
+        input.step.do('run-failed', { retries: TURN_RETRIES }, async () => {
+          const result = await failAutomationRun(this.env, {
+            runId: input.runId,
+            failure,
+          })
+          if (result.isErr()) throw result.error
+          return result.value
+        }),
+      catch: (cause) => cause,
+    })
+    if (closed.isErr())
+      workflowLogger.error('run_workflow.crash_close_failed', {
+        ...logFields,
+        ...errorFields(closed.error),
+      })
+  }
+
+  private async runTurns(
     event: AgentWorkflowEvent<RunWorkflowParams>,
     step: AgentWorkflowStep,
   ): Promise<{ runId: string; status: string }> {
