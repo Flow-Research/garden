@@ -284,14 +284,12 @@ it('publishes only the reviewed version and retries the same approval after a tr
   await db
     .insert(schema.user)
     .values({ id: ownerId, email: 'reviewer@example.com' })
-  await db
-    .insert(schema.member)
-    .values({
-      id: crypto.randomUUID(),
-      organizationId: workspaceId,
-      userId: ownerId,
-      role: 'member',
-    })
+  await db.insert(schema.member).values({
+    id: crypto.randomUUID(),
+    organizationId: workspaceId,
+    userId: ownerId,
+    role: 'member',
+  })
   const scope = { kind: 'org' as const }
   const source = {
     workspaceId,

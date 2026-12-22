@@ -1,5 +1,14 @@
+import { Kind } from '@garden/brain/domain'
+import { HelixError } from '@garden/brain/errors'
+import { DateTime, Effect } from 'effect'
+import { setup } from '@/test/meeting-notes'
+import { drainBrainPublishJobs } from '../brain-publish/drain'
 import { randomUUID } from 'node:crypto'
-import { brainWriteProposal, organization } from '@garden/db/schema'
+import {
+  brainPublishJob,
+  brainWriteProposal,
+  organization,
+} from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -71,4 +80,141 @@ describe('meeting notes proposal reconciliation (integration)', () => {
     })
     expect(proposals).toContainEqual({ id: unrelated.id, status: 'pending' })
   })
+
+  it.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
+    'keeps a partial decision hidden and publishes its three links once on retry',
+    async () => {
+      const {
+        db,
+        brain,
+        workspaceId,
+        ada,
+        third,
+        write,
+        save,
+        document,
+        meeting,
+        read,
+        fileId,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const notes = await document()
+      const parent = await meeting()
+      if (!notes?.revision || !parent)
+        throw new Error('Missing Calendar source')
+      const decidedAt = new Date('2026-12-21T13:30:00Z')
+      const actor = { _tag: 'Human' as const, userId: ada.id }
+      const base = {
+        tenantId: workspaceId,
+        kind: Kind.make('note'),
+        scope: { kind: 'org' as const },
+        origin: { actor, at: DateTime.makeUnsafe(decidedAt) },
+      }
+      const person = await Effect.runPromise(
+        brain.addItem({ ...base, type: 'person', label: 'Ada' }),
+      )
+      const project = await Effect.runPromise(
+        brain.addItem({ ...base, type: 'project', label: 'Release' }),
+      )
+      const id = randomUUID()
+      const claim = 'Ship Cobalt in May'
+      await db.insert(brainWriteProposal).values({
+        id,
+        workspaceId,
+        runId: 'run',
+        claimHash: id,
+        operationKey: id,
+        claim,
+        kind: 'decision',
+        proposalType: 'decision',
+        scope: base.scope,
+        confidence: 1,
+        status: 'approved',
+        publishStatus: 'pending',
+        approvedVersion: 0,
+        assignedReviewerId: ada.id,
+        decidedBy: ada.id,
+        decidedAt,
+        sourceMeetingItemId: parent.id,
+        sourceDocumentKey: `gdrive:${fileId}`,
+        sourceDocumentRevision: notes.revision,
+        supportingPassage: 'Decisions',
+        links: { decidedByItemId: person.id, aboutProjectItemId: project.id },
+      })
+      await db.insert(brainPublishJob).values({
+        workspaceId,
+        proposalId: id,
+        approvedVersion: 0,
+        operationKey: id,
+      })
+      const viewer = { userId: ada.id, teamIds: new Set<string>() }
+      const search = async () =>
+        (
+          await Effect.runPromise(
+            brain.search({
+              tenantId: workspaceId,
+              viewer,
+              query: 'Cobalt',
+              k: 10,
+            }),
+          )
+        ).filter((hit) => hit.item.type === 'decision')
+      const lookup = () =>
+        Effect.runPromise(
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: id,
+            type: 'decision',
+          }),
+        )
+      const failed = await drainBrainPublishJobs({
+        db,
+        workspaceId,
+        brain: {
+          ...brain,
+          linkItems: (args) =>
+            args.edge === 'ABOUT'
+              ? Effect.fail(new HelixError({ message: 'offline', status: 503 }))
+              : brain.linkItems(args),
+        },
+      })
+      expect(failed).toEqual({ claimed: 1, published: 0 })
+      const pending = await lookup()
+      if (!pending) throw new Error('Expected a staged decision')
+      expect(pending.body).toBeUndefined()
+      expect(await read(pending.id, ada.id)).toBeNull()
+      expect(await search()).toHaveLength(0)
+      await db
+        .update(brainPublishJob)
+        .set({ nextAttemptAt: new Date(0) })
+        .where(eq(brainPublishJob.proposalId, id))
+      expect(await drainBrainPublishJobs({ db, brain, workspaceId })).toEqual({
+        claimed: 1,
+        published: 1,
+      })
+      expect(await search()).toHaveLength(1)
+      expect(await read(pending.id, third.id)).toBeNull()
+      const published = await lookup()
+      expect(published).toMatchObject({
+        id: pending.id,
+        indexed: true,
+        body: claim,
+        origin: { actor },
+        scope: notes.scope,
+      })
+      const graph = await Effect.runPromise(
+        brain.neighborhood({
+          tenantId: workspaceId,
+          viewer,
+          itemId: pending.id,
+        }),
+      )
+      expect(graph.edges.map((edge) => edge.edge).sort()).toEqual([
+        'ABOUT',
+        'DECIDED_BY',
+        'DECIDED_IN',
+      ])
+    },
+  )
 })

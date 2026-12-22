@@ -430,24 +430,22 @@ describe('inbox recipient scoping (integration)', () => {
       sourceDocumentKey: 'gdrive:file',
       sourceDocumentRevision: 'v1',
     }
-    await testDb.db
-      .insert(schema.brainWriteProposal)
-      .values([
-        {
-          ...decision,
-          id,
-          claimHash: id,
-          operationKey: id,
-          assignedReviewerId: ownerUserId,
-        },
-        ...Array.from({ length: 100 }, () => ({
-          ...decision,
-          assignedReviewerId: otherUserId,
-          createdAt: new Date(Date.now() + 1000),
-          claimHash: randomUUID(),
-          operationKey: randomUUID(),
-        })),
-      ])
+    await testDb.db.insert(schema.brainWriteProposal).values([
+      {
+        ...decision,
+        id,
+        claimHash: id,
+        operationKey: id,
+        assignedReviewerId: ownerUserId,
+      },
+      ...Array.from({ length: 100 }, () => ({
+        ...decision,
+        assignedReviewerId: otherUserId,
+        createdAt: new Date(Date.now() + 1000),
+        claimHash: randomUUID(),
+        operationKey: randomUUID(),
+      })),
+    ])
     test.onTestFinished(async () => {
       await testDb.db
         .delete(schema.brainWriteProposal)
