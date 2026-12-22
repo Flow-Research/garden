@@ -83,11 +83,23 @@ export async function previewIntegrationTools(input: {
   return Schema.decodeUnknownPromise(ExecutorToolPreviewResponse)(response)
 }
 
+/**
+ * URL that starts an OAuth popup for an installed integration.
+ *
+ * `workspaceId` is required: a popup cannot send `X-Workspace-ID`, and without
+ * `workspace_id` the server falls back to the session's active workspace,
+ * which another tab can switch between the install and this request.
+ */
 export function executorOAuthStartUrl(
   integration: string,
   owner: ExecutorConnectionOwner,
+  workspaceId: string,
 ): string {
-  const search = new URLSearchParams({ integration, owner })
+  const search = new URLSearchParams({
+    integration,
+    owner,
+    workspace_id: workspaceId,
+  })
   return `/api/executor/oauth/start?${search}`
 }
 

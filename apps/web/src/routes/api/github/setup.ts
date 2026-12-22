@@ -26,7 +26,11 @@ function isDevelopmentEnv() {
   return appEnv.ENVIRONMENT === 'development'
 }
 
-function redirectToConnections(request: Request, flowId?: string | null) {
+function redirectToConnections(
+  request: Request,
+  workspaceId: string,
+  flowId?: string | null,
+) {
   const requestOrigin =
     URL.parse(request.url)?.origin ?? 'http://localhost:3000'
   const redirectOrigin =
@@ -37,6 +41,7 @@ function redirectToConnections(request: Request, flowId?: string | null) {
   url.search = connectorCallbackSearchParams({
     connectorId: 'github',
     flowId,
+    workspaceId,
   }).toString()
   return new Response(null, {
     status: 302,
@@ -111,7 +116,7 @@ export const Route = createFileRoute('/api/github/setup')({
                 account_login: outcome.accountLogin,
               },
             })
-            return redirectToConnections(request, flowId)
+            return redirectToConnections(request, workspaceId, flowId)
           },
           err: (error) =>
             matchError(error, {

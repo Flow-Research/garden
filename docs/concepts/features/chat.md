@@ -83,5 +83,9 @@ Clicking it opens a popover with one Connect button per app, or a bottom sheet o
 
 - `connected`: done, with a toast.
 - `oauth_ready`: authorization opens in a popup, and chat stays in place. The popup's `executor-oauth` message refreshes the connection list.
-- `authorization_redirect`: GitHub and Discord install as apps on their own sites, so the page navigates away and their callbacks land on `/connectors`.
+- `authorization_redirect`: GitHub and Discord install on their own sites. GitHub returns to `/connectors` and Discord returns to `/home`.
 - `credentials_required`, or an app whose setup was started and never finished: the popover sends you to `/connectors?connector_id=<slug>`, where the drawer collects the rest.
+
+OAuth popups and full-page installs carry `workspace_id` because browser navigation cannot send the `X-Workspace-ID` header. This keeps authorization in the workspace where you clicked Connect, even if another tab switches workspaces. If you no longer belong to that workspace, Garden returns 403 and stops the install.
+
+GitHub uses `connectorCallbackSearchParams` to return to the workspace that recorded the install. Discord includes the workspace from its signed state alongside the connection status on Home. Full-page OAuth flows such as Gmail in Inbox also return to Home in the workspace where authorization started.

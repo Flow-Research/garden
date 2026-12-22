@@ -233,7 +233,7 @@ function ConnectorNeededInboxAction({ item }: { item: InboxItem }) {
       return
     }
     const popup = window.open(
-      executorOAuthStartUrl(connector.executorSlug, 'user'),
+      executorOAuthStartUrl(connector.executorSlug, 'user', wsId),
       'connector-oauth',
       'popup=yes,width=620,height=760',
     )

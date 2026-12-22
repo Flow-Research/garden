@@ -3,9 +3,7 @@ import { requireAppRequestContext } from '@/lib/server/context'
 import {
   badRequest,
   json,
-  requireSession,
-  resolveWorkspaceId,
-  unauthorized,
+  requireWorkspaceContext,
 } from '@/lib/server/control-plane'
 import { setOwnGitHubIdentity } from '@/lib/server/github-identity'
 
@@ -19,14 +17,11 @@ export const Route = createFileRoute('/api/github/identity/unlink')({
     handlers: {
       POST: async ({ context }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) return badRequest('Workspace not found')
+        const workspaceContext = await requireWorkspaceContext(appContext, {
+          missingWorkspaceResponse: () => badRequest('Workspace not found'),
+        })
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const result = await setOwnGitHubIdentity({
           db: await appContext.db(),

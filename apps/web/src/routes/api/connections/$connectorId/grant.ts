@@ -8,9 +8,7 @@ import {
 import {
   badRequest,
   notFound,
-  requireSession,
-  resolveWorkspaceId,
-  unauthorized,
+  requireWorkspaceContext,
 } from '@/lib/server/control-plane'
 import {
   requireWorkspacePermission,
@@ -31,16 +29,9 @@ export const Route = createFileRoute('/api/connections/$connectorId/grant')({
     handlers: {
       PATCH: async ({ context, request, params }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) {
-          return notFound('Workspace not found')
-        }
+        const workspaceContext = await requireWorkspaceContext(appContext)
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const permission = await requireWorkspacePermission({
           appContext,
@@ -79,16 +70,9 @@ export const Route = createFileRoute('/api/connections/$connectorId/grant')({
       },
       DELETE: async ({ context, request, params }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) {
-          return notFound('Workspace not found')
-        }
+        const workspaceContext = await requireWorkspaceContext(appContext)
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const permission = await requireWorkspacePermission({
           appContext,

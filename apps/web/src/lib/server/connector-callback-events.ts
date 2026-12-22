@@ -191,12 +191,22 @@ export async function getConnectorCallbackEventByFlow(args: {
   )
 }
 
+/**
+ * Search params for a connector callback's return to `/connectors`.
+ *
+ * `workspaceId` is required. The return is a full-page navigation, so without
+ * `workspace_id` the app boots into the session's active workspace. Another
+ * tab may have switched that during setup, and the callback event, saved in
+ * the setup's own workspace, would then read as missing.
+ */
 export function connectorCallbackSearchParams(args: {
   flowId?: string | null
   connectorId: ConnectorId
+  workspaceId: string
 }) {
   const params = new URLSearchParams()
   if (args.flowId) params.set('connector_flow', args.flowId)
   params.set('connector_id', args.connectorId)
+  params.set('workspace_id', args.workspaceId)
   return params
 }

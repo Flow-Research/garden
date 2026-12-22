@@ -52,65 +52,30 @@ export async function requireSession(input: RequestBoundary) {
     : input.auth.getSession()
 }
 
-/**
- * Resolves the workspace for Garden control-plane APIs.
- *
- * Explicit request context wins for transition URLs and workspace-scoped query
- * keys. When no explicit workspace is present, Better Auth's active
- * organization is canonical. The first-membership fallback is kept only as a
- * no-workspace landing bridge for accounts that predate active-org selection.
- * Reference: Better Auth organization active session docs and the local
- * auth/onboarding/workspace audit from 2026-06-16.
- */
-export async function resolveWorkspaceId(
-  input: RequestBoundary,
-  userId: string,
-) {
-  const request = requestFrom(input)
-  const url = new URL(request.url)
-  const explicitCandidate =
-    request.headers.get('X-Workspace-ID') ??
-    url.searchParams.get('workspace_id') ??
-    null
-  const db = await dbFrom(input)
-
-  if (explicitCandidate) {
-    const [membership] = await db
-      .select()
-      .from(schema.member)
-      .where(
-        and(
-          eq(schema.member.organizationId, explicitCandidate),
-          eq(schema.member.userId, userId),
-        ),
-      )
-    if (membership) return explicitCandidate
-    return null
-  }
-
-  const session = await requireSession(input)
-  const activeOrganizationId = session?.session.activeOrganizationId ?? null
-  if (activeOrganizationId) {
-    const [membership] = await db
-      .select()
-      .from(schema.member)
-      .where(
-        and(
-          eq(schema.member.organizationId, activeOrganizationId),
-          eq(schema.member.userId, userId),
-        ),
-      )
-    if (membership) return activeOrganizationId
-  }
-
+async function isWorkspaceMember(db: Db, workspaceId: string, userId: string) {
   const [membership] = await db
-    .select()
+    .select({ organizationId: schema.member.organizationId })
     .from(schema.member)
-    .where(eq(schema.member.userId, userId))
-
-  return membership?.organizationId ?? null
+    .where(
+      and(
+        eq(schema.member.organizationId, workspaceId),
+        eq(schema.member.userId, userId),
+      ),
+    )
+    .limit(1)
+  return Boolean(membership)
 }
 
+/**
+ * Resolves the session and workspace for Garden control-plane APIs.
+ *
+ * A workspace named by the request (`X-Workspace-ID` or `workspace_id`) is
+ * binding: a non-member gets 403, never another workspace, so a stale tab or
+ * full-page return cannot act in whichever workspace the session has active.
+ * Unnamed requests use Better Auth's active organization, then the first
+ * membership for accounts that predate active-org selection. Only a user with
+ * no membership at all gets `missingWorkspaceResponse` (default 404).
+ */
 export async function requireWorkspaceContext(
   input: RequestBoundary,
   options: { missingWorkspaceResponse?: () => Response } = {},
@@ -118,20 +83,40 @@ export async function requireWorkspaceContext(
   const session = await requireSession(input)
   if (!session) return unauthorized()
 
+  const userId = session.user.id
   const request = requestFrom(input)
-  const explicitWorkspace =
-    request.headers.get('X-Workspace-ID') ??
+  const db = await dbFrom(input)
+  // `||`, not `??`: a blank header reads as '' and must not hide `workspace_id`.
+  const namedWorkspaceId =
+    request.headers.get('X-Workspace-ID') ||
     new URL(request.url).searchParams.get('workspace_id')
-  const workspaceId = await resolveWorkspaceId(input, session.user.id)
-  if (!workspaceId && explicitWorkspace)
-    return forbidden('Workspace access denied')
-  if (!workspaceId) {
-    return options.missingWorkspaceResponse
-      ? options.missingWorkspaceResponse()
-      : notFound('Workspace not found')
+
+  if (namedWorkspaceId) {
+    return (await isWorkspaceMember(db, namedWorkspaceId, userId))
+      ? { session, workspaceId: namedWorkspaceId }
+      : forbidden('Workspace access denied')
   }
 
-  return { session, workspaceId }
+  const activeOrganizationId = session.session.activeOrganizationId
+  if (
+    activeOrganizationId &&
+    (await isWorkspaceMember(db, activeOrganizationId, userId))
+  ) {
+    return { session, workspaceId: activeOrganizationId }
+  }
+
+  const [firstMembership] = await db
+    .select({ organizationId: schema.member.organizationId })
+    .from(schema.member)
+    .where(eq(schema.member.userId, userId))
+    .limit(1)
+  if (firstMembership) {
+    return { session, workspaceId: firstMembership.organizationId }
+  }
+
+  return options.missingWorkspaceResponse
+    ? options.missingWorkspaceResponse()
+    : notFound('Workspace not found')
 }
 
 export async function requireWorkspaceAccess(

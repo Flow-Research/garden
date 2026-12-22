@@ -42,13 +42,20 @@ const decodeCallbackQuery = Effect.fn('DiscordSetup.decodeQuery')(function* (
   })
 })
 
+/**
+ * Returns to `/home` in the workspace the signed state names. The return is a
+ * full-page navigation; without `workspace_id` the app would boot into the
+ * session's active workspace, which another tab may have switched.
+ */
 const workspaceRedirect = (
   request: Request,
+  workspaceId: string,
   status: 'connected' | 'degraded' | 'error',
 ): Response => {
   const url = new URL('/home', discordRedirectOrigin({ env: appEnv, request }))
   url.searchParams.set('connection', 'discord')
   url.searchParams.set('status', status)
+  url.searchParams.set('workspace_id', workspaceId)
   return new Response(null, {
     status: 302,
     headers: { location: url.toString() },
@@ -92,7 +99,7 @@ export const Route = createFileRoute('/api/discord/setup')({
         })
         if (denied) return denied
         if (Option.isSome(query.error)) {
-          return workspaceRedirect(request, 'error')
+          return workspaceRedirect(request, state.workspaceId, 'error')
         }
         if (Option.isNone(query.code)) {
           return badRequest('Discord callback is missing code')
@@ -140,7 +147,7 @@ export const Route = createFileRoute('/api/discord/setup')({
             event: 'discord.install.callback_failed',
             error: installResult.failure,
           })
-          return workspaceRedirect(request, 'error')
+          return workspaceRedirect(request, state.workspaceId, 'error')
         }
 
         const syncResult = await Effect.runPromise(
@@ -158,9 +165,9 @@ export const Route = createFileRoute('/api/discord/setup')({
           await Effect.runPromise(
             setDiscordInstallStatus(db, state.workspaceId, 'degraded'),
           )
-          return workspaceRedirect(request, 'degraded')
+          return workspaceRedirect(request, state.workspaceId, 'degraded')
         }
-        return workspaceRedirect(request, 'connected')
+        return workspaceRedirect(request, state.workspaceId, 'connected')
       },
     },
   },

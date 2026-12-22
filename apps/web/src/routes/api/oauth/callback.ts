@@ -18,18 +18,21 @@ const logger = createGardenLogger({
   component: 'oauth-callback',
 })
 
-const callbackHtml = (result: {
-  readonly ok: boolean
-  readonly error?: string
-  readonly warning?: string
-}) =>
+const callbackHtml = (
+  workspaceId: string,
+  result: {
+    readonly ok: boolean
+    readonly error?: string
+    readonly warning?: string
+  },
+) =>
   `<!doctype html><html><body><script>
 const result = ${JSON.stringify(result).replace(/</g, '\\u003c')};
 if (window.opener) {
   window.opener.postMessage({ type: 'executor-oauth', ...result }, window.location.origin);
   window.close();
 } else {
-  window.location.replace('/home');
+  window.location.replace('/home?${new URLSearchParams({ workspace_id: workspaceId })}');
 }
 </script></body></html>`
 
@@ -179,7 +182,7 @@ export const Route = createFileRoute('/api/oauth/callback')({
               params.get('domain') ?? params.get('site') ?? undefined,
           }),
         )
-        return new Response(callbackHtml(result), {
+        return new Response(callbackHtml(resolvedWorkspaceId, result), {
           headers: { 'content-type': 'text/html; charset=utf-8' },
         })
       },

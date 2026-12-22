@@ -16,12 +16,7 @@ import {
   refreshThreadDebugBodySchema,
   threadDebugQuerySchema,
 } from '@/lib/server/validation/chat'
-import {
-  badRequest,
-  requireSession,
-  resolveWorkspaceId,
-  unauthorized,
-} from '@/lib/server/control-plane'
+import { badRequest, requireWorkspaceContext } from '@/lib/server/control-plane'
 
 /**
  * SSE debug stream. Each section of the agent debug snapshot is fetched in
@@ -35,19 +30,9 @@ export const Route = createFileRoute('/api/debug-stream')({
     handlers: {
       POST: async ({ context, request }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) {
-          return Response.json(
-            { error: 'Workspace not found' },
-            { status: 404 },
-          )
-        }
+        const workspaceContext = await requireWorkspaceContext(appContext)
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const bodyResult = await parseJsonBody(
           request,
@@ -107,19 +92,9 @@ export const Route = createFileRoute('/api/debug-stream')({
       },
       GET: async ({ context, request }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) {
-          return Response.json(
-            { error: 'Workspace not found' },
-            { status: 404 },
-          )
-        }
+        const workspaceContext = await requireWorkspaceContext(appContext)
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const searchResult = parseSearchParams(
           request,

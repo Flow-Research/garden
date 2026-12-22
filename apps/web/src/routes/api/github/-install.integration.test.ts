@@ -8,10 +8,30 @@ import { invokeRouteHandler } from '@/test/route-handler'
 const mocks = vi.hoisted(() => ({
   getGitHubAppInstallation: vi.fn(),
   createGitHubSetupState: vi.fn(async () => 'signed-state'),
-  requireSession: vi.fn(),
-  resolveWorkspaceId: vi.fn(),
+  requireWorkspaceContext: vi.fn(),
   requireWorkspacePermission: vi.fn(),
+  recordConnectorCallbackEvent: vi.fn(),
+  requireAppRequestContext: vi.fn((context: unknown) => context),
 }))
+
+vi.mock('@/lib/server/context', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/server/context')>()
+  return {
+    ...actual,
+    requireAppRequestContext: mocks.requireAppRequestContext,
+  }
+})
+
+vi.mock('@/lib/server/connector-callback-events', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@/lib/server/connector-callback-events')
+    >()
+  return {
+    ...actual,
+    recordConnectorCallbackEvent: mocks.recordConnectorCallbackEvent,
+  }
+})
 
 vi.mock('@garden/connectors/github-app', async (importOriginal) => {
   const actual =
@@ -27,8 +47,7 @@ vi.mock('@/lib/server/control-plane', async (importOriginal) => {
     await importOriginal<typeof import('@/lib/server/control-plane')>()
   return {
     ...actual,
-    requireSession: mocks.requireSession,
-    resolveWorkspaceId: mocks.resolveWorkspaceId,
+    requireWorkspaceContext: mocks.requireWorkspaceContext,
   }
 })
 
@@ -64,8 +83,10 @@ vi.mock('@/lib/server/github-app', () => ({
 describe('GitHub install recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.requireSession.mockResolvedValue({ user: { id: 'user-id' } })
-    mocks.resolveWorkspaceId.mockResolvedValue('workspace-id')
+    mocks.requireWorkspaceContext.mockResolvedValue({
+      session: { user: { id: 'user-id' } },
+      workspaceId: 'workspace-id',
+    })
     mocks.requireWorkspacePermission.mockResolvedValue(null)
   })
 
@@ -182,5 +203,54 @@ describe('GitHub install recovery', () => {
     })
     expect(db.update).not.toHaveBeenCalled()
     expect(mocks.createGitHubSetupState).not.toHaveBeenCalled()
+  })
+
+  it('returns an already-connected install to the workspace it resolved', async () => {
+    // The install URL pinned workspace A; the session's active workspace may
+    // have been switched to B in another tab. The return must reopen A, where
+    // the callback event is recorded.
+    mocks.requireWorkspaceContext.mockResolvedValue({
+      session: { user: { id: 'user-id' } },
+      workspaceId: 'workspace-a',
+    })
+    mocks.getGitHubAppInstallation.mockResolvedValue(Result.ok({}))
+    mocks.recordConnectorCallbackEvent.mockResolvedValue(
+      Result.ok({ id: 'event-id' }),
+    )
+    const limit = vi
+      .fn()
+      .mockResolvedValue([
+        { id: 'installation-row-id', installationId: 'installation-id' },
+      ])
+    const db = {
+      select: vi.fn(() => ({
+        from: vi.fn(() => ({
+          where: vi.fn(() => ({ limit })),
+        })),
+      })),
+      update: vi.fn(),
+    }
+    mocks.requireAppRequestContext.mockReturnValueOnce({ db: async () => db })
+
+    const response = await invokeRouteHandler(Route, 'GET', {
+      context: {} as AppRequestContext,
+      request: new Request(
+        'https://garden.test/api/github/install?connector_flow=flow-id&workspace_id=workspace-a',
+      ),
+      params: {},
+    })
+
+    expect(response.status).toBe(302)
+    expect(mocks.recordConnectorCallbackEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: 'workspace-a',
+        stage: 'already_connected',
+      }),
+    )
+    const location = new URL(response.headers.get('location') ?? '')
+    expect(location.pathname).toBe('/connectors')
+    expect(location.searchParams.get('workspace_id')).toBe('workspace-a')
+    expect(location.searchParams.get('connector_flow')).toBe('flow-id')
+    expect(location.searchParams.get('connector_id')).toBe('github')
   })
 })

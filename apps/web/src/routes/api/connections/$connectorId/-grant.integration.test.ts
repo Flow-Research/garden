@@ -10,8 +10,7 @@ import { Route } from './grant'
 import { invokeRouteHandler } from '@/test/route-handler'
 
 const mocks = vi.hoisted(() => ({
-  requireSession: vi.fn(),
-  resolveWorkspaceId: vi.fn(),
+  requireWorkspaceContext: vi.fn(),
   requireWorkspacePermission: vi.fn(),
   capturePostHogEvent: vi.fn(),
   getConnectorById: vi.fn(),
@@ -22,8 +21,7 @@ vi.mock('@/lib/server/control-plane', async (importOriginal) => {
     await importOriginal<typeof import('@/lib/server/control-plane')>()
   return {
     ...actual,
-    requireSession: mocks.requireSession,
-    resolveWorkspaceId: mocks.resolveWorkspaceId,
+    requireWorkspaceContext: mocks.requireWorkspaceContext,
   }
 })
 
@@ -62,10 +60,12 @@ describe('connection grant route authorization', () => {
   beforeEach(() => {
     vi.clearAllMocks()
 
-    mocks.requireSession.mockResolvedValue({
-      user: { id: 'member-id' },
+    mocks.requireWorkspaceContext.mockResolvedValue({
+      session: {
+        user: { id: 'member-id' },
+      },
+      workspaceId: 'workspace-id',
     })
-    mocks.resolveWorkspaceId.mockResolvedValue('workspace-id')
     mocks.requireWorkspacePermission.mockResolvedValue(
       Response.json({ error: 'Forbidden' }, { status: 403 }),
     )
