@@ -160,7 +160,36 @@ Garden keeps the first copy of each decision or action. Duplicate checks ignore 
 
 [gTrex](https://github.com/orhung/gtrex) (MIT) is the reference for ignoring spacing when checking quotes. Garden uses none of its code.
 
+## Who owns a finding
+
+The server can check a structured extraction against the saved notes. It keeps each decision or action item intact, including the original wording and evidence. Only `ownerWording` identifies the decision-maker or person who committed to the work. Receiving work, attending, organizing or importing notes never assigns responsibility. This check neither chooses a reviewer nor creates a Task or Decision.
+
+Garden compares full display names and the first word of each name across all current members of this workspace. It ignores case and extra whitespace. “Sam” is ambiguous if both Sam and Sam Lee are members, even if only Sam Lee can open the notes. Garden does not search for substrings, aliases or similar spellings.
+
+| Attribution  | Meaning                                                                   |
+| ------------ | ------------------------------------------------------------------------- |
+| `resolved`   | One member matches. Keep their user ID and stable Person key.             |
+| `ambiguous`  | More than one member matches.                                             |
+| `external`   | The name ends in `(external)` or `(vendor)`, as in “Jo (vendor)”.         |
+| `unmatched`  | No current member matches. This alone says nothing about external status. |
+| `unassigned` | The finding names no owner.                                               |
+| `unresolved` | A pronoun or group reference cannot identify one person.                  |
+
+## Checking the source of a finding
+
+`resolveMeetingExtraction` in `apps/web/src/lib/server/meeting-source/resolution.ts` takes a current reader, workspace, Meeting key, live Document key, expected Drive modification time and the extraction. Calendar sync does not call it. Each call checks current membership and Brain access to both ends of the `HAS_NOTES` link. A workspace-visible Meeting or approved snapshot cannot grant access to the live text.
+
+Garden checks the attachment in `meeting_notes` before reading Brain scopes. It applies any pending audience restriction it read, even if the save finishes during the Brain read. It rejects missing, detached, cancelled or empty sources. With several current attachments, the Meeting key alone cannot tie a passage to one Meeting. The result is `ambiguous_meeting` even if only one Meeting is visible. Ineligible results contain no passages.
+
+The supplied time must match both the attachment checkpoint and the Document’s `occurredAt`. Garden checks every quote and owner phrase again against that body. This check cannot detect a same-time replacement that retains all quoted text. It does not consume change events or use Brain revisions as content versions.
+
+Validated findings keep the stable source keys and modification time. Each resolved owner has a separate `sourceAccess` of `allowed` or `denied`. Other attributions have `not_applicable`. A denied owner stays identified. This result describes access at read time. Check again before disclosing evidence or acting on a finding.
+
+Database and Brain read failures return a sanitized error and log only error types and codes.
+
 ## How to verify it
+
+Run `resolution.test.ts` in `apps/web/src/lib/server/meeting-source/` for name matching. The “extraction source” cases in `notes.integration.test.ts` exercise real membership, scope changes, shared attachments and stale evidence. Follow [Run the tests](../../guides/develop/run-tests.md) to enable Helix.
 
 Run `pnpm --dir apps/web exec vitest run src/lib/server/meeting-source/extract` for the contract, controlled model responses and grading tests. These tests check the request, validation and error handling. They cannot measure model accuracy.
 
@@ -184,4 +213,4 @@ Follow the [meeting source verification path](../../../.agents/skills/verify/fea
 - Refresh depends on the lead’s Calendar staying connected. Calendar lead replacement requires another member’s active copy to sync.
 - Shared-drive notes are skipped because they expose no individual owner for the organizer check.
 - Calendars synced before notes storage need a one-time full resync to discover older attached notes. Before [PR #530](https://github.com/Flow-Research/garden/pull/530), Garden did not detect real Gemini notes titles at all.
-- Full Drive sync, other notes providers, embeddings and extracting follow-up actions are separate work.
+- Full Drive sync, other notes providers, embeddings, automatic extraction and review of findings are separate work.
