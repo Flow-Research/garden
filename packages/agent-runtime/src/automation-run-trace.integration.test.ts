@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { Result } from 'better-result'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type * as runtimeDb from '@garden/db/runtime'
@@ -86,12 +87,22 @@ describe('automation run trace persistence', () => {
       resultJson,
     })
     const facet = Object.create(AutomationRunSubAgent.prototype)
-    Object.assign(facet, { currentTrace: [], getDb: () => testDb.db })
+    Object.assign(facet, {
+      currentRunId: id,
+      currentLogContext: null,
+      aiObservation: { afterToolCall: vi.fn() },
+      ensureBrainOutputAuthority: async () => Result.ok(),
+      getDb: () => testDb.db,
+    })
     const onTurnStarted: (runId: string) => Promise<void> = Reflect.get(
       facet,
       'onTurnStarted',
     ).bind(facet)
-    return { id, start: () => onTurnStarted(id) }
+    const finishTool: (ctx: unknown) => Promise<void> = Reflect.get(
+      facet,
+      'afterToolCall',
+    ).bind(facet)
+    return { id, start: () => onTurnStarted(id), finishTool }
   }
 
   async function readRun(id: string) {
@@ -149,6 +160,27 @@ describe('automation run trace persistence', () => {
       observability: { trace: { kind: string }[] }
     }
     expect(saved.observability.trace).toHaveLength(8)
+  })
+
+  it('saves the type of a tool error, not its message or the tool input', async () => {
+    const run = await createRun()
+    const marker = 'PRIVATE_TOOL_INPUT'
+    await run.finishTool({
+      toolName: 'brain_search',
+      toolCallId: 'call-1',
+      stepNumber: 1,
+      durationMs: 5,
+      input: { query: marker },
+      success: false,
+      error: new TypeError(marker, { cause: new Error(marker) }),
+    })
+    const { resultJson } = await readRun(run.id)
+    expect(resultJson).toMatchObject({
+      observability: {
+        trace: [{ kind: 'tool_finished', ok: false, error: 'TypeError' }],
+      },
+    })
+    expect(JSON.stringify(resultJson)).not.toContain(marker)
   })
 
   it('does not update a terminal run', async () => {

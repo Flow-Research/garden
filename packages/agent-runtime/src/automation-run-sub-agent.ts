@@ -197,7 +197,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
   /** QA sweep closure controls for the current run; null for other automations. */
   private currentClosureControls: QaSweepClosureControls | null = null
   private currentLogContext: GardenLogFields | null = null
-  private currentTrace: AutomationTraceEvent[] = []
 
   /** Teams recorded with the injection exposure; null withholds injection. */
   private brainInjectionTeamIds: readonly string[] | null = null
@@ -339,7 +338,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       automationId: loaded.run.automationId,
       runId,
     }
-    this.currentTrace = []
   }
 
   protected observationIdentity(
@@ -744,7 +742,11 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       toolCallId: ctx.toolCallId,
       durationMs: ctx.durationMs,
       ok: ctx.success,
-      error: ctx.success ? undefined : errorMessage(ctx.error),
+      error: ctx.success
+        ? undefined
+        : ctx.error instanceof Error
+          ? ctx.error.name
+          : 'UnknownError',
     })
   }
 
@@ -1337,15 +1339,14 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
    * starts/finishes, step summaries, usage snapshots, and terminal status.
    * Entries never hold tool input, tool output or model text, because
    * `result_json` is readable by the workspace and outlives a revoked Brain
-   * grant. Full connector/tool audits remain in `tool_call_audit`.
+   * grant. A failed tool saves only the error type; its message can carry
+   * input and is in the Worker logs under the same toolCallId. Full
+   * connector/tool audits remain in `tool_call_audit`.
    * References consulted: Cloudflare Agents Think lifecycle hooks and AI SDK
    * onStepFinish/tool-call docs.
    */
   private async recordTrace(runId: string | null, event: AutomationTraceEvent) {
     if (!runId) return
-    const nextTrace = [...this.currentTrace, event].slice(-80)
-    this.currentTrace = nextTrace
-
     const db = this.getDb()
     const result = await Result.tryPromise({
       try: async () => {
@@ -1657,7 +1658,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     this.currentLogContext = null
     this.currentBrainOrigin = null
     this.brainInjectionTeamIds = null
-    this.currentTrace = []
   }
 
   protected async resolveMcpIdentity(): Promise<
