@@ -852,6 +852,7 @@ export default {
     }
     const input = await request.json<{
       agentId: string
+      agentBinding?: string
       issueId: string
       runId: string
       threadId?: string
