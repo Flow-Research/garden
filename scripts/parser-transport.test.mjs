@@ -581,14 +581,16 @@ extendedKeyUsage = serverAuth
       }
       return parent
     }
-    // The fastest of three runs filters scheduler noise from each size.
+    // CPU time excludes shared-runner scheduling delays. The fastest of three
+    // runs filters GC and JIT noise from each size.
     const normalizeMs = (runs) =>
       Math.min(
         ...[0, 1, 2].map(() => {
           const parent = parentWithRuns(runs)
-          const started = performance.now()
+          const started = process.cpuUsage()
           parent.normalize()
-          return performance.now() - started
+          const spent = process.cpuUsage(started)
+          return (spent.user + spent.system) / 1000
         }),
       )
 
