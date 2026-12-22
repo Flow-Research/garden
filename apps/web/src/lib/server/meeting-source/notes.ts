@@ -158,13 +158,23 @@ const conflict = () =>
 const repairPendingKey = (meetingKey: string, fileId: string) =>
   `repair-pending:${meetingKey}:${fileId}`
 
-const deletePendingKey = (fileId: string) => `delete-pending:${fileId}`
+const deletePendingKey = (fileId: string, documentId: string) =>
+  `delete-pending:${fileId}:${documentId}`
 
 /** A non-placeholder Brain deletion is recorded until its event commits. */
-async function markDeletePending(db: Db, workspaceId: string, fileId: string) {
+async function markDeletePending(
+  db: Db,
+  workspaceId: string,
+  fileId: string,
+  documentId: string,
+) {
   await db.execute(sql`
     insert into public.workspace_event_occurrence (workspace_id, key, value)
-    values (${workspaceId}, ${deletePendingKey(fileId)}, 1)
+    values (
+      ${workspaceId},
+      ${deletePendingKey(fileId, documentId)},
+      1
+    )
     on conflict (workspace_id, key) do nothing
   `)
 }
@@ -328,16 +338,16 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     isPlaceholder(document) &&
     attached.some((row) => row.modifiedTime !== null)
   if (userIds.length === 0 || recreating) {
-    let deletedDocument = false
     if (userIds.length === 0 && document !== null) {
       if (!isPlaceholder(document))
-        yield* notesQuery(() => markDeletePending(db, workspaceId, fileId))
+        yield* notesQuery(() =>
+          markDeletePending(db, workspaceId, fileId, document.id),
+        )
       yield* brain.deleteMeetingNotes({
         tenantId: workspaceId,
         itemId: document.id,
         ifRevision: document.revision ?? '',
       })
-      deletedDocument = true
     }
     // Also repair a crash after deletion but before the ledger reset.
     if (attached.length > 0) {
@@ -371,15 +381,12 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
               select 1
               from public.workspace_event_occurrence
               where workspace_id = ${workspaceId}
-                and key = ${deletePendingKey(fileId)}
+                and key like ${`delete-pending:${fileId}:%`}
+                and value = 1
             ) as present
           `)
           const hasWorkspaceDeletion =
-            (deletedDocument &&
-              document !== null &&
-              !isPlaceholder(document)) ||
-            (document === null && pendingDelete.rows[0]?.present === true) ||
-            cleared.length > 0
+            pendingDelete.rows[0]?.present === true || cleared.length > 0
           await notifyNotesChange(tx, {
             workspaceId,
             fileKey: key,

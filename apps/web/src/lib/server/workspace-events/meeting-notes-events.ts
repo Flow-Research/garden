@@ -162,8 +162,10 @@ export async function emitMeetingNotesChange(
     payload: { file_id: fileId },
   })
   await tx.execute(sql`
-    delete from public.workspace_event_occurrence
+    update public.workspace_event_occurrence
+    set value = 2, updated_at = now()
     where workspace_id = ${event.workspaceId}
-      and key = ${`delete-pending:${fileId}`}
+      and key like ${`delete-pending:${fileId}:%`}
+      and value = 1
   `)
 }

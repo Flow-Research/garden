@@ -2443,6 +2443,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       } = await setup(testDb.db)
       await write(ada.id)
       await save()
+      const saved = await document()
+      if (!saved) throw new Error('Missing saved document')
       const secondEvent = event(third.id, {
         iCalUID: randomUUID(),
         organizer: { email: third.email, self: true },
@@ -2469,21 +2471,41 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           (event) => event.type === 'meeting.notes.deleted.v1',
         )
       expect(await deletedEvents()).toEqual([])
-      const marker = async () => {
-        const result = await testDb.db.execute<{ count: number }>(sql`
-          select count(*)::int as count
+      const markers = async () => {
+        const result = await testDb.db.execute<{
+          pending: number
+          completed: number
+        }>(sql`
+          select
+            count(*) filter (where value = 1)::int as pending,
+            count(*) filter (where value = 2)::int as completed
           from public.workspace_event_occurrence
           where workspace_id = ${workspaceId}
-            and key = ${`delete-pending:${fileId}`}
+            and key like ${`delete-pending:${fileId}:%`}
         `)
-        return result.rows[0]?.count ?? 0
+        return result.rows[0] ?? { pending: 0, completed: 0 }
       }
-      expect(await marker()).toBe(1)
+      expect(await markers()).toEqual({ pending: 1, completed: 0 })
 
       await write(third.id, secondEvent)
 
       expect(await deletedEvents()).toHaveLength(1)
-      expect(await marker()).toBe(0)
+      expect(await markers()).toEqual({ pending: 0, completed: 1 })
+
+      await testDb.db.execute(sql`
+        insert into public.workspace_event_occurrence (workspace_id, key, value)
+        values (
+          ${workspaceId},
+          ${`delete-pending:${fileId}:${saved.id}`},
+          1
+        )
+        on conflict (workspace_id, key) do nothing
+      `)
+      expect(await markers()).toEqual({ pending: 0, completed: 1 })
+
+      await write(third.id, secondEvent)
+
+      expect(await deletedEvents()).toHaveLength(1)
     })
 
     it('emits one pending repair when two unchanged reconciliations capture it', async () => {
