@@ -158,7 +158,7 @@ describe('GithubWorkspaceIdentitySection', () => {
     expect(screen.getByText('Not linked')).toBeInTheDocument()
     expect(
       screen.getByRole('link', { name: /link with github/i }),
-    ).toHaveAttribute('href', '/api/github/identity/start')
+    ).toHaveAttribute('href', '/api/github/identity/start?workspace_id=ws-1')
     // No typed-login self-link: ownership is proven by GitHub, not by input.
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
   })

@@ -4,12 +4,25 @@ import {
   buildGitHubUserAuthorizeUrl,
   fetchVerifiedGitHubUser,
   identityOutcomeForError,
+  redirectWithIdentityOutcome,
 } from './github-identity'
 
 const secret = 'test-secret'
 const base = { secret, userId: 'user-1', workspaceId: 'ws-1' }
 
 describe('GitHub state purpose', () => {
+  it('returns to the workspace where the identity was linked', () => {
+    const response = redirectWithIdentityOutcome(
+      new Request('https://garden.test/api/github/identity/complete'),
+      'linked',
+      base.workspaceId,
+    )
+    const url = new URL(response.headers.get('location') ?? '')
+    expect(url.pathname).toBe('/home')
+    expect(url.searchParams.get('workspace_id')).toBe(base.workspaceId)
+    expect(url.searchParams.get('github_identity')).toBe('linked')
+  })
+
   it('round-trips an identity state', async () => {
     const state = await createGitHubSetupState({ ...base, purpose: 'identity' })
     const resolved = await resolveGitHubSetupState({

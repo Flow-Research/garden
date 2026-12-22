@@ -136,7 +136,7 @@ export function GithubWorkspaceIdentitySection() {
             </Button>
           ) : (
             <a
-              href="/api/github/identity/start"
+              href={`/api/github/identity/start?${new URLSearchParams({ workspace_id: wsId })}`}
               className={cn(
                 // cn resolves the base border-transparent against outline's border.
                 buttonVariants({ size: 'sm', variant: 'outline' }),

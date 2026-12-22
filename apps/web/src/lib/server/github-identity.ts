@@ -246,9 +246,11 @@ export function githubIdentityRedirectUri(request: Request) {
 export function redirectWithIdentityOutcome(
   request: Request,
   outcome: GitHubIdentityOutcome,
+  workspaceId?: string,
 ) {
   const url = new URL('/home', publicOrigin(request))
   url.searchParams.set('github_identity', outcome)
+  if (workspaceId) url.searchParams.set('workspace_id', workspaceId)
   return new Response(null, {
     status: 302,
     headers: { location: url.toString() },
