@@ -742,12 +742,23 @@ async function computeInboxSourceItems(
     )
     .orderBy(desc(schema.issueWorkProduct.updatedAt))
     .limit(100)
+  // Apply the visible limit after reconciliation. Older proposals may never
+  // have had a card, and newer decisions may be hidden by live source checks.
+  const proposals = schema.brainWriteProposal
   const pendingBrainProposals = await db
-    .select()
-    .from(schema.brainWriteProposal)
+    .select({
+      id: proposals.id,
+      runId: proposals.runId,
+      proposalType: proposals.proposalType,
+      claim: proposals.claim,
+      createdAt: proposals.createdAt,
+      kind: proposals.kind,
+      confidence: proposals.confidence,
+      publishStatus: proposals.publishStatus,
+      reviewVersion: proposals.reviewVersion,
+    })
+    .from(proposals)
     .where(activeProposals(workspaceId, userId))
-    .orderBy(desc(schema.brainWriteProposal.createdAt))
-    .limit(100)
   const meetingApprovals = await pendingMeetingApprovals(db, scope)
   const pausedRuns = await db
     .select()
@@ -1186,14 +1197,6 @@ async function persistInboxSourceItems(
       ),
     ),
     sql`${schema.inboxItem.itemKey} <> all(${sql.param(keepKeys)}::text[])`,
-    // The source list is capped; an older active proposal still owns its card.
-    notInArray(
-      schema.inboxItem.itemKey,
-      db
-        .select({ key: proposalKey })
-        .from(schema.brainWriteProposal)
-        .where(activeProposals(workspaceId, userId)),
-    ),
   )
 
   await db

@@ -1,5 +1,4 @@
 import { Effect } from 'effect'
-import { bindAppEnv, type AppEnv } from './env'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { and, eq } from 'drizzle-orm'
@@ -16,6 +15,8 @@ import {
   computeInboxUnreadCount,
   reconcileInboxItems,
 } from './inbox-compute'
+
+vi.mock('./env', () => ({ appEnv: { HELIX_URL: 'http://localhost:6968' } }))
 
 const mockSource = vi.hoisted(() => vi.fn())
 vi.mock('./brain-publish/decision-source', () => ({
@@ -413,7 +414,6 @@ describe('inbox recipient scoping (integration)', () => {
   })
 
   it('scopes before limiting and checks live access even on a stored decision card', async (test) => {
-    bindAppEnv({ HELIX_URL: 'http://localhost:6968' } as AppEnv)
     const id = randomUUID()
     const key = `brain_proposal:${id}`
     const reviewer = { workspaceId, userId: ownerUserId }
@@ -705,8 +705,10 @@ describe('inbox recipient scoping (integration)', () => {
     expect(card?.archived).toBe(true)
   })
 
-  it('keeps an older active decision card across the 100-proposal source limit', async () => {
+  it('creates missing cards and keeps existing cards beyond the 100 newest proposals', async () => {
     const { workspaceId, userId } = await decisionWorkspace()
+    const missingId = randomUUID()
+    const knowledgeId = randomUUID()
     const oldestId = randomUUID()
     const makeDecision = (id: string, createdAt: Date) => ({
       workspaceId,
@@ -729,6 +731,12 @@ describe('inbox recipient scoping (integration)', () => {
     })
     const oldestKey = `brain_proposal:${oldestId}`
     await testDb.db.insert(schema.brainWriteProposal).values([
+      {
+        ...makeDecision(knowledgeId, new Date('2026-01-02T00:00:00.000Z')),
+        kind: 'fact',
+        proposalType: 'knowledge' as const,
+      },
+      makeDecision(missingId, new Date('2026-01-02T00:00:00.000Z')),
       {
         ...makeDecision(oldestId, new Date('2026-01-01T00:00:00.000Z')),
         status: 'approved' as const,
@@ -767,15 +775,17 @@ describe('inbox recipient scoping (integration)', () => {
         ),
       )
     expect(card).toMatchObject({ read: false, archived: false })
-    expect(
-      (await computeInboxItems({ workspaceId, userId, limit: 200 })).some(
-        (item) => item.id === oldestKey,
-      ),
-    ).toBe(true)
+    const items = await computeInboxItems({ workspaceId, userId, limit: 200 })
+    expect(items.map((item) => item.id)).toEqual(
+      expect.arrayContaining([
+        oldestKey,
+        `brain_proposal:${missingId}`,
+        `brain_proposal:${knowledgeId}`,
+      ]),
+    )
   })
 
   it('pages past hidden decision cards instead of losing visible cards to the limit', async () => {
-    bindAppEnv({ HELIX_URL: 'http://localhost:6968' } as AppEnv)
     const { workspaceId, userId } = await decisionWorkspace()
     const base = Date.now()
     const decisions = Array.from({ length: 100 }, (_, index) => {
