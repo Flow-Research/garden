@@ -3,7 +3,7 @@ title: Issues are the shared ledger of work for people and agents
 description: How an issue becomes an agent run, where that run's events and outputs live, and how issues connect to chat and the Inbox.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-22
 ---
 
 An issue is a unit of work that a person or an agent owns. The UI calls issues Tasks and shows them at `/tasks`. Assigning an issue to an agent turns it into a run: the agent works on the issue in the background, records what it did, and returns reviewable outputs to the same issue.
@@ -106,11 +106,11 @@ Each time the agent lists or reads issues, Garden checks the [chat owner's curre
 
 A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores the link, `/api/chat/threads/:id/primary-issue` sets it, and the chat title bar shows the issue as a pill. From an issue's detail header you can open an agent chat about that issue. Issue mentions in chat messages render as links through `MentionAwareAnchor` in `apps/web/src/components/ai-elements/message.tsx`.
 
-## The Inbox is computed, not stored
+## How Garden refreshes the Inbox
 
-The Inbox has no table of items. `apps/web/src/lib/server/inbox-compute.ts` computes it on each request from approvals, mentions, blockers, and failed runs. It includes agent comments and comments by other users, and leaves out your own. Permission requests join through `agent.workspace_id`, so each workspace sees only its own approvals. Mentions match with `commentMentionsUserSql()`, a JSON containment query on `issue_comment.mentions` backed by the `issue_comment_mentions_gin` index. `matchMentions()` in `packages/server/src/issues/server.ts` fills that column: composer links (`mention://member/<id>`, `mention://user/<id>`, `mention://agent/<id>`) resolve by id, limited to members and active or pending agents of the workspace, and typed `@name` tokens still match by name or email alias. Dismissing an item writes an `inbox_dismissal` row.
+`apps/web/src/lib/server/inbox-compute.ts` reconciles stored cards with approvals, mentions, blockers and failed runs. It includes agent comments and comments by other users, and leaves out your own. Permission requests join through `agent.workspace_id`, so each workspace sees only its own approvals. Mentions match with `commentMentionsUserSql()`, a JSON containment query on `issue_comment.mentions` backed by the `issue_comment_mentions_gin` index. `matchMentions()` in `packages/server/src/issues/server.ts` fills that column: composer links (`mention://member/<id>`, `mention://user/<id>`, `mention://agent/<id>`) resolve by id, limited to members and active or pending agents of the workspace, and typed `@name` tokens still match by name or email alias. Dismissing an item writes an `inbox_dismissal` row.
 
-Computing the Inbox keeps it consistent with the data it summarizes. An item disappears when its cause is resolved, with no second record to clean up.
+The Inbox selects [Brain proposals](./brain-write-approval.md) for the assigned reviewer before applying the 100-proposal limit. A stored Decision card contains no claim or supporting passage. Garden checks current access to the Meeting and its linked notes before showing the card or counting it as unread. Approval keeps the card visible until the publisher saves the Decision and all approved links. Rejection archives it immediately.
 
 ## The UI polls active runs and listens for issue events
 

@@ -1,3 +1,8 @@
+import { Brain } from '@garden/brain/services/brain'
+import { makeWebBrainLive } from '@garden/brain/services/web'
+import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
+import { Effect, Exit } from 'effect'
+import { readProposalSource } from './brain-publish/decision-source'
 import { randomUUID } from 'node:crypto'
 import {
   and,
@@ -441,6 +446,102 @@ function pendingMeetingApprovals(
     .where(eq(requests.status, 'pending'))
 }
 
+const activeProposals = (workspaceId: string, userId: string) =>
+  and(
+    eq(schema.brainWriteProposal.workspaceId, workspaceId),
+    eq(schema.brainWriteProposal.assignedReviewerId, userId),
+    or(
+      eq(schema.brainWriteProposal.status, 'pending'),
+      and(
+        eq(schema.brainWriteProposal.proposalType, 'decision'),
+        eq(schema.brainWriteProposal.status, 'approved'),
+        or(
+          eq(schema.brainWriteProposal.publishStatus, 'pending'),
+          eq(schema.brainWriteProposal.publishStatus, 'failed'),
+        ),
+      ),
+    ),
+  )
+
+const proposalKey = sql<string>`'brain_proposal:' || ${schema.brainWriteProposal.id}`
+
+// Stored decision cards have no source content. Even a stale card left by
+// failed reconciliation must pass the live source check before it can show it.
+async function decisionDetails(
+  db: Db,
+  { workspaceId, userId }: { workspaceId: string; userId: string },
+  keys: string[],
+) {
+  const visible = new Map<
+    string,
+    Pick<InboxItem, 'title' | 'body' | 'details'>
+  >()
+  if (!keys.length || !appEnv.HELIX_URL) return visible
+  const proposals = await db
+    .select()
+    .from(schema.brainWriteProposal)
+    .where(
+      and(
+        activeProposals(workspaceId, userId),
+        eq(schema.brainWriteProposal.proposalType, 'decision'),
+        inArray(proposalKey, keys),
+      ),
+    )
+  if (!proposals.length) return visible
+  const viewer = {
+    userId,
+    teamIds: new Set(await loadBrainViewerTeamIds(db, { workspaceId, userId })),
+  }
+  const layer = makeWebBrainLive({
+    baseUrl: appEnv.HELIX_URL,
+    apiKey: appEnv.HELIX_API_KEY,
+    ai: appEnv.AI,
+    files: appEnv.BRAIN_FILES,
+  })
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const brain = yield* Brain
+      yield* Effect.forEach(
+        proposals,
+        (proposal) =>
+          Effect.gen(function* () {
+            const checked = yield* Effect.exit(
+              readProposalSource(brain, proposal, viewer),
+            )
+            if (Exit.isFailure(checked)) return
+            const { meeting, scope } = checked.value
+            const audience =
+              scope.kind === 'org'
+                ? 'Everyone in the workspace'
+                : scope.kind === 'members'
+                  ? `${scope.userIds.length} ${scope.userIds.length === 1 ? 'person' : 'people'} with access to the meeting and notes`
+                  : scope.kind === 'user'
+                    ? 'Only you'
+                    : 'Members of the source team'
+            visible.set(`brain_proposal:${proposal.id}`, {
+              title: `Review decision: ${proposal.claim.slice(0, 60)}`,
+              body: proposal.claim,
+              details: {
+                proposal_id: proposal.id,
+                proposal_type: proposal.proposalType,
+                review_version: String(proposal.reviewVersion),
+                publish_status: proposal.publishStatus,
+                source_meeting_item_id: meeting.id,
+                source_meeting_title: meeting.label,
+                visibility: audience,
+                supporting_passage: proposal.supportingPassage ?? '',
+                decided_by_item_id: proposal.links?.decidedByItemId ?? '',
+                about_project_item_id: proposal.links?.aboutProjectItemId ?? '',
+              },
+            })
+          }),
+        { concurrency: 4, discard: true },
+      )
+    }).pipe(Effect.provide(layer)),
+  )
+  return visible
+}
+
 // Dashboard and unread counts read stored cards between Inbox reconciliations.
 function visibleInboxItems(
   db: Db,
@@ -452,6 +553,16 @@ function visibleInboxItems(
     eq(schema.inboxItem.recipientType, 'member'),
     eq(schema.inboxItem.recipientId, args.userId),
     eq(schema.inboxItem.archived, false),
+    or(
+      ne(schema.inboxItem.type, 'brain_proposal'),
+      inArray(
+        schema.inboxItem.itemKey,
+        db
+          .select({ key: proposalKey })
+          .from(schema.brainWriteProposal)
+          .where(activeProposals(args.workspaceId, args.userId)),
+      ),
+    ),
     or(
       ne(schema.inboxItem.type, 'meeting_approval'),
       inArray(
@@ -582,22 +693,7 @@ async function computeInboxSourceItems(args: {
     db
       .select()
       .from(schema.brainWriteProposal)
-      .where(
-        and(
-          eq(schema.brainWriteProposal.workspaceId, workspaceId),
-          or(
-            eq(schema.brainWriteProposal.status, 'pending'),
-            and(
-              eq(schema.brainWriteProposal.proposalType, 'decision'),
-              eq(schema.brainWriteProposal.status, 'approved'),
-              or(
-                eq(schema.brainWriteProposal.publishStatus, 'pending'),
-                eq(schema.brainWriteProposal.publishStatus, 'failed'),
-              ),
-            ),
-          ),
-        ),
-      )
+      .where(activeProposals(workspaceId, userId))
       .orderBy(desc(schema.brainWriteProposal.createdAt))
       .limit(100),
     pendingMeetingApprovals(db, args),
@@ -868,15 +964,16 @@ async function computeInboxSourceItems(args: {
   for (const proposal of pendingBrainProposals) {
     const ref = parseBrainWriteBackRunId(proposal.runId)
     const run = ref === null ? undefined : runOwnerById.get(ref.id)
-    const reviewerUserId = proposal.assignedReviewerId
-    if (reviewerUserId !== userId) continue
+    const decision = proposal.proposalType === 'decision'
     sources.push({
       key: `brain_proposal:${proposal.id}`,
       type: 'brain_proposal',
       severity: 'action_required',
       issueId: null,
-      title: `Review knowledge: ${proposal.claim.slice(0, 60)}`,
-      body: proposal.claim,
+      title: decision
+        ? 'Review decision'
+        : `Review knowledge: ${proposal.claim.slice(0, 60)}`,
+      body: decision ? null : proposal.claim,
       issueStatus: null,
       ...actorFromAgentId(run?.agentId ?? null),
       activityAt: proposal.createdAt ?? new Date(),
@@ -888,24 +985,6 @@ async function computeInboxSourceItems(args: {
         proposal_type: proposal.proposalType,
         publish_status: proposal.publishStatus,
         review_version: String(proposal.reviewVersion),
-        ...(proposal.sourceMeetingItemId === null
-          ? {}
-          : { source_meeting_item_id: proposal.sourceMeetingItemId }),
-        ...(proposal.sourceDocumentKey === null
-          ? {}
-          : { source_document_key: proposal.sourceDocumentKey }),
-        ...(proposal.sourceDocumentRevision === null
-          ? {}
-          : { source_document_revision: proposal.sourceDocumentRevision }),
-        ...(proposal.supportingPassage === null
-          ? {}
-          : { supporting_passage: proposal.supportingPassage }),
-        ...(proposal.links === null
-          ? {}
-          : {
-              decided_by_item_id: proposal.links.decidedByItemId ?? '',
-              about_project_item_id: proposal.links.aboutProjectItemId ?? '',
-            }),
       },
     })
   }
@@ -1165,9 +1244,30 @@ export async function computeInboxItems(args: {
   // push every other notification out of the list.
   const [approvals, others] = await Promise.all([newest(true), newest(false)])
 
-  return [...approvals, ...others]
+  const items = [...approvals, ...others]
     .sort((a, b) => b.activityAt.getTime() - a.activityAt.getTime())
     .map(rowToInboxItem)
+  const decisions = items.filter(
+    (item) =>
+      item.type === 'brain_proposal' &&
+      item.details?.proposal_type === 'decision',
+  )
+  const details = await decisionDetails(
+    db,
+    args,
+    decisions.map((item) => item.id),
+  )
+  return items.flatMap((item) => {
+    if (
+      item.type !== 'brain_proposal' ||
+      item.details?.proposal_type !== 'decision'
+    )
+      return [item]
+    const live = details.get(item.id)
+    return live
+      ? [{ ...item, ...live, details: { ...item.details, ...live.details } }]
+      : []
+  })
 }
 
 export async function reconcileInboxItems(args: {
@@ -1206,8 +1306,15 @@ export async function computeInboxUnreadCount(args: {
 }): Promise<number> {
   const db = await getDb(appEnv)
   const [row] = await db
-    .select({ count: count() })
+    .select({
+      count: count(),
+      decisions: sql<
+        string[] | null
+      >`array_agg(${schema.inboxItem.itemKey}) filter (where ${schema.inboxItem.type} = 'brain_proposal' and ${schema.inboxItem.details}->>'proposal_type' = 'decision')`,
+    })
     .from(schema.inboxItem)
     .where(and(visibleInboxItems(db, args), eq(schema.inboxItem.read, false)))
-  return row?.count ?? 0
+  if (!row?.decisions) return row?.count ?? 0
+  const visible = await decisionDetails(db, args, row.decisions)
+  return row.count - row.decisions.length + visible.size
 }

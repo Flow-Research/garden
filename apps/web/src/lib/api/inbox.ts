@@ -87,7 +87,18 @@ export function editBrainProposal(args: {
     decidedByItemId: string | null
     aboutProjectItemId: string | null
   }
-}): Promise<{ ok: true; proposal: Record<string, unknown> }> {
+}): Promise<{
+  ok: true
+  proposal: {
+    id: string
+    claim: string
+    reviewVersion: number
+    links: {
+      decidedByItemId: string | null
+      aboutProjectItemId: string | null
+    } | null
+  }
+}> {
   return getApiTransport().request(
     `/api/brain/proposals/${encodeURIComponent(args.id)}/edit`,
     {

@@ -125,55 +125,45 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
   const invalidate = useIssueActionInvalidation(item.issue_id)
   const proposalId = item.details?.proposal_id
   const proposalType = item.details?.proposal_type
-  const [claim, setClaim] = useState(item.body ?? '')
-  const [decidedByItemId, setDecidedByItemId] = useState(
-    item.details?.decided_by_item_id ?? '',
-  )
-  const [aboutProjectItemId, setAboutProjectItemId] = useState(
-    item.details?.about_project_item_id ?? '',
-  )
-  const [editing, setEditing] = useState(false)
-  const currentReviewVersion = Number(item.details?.review_version ?? '0')
-  const [draftReviewVersion, setDraftReviewVersion] = useState<number | null>(
-    null,
-  )
-  const resetDraft = () => {
-    setClaim(item.body ?? '')
-    setDecidedByItemId(item.details?.decided_by_item_id ?? '')
-    setAboutProjectItemId(item.details?.about_project_item_id ?? '')
-    setDraftReviewVersion(null)
-  }
-  const beginEditing = () => {
-    resetDraft()
-    setDraftReviewVersion(currentReviewVersion)
-    setEditing(true)
-  }
-  const cancelEditing = () => {
-    resetDraft()
-    setEditing(false)
-  }
-  const reviewVersion = draftReviewVersion ?? currentReviewVersion
+  const [draft, setDraft] = useState<{
+    claim: string
+    decidedByItemId: string
+    aboutProjectItemId: string
+    reviewVersion: number
+  } | null>(null)
+  const [saved, setSaved] =
+    useState<Awaited<ReturnType<typeof api.editBrainProposal>>['proposal']>()
+  const serverVersion = Number(item.details?.review_version ?? '0')
+  const latest =
+    saved && saved.reviewVersion > serverVersion ? saved : undefined
+  const claim = latest?.claim ?? item.body ?? ''
+  const decidedByItemId = latest
+    ? (latest.links?.decidedByItemId ?? '')
+    : (item.details?.decided_by_item_id ?? '')
+  const aboutProjectItemId = latest
+    ? (latest.links?.aboutProjectItemId ?? '')
+    : (item.details?.about_project_item_id ?? '')
+  const reviewVersion = latest?.reviewVersion ?? serverVersion
+  const beginEditing = () =>
+    setDraft({ claim, decidedByItemId, aboutProjectItemId, reviewVersion })
   const isPublishing =
     proposalType === 'decision' && item.details?.publish_status === 'pending'
   const publishFailed =
     proposalType === 'decision' && item.details?.publish_status === 'failed'
   const editMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (edit: NonNullable<typeof draft>) =>
       api.editBrainProposal({
         id: proposalId ?? '',
-        claim,
-        reviewVersion,
-        ...(proposalType === 'decision'
-          ? {
-              links: {
-                decidedByItemId: decidedByItemId || null,
-                aboutProjectItemId: aboutProjectItemId || null,
-              },
-            }
-          : {}),
+        claim: edit.claim,
+        reviewVersion: edit.reviewVersion,
+        links: {
+          decidedByItemId: edit.decidedByItemId.trim() || null,
+          aboutProjectItemId: edit.aboutProjectItemId.trim() || null,
+        },
       }),
-    onSuccess: () => {
-      setEditing(false)
+    onSuccess: ({ proposal }) => {
+      setSaved(proposal)
+      setDraft(null)
       invalidate()
     },
     onError: () => toast.error("Couldn't save proposal edit"),
@@ -186,7 +176,12 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
         ...(proposalType === 'decision' ? { reviewVersion } : {}),
       }),
     onSuccess: invalidate,
-    onError: () => toast.error('Failed to update knowledge proposal'),
+    onError: () => {
+      invalidate()
+      toast.error(
+        'Could not update this proposal. Check the latest version and try again.',
+      )
+    },
   })
 
   if (!proposalId) return null
@@ -201,6 +196,33 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
           Couldn&apos;t save decision. Retry with the same approved version.
         </p>
       )}
+      {proposalType === 'decision' && (
+        <dl className="space-y-1 text-sm">
+          <div>
+            <dt className="inline font-medium">Meeting </dt>
+            <dd className="inline">
+              {item.details?.source_meeting_title ||
+                item.details?.source_meeting_item_id}
+            </dd>
+          </div>
+          <div>
+            <dt className="inline font-medium">Visible to </dt>
+            <dd className="inline">{item.details?.visibility}</dd>
+          </div>
+          {!draft && decidedByItemId && (
+            <div>
+              <dt className="inline font-medium">Decision-maker </dt>
+              <dd className="inline break-all">{decidedByItemId}</dd>
+            </div>
+          )}
+          {!draft && aboutProjectItemId && (
+            <div>
+              <dt className="inline font-medium">Project </dt>
+              <dd className="inline break-all">{aboutProjectItemId}</dd>
+            </div>
+          )}
+        </dl>
+      )}
       {item.details?.supporting_passage && (
         <div className="rounded-md bg-muted/50 px-3 py-2 text-sm">
           <p className="mb-1 font-medium">Supporting passage</p>
@@ -209,90 +231,88 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
           </p>
         </div>
       )}
-      {proposalType === 'decision' && (
-        <p className="text-xs text-muted-foreground">
-          Saved visibility follows the people who can read both the Meeting and
-          its notes. Garden checks access and the notes revision again on
-          approval.
-        </p>
-      )}
-      {editing ? (
+      {draft ? (
         <div className="space-y-2">
           <Textarea
-            value={claim}
-            onChange={(event) => setClaim(event.target.value)}
+            aria-label="Decision text"
+            value={draft.claim}
+            onChange={(event) =>
+              setDraft({ ...draft, claim: event.target.value })
+            }
           />
-          {proposalType === 'decision' && (
-            <>
-              <Input
-                value={decidedByItemId}
-                placeholder="Decision-maker Brain item ID (optional)"
-                onChange={(event) => setDecidedByItemId(event.target.value)}
-              />
-              <Input
-                value={aboutProjectItemId}
-                placeholder="Project Brain item ID (optional)"
-                onChange={(event) => setAboutProjectItemId(event.target.value)}
-              />
-            </>
-          )}
+          <Input
+            aria-label="Decision-maker Brain item ID"
+            value={draft.decidedByItemId}
+            placeholder="Decision-maker Brain item ID (optional)"
+            onChange={(event) =>
+              setDraft({ ...draft, decidedByItemId: event.target.value })
+            }
+          />
+          <Input
+            aria-label="Project Brain item ID"
+            value={draft.aboutProjectItemId}
+            placeholder="Project Brain item ID (optional)"
+            onChange={(event) =>
+              setDraft({ ...draft, aboutProjectItemId: event.target.value })
+            }
+          />
         </div>
       ) : (
-        <p className="whitespace-pre-wrap text-sm text-foreground">
-          {item.body}
-        </p>
+        <p className="whitespace-pre-wrap text-sm text-foreground">{claim}</p>
       )}
-      <div className="flex items-center gap-2">
-        {proposalType === 'decision' && !editing && (
-          <Button size="sm" variant="outline" onClick={beginEditing}>
-            Edit
-          </Button>
-        )}
-        {editing && (
-          <>
-            <Button
-              size="sm"
-              onClick={() => editMutation.mutate()}
-              disabled={editMutation.isPending}
-            >
-              {editMutation.isPending ? 'Saving' : 'Save edit'}
+      {!isPublishing && (
+        <div className="flex flex-wrap items-center gap-2">
+          {proposalType === 'decision' && !draft && !publishFailed && (
+            <Button size="sm" variant="outline" onClick={beginEditing}>
+              Edit
             </Button>
+          )}
+          {draft && (
+            <>
+              <Button
+                size="sm"
+                onClick={() => editMutation.mutate(draft)}
+                disabled={editMutation.isPending}
+              >
+                {editMutation.isPending ? 'Saving' : 'Save edit'}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setDraft(null)}
+                disabled={editMutation.isPending}
+              >
+                Cancel
+              </Button>
+            </>
+          )}
+          <Button
+            size="sm"
+            onClick={() => resolveMutation.mutate('approve')}
+            disabled={
+              resolveMutation.isPending ||
+              editMutation.isPending ||
+              draft !== null
+            }
+          >
+            {publishFailed ? 'Retry' : 'Approve'}
+          </Button>
+          {!publishFailed && (
             <Button
               size="sm"
               variant="outline"
-              onClick={cancelEditing}
-              disabled={editMutation.isPending}
+              onClick={() => resolveMutation.mutate('reject')}
+              disabled={
+                resolveMutation.isPending ||
+                editMutation.isPending ||
+                draft !== null
+              }
             >
-              Cancel
+              Reject
             </Button>
-          </>
-        )}
-        <Button
-          size="sm"
-          onClick={() => resolveMutation.mutate('approve')}
-          disabled={
-            resolveMutation.isPending ||
-            editMutation.isPending ||
-            editing ||
-            isPublishing
-          }
-        >
-          Approve
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => resolveMutation.mutate('reject')}
-          disabled={
-            resolveMutation.isPending ||
-            editMutation.isPending ||
-            editing ||
-            isPublishing
-          }
-        >
-          Reject
-        </Button>
-      </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -578,7 +598,10 @@ export function InboxControlPlane({ item }: { item: InboxItem }) {
       )}
 
       {item.type === 'brain_proposal' && (
-        <BrainProposalInboxAction key={item.id} item={item} />
+        <BrainProposalInboxAction
+          key={`${item.id}:${item.details?.publish_status}`}
+          item={item}
+        />
       )}
 
       {item.type === 'connector_needed' && (

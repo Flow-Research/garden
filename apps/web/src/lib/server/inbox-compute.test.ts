@@ -1,3 +1,5 @@
+import { Effect } from 'effect'
+import { bindAppEnv, type AppEnv } from './env'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { and, eq } from 'drizzle-orm'
@@ -14,6 +16,11 @@ import {
   computeInboxUnreadCount,
   reconcileInboxItems,
 } from './inbox-compute'
+
+const mockSource = vi.hoisted(() => vi.fn())
+vi.mock('./brain-publish/decision-source', () => ({
+  readProposalSource: mockSource,
+}))
 
 const mockGetDb = vi.hoisted(() => vi.fn())
 
@@ -403,6 +410,79 @@ describe('inbox recipient scoping (integration)', () => {
     ).toMatchObject({ title: 'Meeting notes ready to share' })
     await reconcileInboxItems(reviewer)
     expect(await cards()).toEqual(first)
+  })
+
+  it('scopes before limiting and checks live access even on a stored decision card', async (test) => {
+    bindAppEnv({ HELIX_URL: 'http://localhost:6968' } as AppEnv)
+    const id = randomUUID()
+    const key = `brain_proposal:${id}`
+    const reviewer = { workspaceId, userId: ownerUserId }
+    const decision = {
+      workspaceId,
+      runId: 'test-review',
+      claim: 'Private decision',
+      kind: 'decision',
+      proposalType: 'decision' as const,
+      scope: { kind: 'org' as const },
+      confidence: 1,
+      supportingPassage: 'Confidential notes',
+      sourceMeetingItemId: 'meeting',
+      sourceDocumentKey: 'gdrive:file',
+      sourceDocumentRevision: 'v1',
+    }
+    await testDb.db
+      .insert(schema.brainWriteProposal)
+      .values([
+        {
+          ...decision,
+          id,
+          claimHash: id,
+          operationKey: id,
+          assignedReviewerId: ownerUserId,
+        },
+        ...Array.from({ length: 100 }, () => ({
+          ...decision,
+          assignedReviewerId: otherUserId,
+          createdAt: new Date(Date.now() + 1000),
+          claimHash: randomUUID(),
+          operationKey: randomUUID(),
+        })),
+      ])
+    test.onTestFinished(async () => {
+      await testDb.db
+        .delete(schema.brainWriteProposal)
+        .where(eq(schema.brainWriteProposal.runId, 'test-review'))
+      await testDb.db
+        .delete(schema.inboxItem)
+        .where(eq(schema.inboxItem.itemKey, key))
+    })
+    mockSource.mockReturnValue(
+      Effect.succeed({
+        meeting: { id: 'meeting', label: 'Planning' },
+        scope: { kind: 'members', userIds: [ownerUserId] },
+      }),
+    )
+    const cards = await reconcileInboxItems(reviewer)
+    expect(cards.find((item) => item.id === key)).toMatchObject({
+      body: decision.claim,
+      details: {
+        supporting_passage: decision.supportingPassage,
+        source_meeting_title: 'Planning',
+        visibility: '1 person with access to the meeting and notes',
+      },
+    })
+    const [stored] = await testDb.db
+      .select()
+      .from(schema.inboxItem)
+      .where(eq(schema.inboxItem.itemKey, key))
+    expect(stored?.body).toBeNull()
+    expect(stored?.details).not.toHaveProperty('supporting_passage')
+    const before = await computeInboxUnreadCount(reviewer)
+    mockSource.mockReturnValue(Effect.fail(new Error('revoked')))
+    expect(
+      (await computeInboxItems(reviewer)).some((item) => item.id === key),
+    ).toBe(false)
+    expect(await computeInboxUnreadCount(reviewer)).toBe(before - 1)
   })
 
   it('shows the proposal to the run owner', async () => {
