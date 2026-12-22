@@ -35,6 +35,7 @@ import { expireMeetingAccess } from './expire-access'
 import { meetingExtractionSchema } from './extraction'
 import { meetingExamples } from './extraction.fixtures'
 import { readNotesDocument, saveMeetingNotes } from './notes'
+import * as changes from './notes-change'
 import { resolveMeetingExtraction } from './resolution'
 
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
@@ -2426,6 +2427,133 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         ])
           expect(output).not.toContain(text)
       })
+    })
+
+    it('emits a saved document deletion after a failed reset transaction', async () => {
+      const {
+        ada,
+        third,
+        tunde,
+        event,
+        write,
+        save,
+        document,
+        workspaceId,
+        fileId,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const secondEvent = event(third.id, {
+        iCalUID: randomUUID(),
+        organizer: { email: third.email, self: true },
+        attendees: [{ email: tunde.email, responseStatus: 'declined' }],
+      })
+      const originalNotify = changes.notifyNotesChange
+      let failed = false
+      const notify = vi.spyOn(changes, 'notifyNotesChange')
+      notify.mockImplementation(async (tx, change) => {
+        if (!failed && change.change === 'deleted') {
+          failed = true
+          throw new Error('Injected reset failure')
+        }
+        await originalNotify(tx, change)
+      })
+      onTestFinished(() => notify.mockRestore())
+
+      await expect(write(third.id, secondEvent)).rejects.toThrow()
+
+      expect(failed).toBe(true)
+      await expect(document()).resolves.toBeNull()
+      const deletedEvents = async () =>
+        (await eventsFor(workspaceId)).filter(
+          (event) => event.type === 'meeting.notes.deleted.v1',
+        )
+      expect(await deletedEvents()).toEqual([])
+      const marker = async () => {
+        const result = await testDb.db.execute<{ count: number }>(sql`
+          select count(*)::int as count
+          from public.workspace_event_occurrence
+          where workspace_id = ${workspaceId}
+            and key = ${`delete-pending:${fileId}`}
+        `)
+        return result.rows[0]?.count ?? 0
+      }
+      expect(await marker()).toBe(1)
+
+      await write(third.id, secondEvent)
+
+      expect(await deletedEvents()).toHaveLength(1)
+      expect(await marker()).toBe(0)
+    })
+
+    it('emits one pending repair when two unchanged reconciliations capture it', async () => {
+      const {
+        brain,
+        ada,
+        event,
+        write,
+        save,
+        meeting,
+        document,
+        workspaceId,
+        key,
+        fileId,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const first = await meeting()
+      const saved = await document()
+      if (!first || !saved) throw new Error('Missing notes endpoints')
+      await Effect.runPromise(
+        brain.unlinkItems({
+          tenantId: workspaceId,
+          from: first.id,
+          to: saved.id,
+          edge: 'HAS_NOTES',
+        }),
+      )
+      await testDb.db.execute(sql`
+        insert into public.workspace_event_occurrence (workspace_id, key, value)
+        values (
+          ${workspaceId},
+          ${`repair-pending:${key}:${fileId}`},
+          1
+        )
+        on conflict (workspace_id, key) do nothing
+      `)
+      let linked = 0
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const writer: BrainShape = {
+        ...brain,
+        linkItems: (...args) =>
+          Effect.gen(function* () {
+            if (args[0].edge === 'HAS_NOTES') {
+              linked += 1
+              if (linked === 2) release()
+              yield* Effect.promise(() => gate)
+            }
+            return yield* brain.linkItems(...args)
+          }),
+      }
+      const before = (await readyEventsFor(workspaceId)).length
+
+      await Promise.all([
+        write(ada.id, event(ada.id), writer),
+        write(ada.id, event(ada.id), writer),
+      ])
+
+      expect(linked).toBeGreaterThanOrEqual(2)
+      expect(await readyEventsFor(workspaceId)).toHaveLength(before + 1)
+      const pending = await testDb.db.execute<{ count: number }>(sql`
+        select count(*)::int as count
+        from public.workspace_event_occurrence
+        where workspace_id = ${workspaceId}
+          and key = ${`repair-pending:${key}:${fileId}`}
+      `)
+      expect(pending.rows[0]?.count ?? 0).toBe(0)
     })
   },
 )

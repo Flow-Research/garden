@@ -498,6 +498,10 @@ describe('workspace events', () => {
     })
     await ensureWorkspaceEventConsumers(testDb.db, [consumer])
     const lateClient = await testDb.pool.connect()
+    onTestFinished(async () => {
+      await lateClient.query('rollback').catch(() => {})
+      lateClient.release()
+    })
     await lateClient.query('begin')
     const lateEvent = await lateClient.query(
       `insert into public.workspace_event (workspace_id, type, payload, scope_kind, dedupe_key)
@@ -525,7 +529,6 @@ describe('workspace events', () => {
     )
     expect(insertedLate.rowCount).toBe(1)
     await lateClient.query('commit')
-    lateClient.release()
 
     await testDb.db
       .update(workspaceEvent)
@@ -637,6 +640,10 @@ describe('workspace events', () => {
     const consumerId = `consumer-${randomUUID()}`
     const handled: number[] = []
     const lateClient = await testDb.pool.connect()
+    onTestFinished(async () => {
+      await lateClient.query('rollback').catch(() => {})
+      lateClient.release()
+    })
     let lockedResolve!: () => void
     const locked = new Promise<void>((resolve) => {
       lockedResolve = resolve
@@ -705,17 +712,21 @@ describe('workspace events', () => {
     })
     await locked
     releaseResolve()
+    let observedLockWait = false
     for (let attempt = 0; attempt < 60; attempt += 1) {
       const waiting = await testDb.pool.query(
         `select count(*)::int as count from pg_stat_activity
          where datname = current_database() and wait_event_type = 'Lock'`,
       )
-      if ((waiting.rows[0]?.count ?? 0) > 0) break
+      if ((waiting.rows[0]?.count ?? 0) > 0) {
+        observedLockWait = true
+        break
+      }
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
+    expect(observedLockWait).toBe(true)
     await lateClient.query('commit')
     await drain
-    lateClient.release()
 
     const deliveries = await testDb.db
       .select()

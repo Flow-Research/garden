@@ -18,7 +18,7 @@ For how the log, deliveries, and ticker work, read [Workspace event stream](../.
 ## Register a consumer
 
 1. Add a `WorkspaceEventConsumer` to `workspaceEventConsumers` in `apps/web/src/lib/server/workspace-events/consumers.ts`.
-2. Handle the event idempotently by event id. Put a Postgres effect and its acknowledgement in one transaction when the handler owns that write; use the event id as the idempotency key for Workflow or Brain writes.
+2. Handle the event idempotently by event id. `handle(event)` has no acknowledgement step: the drain marks the delivery done in its own transaction after the handler returns. Commit the Postgres effect and an event-id deduplication record together, then let the drain acknowledge. Use the event id as the idempotency key for Workflow or Brain writes.
 3. Re-read live state and verify access, attachment, and content version before an external effect. A stale delivery must not publish or restore a withdrawn change.
 4. Throw `WorkspaceEventPermanentError` for failures that cannot succeed, such as invalid payloads or deleted workspaces. Other errors are retried with backoff and logged as stuck after ten attempts.
 

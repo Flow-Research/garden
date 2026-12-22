@@ -158,6 +158,17 @@ const conflict = () =>
 const repairPendingKey = (meetingKey: string, fileId: string) =>
   `repair-pending:${meetingKey}:${fileId}`
 
+const deletePendingKey = (fileId: string) => `delete-pending:${fileId}`
+
+/** A non-placeholder Brain deletion is recorded until its event commits. */
+async function markDeletePending(db: Db, workspaceId: string, fileId: string) {
+  await db.execute(sql`
+    insert into public.workspace_event_occurrence (workspace_id, key, value)
+    values (${workspaceId}, ${deletePendingKey(fileId)}, 1)
+    on conflict (workspace_id, key) do nothing
+  `)
+}
+
 /** A link repair that hit a conflict stays queued until a later attempt confirms it. */
 async function readPendingRepairs(
   db: Db,
@@ -319,6 +330,8 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
   if (userIds.length === 0 || recreating) {
     let deletedDocument = false
     if (userIds.length === 0 && document !== null) {
+      if (!isPlaceholder(document))
+        yield* notesQuery(() => markDeletePending(db, workspaceId, fileId))
       yield* brain.deleteMeetingNotes({
         tenantId: workspaceId,
         itemId: document.id,
@@ -353,10 +366,19 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
           // to a Meeting whose reservation never saved text. Review cleanup
           // still runs, but a placeholder had no saved version, so deleting
           // it does not append a deleted workspace event.
+          const pendingDelete = await tx.execute<{ present: boolean }>(sql`
+            select exists (
+              select 1
+              from public.workspace_event_occurrence
+              where workspace_id = ${workspaceId}
+                and key = ${deletePendingKey(fileId)}
+            ) as present
+          `)
           const hasWorkspaceDeletion =
             (deletedDocument &&
               document !== null &&
               !isPlaceholder(document)) ||
+            (document === null && pendingDelete.rows[0]?.present === true) ||
             cleared.length > 0
           await notifyNotesChange(tx, {
             workspaceId,
@@ -568,7 +590,24 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             .filter(({ row }) => !row.detaching)
             .map(({ row }) => [row.meetingKey, row]),
         )
+        const pendingRepairRows = await tx.execute<{ key: string }>(sql`
+          select key
+          from public.workspace_event_occurrence
+          where workspace_id = ${workspaceId}
+            and key in (${sql.join(
+              restored.map(
+                (meeting) =>
+                  sql`${repairPendingKey(meeting.meetingKey, fileId)}`,
+              ),
+              sql`, `,
+            )})
+        `)
+        const pendingRepairKeys = new Set(
+          pendingRepairRows.rows.map((row) => row.key),
+        )
         for (const meeting of restored) {
+          const pendingKey = repairPendingKey(meeting.meetingKey, fileId)
+          if (!pendingRepairKeys.has(pendingKey)) continue
           const current = attachedByKey.get(meeting.meetingKey)
           if (!current) {
             await tx.execute(sql`

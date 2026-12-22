@@ -161,4 +161,9 @@ export async function emitMeetingNotesChange(
     dedupeKey: `deleted:${fileId}:g${generation}`,
     payload: { file_id: fileId },
   })
+  await tx.execute(sql`
+    delete from public.workspace_event_occurrence
+    where workspace_id = ${event.workspaceId}
+      and key = ${`delete-pending:${fileId}`}
+  `)
 }
