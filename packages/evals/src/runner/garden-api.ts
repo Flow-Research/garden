@@ -45,6 +45,10 @@ const runResponseSchema = z.object({
   work_products: z.array(z.unknown()),
 })
 
+const issueRunsResponseSchema = z.array(z.object({ id: z.string().uuid() }))
+
+const issueCommentResponseSchema = z.object({ id: z.string().uuid() })
+
 const chatThreadResponseSchema = z.object({
   id: z.string().uuid(),
   workspaceId: z.string().uuid(),
@@ -92,6 +96,8 @@ type JsonRequest<TSchema extends z.ZodType> = {
     | 'create_issue'
     | 'start_issue_run'
     | 'read_issue_run'
+    | 'list_issue_runs'
+    | 'post_issue_comment'
     | 'create_chat_thread'
     | 'upload_chat_document'
     | 'read_eval_workspaces'
@@ -402,6 +408,57 @@ export function createGardenApiClient(config: GardenApiConfig) {
           deadlineAt: input.deadlineAt,
           schema: runResponseSchema,
           init: { headers: { cookie: config.sessionCookie } },
+        },
+        fetcher,
+      )
+    },
+
+    /** Lists every run on one issue, so a task can detect a duplicate run. */
+    listIssueRuns(input: { issueId: string; deadlineAt: number }) {
+      return requestJson(
+        {
+          operation: 'list_issue_runs',
+          stage: 'evidence_collection',
+          invalidReason: 'required_evidence_unavailable',
+          issueId: input.issueId,
+          url: new URL(
+            `/api/issues/${encodeURIComponent(input.issueId)}/runs`,
+            baseUrl,
+          ),
+          deadlineAt: input.deadlineAt,
+          schema: issueRunsResponseSchema,
+          init: { headers: { cookie: config.sessionCookie } },
+        },
+        fetcher,
+      )
+    },
+
+    /** Comments as the eval user. This is how a person answers a waiting run. */
+    postIssueComment(input: {
+      issueId: string
+      content: string
+      deadlineAt: number
+    }) {
+      return requestJson(
+        {
+          operation: 'post_issue_comment',
+          stage: 'garden_execution',
+          invalidReason: 'garden_execution_failed',
+          issueId: input.issueId,
+          url: new URL(
+            `/api/issues/${encodeURIComponent(input.issueId)}/comments`,
+            baseUrl,
+          ),
+          deadlineAt: input.deadlineAt,
+          schema: issueCommentResponseSchema,
+          init: {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              cookie: config.sessionCookie,
+            },
+            body: JSON.stringify({ content: input.content }),
+          },
         },
         fetcher,
       )

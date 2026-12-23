@@ -33,7 +33,7 @@ In scope:
 
 - the `eval` entry in `deploy-targets.mjs` and `helixEnvForTarget`;
 - `pnpm deploy:eval` and its guards;
-- the scheduled and manual **Evals** workflow, with a health check and a report for both tasks;
+- the scheduled and manual **Evals** workflow, with a health check and a report for each task;
 - the database checks, Helix marker, and per-trial reset and minimal seed.
 
 Out of scope here, and specified in the spec:
@@ -58,9 +58,9 @@ Out of scope here, and specified in the spec:
 
 ## Run the nightly suite
 
-**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Each trial report carries `cleanupUnconfirmed`, which is true when Garden never confirmed that run had stopped. Set the manual workflow's **reset** input to false for a deploy and health check only.
+**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status, waiting run and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Each trial report carries `cleanupUnconfirmed`, which is true when Garden never confirmed that run had stopped. Set the manual workflow's **reset** input to false for a deploy and health check only.
 
-The uploaded brief task runs three times because the model words its answer differently each time. The issue status task runs once. Every trial must pass: one failed or invalid trial fails the run. The GitHub run page shows a table with each task's verdict under that rule, its passed, failed and invalid trials, the slowest graded trial, and the time limit.
+The uploaded brief task runs three times because the model words its answer differently each time. The issue status and waiting run tasks run once. Every trial must pass: one failed or invalid trial fails the run. The GitHub run page shows a table with each task's verdict under that rule, its passed, failed and invalid trials, the slowest graded trial, and the time limit.
 
 | Limit | Value | Reason |
 | --- | --- | --- |
@@ -73,6 +73,17 @@ No limit stops Promptfoo in the middle of a trial, so each trial finishes its ow
 When a chat trial reaches its limit, the runner sends Garden a cancel and waits one poll interval for Garden to end the turn. If Garden does not end it, the cancel is unconfirmed and every later trial in that run is marked invalid, because earlier work may still be active.
 
 The uploaded brief grader first checks that the answer contains the expected owner and date, in an accepted date format, and no other written date. If that check passes, Jev grades whether both facts are plain, correct, and current. The grader requires model version `jev-1.13.0`. A score of `0.7` or higher passes. A score of `0.1` or lower fails. A score between those values makes the trial invalid with `grader_unsure`. Jev errors, invalid responses, or another model version make the trial invalid with `grader_unavailable`. Reports keep each Jev score and model version in the check details.
+
+The waiting run task (`durability.waiting-run-resumes-once`) checks that a run waiting for an answer resumes once. The agent must ask for a launch code. The runner posts one comment with a new code through the comment API, then watches the same run. The trial passes when the run succeeds, resumes exactly once after the reply, stays the only run on the issue, and creates a work product that contains the code.
+
+| After the reply | Outcome |
+| --- | --- |
+| The run still waits at the deadline | `failed` |
+| The run resumes twice, or a second run exists | `failed` |
+| The run ends in another status, asks again, or ignores the code | `failed` |
+| The run resumed once but is still running at the deadline | `invalid` |
+
+The trial is also `invalid` when the agent never asks, Garden refuses the reply, or the stored events are incomplete. The runner allows half of the deadline for the question, so the resume always gets the other half. It counts resumes by the `Run resumed` event text. If that text changes, a run that succeeds becomes `invalid` with `resume_event_missing`. The task sends one reply. It does not cover two replies sent close together.
 
 ## Reset a trial
 
