@@ -304,6 +304,21 @@ it('publishes only the reviewed version and retries the same approval after a tr
     userId: ownerId,
     role: 'member',
   })
+  await db
+    .insert(schema.calendarMeeting)
+    .values({
+      workspaceId,
+      meetingKey: 'gcal:test',
+      attendeeUserIds: [ownerId],
+    })
+  await db.insert(schema.meetingNotes).values({
+    workspaceId,
+    meetingKey: 'gcal:test',
+    fileId: 'file',
+    leadUserId: ownerId,
+    calendarKey: 'calendar',
+    googleEventId: 'event',
+  })
   const scope = { kind: 'org' as const }
   const source = {
     workspaceId,
@@ -334,10 +349,21 @@ it('publishes only the reviewed version and retries the same approval after a tr
     workspaceId,
   })
   mockRead.mockImplementation((id: string) =>
-    Effect.succeed({ id, type: id, scope, revision: 'r1' }),
+    Effect.succeed({
+      id,
+      type: id,
+      scope,
+      revision: 'r1',
+      canonical: { type: 'gcal', value: 'gcal:test' },
+    }),
   )
   mockNotes.mockReturnValue(
-    Effect.succeed({ id: 'notes', scope, body: 'Use blue', revision: 'v1' }),
+    Effect.succeed({
+      id: 'notes',
+      scope: { kind: 'members', userIds: [ownerId] },
+      body: 'Use blue',
+      revision: 'v1',
+    }),
   )
   mockNeighborhood.mockReturnValue(Effect.succeed({ edges: [{ to: 'notes' }] }))
   mockAddItem.mockReturnValue(Effect.succeed({ id: 'decision' }))
@@ -521,7 +547,12 @@ it('publishes only the reviewed version and retries the same approval after a tr
           meetingKeys: ['meeting'],
         })
       })
-      return { id: 'notes', scope, body: 'Use blue', revision: 'v1' }
+      return {
+        id: 'notes',
+        scope: { kind: 'members', userIds: [ownerId] },
+        body: 'Use blue',
+        revision: 'v1',
+      }
     }),
   )
   expect((await approve(0, failedId)).status).toBe(409)

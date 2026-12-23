@@ -137,7 +137,7 @@ export async function resolveMeetingReview({
   const checked = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const brain = yield* Brain
-      const source = yield* readProposalSource(brain, row, viewer)
+      const source = yield* readProposalSource(db, brain, row, viewer)
       if (action === 'approve')
         return yield* Effect.result(
           publisher.validate({ db, brain, proposal: row, viewer, source }),

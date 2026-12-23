@@ -1,9 +1,14 @@
 import { ItemId, WorkspaceId } from '@garden/brain/domain'
 import { canViewScope, type ScopeViewer } from '@garden/brain/domain/scope'
 import type { BrainShape } from '@garden/brain/services/brain'
-import { readMeetingProposalSource } from '@garden/brain/services/write-back'
+import { WriteConflict } from '@garden/brain/errors'
+import { currentDecisionAudience } from '../meeting-source/notes-change'
+import {
+  decisionNotesFileId,
+  readMeetingProposalSource,
+} from '@garden/brain/services/write-back'
 import { Effect } from 'effect'
-import type { schema } from '../db'
+import type { Db, schema } from '../db'
 
 type Proposal = Omit<
   typeof schema.brainWriteProposal.$inferSelect,
@@ -12,6 +17,7 @@ type Proposal = Omit<
 
 /** Resolves the live audience without exposing stored claims after access changes. */
 export const readProposalSource = (
+  db: Db,
   brain: BrainShape,
   proposal: Proposal,
   viewer: ScopeViewer,
@@ -42,6 +48,28 @@ export const readProposalSource = (
       supportingPassage,
       viewer,
     })
+    const meetingKey = source.meeting.canonical?.value
+    const audience = sourceDocumentKey.endsWith('#approved')
+      ? 'snapshot'
+      : source.scope.kind === 'members'
+        ? source.scope.userIds
+        : undefined
+    if (
+      !meetingKey ||
+      !audience ||
+      !(yield* Effect.tryPromise(() =>
+        currentDecisionAudience(
+          db,
+          proposal.workspaceId,
+          decisionNotesFileId(sourceDocumentKey),
+          meetingKey,
+          audience,
+        ),
+      ))
+    )
+      return yield* Effect.fail(
+        new WriteConflict({ message: 'Meeting access is changing' }),
+      )
     // A personal decision stays personal even when the Meeting is shared.
     const scope = proposal.scope.kind === 'user' ? proposal.scope : source.scope
     return { ...source, scope, documentRevision: sourceDocumentRevision }

@@ -146,6 +146,56 @@ const publishedParents = (
       ),
     )
 
+/** Calendar may have committed a restriction before Helix reflects it. */
+export async function currentDecisionAudience(
+  db: Db,
+  workspaceId: string,
+  fileId: string,
+  meetingKey: string,
+  audience: readonly string[] | 'snapshot',
+) {
+  if (audience === 'snapshot') {
+    const [parent] = await publishedParents(
+      db,
+      workspaceId,
+      meetingKey,
+      fileId,
+    ).limit(1)
+    return parent !== undefined
+  }
+  const parents = await db
+    .select({
+      key: meetingNotes.meetingKey,
+      attendees: calendarMeeting.attendeeUserIds,
+      pending: calendarMeeting.pendingUserIds,
+    })
+    .from(meetingNotes)
+    .leftJoin(
+      calendarMeeting,
+      and(
+        eq(calendarMeeting.workspaceId, meetingNotes.workspaceId),
+        eq(calendarMeeting.meetingKey, meetingNotes.meetingKey),
+      ),
+    )
+    .where(
+      and(
+        eq(meetingNotes.workspaceId, workspaceId),
+        eq(meetingNotes.fileId, fileId),
+        eq(meetingNotes.detaching, false),
+      ),
+    )
+  return (
+    parents.some((parent) => parent.key === meetingKey) &&
+    parents.every(({ attendees, pending }) =>
+      audience.every(
+        (id) =>
+          (attendees ?? pending)?.includes(id) &&
+          (pending === null || pending.includes(id)),
+      ),
+    )
+  )
+}
+
 /** Only a published decision on a current attachment widens a Meeting. */
 export const publishedAttachment = (db: Db, workspaceId: string, key: string) =>
   exists(publishedParents(db, workspaceId, key)).mapWith(Boolean)
@@ -310,6 +360,9 @@ export async function retireDecisionProposals(
 const reviewChange: Handler = async (tx, event) => {
   const { workspaceId, meetingKeys } = event
   const fileId = event.fileKey.slice('gdrive:'.length)
+  // The initial detach already retired this parent under the file lock.
+  // Other parents can have new approvals for the reconciled revision.
+  if (event.change === 'detached') return
   await retireDecisionProposals(
     tx,
     workspaceId,

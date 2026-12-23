@@ -122,7 +122,7 @@ export function dispatchPublication<K extends string>(
       proposal.decidedAt?.getTime() !== decidedAt.getTime()
     )
       return yield* Effect.fail(new Error('Approval is unavailable'))
-    const source = yield* readProposalSource(brain, proposal, viewer)
+    const source = yield* readProposalSource(input.db, brain, proposal, viewer)
     const context = { ...input, source }
     yield* publisher.validate(context)
     yield* publisher.publish(context)

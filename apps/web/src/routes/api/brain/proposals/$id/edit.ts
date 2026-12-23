@@ -89,7 +89,7 @@ export async function searchDecisionLinks(args: ProposalRequest) {
   const result = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const brain = yield* Brain
-      yield* readProposalSource(brain, row, viewer)
+      yield* readProposalSource(review.db, brain, row, viewer)
       const hits = yield* brain.search({
         tenantId: WorkspaceId.make(row.workspaceId),
         query: q,
@@ -133,7 +133,7 @@ export const editBrainProposal = async (
   const checked = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const brain = yield* Brain
-      yield* readProposalSource(brain, row, viewer)
+      yield* readProposalSource(review.db, brain, row, viewer)
       return yield* Effect.result(
         checkDecisionLinks(
           brain,

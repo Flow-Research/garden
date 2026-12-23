@@ -529,7 +529,7 @@ async function meetingProposalDetails(
         ({ proposal, reviewerName }) =>
           Effect.gen(function* () {
             const checked = yield* Effect.exit(
-              readProposalSource(brain, proposal, viewer),
+              readProposalSource(db, brain, proposal, viewer),
             )
             if (Exit.isFailure(checked)) return
             const { meeting, scope } = checked.value

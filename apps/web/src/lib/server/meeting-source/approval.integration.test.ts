@@ -21,6 +21,7 @@ import type { BrainShape } from '@garden/brain/services/brain'
 import {
   brainPublishJob,
   brainWriteProposal,
+  calendarMeeting,
   meetingApproval,
   member,
 } from '@garden/db/schema'
@@ -114,6 +115,199 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
     afterAll(async () => {
       await database?.cleanup()
+    })
+
+    describe('decision publication recovery', () => {
+      async function approveDecision(
+        f: Awaited<ReturnType<typeof ready>>,
+        opts: {
+          snapshot?: boolean
+          project?: string
+          meetingKey?: string
+        } = {},
+      ) {
+        const doc = opts.snapshot ? await f.snapshot() : await f.document()
+        const meeting = await f.meeting(opts.meetingKey)
+        if (!meeting || !doc?.revision || !doc.canonical)
+          throw new Error('Missing source')
+        const user = opts.snapshot ? f.third : f.ada
+        const runId = randomUUID()
+        const submission = (
+          await submitMeetingProposal({
+            db: f.db,
+            brain: f.brain,
+            workspaceId: f.workspaceId,
+            confidence: 1,
+            producer: opts.snapshot
+              ? {
+                  type: 'run',
+                  runId,
+                  claimHash: randomUUID(),
+                  scope: orgScope(),
+                  reviewerId: user.id,
+                  getContext: () => ({
+                    workspaceId: f.workspaceId,
+                    userId: user.id,
+                    agentId: 'agent',
+                    runId,
+                    readAudience: 'org' as const,
+                  }),
+                }
+              : {
+                  type: 'extraction',
+                  extractionId: runId,
+                  reviewerId: user.id,
+                  proposalKey: 'release',
+                },
+            proposal: {
+              proposalType: 'decision',
+              kind: 'decision',
+              claim: 'Ship Cobalt in May',
+              sourceMeetingItemId: meeting.id,
+              sourceDocumentKey: doc.canonical.value,
+              sourceDocumentRevision: doc.revision,
+              supportingPassage: 'Decisions',
+              links: {
+                decidedByItemId: null,
+                aboutProjectItemId: opts.project ?? null,
+              },
+            },
+          })
+        ).unwrap()
+        if (submission.status !== 'created')
+          throw new Error('Expected a new proposal')
+        const { id } = submission
+        const resolve = (action: 'approve' | 'reject' = 'approve') => {
+          const request = new Request('https://garden.test/resolve', {
+            method: 'POST',
+            headers: { 'X-Workspace-ID': f.workspaceId },
+            body: JSON.stringify({ action, reviewVersion: 0 }),
+          })
+          const context = {
+            request,
+            db: async () => f.db,
+            auth: { getSession: async () => ({ user }) },
+          } as AppRequestContext
+          return resolveBrainProposal({ request, context, params: { id } })
+        }
+        expect((await resolve()).status).toBe(200)
+        const row = async () => {
+          const [proposal] = await f.db
+            .select()
+            .from(brainWriteProposal)
+            .where(eq(brainWriteProposal.id, id))
+          if (!proposal) throw new Error('Missing proposal')
+          return proposal
+        }
+        const decision = () =>
+          Effect.runPromise(
+            f.brain.readNoteByCanonicalKey({
+              tenantId: f.workspaceId,
+              type: 'decision',
+              key: id,
+            }),
+          )
+        return { id, resolve, row, decision, doc }
+      }
+
+      it('blocks a snapshot publication once Calendar commits the detach', async () => {
+        const f = await ready(database.db)
+        await f.publish((await f.claim()).id)
+        const p = await approveDecision(f, { snapshot: true })
+        const detach = f.event(f.ada.id, { attachments: [] })
+        const failing: BrainShape = {
+          ...f.brain,
+          addItem: (item, options) =>
+            item.type === 'meeting'
+              ? Effect.fail(
+                  new HelixError({ message: 'temporary outage', status: 503 }),
+                )
+              : f.brain.addItem(item, options),
+        }
+        await expect(f.write(f.ada.id, detach, failing)).rejects.toThrow()
+        expect((await f.rows())[0]?.detaching).toBe(true)
+        const result = await drainBrainPublishJobs(f)
+        await f.write(f.ada.id, detach)
+        expect(await f.snapshot()).toBeNull()
+        const item = await p.decision()
+        expect({
+          published: result.published,
+          visibleToNonAttendee: item
+            ? ((await f.read(item.id, f.third.id))?.body ?? null)
+            : null,
+        }).toEqual({ published: 0, visibleToNonAttendee: null })
+      })
+
+      it('honors committed attendee restrictions while the notes write is pending', async () => {
+        const f = await ready(database.db)
+        const p = await approveDecision(f)
+        const { ada, tunde } = f
+        const changed = f.event(ada.id, {
+          attendees: [
+            { email: ada.email, self: true, responseStatus: 'accepted' },
+          ],
+        })
+        const failing: BrainShape = {
+          ...f.brain,
+          addItem: (item, options) =>
+            item.type === 'document'
+              ? Effect.fail(
+                  new HelixError({ message: 'temporary outage', status: 503 }),
+                )
+              : f.brain.addItem(item, options),
+        }
+        await expect(f.write(ada.id, changed, failing)).rejects.toThrow()
+        const [meeting] = await f.db
+          .select()
+          .from(calendarMeeting)
+          .where(eq(calendarMeeting.workspaceId, f.workspaceId))
+        expect(meeting?.pendingUserIds).toEqual([ada.id])
+        await drainBrainPublishJobs(f)
+        await f.write(ada.id, changed)
+        const item = await p.decision()
+        expect(await f.read(p.doc.id, tunde.id)).toBeNull()
+        expect(item ? await f.read(item.id, tunde.id) : null).toBeNull()
+      })
+
+      it('preserves a new review of the surviving meeting during a partial detach', async () => {
+        const f = await ready(database.db)
+        const uid = randomUUID()
+        const second = 'gcal:' + uid
+        await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: uid }))
+        const oldDoc = await f.document()
+        const parent = await f.meeting(second)
+        const reviews: Awaited<ReturnType<typeof approveDecision>>[] = []
+        // Submit after Helix saves the new revision and before Calendar finishes detaching the other parent.
+        const writer: BrainShape = {
+          ...f.brain,
+          linkItems: (args) =>
+            f.brain.linkItems(args).pipe(
+              Effect.tap(() =>
+                Effect.promise(async () => {
+                  if (
+                    args.edge === 'HAS_NOTES' &&
+                    args.from === parent?.id &&
+                    !reviews.length
+                  )
+                    reviews.push(
+                      await approveDecision(f, { meetingKey: second }),
+                    )
+                }),
+              ),
+            ),
+        }
+        await f.write(f.ada.id, f.event(f.ada.id, { attachments: [] }), writer)
+        const [review] = reviews
+        const latest = await f.document()
+        if (!review || !latest) throw new Error('Missing review or source')
+        expect(latest.revision).not.toBe(oldDoc?.revision)
+        expect(latest.revision).toBe(review.doc.revision)
+        expect(await f.noteLinks(second)).toContain(latest.id)
+        expect(await review.row()).toMatchObject({
+          status: 'approved',
+          publishStatus: 'pending',
+        })
+      })
     })
 
     it('submits live meeting proposals without a run owner and never assigns a replay', async () => {
