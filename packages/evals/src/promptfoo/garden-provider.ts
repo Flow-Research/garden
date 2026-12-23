@@ -4,8 +4,12 @@ import { resolve } from 'node:path'
 import { Result } from 'better-result'
 import { z } from 'zod'
 import { chatEvalTasks } from '../examples/chat-tasks.ts'
-import { issueRunTaskExample } from '../examples/issue-run-task.ts'
+import {
+  cancelledIssueRunTask,
+  issueRunEvalTasks,
+} from '../examples/issue-run-task.ts'
 import { evalConfigurationSchema } from '../index.ts'
+import { runCancelledIssueRunTask } from '../runner/cancelled-issue-run.ts'
 import {
   createInvalidChatTrialReport,
   runChatTask,
@@ -53,8 +57,7 @@ export default class GardenProvider {
     if (typeof vars.resetError === 'string')
       return invalid(vars.resetError, taskId)
     const chat = taskId ? chatEvalTasks.get(taskId) : undefined
-    const issue =
-      taskId === issueRunTaskExample.taskId ? issueRunTaskExample : undefined
+    const issue = taskId ? issueRunEvalTasks.get(taskId) : undefined
     const task = chat?.definition ?? issue
     if (!task) return invalid('Promptfoo named an unknown Garden task.')
     const receipt = resetReceiptSchema.safeParse({
@@ -94,6 +97,10 @@ export default class GardenProvider {
     })
     if (!configuration.success)
       return invalid('Garden provider configuration was refused.', taskId)
+    const runIssue =
+      task.taskId === cancelledIssueRunTask.taskId
+        ? runCancelledIssueRunTask
+        : runIssueRunTask
     const config = { ...configuration.data, sessionCookie, signal }
     const identity = createTrialIdentity({
       taskId: task.taskId,
@@ -135,8 +142,12 @@ export default class GardenProvider {
                 unconfirmed: error.cleanupUnconfirmed === true,
               }),
             })
-          : (await runIssueRunTask({ task, identity, config })).match({
-              ok: (report) => ({ report, output: '', unconfirmed: false }),
+          : (await runIssue({ task, identity, config })).match({
+              ok: ({ report, cleanupUnconfirmed }) => ({
+                report,
+                output: '',
+                unconfirmed: cleanupUnconfirmed,
+              }),
               err: (error) => ({
                 report: createInvalidTrialReport({
                   identity,

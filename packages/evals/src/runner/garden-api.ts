@@ -35,6 +35,7 @@ const runResponseSchema = z.object({
     agent_id: z.string().uuid(),
     workspace_id: z.string().uuid(),
     status: issueRunStatusSchema,
+    cancel_requested_at: z.iso.datetime().nullable(),
     usage: runUsageResponseSchema.nullable(),
     started_at: z.iso.datetime().nullable(),
     finished_at: z.iso.datetime().nullable(),
@@ -42,7 +43,16 @@ const runResponseSchema = z.object({
     updated_at: z.iso.datetime(),
   }),
   events: z.array(z.unknown()),
-  work_products: z.array(z.unknown()),
+  work_products: z.array(
+    z.object({
+      id: z.string().uuid(),
+      run_id: z.string().uuid(),
+      type: z.string().min(1),
+      status: z.string().min(1),
+      created_at: z.iso.datetime(),
+      updated_at: z.iso.datetime(),
+    }),
+  ),
 })
 
 const chatThreadResponseSchema = z.object({

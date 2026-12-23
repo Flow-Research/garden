@@ -6,6 +6,7 @@ import {
   type IssueRunEvidenceBundle,
   type EvalConfiguration,
   type TaskDefinition,
+  type TrialCheck,
   type TrialIdentity,
   type TrialReport,
 } from '../index.ts'
@@ -147,7 +148,21 @@ export function gradeIssueRunStatus(input: {
     passed: input.run.status === criterion.expectedStatus,
     evidenceReferences: [`issue-run:${input.run.id}`],
   }))
-  const outcome = checks.every((check) => check.passed) ? 'passed' : 'failed'
+  return createIssueRunReport({ ...input, checks })
+}
+
+/** Builds a validated `passed` or `failed` report from finished checks. */
+export function createIssueRunReport(input: {
+  identity: TrialIdentity
+  configuration: EvalConfiguration
+  issueId: string
+  run: GardenIssueRunResponse['run']
+  evidence: IssueRunEvidenceBundle
+  checks: TrialCheck[]
+}): Result<TrialReport, GardenEvalError> {
+  const outcome = input.checks.every((check) => check.passed)
+    ? 'passed'
+    : 'failed'
 
   const report = trialReportSchema.safeParse({
     reportId: randomUUID(),
@@ -157,7 +172,7 @@ export function gradeIssueRunStatus(input: {
     runId: input.run.id,
     recordedAt: new Date().toISOString(),
     outcome,
-    checks,
+    checks: input.checks,
     evidence: input.evidence,
   })
   if (!report.success) {

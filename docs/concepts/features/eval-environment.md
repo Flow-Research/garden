@@ -33,7 +33,7 @@ In scope:
 
 - the `eval` entry in `deploy-targets.mjs` and `helixEnvForTarget`;
 - `pnpm deploy:eval` and its guards;
-- the scheduled and manual **Evals** workflow, with a health check and a report for both tasks;
+- the scheduled and manual **Evals** workflow, with a health check and a report for each task;
 - the database checks, Helix marker, and per-trial reset and minimal seed.
 
 Out of scope here, and specified in the spec:
@@ -58,9 +58,9 @@ Out of scope here, and specified in the spec:
 
 ## Run the nightly suite
 
-**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Each trial report carries `cleanupUnconfirmed`, which is true when Garden never confirmed that run had stopped. Set the manual workflow's **reset** input to false for a deploy and health check only.
+**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status, uploaded brief and cancelled run tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Each trial report carries `cleanupUnconfirmed`, which is true when Garden never confirmed that run had stopped. Set the manual workflow's **reset** input to false for a deploy and health check only.
 
-The uploaded brief task runs three times because the model words its answer differently each time. The issue status task runs once. Every trial must pass: one failed or invalid trial fails the run. The GitHub run page shows a table with each task's verdict under that rule, its passed, failed and invalid trials, the slowest graded trial, and the time limit.
+The uploaded brief task runs three times because the model words its answer differently each time. The issue status and cancelled run tasks run once. The cancellation task runs last and has up to 20 seconds to confirm cleanup. Every trial must pass: one failed or invalid trial fails the run. The GitHub run page shows a table with each task's verdict under that rule, its passed, failed and invalid trials, the slowest graded trial, and the time limit.
 
 | Limit | Value | Reason |
 | --- | --- | --- |
@@ -94,6 +94,7 @@ The deploy reads the `organization` table of the eval database and then migrates
 
 ## Gaps and follow-up
 
-- The first full nightly run on the dedicated target must verify both task reports and sign-out.
+- The first full nightly run on the dedicated target must verify every task report and sign-out.
+- The cancelled run task has not run on the eval target yet. If Garden loses the turn-complete event, its Workflow rechecks the turn only every 5 minutes, so a cancelled run can stay `running` past the deadline and fail the task.
 - The reset's dry run and first real run on the eval stack are manual. The URL guards refuse every host except the pinned eval ones, so no test can run the whole `reset.ts` end to end.
 - The end-to-end path where a pinned-host URL reaches a database with a non-eval workspace runs only on the real eval branch. Tests cover the workspace guard against a test Postgres.

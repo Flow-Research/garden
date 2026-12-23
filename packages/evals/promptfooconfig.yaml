@@ -21,6 +21,12 @@ tests:
     vars:
       taskId: durability.issue-run-status-succeeds
 
+  # Keep this task last. If Garden does not confirm that the run stopped, every
+  # later trial in the run is skipped.
+  - description: Keep a cancelled issue run cancelled
+    vars:
+      taskId: durability.cancelled-run-stays-cancelled
+
 defaultTest:
   assert:
     - type: javascript

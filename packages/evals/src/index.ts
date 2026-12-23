@@ -191,6 +191,7 @@ const issueRunEvidenceSchema = z
       .regex(/^sha256:[a-f0-9]{64}$/)
       .optional(),
     resultReference: evidenceReferenceSchema.optional(),
+    cancelRequestedAt: z.iso.datetime().nullable(),
     startedAt: z.iso.datetime().nullable(),
     finishedAt: z.iso.datetime().nullable(),
     createdAt: z.iso.datetime(),
