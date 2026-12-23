@@ -3,7 +3,7 @@ title: The run engine pairs Think submissions with Cloudflare Workflows
 description: How Garden turns an issue_run or automation_run row into a durable, resumable, cancellable Think agent loop, and which work does not belong there.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-23
 ---
 
 Garden runs two product surfaces, issues and automations, through one durable executor. The engine turns an `issue_run` or `automation_run` row into a Think agent loop that survives Durable Object eviction, waits for people, and stops when cancelled.
@@ -44,6 +44,11 @@ A run moves through these steps:
 ## Failure data stays typed at each boundary
 
 Issue-run callers pass a `RunFailure` to `forceCloseFailed` and `failRunTurn`. The issue ledger stores the cause code in `issue_run.error` and the public failure in the event payload as `{ failure: PublicRunFailure }`. Raw runtime text stays in server logs. `toIssueRun` parses legacy row values and returns `failure: PublicRunFailure | null`; old unknown text becomes `unknown` copy. A `mark_blocked` resolution returns its agent-authored `blocked_reason` separately and does not create a failure.
+
+Tool-finished timeline entries can record result size. Automation traces use
+`resultChars`; issue event payloads use `result_chars`. Each value is the
+serialized result's character count. The timeline stores no result content.
+When JSON serialization fails, the size field is omitted.
 
 ## Token budget
 
