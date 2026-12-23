@@ -44,3 +44,20 @@ export function meetingApprovalOptions(item: InboxItem, approvalId: string) {
     retry: false,
   })
 }
+
+/** Reuse private decision details only for this reviewer and Inbox item. */
+export function decisionProposalOptions(item: InboxItem, proposalId: string) {
+  return queryOptions({
+    queryKey: [
+      ...inboxKeys.all(item.workspace_id),
+      'decision-proposal',
+      item.recipient_id,
+      item.id,
+      proposalId,
+    ],
+    queryFn: ({ signal }) => api.getDecisionProposal(proposalId, signal),
+    staleTime: INBOX_REFRESH_MS,
+    gcTime: INBOX_REFRESH_MS,
+    retry: false,
+  })
+}

@@ -91,6 +91,16 @@ export function InboxListItemV2({
               </span>
             )}
           </span>
+          {item.type === 'brain_proposal' &&
+            item.details?.proposal_type === 'decision' && (
+              <span className="mt-1 block truncate text-[11px] text-muted-foreground">
+                {item.details.publish_status === 'pending'
+                  ? 'Saving'
+                  : item.details.publish_status === 'failed'
+                    ? "Couldn't save"
+                    : 'Waiting'}
+              </span>
+            )}
           <span className="flex min-w-0 items-center gap-2">
             <span className="mt-2 flex items-center gap-1.5 text-[11px] font-medium leading-4 text-foreground">
               <CalendarDays className="size-3.5 text-muted-foreground" />

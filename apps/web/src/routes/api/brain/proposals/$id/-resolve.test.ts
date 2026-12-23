@@ -10,7 +10,6 @@ import {
   notifyNotesChange,
 } from '@/lib/server/meeting-source/notes-change'
 import { drainBrainPublishJobs } from '@/lib/server/brain-publish/drain'
-import { editBrainProposal } from './edit'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Cause, DateTime, Effect, Layer } from 'effect'
 import { HttpClientRequest, HttpClientResponse } from 'effect/unstable/http'
@@ -18,6 +17,9 @@ import { ItemId, Kind } from '@garden/brain/domain'
 import type { AppRequestContext } from '@/lib/server/context'
 import { bindAppEnv, type AppEnv } from '@/lib/server/env'
 import { resolveBrainProposal } from './resolve'
+import { Route as EditRoute } from './edit'
+import { Route as ResolveRoute } from './resolve'
+import { invokeRouteHandler } from '@/test/route-handler'
 
 const mockRequireAppRequestContext = vi.hoisted(() => vi.fn())
 const mockRequireWorkspaceContext = vi.hoisted(() => vi.fn())
@@ -342,6 +344,18 @@ it('publishes only the reviewed version and retries the same approval after a tr
       supportingPassage: 'Use blue',
     },
     { ...source, id: otherId, kind: 'fact', operationKey: 'f', claimHash: 'f' },
+    {
+      ...source,
+      id: crypto.randomUUID(),
+      kind: 'decision',
+      proposalType: 'decision',
+      operationKey: 'reject-decision',
+      claimHash: 'reject-decision',
+      sourceMeetingItemId: 'meeting',
+      sourceDocumentKey: 'gdrive:file',
+      sourceDocumentRevision: 'v1',
+      supportingPassage: 'Use blue',
+    },
   ])
   mockRequireAppRequestContext.mockReturnValue({ db: async () => db })
   mockRequireWorkspaceContext.mockResolvedValue({
@@ -381,33 +395,52 @@ it('publishes only the reviewed version and retries the same approval after a tr
     ),
   )
   const edit = (id: string) =>
-    editBrainProposal({
+    invokeRouteHandler(EditRoute, 'PATCH', {
       context: {} as AppRequestContext,
       params: { id },
-      request: new Request('https://garden.test/edit', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          claim: 'Use sky blue',
-          reviewVersion: 0,
-          links: { decidedByItemId: 'person', aboutProjectItemId: 'project' },
-        }),
-      }),
+      request: new Request(
+        `https://garden.test/api/brain/proposals/${id}/edit`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            claim: 'Use sky blue',
+            reviewVersion: 0,
+            links: { decidedByItemId: 'person', aboutProjectItemId: 'project' },
+          }),
+        },
+      ),
     })
-  const approve = (reviewVersion: number, id = proposalId) =>
-    resolveBrainProposal({
+  const decide = (
+    action: 'approve' | 'reject',
+    reviewVersion: number,
+    id = proposalId,
+  ) =>
+    invokeRouteHandler(ResolveRoute, 'POST', {
       context: {} as AppRequestContext,
       params: { id },
       request: new Request('https://garden.test/resolve', {
         method: 'POST',
-        body: JSON.stringify({ action: 'approve', reviewVersion }),
+        body: JSON.stringify({ action, reviewVersion }),
       }),
     })
+  const approve = (reviewVersion: number, id = proposalId) =>
+    decide('approve', reviewVersion, id)
   expect((await edit(otherId)).status).toBe(409)
   expect((await edit(proposalId)).status).toBe(200)
   expect((await approve(0)).status).toBe(409)
   const replies = await Promise.all([approve(1), approve(1)])
   expect(replies.map((r) => r.status).sort()).toEqual([200, 409])
   expect((await edit(proposalId)).status).toBe(409)
+  const rejected = await db.query.brainWriteProposal.findFirst({
+    where: (row, { eq }) => eq(row.operationKey, 'reject-decision'),
+  })
+  if (!rejected) throw new Error('Rejected proposal fixture missing')
+  expect((await decide('reject', 0, rejected.id)).status).toBe(200)
+  expect(
+    await db.query.brainWriteProposal.findFirst({
+      where: (row, { eq }) => eq(row.id, rejected.id),
+    }),
+  ).toMatchObject({ status: 'rejected', decidedBy: ownerId })
   const approved = await db.query.brainWriteProposal.findFirst({
     where: (row, { eq }) => eq(row.id, proposalId),
   })

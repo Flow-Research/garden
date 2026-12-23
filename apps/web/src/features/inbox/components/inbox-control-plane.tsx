@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { Option } from 'effect'
 import type { StructuredQuestion } from '@garden/app-state/chat'
@@ -40,6 +40,7 @@ import {
   useReviewWorkProduct,
   type WorkProductReviewAction,
 } from '@/lib/issues/mutations'
+import { decisionProposalOptions, inboxKeys } from '@/lib/inbox/queries'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import {
   ApprovalCard,
@@ -249,9 +250,25 @@ function DecisionLinkPicker({
 }
 
 function BrainProposalInboxAction({ item }: { item: InboxItem }) {
+  const queryClient = useQueryClient()
   const invalidate = useIssueActionInvalidation(item.issue_id)
   const proposalId = item.details?.proposal_id
   const proposalType = item.details?.proposal_type
+  const detail = useQuery({
+    ...decisionProposalOptions(item, proposalId ?? ''),
+    enabled: proposalType === 'decision' && Boolean(proposalId),
+  })
+  const invalidateDecision = () => {
+    invalidate()
+    if (proposalId) {
+      void queryClient.invalidateQueries({
+        queryKey: decisionProposalOptions(item, proposalId).queryKey,
+      })
+      void queryClient.invalidateQueries({
+        queryKey: inboxKeys.list(item.workspace_id),
+      })
+    }
+  }
   const [draft, setDraft] = useState<{
     claim: string
     person: LinkChoice | null
@@ -260,21 +277,36 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
   } | null>(null)
   const [saved, setSaved] =
     useState<Awaited<ReturnType<typeof api.editBrainProposal>>['proposal']>()
-  const serverVersion = Number(item.details?.review_version ?? '0')
+  const serverVersion =
+    detail.data?.reviewVersion ?? Number(item.details?.review_version ?? '0')
   const latest =
     saved && saved.reviewVersion > serverVersion ? saved : undefined
-  const claim = latest?.claim ?? item.body ?? ''
+  const claim =
+    latest?.claim ??
+    detail.data?.claim ??
+    (proposalType === 'decision' ? '' : item.body) ??
+    ''
   const decidedByItemId = latest
     ? (latest.links?.decidedByItemId ?? '')
-    : (item.details?.decided_by_item_id ?? '')
+    : (detail.data?.links.decidedByItemId ??
+      (proposalType === 'decision' ? '' : item.details?.decided_by_item_id) ??
+      '')
   const aboutProjectItemId = latest
     ? (latest.links?.aboutProjectItemId ?? '')
-    : (item.details?.about_project_item_id ?? '')
+    : (detail.data?.links.aboutProjectItemId ??
+      (proposalType === 'decision'
+        ? ''
+        : item.details?.about_project_item_id) ??
+      '')
   const person = decidedByItemId
     ? {
         id: decidedByItemId,
         label:
-          (latest?.decidedByLabel ?? item.details?.decided_by_label) ||
+          (latest?.decidedByLabel ??
+            detail.data?.links.decidedByLabel ??
+            (proposalType === 'decision'
+              ? undefined
+              : item.details?.decided_by_label)) ||
           'Unavailable person',
       }
     : null
@@ -282,18 +314,22 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
     ? {
         id: aboutProjectItemId,
         label:
-          (latest?.aboutProjectLabel ?? item.details?.about_project_label) ||
+          (latest?.aboutProjectLabel ??
+            detail.data?.links.aboutProjectLabel ??
+            (proposalType === 'decision'
+              ? undefined
+              : item.details?.about_project_label)) ||
           'Unavailable project',
       }
     : null
   const reviewVersion = latest?.reviewVersion ?? serverVersion
   const beginEditing = () => setDraft({ claim, person, project, reviewVersion })
   const isPublishing =
-    proposalType === 'decision' && item.details?.publish_status === 'pending'
+    proposalType === 'decision' && detail.data?.publishStatus === 'pending'
   const publishFailed =
-    proposalType === 'decision' && item.details?.publish_status === 'failed'
-  const approvedAt = item.details?.approved_at
-  const approvedBy = item.details?.approved_by
+    proposalType === 'decision' && detail.data?.publishStatus === 'failed'
+  const approvedAt = detail.data?.approvedAt
+  const approvedBy = detail.data?.approvedBy
   const editMutation = useMutation({
     mutationFn: (edit: NonNullable<typeof draft>) =>
       api.editBrainProposal({
@@ -308,9 +344,9 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
     onSuccess: ({ proposal }) => {
       setSaved(proposal)
       setDraft(null)
-      invalidate()
+      invalidateDecision()
     },
-    onError: () => invalidate(),
+    onError: () => invalidateDecision(),
   })
   const resolveMutation = useMutation({
     mutationFn: (action: 'approve' | 'reject') =>
@@ -319,9 +355,9 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
         action,
         ...(proposalType === 'decision' ? { reviewVersion } : {}),
       }),
-    onSuccess: invalidate,
+    onSuccess: invalidateDecision,
     onError: (error) => {
-      invalidate()
+      invalidateDecision()
       toast.error(
         error instanceof ApiError
           ? error.message
@@ -333,11 +369,35 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
   if (!proposalId) return null
 
   if (proposalType === 'decision') {
-    return (
-      <div className="rounded-lg border bg-card px-3 py-3 text-sm">
-        {item.title}
-      </div>
-    )
+    if (detail.isPending)
+      return (
+        <p
+          role="status"
+          className="rounded-lg border bg-card px-3 py-3 text-sm text-muted-foreground"
+        >
+          Loading decision…
+        </p>
+      )
+    if (detail.error instanceof ApiError && detail.error.status === 409)
+      return (
+        <p role="alert" className="text-sm">
+          This decision is no longer available to review.
+        </p>
+      )
+    if (detail.isError)
+      return (
+        <div className="space-y-2 text-sm">
+          <p role="alert">Could not load this decision.</p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={detail.isFetching}
+            onClick={() => void detail.refetch()}
+          >
+            Retry
+          </Button>
+        </div>
+      )
   }
 
   return (
@@ -367,13 +427,13 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
           <div>
             <dt className="inline font-medium">Meeting </dt>
             <dd className="inline">
-              {item.details?.source_meeting_title ||
-                item.details?.source_meeting_item_id}
+              {detail.data?.sourceMeetingTitle ||
+                detail.data?.sourceMeetingItemId}
             </dd>
           </div>
           <div>
             <dt className="inline font-medium">Visible to </dt>
-            <dd className="inline">{item.details?.visibility}</dd>
+            <dd className="inline">{detail.data?.visibility}</dd>
           </div>
           {!draft && person && (
             <div>
@@ -389,11 +449,15 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
           )}
         </dl>
       )}
-      {item.details?.supporting_passage && (
+      {(proposalType === 'decision'
+        ? detail.data?.supportingPassage
+        : item.details?.supporting_passage) && (
         <div className="rounded-md bg-muted/50 px-3 py-2 text-sm">
           <p className="mb-1 font-medium">Supporting passage</p>
           <p className="whitespace-pre-wrap text-muted-foreground">
-            {item.details.supporting_passage}
+            {proposalType === 'decision'
+              ? detail.data?.supportingPassage
+              : item.details?.supporting_passage}
           </p>
         </div>
       )}

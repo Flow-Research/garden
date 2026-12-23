@@ -3,6 +3,7 @@ import type {
   MeetingApprovalDecision,
   MeetingApprovalReview,
 } from '@/lib/server/validation/meeting-approval'
+import type { DecisionProposalReview } from '@/lib/server/validation/decision-proposal'
 import { getApiTransport } from './state'
 
 export function listInbox(params?: {
@@ -125,6 +126,17 @@ export function editBrainProposal(args: {
         ...(args.links === undefined ? {} : { links: args.links }),
       }),
     },
+  )
+}
+
+/** Loads private decision content after the server checks the live source. */
+export function getDecisionProposal(
+  id: string,
+  signal: AbortSignal,
+): Promise<DecisionProposalReview> {
+  return getApiTransport().request(
+    `/api/brain/proposals/${encodeURIComponent(id)}`,
+    { cache: 'no-store', signal },
   )
 }
 
