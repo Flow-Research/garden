@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,12 +9,14 @@ import {
   nightlyEnvironmentSchema,
   STEP_MARGIN_MS,
 } from '../src/promptfoo/nightly-config.ts'
+import { renderNightlySummary } from '../src/promptfoo/nightly-summary.ts'
 import { signIn, signOut } from '../src/runner/sign-in.ts'
 
 function runPromptfoo(
   runDir: string,
   cookie: string,
   timeoutMs: number,
+  suiteTimeoutMs: number,
   runKey: string,
 ) {
   const env: NodeJS.ProcessEnv = {
@@ -27,6 +29,7 @@ function runPromptfoo(
     PROMPTFOO_DISABLE_REMOTE_GENERATION: '1',
     PROMPTFOO_DISABLE_UPDATE: '1',
     PROMPTFOO_EVAL_TIMEOUT_MS: String(timeoutMs),
+    PROMPTFOO_MAX_EVAL_TIME_MS: String(suiteTimeoutMs),
   }
   delete env.GARDEN_EVAL_PASSWORD
   return new Promise<number>((result) => {
@@ -49,6 +52,24 @@ function runPromptfoo(
     )
     child.once('error', () => result(2))
     child.once('close', (status) => result(status ?? 2))
+  })
+}
+
+/** Prints the trial counts and adds them to the GitHub run page. */
+async function writeSummary(runDir: string) {
+  const report = await Result.tryPromise({
+    try: async (): Promise<unknown> =>
+      JSON.parse(await readFile(resolve(runDir, 'promptfoo.json'), 'utf8')),
+    catch: () => 'Promptfoo did not write a readable report.',
+  })
+  const summary = report.andThen(renderNightlySummary)
+  if (summary.isErr()) return summary
+  process.stdout.write(summary.value + '\n')
+  const page = process.env.GITHUB_STEP_SUMMARY
+  if (!page) return Result.ok()
+  return Result.tryPromise({
+    try: () => appendFile(page, summary.value),
+    catch: () => 'The GitHub run summary could not be written.',
   })
 }
 
@@ -94,9 +115,13 @@ async function main() {
       runDir,
       login.value,
       budget.data.GARDEN_EVAL_DEADLINE_MS + STEP_MARGIN_MS,
+      env.data.EVAL_SUITE_DEADLINE_MS,
       runKey,
     ),
   )
+  // The summary only repeats the report, so a problem here is not a verdict.
+  const summary = await writeSummary(runDir)
+  if (summary.isErr()) process.stderr.write(summary.error + '\n')
   const logout = await signOut({
     baseUrl,
     cookie: login.value,

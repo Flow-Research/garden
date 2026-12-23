@@ -628,13 +628,18 @@ version. Task authors must increase the task version when they change a task.
 An eval needs limits so a broken run cannot consume unbounded resources. It
 must not invent one global timeout for every task.
 
-The Phase 2 runner uses a configured trial deadline and poll interval. The
-task schema does not yet declare per-task limits. Add per-task limits before
-the task bank grows. Each limit must name its source, such as a platform limit,
-an observed provider cadence, or an accepted product service-level objective.
-The runner can then enforce limits for:
+A task can set `deadlineMs`, its limit on elapsed time for one trial without
+the reset. A task that does not set it gets the suite's limit,
+`GARDEN_EVAL_DEADLINE_MS`, which is also the most that any task can have. Each
+limit must name its source, such as measured trials, a platform limit, an
+observed provider cadence, or an accepted product service-level objective.
 
-- elapsed time;
+`EVAL_SUITE_DEADLINE_MS` limits the whole run. When it passes, Promptfoo ends
+the current trial, reports the remaining trials as errors, and still writes the
+report.
+
+The runner does not yet enforce limits for:
+
 - model turns;
 - tool calls;
 - tokens; and
@@ -664,7 +669,11 @@ away from the product.
 
 ## Reliability measures
 
-Run important tasks more than once because model behavior can vary.
+Run important tasks more than once because model behavior can vary. Set
+`options.repeat` on the task in `packages/evals/promptfooconfig.yaml`. Repeat
+only tasks whose verdict depends on what the model writes or chooses. Every
+trial must pass for the run to pass, which is `pass^k` below. The nightly
+summary shows how many trials of each task passed.
 
 | Measure                    | Meaning                                                | Use in Garden                                                   |
 | -------------------------- | ------------------------------------------------------ | --------------------------------------------------------------- |

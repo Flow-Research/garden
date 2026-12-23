@@ -39,6 +39,7 @@ export const nightlyEnvironmentSchema = z.object({
   GARDEN_EVAL_EMAIL: z.email(),
   GARDEN_EVAL_PASSWORD: z.string().min(1),
   GARDEN_DEPLOY_TARGET: z.literal('eval'),
+  EVAL_SUITE_DEADLINE_MS: millisecondsSchema,
 })
 
 export const resetReceiptSchema = z
