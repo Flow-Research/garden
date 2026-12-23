@@ -93,7 +93,25 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(response.json()).resolves.toMatchObject({
         claim: 'Ship the blue release',
         supportingPassage: 'Decisions',
+        sourceMeetingTitle: 'Notes integration meeting',
+        visibility: '2 people with access to the meeting and notes',
       })
+    })
+
+    it('returns no content when the reviewer lost access to the decision', async () => {
+      const { source, proposal, request } = await fixture()
+      await testDb.db
+        .update(brainWriteProposal)
+        .set({ scope: { kind: 'user', userId: other.userId } })
+        .where(
+          and(
+            eq(brainWriteProposal.id, proposal.id),
+            eq(brainWriteProposal.workspaceId, source.workspaceId),
+          ),
+        )
+      const response = await request(owner)
+      expect(response.status).toBe(409)
+      expect(await response.text()).not.toContain('Ship the blue release')
     })
 
     it('returns no content to another reviewer or a non-member', async () => {

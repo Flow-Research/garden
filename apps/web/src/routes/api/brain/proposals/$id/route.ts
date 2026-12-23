@@ -87,7 +87,10 @@ export async function getDecisionProposal({
         if (source._tag === 'Failure') {
           const failure = Option.getOrNull(Cause.findErrorOption(source.cause))
           return {
-            kind: failure instanceof HelixError ? 'unavailable' : 'stale',
+            kind:
+              failure instanceof HelixError || Cause.isUnknownError(failure)
+                ? 'unavailable'
+                : 'stale',
           } as const
         }
         const targets = yield* Effect.exit(

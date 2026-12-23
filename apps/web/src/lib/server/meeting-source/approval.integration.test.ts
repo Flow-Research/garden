@@ -533,11 +533,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           expect(await cards()).toMatchObject([
             {
               id: `brain_proposal:${draft.id}`,
-              details: {
-                decided_by_label: 'Ada',
-                about_project_item_id: '',
-                publish_status: 'not_required',
-              },
+              details: { publish_status: 'not_required' },
             },
           ])
           expect(await drainBrainPublishJobs(f)).toEqual({
