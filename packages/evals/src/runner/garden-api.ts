@@ -1,7 +1,11 @@
 import { Result } from 'better-result'
 import { z } from 'zod'
 import { isEvalWorkspaceSlug } from '../../../../deploy-targets.mjs'
-import { issueRunStatusSchema } from '../index.ts'
+import {
+  issueRunStartSchema,
+  issueRunStatusSchema,
+  type IssueRunStart,
+} from '../index.ts'
 import { GardenEvalError } from './errors.ts'
 
 const issueResponseSchema = z.object({
@@ -10,12 +14,6 @@ const issueResponseSchema = z.object({
   assignee_type: z.literal('agent'),
   assignee_id: z.string().uuid(),
 })
-
-const runStartResponseSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('started'), runId: z.string().uuid() }),
-  z.object({ kind: z.literal('resumed'), runId: z.string().uuid() }),
-  z.object({ kind: z.literal('skipped'), reason: z.string().min(1) }),
-])
 
 const runUsageResponseSchema = z.object({
   input_tokens: z.number().int().nonnegative(),
@@ -28,19 +26,21 @@ const runUsageResponseSchema = z.object({
   recorded_at_ms: z.number().int().nonnegative(),
 })
 
+const runSchema = z.object({
+  id: z.string().uuid(),
+  issue_id: z.string().uuid(),
+  agent_id: z.string().uuid(),
+  workspace_id: z.string().uuid(),
+  status: issueRunStatusSchema,
+  usage: runUsageResponseSchema.nullable(),
+  started_at: z.iso.datetime().nullable(),
+  finished_at: z.iso.datetime().nullable(),
+  created_at: z.iso.datetime(),
+  updated_at: z.iso.datetime(),
+})
+
 const runResponseSchema = z.object({
-  run: z.object({
-    id: z.string().uuid(),
-    issue_id: z.string().uuid(),
-    agent_id: z.string().uuid(),
-    workspace_id: z.string().uuid(),
-    status: issueRunStatusSchema,
-    usage: runUsageResponseSchema.nullable(),
-    started_at: z.iso.datetime().nullable(),
-    finished_at: z.iso.datetime().nullable(),
-    created_at: z.iso.datetime(),
-    updated_at: z.iso.datetime(),
-  }),
+  run: runSchema,
   events: z.array(z.unknown()),
   work_products: z.array(z.unknown()),
 })
@@ -76,7 +76,7 @@ const chatDocumentUploadResponseSchema = z.object({
 })
 
 type IssueResponse = z.infer<typeof issueResponseSchema>
-export type GardenIssueRunStartResponse = z.infer<typeof runStartResponseSchema>
+export type GardenIssueRun = z.infer<typeof runSchema>
 export type GardenIssueRunResponse = z.infer<typeof runResponseSchema>
 
 type GardenApiConfig = {
@@ -92,6 +92,7 @@ type JsonRequest<TSchema extends z.ZodType> = {
     | 'create_issue'
     | 'start_issue_run'
     | 'read_issue_run'
+    | 'list_issue_runs'
     | 'create_chat_thread'
     | 'upload_chat_document'
     | 'read_eval_workspaces'
@@ -358,7 +359,7 @@ export function createGardenApiClient(config: GardenApiConfig) {
     startIssueRun(input: {
       issueId: string
       deadlineAt: number
-    }): Promise<Result<GardenIssueRunStartResponse, GardenEvalError>> {
+    }): Promise<Result<IssueRunStart, GardenEvalError>> {
       return requestJson(
         {
           operation: 'start_issue_run',
@@ -371,7 +372,7 @@ export function createGardenApiClient(config: GardenApiConfig) {
             baseUrl,
           ),
           deadlineAt: input.deadlineAt,
-          schema: runStartResponseSchema,
+          schema: issueRunStartSchema,
           init: {
             method: 'POST',
             headers: { cookie: config.sessionCookie },
@@ -401,6 +402,32 @@ export function createGardenApiClient(config: GardenApiConfig) {
           url: new URL(`/api/runs/${encodeURIComponent(input.runId)}`, baseUrl),
           deadlineAt: input.deadlineAt,
           schema: runResponseSchema,
+          init: { headers: { cookie: config.sessionCookie } },
+        },
+        fetcher,
+      )
+    },
+
+    /**
+     * Reads every run Garden stored for one issue, newest first. Reference:
+     * `GET /api/issues/$id/runs`, which returns at most 50 runs.
+     */
+    listIssueRuns(input: {
+      issueId: string
+      deadlineAt: number
+    }): Promise<Result<GardenIssueRun[], GardenEvalError>> {
+      return requestJson(
+        {
+          operation: 'list_issue_runs',
+          stage: 'evidence_collection',
+          invalidReason: 'required_evidence_unavailable',
+          issueId: input.issueId,
+          url: new URL(
+            `/api/issues/${encodeURIComponent(input.issueId)}/runs`,
+            baseUrl,
+          ),
+          deadlineAt: input.deadlineAt,
+          schema: z.array(runSchema),
           init: { headers: { cookie: config.sessionCookie } },
         },
         fetcher,

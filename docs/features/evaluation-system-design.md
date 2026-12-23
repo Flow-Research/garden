@@ -14,8 +14,8 @@ task. Each eval starts from a controlled state, records the evidence available
 for that task, and grades the result. The system measures the combined
 product: the model, prompts, routing, tools, connectors, permissions,
 Workflows, storage, and user-visible output. The current suite checks issue-run
-status and a chat response based on an uploaded project brief. It does not
-collect a complete model and tool trace yet.
+status, duplicate run starts, and a chat response based on an uploaded project
+brief. It does not collect a complete model and tool trace yet.
 
 Promptfoo is the open-source evaluation runner. It schedules cases and writes
 the result report. Garden's TypeScript package owns versioned task data,
@@ -23,9 +23,10 @@ synthetic fixtures, execution through Garden's user-facing APIs, evidence, and
 deterministic graders. The custom Promptfoo provider connects the two. It does
 not create a second agent runtime or move Garden's task rules into YAML.
 
-The current suite has two tasks: one issue-run status task and one chat task
-that answers from an uploaded project brief. The chat task uses a synthetic
-file and runs against a configured Garden deployment.
+The current suite has three tasks: one issue-run status task, one
+duplicate-start task, and one chat task that answers from an uploaded project
+brief. The chat task uses a synthetic file and runs against a configured Garden
+deployment.
 
 ## Decision
 
@@ -823,15 +824,15 @@ boundaries. The types keep product failure separate from incomplete evidence.
 
 ### Phase 2: prove one vertical slice
 
-The issue status task creates a unique issue, starts the normal run and grades its terminal status. The uploaded brief task starts a chat, uploads a synthetic document and grades the owner and launch date in the response.
+The issue status task creates a unique issue, starts the normal run and grades its terminal status. The duplicate-start task sends two start requests for one new issue together and expects one run that both answers name. The uploaded brief task starts a chat, uploads a synthetic document and grades the owner and launch date in the response.
 
-Run both cases with the dedicated **Evals** workflow. It signs in with the eval account, resets the eval stores before each trial, then uploads JSON and HTML reports that include the reset timing and verdict. A task with valid evidence that misses a criterion is a product failure. An incomplete setup or missing evidence is an invalid trial. Keep the two outcomes separate when interpreting Promptfoo's pass count.
+Run all cases with the dedicated **Evals** workflow. It signs in with the eval account, resets the eval stores before each trial, then uploads JSON and HTML reports that include the reset timing and verdict. A task with valid evidence that misses a criterion is a product failure. An incomplete setup or missing evidence is an invalid trial. Keep the two outcomes separate when interpreting Promptfoo's pass count.
 
 See the [eval environment](../concepts/features/eval-environment.md) for the deployment and read-only reset preview.
 
 ### Phase 3: build the first task bank
 
-The starter suite has one issue-run status task and one chat task. Expand it
+The starter suite has two issue-run tasks and one chat task. Expand it
 to cover more Garden agent tasks and add deterministic connector simulators.
 Run three trials for tasks with variable outcomes. Add a calibrated model
 grader only for groundedness, coverage, and response quality.

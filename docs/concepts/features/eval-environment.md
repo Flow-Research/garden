@@ -33,7 +33,7 @@ In scope:
 
 - the `eval` entry in `deploy-targets.mjs` and `helixEnvForTarget`;
 - `pnpm deploy:eval` and its guards;
-- the scheduled and manual **Evals** workflow, with a health check and a report for both tasks;
+- the scheduled and manual **Evals** workflow, with a health check and a report for every task;
 - the database checks, Helix marker, and per-trial reset and minimal seed.
 
 Out of scope here, and specified in the spec:
@@ -58,9 +58,9 @@ Out of scope here, and specified in the spec:
 
 ## Run the nightly suite
 
-**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Each trial report carries `cleanupUnconfirmed`, which is true when Garden never confirmed that run had stopped. Set the manual workflow's **reset** input to false for a deploy and health check only.
+**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status, duplicate start and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Each trial report carries `cleanupUnconfirmed`, which is true when Garden never confirmed that run had stopped. Set the manual workflow's **reset** input to false for a deploy and health check only.
 
-The uploaded brief task runs three times because the model words its answer differently each time. The issue status task runs once. Every trial must pass: one failed or invalid trial fails the run. The GitHub run page shows a table with each task's verdict under that rule, its passed, failed and invalid trials, the slowest graded trial, and the time limit.
+The uploaded brief task runs three times because the model words its answer differently each time. The issue status and duplicate start tasks run once. Every trial must pass: one failed or invalid trial fails the run. The GitHub run page shows a table with each task's verdict under that rule, its passed, failed and invalid trials, the slowest graded trial, and the time limit.
 
 | Limit | Value | Reason |
 | --- | --- | --- |
@@ -71,6 +71,8 @@ The uploaded brief task runs three times because the model words its answer diff
 No limit stops Promptfoo in the middle of a trial, so each trial finishes its own cancel and records the result. If the budget check fails, the runner stops before sign-in with a message naming the worst case and the time the job allows.
 
 When a chat trial reaches its limit, the runner sends Garden a cancel and waits one poll interval for Garden to end the turn. If Garden does not end it, the cancel is unconfirmed and every later trial in that run is marked invalid, because earlier work may still be active.
+
+The duplicate start task sends two start requests for one new issue at the same time. It passes when Garden stores one run, answers one request with `started`, and answers the other with `already_running` and the same run ID. The run's own ending is not graded. A request that errors, a run list that cannot be read, or a first run that ended before the second was created makes the trial invalid. If a run is still live at the deadline, the runner cancels it and keeps the verdict; if Garden does not confirm the stop, later trials are skipped.
 
 The uploaded brief grader first checks that the answer contains the expected owner and date, in an accepted date format, and no other written date. If that check passes, Jev grades whether both facts are plain, correct, and current. The grader requires model version `jev-1.13.0`. A score of `0.7` or higher passes. A score of `0.1` or lower fails. A score between those values makes the trial invalid with `grader_unsure`. Jev errors, invalid responses, or another model version make the trial invalid with `grader_unavailable`. Reports keep each Jev score and model version in the check details.
 
@@ -94,6 +96,7 @@ The deploy reads the `organization` table of the eval database and then migrates
 
 ## Gaps and follow-up
 
-- The first full nightly run on the dedicated target must verify both task reports and sign-out.
+- The first full nightly run on the dedicated target must verify every task report and sign-out.
+- The duplicate start task proves that Garden stores one run. Garden does not expose Cloudflare's own count of Workflow instances, so the task cannot check it.
 - The reset's dry run and first real run on the eval stack are manual. The URL guards refuse every host except the pinned eval ones, so no test can run the whole `reset.ts` end to end.
 - The end-to-end path where a pinned-host URL reaches a database with a non-eval workspace runs only on the real eval branch. Tests cover the workspace guard against a test Postgres.

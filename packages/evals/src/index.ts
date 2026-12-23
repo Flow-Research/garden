@@ -164,6 +164,14 @@ export const issueRunStatusSchema = z.enum([
   'blocked',
 ])
 
+/** Garden's answers to `POST /api/issues/$id/runs`. */
+export const issueRunStartSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('started'), runId: z.string().uuid() }),
+  z.object({ kind: z.literal('resumed'), runId: z.string().uuid() }),
+  z.object({ kind: z.literal('already_running'), runId: z.string().uuid() }),
+  z.object({ kind: z.literal('skipped'), reason: z.string().min(1) }),
+])
+
 const evidenceReferenceSchema = z.string().regex(/^[A-Za-z0-9:_-]{1,128}$/)
 
 const issueRunUsageEvidenceSchema = z
@@ -510,6 +518,67 @@ export const trialReportSchema = z
   })
 
 /**
+ * Holds both start answers and every run of one issue. The issue-run bundle
+ * binds to one run, and a failure of this task has two.
+ */
+export const duplicateStartEvidenceSchema = z
+  .object({
+    trialId: z.string().uuid(),
+    isolationId: z.string().uuid(),
+    issueId: z.string().uuid(),
+    starts: z.array(issueRunStartSchema).length(2),
+    runs: z.array(
+      issueRunEvidenceSchema
+        .pick({ id: true, status: true, createdAt: true, finishedAt: true })
+        .strict(),
+    ),
+  })
+  .strict()
+
+const duplicateStartReportBaseSchema = z
+  .object({
+    reportId: z.string().uuid(),
+    trial: trialIdentitySchema,
+    configuration: evalConfigurationSchema,
+    issueId: z.string().uuid(),
+    recordedAt: z.iso.datetime(),
+    evidence: duplicateStartEvidenceSchema,
+  })
+  .strict()
+
+/**
+ * Records one graded duplicate-start trial. An invalid trial has no evidence
+ * to bind, so it uses the invalid form of `trialReportSchema`.
+ */
+export const duplicateStartTrialReportSchema = z
+  .discriminatedUnion('outcome', [
+    duplicateStartReportBaseSchema
+      .extend({
+        outcome: z.literal('passed'),
+        checks: z
+          .array(trialCheckSchema.extend({ passed: z.literal(true) }))
+          .min(1),
+      })
+      .strict(),
+    duplicateStartReportBaseSchema
+      .extend({
+        outcome: z.literal('failed'),
+        checks: z
+          .array(trialCheckSchema)
+          .min(1)
+          .refine((checks) => checks.some((check) => !check.passed)),
+      })
+      .strict(),
+  ])
+  .refine(
+    ({ trial, issueId, evidence }) =>
+      evidence.trialId === trial.trialId &&
+      evidence.isolationId === trial.isolationId &&
+      evidence.issueId === issueId,
+    'Evidence must belong to the reported trial and issue.',
+  )
+
+/**
  * Keeps chat evidence small and safe. It stores hashes, not uploaded content.
  */
 export const chatTaskEvidenceSchema = z
@@ -597,6 +666,13 @@ export type TaskSuite = z.infer<typeof taskSuiteSchema>
 export type EvalConfiguration = z.infer<typeof evalConfigurationSchema>
 export type TrialIdentity = z.infer<typeof trialIdentitySchema>
 export type IssueRunStatus = z.infer<typeof issueRunStatusSchema>
+export type IssueRunStart = z.infer<typeof issueRunStartSchema>
+export type DuplicateStartEvidence = z.infer<
+  typeof duplicateStartEvidenceSchema
+>
+export type DuplicateStartTrialReport = z.infer<
+  typeof duplicateStartTrialReportSchema
+>
 export type TrialCheck = z.infer<typeof trialCheckSchema>
 export type IssueRunEvidenceBundle = z.infer<
   typeof issueRunEvidenceBundleSchema

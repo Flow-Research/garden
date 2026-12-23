@@ -4,12 +4,19 @@ import { resolve } from 'node:path'
 import { Result } from 'better-result'
 import { z } from 'zod'
 import { chatEvalTasks } from '../examples/chat-tasks.ts'
+import { duplicateStartTask } from '../examples/duplicate-start-task.ts'
 import { issueRunTaskExample } from '../examples/issue-run-task.ts'
-import { evalConfigurationSchema } from '../index.ts'
+import {
+  evalConfigurationSchema,
+  type DuplicateStartTrialReport,
+  type TrialReport,
+} from '../index.ts'
 import {
   createInvalidChatTrialReport,
   runChatTask,
 } from '../runner/chat-task.ts'
+import type { GardenEvalError } from '../runner/errors.ts'
+import { runDuplicateStartTask } from '../runner/duplicate-start.ts'
 import {
   createInvalidTrialReport,
   createTrialIdentity,
@@ -34,6 +41,24 @@ function invalid(message: string, taskId?: string) {
   }
 }
 
+/** Runs an issue task with the runner that its definition needs. */
+async function runIssueTask(
+  input: Parameters<typeof runIssueRunTask>[0],
+): Promise<
+  Result<
+    {
+      report: TrialReport | DuplicateStartTrialReport
+      cleanupUnconfirmed: boolean
+    },
+    GardenEvalError
+  >
+> {
+  if (input.task.taskId === duplicateStartTask.taskId)
+    return runDuplicateStartTask(input)
+  const result = await runIssueRunTask(input)
+  return result.map((report) => ({ report, cleanupUnconfirmed: false }))
+}
+
 /** Exercises each Garden task with the setup created by its own reset. */
 export default class GardenProvider {
   id() {
@@ -53,8 +78,9 @@ export default class GardenProvider {
     if (typeof vars.resetError === 'string')
       return invalid(vars.resetError, taskId)
     const chat = taskId ? chatEvalTasks.get(taskId) : undefined
-    const issue =
-      taskId === issueRunTaskExample.taskId ? issueRunTaskExample : undefined
+    const issue = [issueRunTaskExample, duplicateStartTask].find(
+      (candidate) => candidate.taskId === taskId,
+    )
     const task = chat?.definition ?? issue
     if (!task) return invalid('Promptfoo named an unknown Garden task.')
     const receipt = resetReceiptSchema.safeParse({
@@ -135,8 +161,12 @@ export default class GardenProvider {
                 unconfirmed: error.cleanupUnconfirmed === true,
               }),
             })
-          : (await runIssueRunTask({ task, identity, config })).match({
-              ok: (report) => ({ report, output: '', unconfirmed: false }),
+          : (await runIssueTask({ task, identity, config })).match({
+              ok: ({ report, cleanupUnconfirmed }) => ({
+                report,
+                output: '',
+                unconfirmed: cleanupUnconfirmed,
+              }),
               err: (error) => ({
                 report: createInvalidTrialReport({
                   identity,

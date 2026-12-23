@@ -21,6 +21,10 @@ tests:
     vars:
       taskId: durability.issue-run-status-succeeds
 
+  - description: Create one run when two start requests arrive together
+    vars:
+      taskId: durability.duplicate-start-creates-one-run
+
 defaultTest:
   assert:
     - type: javascript

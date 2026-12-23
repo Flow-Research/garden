@@ -145,7 +145,7 @@ async function waitForIssueRun(input: {
  * Returns whether Garden has stored a terminal issue-run status. The explicit
  * cases match Garden's current run-status contract in `issue-values.ts`.
  */
-function isTerminalRunStatus(status: IssueRunStatus) {
+export function isTerminalRunStatus(status: IssueRunStatus) {
   switch (status) {
     case 'succeeded':
     case 'failed':
@@ -271,7 +271,7 @@ export async function runIssueRunTask(input: {
           message: 'Garden did not start a new issue run for this trial.',
           invalidReason: 'garden_execution_failed',
           issueId: issue.id,
-          cleanupUnconfirmed: start.kind === 'resumed',
+          cleanupUnconfirmed: start.kind !== 'skipped',
         }),
       )
     }
