@@ -1,6 +1,8 @@
 import { startTestDb } from '@garden/db/testing'
 import * as schema from '@garden/db/schema'
 import { Brain } from '@garden/brain/services/brain'
+import type * as BrainModule from '@garden/brain/services/brain'
+import type * as ControlPlane from '@/lib/server/control-plane'
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { HelixError } from '@garden/brain/errors'
 import {
@@ -32,8 +34,7 @@ vi.mock('@/lib/server/context', () => ({
 }))
 
 vi.mock('@/lib/server/control-plane', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@/lib/server/control-plane')>()
+  const actual = await importOriginal<typeof ControlPlane>()
   return { ...actual, requireWorkspaceContext: mockRequireWorkspaceContext }
 })
 
@@ -42,9 +43,9 @@ vi.mock('@garden/db/inbox', () => ({
 }))
 
 vi.mock('@garden/brain/services/web', async () => {
-  const { Brain: BrainService } = await vi.importActual<
-    typeof import('@garden/brain/services/brain')
-  >('@garden/brain/services/brain')
+  const { Brain: BrainService } = await vi.importActual<typeof BrainModule>(
+    '@garden/brain/services/brain',
+  )
   const unused = () => Effect.die('unused Brain operation')
   return {
     makeWebBrainLive: () =>

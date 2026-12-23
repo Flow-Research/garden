@@ -272,7 +272,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           .from(calendarMeeting)
           .where(eq(calendarMeeting.workspaceId, f.workspaceId))
         expect(meeting?.pendingUserIds).toEqual([ada.id])
-        await drainBrainPublishJobs(f)
+        expect(await drainBrainPublishJobs(f)).toEqual({
+          claimed: 1,
+          published: 0,
+        })
+        expect(await p.decision()).toBeNull()
         await f.write(ada.id, changed)
         const item = await p.decision()
         expect(await f.read(p.doc.id, tunde.id)).toBeNull()
@@ -407,6 +411,14 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         expect(await review.row()).toMatchObject({
           status: 'approved',
           publishStatus: 'pending',
+        })
+        expect(await drainBrainPublishJobs(f)).toEqual({
+          claimed: 1,
+          published: 1,
+        })
+        expect(await review.decision()).toMatchObject({
+          indexed: true,
+          body: 'Ship Cobalt in May',
         })
       })
 
