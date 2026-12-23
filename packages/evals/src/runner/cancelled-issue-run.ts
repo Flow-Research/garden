@@ -27,14 +27,14 @@ type CancelObservation = {
 }
 
 /**
- * Cancels a run once it is working, then watches it. The cancel response is not
+ * Requests cancellation after the model starts working. The cancel response is not
  * the evidence: the run's `cancel_requested_at` proves Garden took the request.
  * Without it the run was never cancelled, so there is nothing to grade.
  */
-async function cancelAndObserve(
+export async function cancelWorkingRun(
   target: Parameters<typeof waitForIssueRun>[0],
-  unchangedForMs: number,
-): Promise<Result<CancelObservation, GardenEvalError>> {
+  endBy: number,
+): Promise<Result<GardenIssueRunResponse, GardenEvalError>> {
   const unavailable = (code: string, message: string) =>
     new GardenEvalError({
       stage: 'evidence_collection',
@@ -46,7 +46,6 @@ async function cancelAndObserve(
     })
 
   return Result.gen(async function* () {
-    const endBy = target.deadlineAt - unchangedForMs
     const cancelBudget = Math.min(
       ISSUE_RUN_CLEANUP_MS,
       Math.floor((endBy - Date.now()) / 2),
@@ -116,6 +115,19 @@ async function cancelAndObserve(
         ),
       )
     }
+    return Result.ok(settled)
+  })
+}
+
+/** Watches a cancelled run for changes after it ends. */
+async function cancelAndObserve(
+  target: Parameters<typeof waitForIssueRun>[0],
+  unchangedForMs: number,
+): Promise<Result<CancelObservation, GardenEvalError>> {
+  return Result.gen(async function* () {
+    const settled = yield* Result.await(
+      cancelWorkingRun(target, target.deadlineAt - unchangedForMs),
+    )
     if (settled.run.status !== 'cancelled') {
       return Result.ok({ settled, final: settled })
     }
@@ -123,10 +135,15 @@ async function cancelAndObserve(
     const watchUntil = Date.now() + unchangedForMs
     if (watchUntil >= target.deadlineAt) {
       return Result.err(
-        unavailable(
-          'cancelled_too_late',
-          'Garden cancelled the issue run too late to watch it before the eval deadline.',
-        ),
+        new GardenEvalError({
+          stage: 'evidence_collection',
+          code: 'cancelled_too_late',
+          message:
+            'Garden cancelled the issue run too late to watch it before the eval deadline.',
+          invalidReason: 'required_evidence_unavailable',
+          issueId: target.issueId,
+          runId: target.runId,
+        }),
       )
     }
     let final = settled

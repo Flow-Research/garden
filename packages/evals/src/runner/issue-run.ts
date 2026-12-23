@@ -266,12 +266,14 @@ export function withUnconfirmedCleanup(
 /**
  * Checks the eval target, then creates one issue and starts its run through
  * Garden's authenticated API. `cleanupTarget` has its own short deadline and
- * no abort signal, so it still works after the eval step has aborted.
+ * no abort signal, so it still works after the eval step has aborted. `issue`
+ * replaces the default title and description, which name the trial.
  */
 export async function startIssueRunTrial(input: {
   task: TaskDefinition
   identity: TrialIdentity
   config: IssueRunRunnerConfig
+  issue?: { title: string; description: string }
 }) {
   return Result.gen(async function* () {
     if (
@@ -328,16 +330,18 @@ export async function startIssueRunTrial(input: {
       api.createIssue({
         workspaceId: safeConfiguration.workspaceId,
         agentId: safeConfiguration.agentId,
-        title: `Garden eval ${input.identity.trialId}`,
-        description: [
-          input.task.prompt,
-          '',
-          'Evaluation input:',
-          JSON.stringify(input.task.input, null, 2),
-          '',
-          `Task: ${input.task.taskId} v${input.task.version}`,
-          `Trial: ${input.identity.trialId}`,
-        ].join('\n'),
+        title: input.issue?.title ?? `Garden eval ${input.identity.trialId}`,
+        description:
+          input.issue?.description ??
+          [
+            input.task.prompt,
+            '',
+            'Evaluation input:',
+            JSON.stringify(input.task.input, null, 2),
+            '',
+            `Task: ${input.task.taskId} v${input.task.version}`,
+            `Trial: ${input.identity.trialId}`,
+          ].join('\n'),
         deadlineAt,
       }),
     )
@@ -384,6 +388,7 @@ export async function startIssueRunTrial(input: {
     return Result.ok({
       configuration: safeConfiguration,
       target,
+      issueIdentifier: issue.identifier,
       cleanupTarget: () => ({
         ...target,
         api: createGardenApiClient({

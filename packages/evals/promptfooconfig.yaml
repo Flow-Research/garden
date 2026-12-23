@@ -21,6 +21,10 @@ tests:
     vars:
       taskId: durability.issue-run-status-succeeds
 
+  - description: Answer truthfully about a cancelled run without internal IDs
+    vars:
+      taskId: collaboration.run-status-answer-is-true
+
   # Keep this task last. If Garden does not confirm that the run stopped, every
   # later trial in the run is skipped.
   - description: Keep a cancelled issue run cancelled

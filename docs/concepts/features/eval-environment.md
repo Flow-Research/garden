@@ -58,9 +58,9 @@ Out of scope here, and specified in the spec:
 
 ## Run the nightly suite
 
-**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status, uploaded brief and cancelled run tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Each trial report carries `cleanupUnconfirmed`, which is true when Garden never confirmed that run had stopped. Set the manual workflow's **reset** input to false for a deploy and health check only.
+**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status, uploaded brief, run status answer and cancelled run tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Each trial report carries `cleanupUnconfirmed`, which is true when Garden never confirmed that run had stopped. Set the manual workflow's **reset** input to false for a deploy and health check only.
 
-The uploaded brief task runs three times because the model words its answer differently each time. The issue status and cancelled run tasks run once. The cancellation task runs last and has up to 20 seconds to confirm cleanup. Every trial must pass: one failed or invalid trial fails the run. The GitHub run page shows a table with each task's verdict under that rule, its passed, failed and invalid trials, the slowest graded trial, and the time limit.
+The uploaded brief task runs three times because the model words its answer differently each time. The issue status, run status answer and cancelled run tasks run once. The cancellation task runs last and has up to 20 seconds to confirm cleanup. Every trial must pass: one failed or invalid trial fails the run. The GitHub run page shows a table with each task's verdict under that rule, its passed, failed and invalid trials, the slowest graded trial, and the time limit.
 
 | Limit | Value | Reason |
 | --- | --- | --- |
@@ -73,6 +73,8 @@ No limit stops Promptfoo in the middle of a trial, so each trial finishes its ow
 When a chat trial reaches its limit, the runner sends Garden a cancel and waits one poll interval for Garden to end the turn. If Garden does not end it, the cancel is unconfirmed and every later trial in that run is marked invalid, because earlier work may still be active.
 
 The uploaded brief grader first checks that the answer contains the expected owner and date, in an accepted date format, and no other written date. If that check passes, Jev grades whether both facts are plain, correct, and current. The grader requires model version `jev-1.13.0`. A score of `0.7` or higher passes. A score of `0.1` or lower fails. A score between those values makes the trial invalid with `grader_unsure`. Jev errors, invalid responses, or another model version make the trial invalid with `grader_unavailable`. Reports keep each Jev score and model version in the check details.
+
+The run status answer task cancels an issue run, asks about it in chat and compares the reply's `Run status:` line with the stored run. It uses no model grader. Its report names the kind of any internal ID the user could see, such as `run`, and never repeats the ID.
 
 ## Reset a trial
 
@@ -95,6 +97,7 @@ The deploy reads the `organization` table of the eval database and then migrates
 ## Gaps and follow-up
 
 - The first full nightly run on the dedicated target must verify every task report and sign-out.
+- The run status answer task has not run on the eval target yet. It does not notice reply text that contradicts a correct `Run status:` line, and it covers `cancelled` runs only.
 - The cancelled run task has not run on the eval target yet. If Garden loses the turn-complete event, its Workflow rechecks the turn only every 5 minutes, so a cancelled run can stay `running` past the deadline and fail the task.
 - The reset's dry run and first real run on the eval stack are manual. The URL guards refuse every host except the pinned eval ones, so no test can run the whole `reset.ts` end to end.
 - The end-to-end path where a pinned-host URL reaches a database with a non-eval workspace runs only on the real eval branch. Tests cover the workspace guard against a test Postgres.

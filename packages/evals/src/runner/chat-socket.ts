@@ -30,7 +30,7 @@ type ChatSocketInput = {
   runtimeKey: string
   sessionCookie: string
   prompt: string
-  documentContext: string
+  documentContext?: string
   deadlineAt: number
   /** How long to wait for Garden to end the turn after a cancel request. */
   cancelConfirmMs: number

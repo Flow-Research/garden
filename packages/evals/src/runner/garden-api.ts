@@ -6,6 +6,7 @@ import { GardenEvalError } from './errors.ts'
 
 const issueResponseSchema = z.object({
   id: z.string().uuid(),
+  identifier: z.string().min(1).optional(),
   workspace_id: z.string().uuid(),
   assignee_type: z.literal('agent'),
   assignee_id: z.string().uuid(),

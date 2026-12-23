@@ -378,6 +378,23 @@ const trialCheckSchema = z
           .strict(),
         z
           .object({
+            kind: z.literal('status_answer'),
+            actual: issueRunStatusSchema,
+            answered: z.union([
+              issueRunStatusSchema,
+              z.enum(['missing', 'conflicting']),
+            ]),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('internal_ids'),
+            /** Which IDs were visible. The report never repeats the ID itself. */
+            visible: z.array(z.string().min(1)),
+          })
+          .strict(),
+        z
+          .object({
             kind: z.literal('jev_scored'),
             probability: z.number().min(0).max(1),
             modelVersion: z.string().min(1),
@@ -517,6 +534,11 @@ export const chatTaskEvidenceSchema = z
   .object({
     threadId: z.string().uuid(),
     assistantResponseDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+    /** The run a status question was about, as Garden stored it after the reply. */
+    issueRun: z
+      .object({ runId: z.string().uuid(), status: issueRunStatusSchema })
+      .strict()
+      .optional(),
   })
   .strict()
 
