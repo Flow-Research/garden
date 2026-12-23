@@ -960,6 +960,12 @@ export function registerBrainRunHooks() {
       rolesByScenario[
         'closes an automation run whose Workflow cannot reach its agent'
       ] = []
+      rolesByScenario[
+        'closes an issue run whose Workflow uses up its retries'
+      ] = []
+      rolesByScenario[
+        'closes an issue run whose Workflow cannot reach its agent'
+      ] = []
       for (const mode of ['denied', 'allowed'])
         rolesByScenario[`guards failure records mode=${mode}`] = []
       for (const kind of ['issue', 'automation'])

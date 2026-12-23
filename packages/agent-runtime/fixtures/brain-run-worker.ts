@@ -270,6 +270,7 @@ export default {
         '/start',
         '/automation-start',
         '/automation-crash',
+        '/issue-crash',
         '/automation-turn',
         '/issue-turn',
         '/writeback-origin',
@@ -910,6 +911,20 @@ export default {
           __workflowName: 'RUN_WORKFLOW',
           kind: 'automation',
           runId: input.runId,
+        },
+      })
+      return Response.json({ started: input.runId })
+    }
+    if (url.pathname === '/issue-crash') {
+      await env.RUN_WORKFLOW.create({
+        id: input.runId,
+        params: {
+          __agentName: input.agentId,
+          __agentBinding: input.agentBinding ?? 'AgentDO',
+          __workflowName: 'RUN_WORKFLOW',
+          kind: 'issue',
+          runId: input.runId,
+          issueId: input.issueId,
         },
       })
       return Response.json({ started: input.runId })

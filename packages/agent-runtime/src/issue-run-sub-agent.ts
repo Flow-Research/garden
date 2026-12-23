@@ -17,12 +17,7 @@ import { hasToolCall, type ToolSet, type UIMessage } from 'ai'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
 import { and, asc, desc, eq, inArray } from 'drizzle-orm'
 import { classifyConnectorError } from '@garden/core/connectors/errors'
-import {
-  runFailure,
-  runFailureEventPayloadSchema,
-  toPublicRunFailure,
-  type RunFailure,
-} from '@garden/core/runs/failure'
+import { runFailure, type RunFailure } from '@garden/core/runs/failure'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import {
   GARDEN_ANALYTICS_EVENTS,
@@ -41,6 +36,7 @@ import {
 import type { IssueStatus } from '@garden/core/types/issue'
 import type { IssueRunStatus } from '@garden/core/types/issue-run'
 import * as schema from '@garden/db/schema'
+import { failIssueRun } from '@garden/server/issues/run-service'
 import issueInteractionSkillMarkdown from './skills/issue-interaction/SKILL.md?raw'
 import { createAskQuestionTool } from './agent-tools/ask-question'
 import { createAttachSourceBindingTool } from './agent-tools/attach-source-binding'
@@ -1818,75 +1814,18 @@ export class IssueRunSubAgent extends RunSubAgentBase<
     const runStateResult = await this.loadRunState(runId)
     if (runStateResult.isErr()) return Result.err(runStateResult.error)
 
-    const run = runStateResult.value
-    const db = this.getDb()
-    const now = new Date()
-
-    const writeResult = await Result.tryPromise({
-      try: async () =>
-        await db.transaction(async (tx) => {
-          const [failedRun] = await tx
-            .update(schema.issueRun)
-            .set({
-              status: 'failed',
-              error: failure.cause,
-              resultJson: {
-                resolution: 'failed',
-                failure: toPublicRunFailure(failure),
-              },
-              finishedAt: now,
-              updatedAt: now,
-            })
-            .where(
-              and(
-                eq(schema.issueRun.id, runId),
-                inArray(schema.issueRun.status, LIVE_RUN_STATUSES),
-              ),
-            )
-            .returning({ id: schema.issueRun.id })
-          if (!failedRun) return false
-
-          await tx
-            .update(schema.issue)
-            .set({ activeRunId: null, updatedAt: now })
-            .where(
-              and(
-                eq(schema.issue.id, run.issueId),
-                eq(schema.issue.activeRunId, run.runId),
-              ),
-            )
-          return true
-        }),
-      catch: (cause) => this.dbError('force close failed issue run', cause),
-    })
-    if (writeResult.isErr()) return Result.err(writeResult.error)
-    if (!writeResult.value) return Result.ok()
-
-    const eventDb = getIssueRunDb(this.env.HYPERDRIVE.connectionString)
-    const eventResult = await appendIssueRunEvent({
-      db: eventDb,
-      run,
-      eventType: 'issue_run:failed',
-      stream: 'system',
-      level: 'error',
-      message: 'Run failed',
-      payload: runFailureEventPayloadSchema.parse({
-        failure: toPublicRunFailure(failure),
-      }),
-    })
-    if (eventResult.isErr()) {
+    const closeResult = await failIssueRun(this.env, { runId, failure })
+    if (closeResult.isErr())
       return Result.err(
-        new IssueRunSubAgentError({
-          code: 'database_failed',
-          message: eventResult.error.message,
-          cause: eventResult.error,
-        }),
+        this.dbError('force close failed issue run', closeResult.error),
       )
-    }
+    if (!closeResult.value.closed) return Result.ok()
 
-    this.captureRunProduct(run, GARDEN_ANALYTICS_EVENTS.issueRunFailed, {
-      cause: failure.cause,
-    })
+    this.captureRunProduct(
+      runStateResult.value,
+      GARDEN_ANALYTICS_EVENTS.issueRunFailed,
+      { cause: failure.cause },
+    )
     return Result.ok()
   }
 

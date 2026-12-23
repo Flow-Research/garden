@@ -39,7 +39,7 @@ A run moves through these steps:
 
 9. **Hit the cap.** After 200 turns with no end, the Workflow reports `max_turns_exceeded`.
 
-10. **Close a crash.** `RunWorkflow` wraps the turn loop, `RunTurnsWorkflow`. When a step uses up its retries, or the SDK cannot reach the agent before the loop starts, the Workflow of an automation run marks the row `failed` through `failAutomationRun` in a last step, `run-failed`. That step writes to Postgres and does not call `AgentDO`, which may be what crashed. The Workflow then throws the original error, so the instance ends as errored. Issue runs do not have this step yet ([known gaps](../../reference/known-gaps.md)).
+10. **Close a crash.** `RunWorkflow` wraps the turn loop, `RunTurnsWorkflow`. When a step uses up its retries, or the SDK cannot reach the agent before the loop starts, the Workflow marks the row `failed` in a last step, `run-failed`, through `failIssueRun` or `failAutomationRun`. That step writes to Postgres and does not call `AgentDO`, which may be what crashed. The Workflow then throws the original error, so the instance ends as errored.
 
 ## Failure data stays typed at each boundary
 

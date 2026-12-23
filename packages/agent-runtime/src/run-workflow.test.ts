@@ -13,9 +13,14 @@ import {
 } from './decide-analysis-types'
 
 const mockFailAutomationRun = vi.hoisted(() => vi.fn())
+const mockFailIssueRun = vi.hoisted(() => vi.fn())
 
 vi.mock('@garden/server/automations/run-service', () => ({
   failAutomationRun: mockFailAutomationRun,
+}))
+
+vi.mock('@garden/server/issues/run-service', () => ({
+  failIssueRun: mockFailIssueRun,
 }))
 
 vi.mock('cloudflare:workers', () => ({ WorkflowEntrypoint: class {} }))
@@ -643,6 +648,7 @@ describe('RunWorkflow crash close', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     mockFailAutomationRun.mockReset()
+    mockFailIssueRun.mockReset()
   })
 
   it('closes an automation run with memory_limit and rethrows the same error', async () => {
@@ -695,20 +701,37 @@ describe('RunWorkflow crash close', () => {
     expect(mockFailAutomationRun).toHaveBeenCalledTimes(1)
   })
 
-  it('rethrows an issue error and does not close an automation run', async () => {
+  it('closes an issue run with its cause and rethrows the same error', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { workflow, step } = crashingWorkflow()
+    const error = new Error(
+      "Durable Object's isolate exceeded its memory limit and was reset.",
+    )
+    workflow.env.agent.executeRunTurn.mockRejectedValue(error)
+    mockFailIssueRun.mockResolvedValue(Result.ok({ closed: true }))
+
+    await expect(workflow.run(issueEvent, step)).rejects.toBe(error)
+    expect(mockFailIssueRun).toHaveBeenCalledTimes(1)
+    expect(mockFailIssueRun).toHaveBeenCalledWith(
+      workflow.env,
+      expect.objectContaining({
+        runId: 'run-1',
+        failure: expect.objectContaining({ cause: 'memory_limit' }),
+      }),
+    )
+    expect(mockFailAutomationRun).not.toHaveBeenCalled()
+  })
+
+  it('rethrows the original issue error when crash close returns an error', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const { workflow, step } = crashingWorkflow()
     const error = new Error('issue submit failed')
     workflow.env.agent.executeRunTurn.mockRejectedValue(error)
+    mockFailIssueRun.mockResolvedValue(
+      Result.err(new Error('database unavailable')),
+    )
 
-    await expect(
-      workflow.run(
-        {
-          payload: { kind: 'issue', runId: 'issue-run-1', issueId: 'issue-1' },
-        },
-        step,
-      ),
-    ).rejects.toBe(error)
-    expect(mockFailAutomationRun).not.toHaveBeenCalled()
+    await expect(workflow.run(issueEvent, step)).rejects.toBe(error)
+    expect(mockFailIssueRun).toHaveBeenCalledTimes(1)
   })
 })

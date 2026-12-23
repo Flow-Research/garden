@@ -37,7 +37,7 @@ When you assign an issue to an agent and start it, the work passes through four 
 
 Each agent gets at most one live run per issue. `startIssueRun` takes a Postgres advisory lock on the issue ID, then checks for a live run by the same agent before it inserts. A second start for that agent, from a double click, a retry, or another actor, returns `{ kind: 'already_running', runId }` with the existing run, and no second row or Workflow is created. A waiting run is resumed instead (`resumed`). The Workflow instance ID is the run ID, so retrying the runtime start for the same run cannot create a second instance. Different agents can each run on the same issue, for example after a comment mentions them.
 
-If the runtime start fails after the row is written, `markStartFailed` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed`. The timeline, active-run panel, Inbox, and chat transcript use the same failure cause and approved copy. They do not show raw runtime errors.
+If the runtime start fails after the row is written, `failIssueRun` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed` in one transaction. `RunWorkflow` uses the same function when a run crashes later: it writes to Postgres without calling the Agent Durable Object, which may be what crashed, then throws the original error so the Workflow instance shows as errored. The person sees why the run stopped and can start a new one. A run that had already ended is left as it is. The timeline, active-run panel, Inbox, and chat transcript use the same failure cause and approved copy. They do not show raw runtime errors.
 
 ## Failed runs show a cause and a next step
 

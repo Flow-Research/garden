@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import * as schema from '@garden/db/schema'
 import { HISTORY_UNVERIFIED_MESSAGES } from './brain-run-authority'
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import {
   registerBrainRunHooks,
   agentId,
@@ -392,6 +392,71 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         )
         .toBe('errored')
     }, 90_000)
+
+    for (const crash of [
+      'uses up its retries',
+      'cannot reach its agent',
+    ] as const)
+      it(`closes an issue run whose Workflow ${crash}`, async () => {
+        const input = await seedIssue('Crash close')
+        if (crash === 'uses up its retries')
+          await database!.db
+            .update(schema.agent)
+            .set({ permissions: null })
+            .where(eq(schema.agent.id, agentId))
+
+        const started = await harness!.fetch('/issue-crash', {
+          method: 'POST',
+          body: JSON.stringify(
+            crash === 'cannot reach its agent'
+              ? { ...input, agentBinding: 'MissingAgent' }
+              : input,
+          ),
+        })
+        expect(started.status).toBe(200)
+        await expect
+          .poll(
+            async () =>
+              (
+                await database!.db
+                  .select({
+                    status: schema.issueRun.status,
+                    activeRunId: schema.issue.activeRunId,
+                  })
+                  .from(schema.issueRun)
+                  .innerJoin(
+                    schema.issue,
+                    eq(schema.issue.id, schema.issueRun.issueId),
+                  )
+                  .where(eq(schema.issueRun.id, input.runId))
+              )[0],
+            { timeout: 60_000 },
+          )
+          .toEqual({ status: 'failed', activeRunId: null })
+        expect(
+          await database!.db
+            .select()
+            .from(schema.issueRunEvent)
+            .where(
+              and(
+                eq(schema.issueRunEvent.runId, input.runId),
+                eq(schema.issueRunEvent.eventType, 'issue_run:failed'),
+              ),
+            ),
+        ).toHaveLength(1)
+        await expect
+          .poll(
+            async () => {
+              const response = await harness!.fetch(
+                `/workflow-status?runId=${input.runId}`,
+              )
+              const status = (await response.json()) as { status: string }
+              return status.status
+            },
+            { timeout: 25_000 },
+          )
+          .toBe('errored')
+      }, 90_000)
 
     for (const kind of ['issue', 'automation'] as const)
       for (const state of kind === 'automation'
