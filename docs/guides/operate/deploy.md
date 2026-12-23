@@ -8,6 +8,14 @@ last_reviewed: 2026-12-07
 
 Garden deploys through Alchemy package scripts. Do not run `wrangler deploy` and do not write an ad hoc Wrangler config. For the full list of targets, resources, and triggers, see [Deploy targets](../../reference/deploy-targets.md).
 
+## Keep the Worker entry small
+
+The server build uses minification and ASCII output because the Worker keeps its source text in memory. V8 uses two-byte storage for text with characters above U+00FF, and the isolate has a 128 MB memory limit. Minification also reduces the source text held by the Worker. Class names stay in the output because the Agents SDK resolves sub-agents by `constructor.name`.
+
+CI checks the static import closure of `dist/server/index.js`. It reports each character above U+00FF with its file, line, column, code point, and context. If a character remains, change it in the source file. `charset: 'ascii'` does not escape tagged templates such as `String.raw`. The check also fails when an exported Worker class loses its name.
+
+Alchemy deploys build with the Vite config. Alchemy does not run this check, so CI is the gate.
+
 ## Choose a target
 
 - To test a change on a remote Worker, deploy `preview`. Use it unless you were asked to deploy dev or staging.
