@@ -23,8 +23,10 @@ synthetic fixtures, execution through Garden's user-facing APIs, evidence, and
 deterministic graders. The custom Promptfoo provider connects the two. It does
 not create a second agent runtime or move Garden's task rules into YAML.
 
-The current suite has two tasks: one issue-run status task and one chat task
-that answers from an uploaded project brief. The chat task uses a synthetic
+The current suite has three tasks: two issue-run tasks and one chat task that
+answers from an uploaded project brief. One issue-run task checks that a normal
+run succeeds. The other checks that a run that crashes before it starts is
+marked failed. The chat task uses a synthetic
 file and runs against a configured Garden deployment.
 
 ## Decision
@@ -231,11 +233,12 @@ record the target, workspace, agent, deadline, and poll interval. They never
 record the cookie or raw API responses.
 
 The deadline is the total trial budget. Each API request uses the remaining
-budget. A live run at the deadline is invalid. The runner requests cancellation
+budget. A live run at the deadline is invalid, except in the crash task, where
+a run that never started and never ended is the failure under test. The runner requests cancellation
 through the public API and keeps the run ID for follow-up. The invalid report
 names the run's last status at the deadline and, when Garden does not confirm
 that the run stopped, its last status after the cancel request. The cancellation
-request for an issue uses one poll interval. If the chat turn does not end
+request for an issue has its own limit, `ISSUE_RUN_CLEANUP_MS`. If the chat turn does not end
 cleanly, the report identifies the thread for follow-up.
 
 The first evidence adapter stores the run ID, issue ID, workspace ID, status,
@@ -244,9 +247,17 @@ from the same API route, but the status task does not need them. The adapter
 discards their payloads and text. Usage records model, provider, step count,
 token counts, and the time Garden recorded them when the API includes usage.
 
+The crash task, `durability.crashed-run-is-marked-failed`, asks the reset for an
+agent with no permissions. Garden's run authority refuses that agent, so the
+Workflow fails before the run starts. The task passes when Garden marks the run
+`failed`. It fails when the run stays live until the deadline or ends with
+another status. If the run succeeded, or has a start time, the crash did not
+happen and the trial is `invalid`. The task fails until Garden closes crashed
+issue runs; see [known gaps](../reference/known-gaps.md).
+
 Garden owns the run status. The eval runner reads that status instead of
 treating a closed browser request or stopped model stream as completion. If
-the deadline expires first, it records `invalid`. Missing required evidence
+the deadline expires first, it records `invalid`, except in the crash task. Missing required evidence
 means `invalid`; complete evidence that proves the wrong behavior means `failed`.
 
 ## Use three outcome classes
@@ -820,7 +831,7 @@ See the [eval environment](../concepts/features/eval-environment.md) for the dep
 
 ### Phase 3: build the first task bank
 
-The starter suite has one issue-run status task and one chat task. Expand it
+The starter suite has two issue-run tasks and one chat task. Expand it
 to cover more Garden agent tasks and add deterministic connector simulators.
 Run three trials for tasks with variable outcomes. Add a calibrated model
 grader only for groundedness, coverage, and response quality.

@@ -12,6 +12,7 @@ import { checkHelixMarker, checkResetTarget } from './reset-guards.ts'
 import {
   countPostgres,
   evalOwnerId,
+  isEvalSeed,
   lockReset,
   seedPostgres,
   wipePostgres,
@@ -30,6 +31,7 @@ function resetArguments() {
       'run-key': { type: 'string' },
       task: { type: 'string' },
       repeat: { type: 'string' },
+      seed: { type: 'string', default: 'default' },
     },
   })
   const repeat = Number(values.repeat)
@@ -47,8 +49,15 @@ function resetArguments() {
         'Pass --task <task-id> and --repeat <positive integer>, with an optional nonempty --run-key.',
     })
   }
+  if (!isEvalSeed(values.seed)) {
+    throw new EvalTargetRefused({
+      check: 'trial_seed',
+      message: '--seed does not name a known eval seed.',
+    })
+  }
   return {
     dryRun: values['dry-run'] === true,
+    seed: values.seed,
     trial: trialIdentity(runKey, values.task, repeat),
   }
 }
@@ -97,7 +106,7 @@ async function main() {
         }),
       )
       stage = 'trial arguments and credentials'
-      const { trial, dryRun } = resetArguments()
+      const { trial, dryRun, seed } = resetArguments()
       if (!pool) throw new Error('Eval database was not opened.')
       const db = drizzle(pool, { schema })
       const helix = new Client(target.helixUrl).withApiKey(
@@ -145,6 +154,7 @@ async function main() {
               slug: trial.workspaceSlug,
               agentId: trial.agentId,
               ownerMembership: 1,
+              seed,
             },
           }) + '\n',
         )
@@ -173,7 +183,7 @@ async function main() {
         }
 
         stage = 'seed Postgres'
-        await seedPostgres(tx, trial, owner)
+        await seedPostgres(tx, trial, owner, seed)
       })
 
       process.stdout.write(

@@ -23,10 +23,28 @@ import {
   type GardenIssueRunResponse,
 } from './garden-api.ts'
 
+/**
+ * How long the runner may spend stopping a run it gave up on. An unconfirmed
+ * stop skips every later trial, so this is longer than one poll interval. It
+ * must fit in `STEP_MARGIN_MS`, which `nightlyBudgetSchema` checks. The runner
+ * returns as soon as Garden confirms the stop.
+ */
+export const ISSUE_RUN_CLEANUP_MS = 20_000
+
 export type IssueRunRunnerConfig = EvalConfiguration & {
   sessionCookie: string
   fetch?: typeof fetch
   signal?: AbortSignal
+  cleanupMs?: number
+}
+
+/**
+ * A graded trial. `cleanupUnconfirmed` is separate from the verdict because a
+ * run that Garden never ends is a valid failure that can also still be live.
+ */
+export type IssueRunTaskResult = {
+  report: TrialReport
+  cleanupUnconfirmed: boolean
 }
 
 /**
@@ -52,31 +70,24 @@ export function createTrialIdentity(input: {
   })
 }
 
-/**
- * Polls Garden until the run reaches a terminal status or the configured eval
- * deadline. Before this runner, evals had no observation loop for the durable
- * issue-run lifecycle. References: `GET /api/runs/$id` and
- * `issueRunStatusSchema`.
- */
-async function waitForIssueRun(input: {
+type IssueRunTarget = {
   api: ReturnType<typeof createGardenApiClient>
   issueId: string
   runId: string
   workspaceId: string
   deadlineAt: number
-  pollIntervalMs: number
-}): Promise<Result<GardenIssueRunResponse, GardenEvalError>> {
-  const getRun = () =>
-    input.api
-      .getIssueRun({
-        issueId: input.issueId,
-        runId: input.runId,
-        deadlineAt: input.deadlineAt,
-      })
-      .then((result) => result.andThen(checkRunIdentity))
-  const checkRunIdentity = (
-    observed: GardenIssueRunResponse,
-  ): Result<GardenIssueRunResponse, GardenEvalError> =>
+}
+
+/** Reads one run and refuses a run from another issue or workspace. */
+async function readIssueRun(
+  input: IssueRunTarget,
+): Promise<Result<GardenIssueRunResponse, GardenEvalError>> {
+  const result = await input.api.getIssueRun({
+    issueId: input.issueId,
+    runId: input.runId,
+    deadlineAt: input.deadlineAt,
+  })
+  return result.andThen((observed) =>
     observed.run.id === input.runId &&
     observed.run.issue_id === input.issueId &&
     observed.run.workspace_id === input.workspaceId
@@ -91,7 +102,19 @@ async function waitForIssueRun(input: {
             issueId: input.issueId,
             runId: input.runId,
           }),
-        )
+        ),
+  )
+}
+
+/**
+ * Polls Garden until the run reaches a terminal status or the configured eval
+ * deadline. Before this runner, evals had no observation loop for the durable
+ * issue-run lifecycle. References: `GET /api/runs/$id` and
+ * `issueRunStatusSchema`.
+ */
+async function waitForIssueRun(
+  input: IssueRunTarget & { pollIntervalMs: number },
+): Promise<Result<GardenIssueRunResponse, GardenEvalError>> {
   const deadlineReached = (status: IssueRunStatus) =>
     new GardenEvalError({
       stage: 'evidence_collection',
@@ -104,7 +127,7 @@ async function waitForIssueRun(input: {
     })
 
   return Result.gen(async function* () {
-    let observed = yield* Result.await(getRun())
+    let observed = yield* Result.await(readIssueRun(input))
 
     while (
       !isTerminalRunStatus(observed.run.status) &&
@@ -121,7 +144,7 @@ async function waitForIssueRun(input: {
       // error carries the status from the last verified poll.
       const lastStatus = observed.run.status
       observed = yield* Result.await(
-        getRun().then((result) =>
+        readIssueRun(input).then((result) =>
           result.mapError((error) =>
             error.code === 'deadline_reached'
               ? deadlineReached(lastStatus)
@@ -162,6 +185,35 @@ function isTerminalRunStatus(status: IssueRunStatus) {
   }
 }
 
+type StopOutcome = { confirmed: boolean; lastStatus?: IssueRunStatus }
+
+/**
+ * Cancels a run the runner gave up on and waits until Garden stores a terminal
+ * status. The cancel endpoint only sees live runs, so a run that ends at the
+ * same time can return 404; the run itself is the proof that it stopped.
+ */
+async function stopIssueRun(
+  input: IssueRunTarget & { pollIntervalMs: number },
+): Promise<StopOutcome> {
+  const startedAt = Date.now()
+  const budgetMs = input.deadlineAt - startedAt
+  await input.api.cancelIssueRun({
+    issueId: input.issueId,
+    deadlineAt: startedAt + Math.max(1, Math.floor(budgetMs / 2)),
+  })
+  const terminal = await waitForIssueRun({
+    ...input,
+    pollIntervalMs: Math.max(
+      1,
+      Math.min(input.pollIntervalMs, Math.floor(budgetMs / 4)),
+    ),
+  })
+  return terminal.match<StopOutcome>({
+    ok: () => ({ confirmed: true }),
+    err: (error) => ({ confirmed: false, lastStatus: error.runStatus }),
+  })
+}
+
 /**
  * Runs one status task through Garden's authenticated issue API. Before this
  * function, the package only described tasks and evidence. References:
@@ -171,7 +223,7 @@ export async function runIssueRunTask(input: {
   task: TaskDefinition
   identity: TrialIdentity
   config: IssueRunRunnerConfig
-}): Promise<Result<TrialReport, GardenEvalError>> {
+}): Promise<Result<IssueRunTaskResult, GardenEvalError>> {
   return Result.gen(async function* () {
     const task: PreparedIssueRunTask = yield* Result.await(
       Promise.resolve(prepareIssueRunTask(input.task)),
@@ -193,6 +245,7 @@ export async function runIssueRunTask(input: {
       sessionCookie,
       fetch: fetchOverride,
       signal,
+      cleanupMs = ISSUE_RUN_CLEANUP_MS,
       ...publicConfig
     } = input.config
     const configuration = evalConfigurationSchema.safeParse(publicConfig)
@@ -274,58 +327,71 @@ export async function runIssueRunTask(input: {
       )
     }
 
-    const observedResult = await waitForIssueRun({
-      api,
+    const target = {
       issueId: issue.id,
       runId: start.runId,
       workspaceId: safeConfiguration.workspaceId,
-      deadlineAt,
-      pollIntervalMs: input.config.pollIntervalMs,
-    })
+      pollIntervalMs: safeConfiguration.pollIntervalMs,
+    }
+    const observedResult = await waitForIssueRun({ ...target, api, deadlineAt })
+    let lateRun: GardenIssueRunResponse | undefined
+    let cleanupUnconfirmed = false
     if (observedResult.isErr()) {
       // Cleanup has its own short deadline even if the eval step has aborted.
-      const cleanupApi = createGardenApiClient({
-        ...safeConfiguration,
-        sessionCookie,
-        fetch: fetchOverride?.bind(input.config),
-      })
-      const cleanupStarted = Date.now()
-      const cleanupBudget = safeConfiguration.pollIntervalMs
-      await cleanupApi.cancelIssueRun({
-        issueId: issue.id,
-        deadlineAt: cleanupStarted + Math.max(1, Math.floor(cleanupBudget / 2)),
-      })
-      // The cancel endpoint only sees live runs. A concurrent completion can
-      // return 404, so confirm the known run's terminal state independently.
-      const terminal = await waitForIssueRun({
-        api: cleanupApi,
-        issueId: issue.id,
-        runId: start.runId,
-        workspaceId: safeConfiguration.workspaceId,
-        deadlineAt: cleanupStarted + cleanupBudget,
-        pollIntervalMs: Math.max(1, Math.floor(cleanupBudget / 4)),
-      })
-      if (terminal.isErr()) {
-        const cleanupStatus = terminal.error.runStatus
-        return Result.err(
-          new GardenEvalError({
-            stage: observedResult.error.stage,
-            code: observedResult.error.code,
-            message:
-              observedResult.error.message +
-              (cleanupStatus
-                ? ` Garden did not confirm the issue run had stopped; its last status after cancel was ${cleanupStatus}.`
-                : ' Garden did not confirm the issue run had stopped.'),
-            cleanupUnconfirmed: true,
-            invalidReason: observedResult.error.invalidReason,
-            issueId: issue.id,
-            runId: start.runId,
-            runStatus: cleanupStatus ?? observedResult.error.runStatus,
-          }),
-        )
+      const cleanup = {
+        ...target,
+        api: createGardenApiClient({
+          ...safeConfiguration,
+          sessionCookie,
+          fetch: fetchOverride?.bind(input.config),
+        }),
+        deadlineAt: Date.now() + Math.max(1, cleanupMs),
+      }
+      // A crash task grades a run that never ended. Read it again after the
+      // deadline and before the cancel, so the verdict uses a current status.
+      // A run that started did not crash, so it stays a missing-evidence error.
+      if (
+        task.expectsCrash &&
+        observedResult.error.code === 'deadline_reached' &&
+        !signal?.aborted
+      ) {
+        const reread = await readIssueRun({
+          ...cleanup,
+          deadlineAt: Date.now() + Math.max(1, Math.floor(cleanupMs / 4)),
+        })
+        lateRun = reread.match({
+          ok: (observed) =>
+            observed.run.started_at === null ||
+            isTerminalRunStatus(observed.run.status)
+              ? observed
+              : undefined,
+          err: () => undefined,
+        })
+      }
+      if (!lateRun || !isTerminalRunStatus(lateRun.run.status)) {
+        const stopped = await stopIssueRun(cleanup)
+        cleanupUnconfirmed = !stopped.confirmed
+        if (!lateRun && cleanupUnconfirmed) {
+          return Result.err(
+            new GardenEvalError({
+              stage: observedResult.error.stage,
+              code: observedResult.error.code,
+              message:
+                observedResult.error.message +
+                (stopped.lastStatus
+                  ? ` Garden did not confirm the issue run had stopped; its last status after cancel was ${stopped.lastStatus}.`
+                  : ' Garden did not confirm the issue run had stopped.'),
+              cleanupUnconfirmed: true,
+              invalidReason: observedResult.error.invalidReason,
+              issueId: issue.id,
+              runId: start.runId,
+              runStatus: stopped.lastStatus ?? observedResult.error.runStatus,
+            }),
+          )
+        }
       }
     }
-    const observed = yield* observedResult
+    const observed = lateRun ?? (yield* observedResult)
     const evidence = createIssueRunEvidence({
       identity: input.identity,
       requiredSources: ['issue_run'],
@@ -344,7 +410,7 @@ export async function runIssueRunTask(input: {
       ),
     )
 
-    return Result.ok(report)
+    return Result.ok({ report, cleanupUnconfirmed })
   })
 }
 

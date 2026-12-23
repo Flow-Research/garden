@@ -3,6 +3,9 @@ import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Result } from 'better-result'
+import { chatEvalTasks } from '../examples/chat-tasks.ts'
+import { issueRunEvalTasks } from '../examples/issue-run-task.ts'
+import type { TaskDefinition } from '../index.ts'
 import {
   nightlyBudgetSchema,
   nightlyTestVarsSchema,
@@ -13,6 +16,27 @@ import { runResetProcess } from './reset-process.ts'
 type HookContext = { test: { vars?: Record<string, unknown> } }
 
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
+
+/** Builds the reset command, with the starting state the task asks for. */
+export function resetCommand(input: {
+  task: TaskDefinition
+  runKey: string
+  repeat: number
+}) {
+  const { seed } = input.task.fixture
+  return [
+    '--import',
+    'tsx',
+    'packages/eval-fixtures/src/reset.ts',
+    '--run-key',
+    input.runKey,
+    '--task',
+    input.task.taskId,
+    '--repeat',
+    String(input.repeat),
+    ...(seed ? ['--seed', seed] : []),
+  ]
+}
 
 /** Returns per-trial reset evidence or a reportable failure without throwing into Promptfoo. */
 export async function beforeEach({ test }: HookContext) {
@@ -34,6 +58,9 @@ export async function beforeEach({ test }: HookContext) {
     return failure('Nightly reset setup or deadlines are invalid.')
   }
   const taskId = parsed.data.taskId
+  const task =
+    chatEvalTasks.get(taskId)?.definition ?? issueRunEvalTasks.get(taskId)
+  if (!task) return failure('Promptfoo named an unknown Garden task.')
   const lock = resolve(runDir, 'reset-active')
   const poison = resolve(runDir, 'reset-poisoned')
   const provider = resolve(runDir, 'provider-active')
@@ -68,17 +95,7 @@ export async function beforeEach({ test }: HookContext) {
       await writeFile(repeatsFile, String(repeat))
       const reset = await runResetProcess({
         cwd: repoRoot,
-        args: [
-          '--import',
-          'tsx',
-          'packages/eval-fixtures/src/reset.ts',
-          '--run-key',
-          runKey,
-          '--task',
-          taskId,
-          '--repeat',
-          String(repeat),
-        ],
+        args: resetCommand({ task, runKey, repeat }),
         deadlineMs: budget.data.EVAL_RESET_DEADLINE_MS,
       })
       if (reset.kind === 'unconfirmed') {

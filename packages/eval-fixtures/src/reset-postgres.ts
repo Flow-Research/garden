@@ -1,6 +1,6 @@
 import { schema, type GardenDatabase } from '@garden/db'
 import { DEFAULT_AGENT_PERMISSIONS } from '@garden/core/agents/permissions'
-import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import { EvalTargetRefused } from './database-identity.ts'
 import type { trialIdentity } from './trial-identity.ts'
 import {
@@ -13,6 +13,22 @@ type ResetTransaction = Parameters<
 >[0]
 type ResetDatabase = GardenDatabase | ResetTransaction
 type Trial = ReturnType<typeof trialIdentity>
+
+/**
+ * The starting states a task can ask the reset for, by agent permissions.
+ * Garden's run authority refuses null permissions, so
+ * `agent_without_permissions` makes every issue run crash before it starts.
+ */
+const seedPermissions = {
+  default: DEFAULT_AGENT_PERMISSIONS,
+  agent_without_permissions: null,
+}
+
+export type EvalSeed = keyof typeof seedPermissions
+
+export function isEvalSeed(value: string): value is EvalSeed {
+  return Object.hasOwn(seedPermissions, value)
+}
 
 const evalSlug = or(
   eq(schema.organization.slug, EVAL_WORKSPACE_SLUG),
@@ -173,12 +189,14 @@ export async function wipePostgres(tx: ResetTransaction) {
   await tx.delete(schema.organization).where(evalSlug)
 }
 
-/** Seeds a trial workspace and verifies its owner and default agent. */
+/** Seeds a trial workspace and verifies its owner and agent for the seed. */
 export async function seedPostgres(
   tx: ResetTransaction,
   trial: Trial,
   ownerId: string,
+  seed: EvalSeed = 'default',
 ) {
+  const permissions = seedPermissions[seed]
   await tx.insert(schema.organization).values({
     id: trial.workspaceId,
     slug: trial.workspaceSlug,
@@ -196,7 +214,7 @@ export async function seedPostgres(
     hostName: trial.agentId,
     name: 'Garden Eval Agent',
     isDefault: true,
-    permissions: DEFAULT_AGENT_PERMISSIONS,
+    permissions,
   })
 
   const owners = await tx.$count(
@@ -214,7 +232,9 @@ export async function seedPostgres(
       eq(schema.agent.ownerUserId, ownerId),
       eq(schema.agent.id, trial.agentId),
       eq(schema.agent.isDefault, true),
-      eq(schema.agent.permissions, DEFAULT_AGENT_PERMISSIONS),
+      permissions === null
+        ? isNull(schema.agent.permissions)
+        : eq(schema.agent.permissions, permissions),
     ),
   )
   const counts = await countPostgres(tx)

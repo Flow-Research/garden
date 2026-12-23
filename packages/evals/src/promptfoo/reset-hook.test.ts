@@ -3,7 +3,23 @@ import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it } from 'node:test'
-import { beforeEach } from './reset-hook.ts'
+import {
+  crashedIssueRunTask,
+  issueRunTaskExample,
+} from '../examples/issue-run-task.ts'
+import { beforeEach, resetCommand } from './reset-hook.ts'
+
+it('asks the reset for a seed only when the task names one', () => {
+  const trial = { runKey: 'synthetic-1', repeat: 1 }
+  assert.deepEqual(
+    resetCommand({ ...trial, task: crashedIssueRunTask }).slice(-4),
+    ['--repeat', '1', '--seed', 'agent_without_permissions'],
+  )
+  assert.equal(
+    resetCommand({ ...trial, task: issueRunTaskExample }).includes('--seed'),
+    false,
+  )
+})
 
 it('poisons the rest of the run if an earlier provider is still active', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'garden-nightly-hook-'))

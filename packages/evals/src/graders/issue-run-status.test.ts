@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
-import { issueRunTaskExample } from '../examples/issue-run-task.ts'
+import {
+  crashedIssueRunTask,
+  issueRunTaskExample,
+} from '../examples/issue-run-task.ts'
 import { createIssueRunEvidence } from '../evidence/issue-run.ts'
 import { evalConfigurationSchema, type IssueRunStatus } from '../index.ts'
 import type { GardenIssueRunResponse } from '../runner/garden-api.ts'
@@ -40,8 +43,11 @@ it('uses private transport settings only when checking the eval target', async (
   assert.equal(result.isErr() && result.error.code, 'invalid_eval_workspace')
 })
 
-function grade(status: IssueRunStatus) {
-  const prepared = prepareIssueRunTask(issueRunTaskExample).match({
+function grade(
+  status: IssueRunStatus,
+  { task = issueRunTaskExample, started = true } = {},
+) {
+  const prepared = prepareIssueRunTask(task).match({
     ok: (value) => value,
     err: (error) => assert.fail(error.message),
   })
@@ -52,7 +58,7 @@ function grade(status: IssueRunStatus) {
     workspace_id: workspaceId,
     status,
     usage: null,
-    started_at: now,
+    started_at: started ? now : null,
     finished_at: status === 'running' ? null : now,
     created_at: now,
     updated_at: now,
@@ -95,4 +101,48 @@ it('grades terminal issue runs from their stored status', () => {
     }),
     'failed',
   )
+})
+
+for (const [status, outcome] of [
+  ['failed', 'passed'],
+  ['queued', 'failed'],
+  ['running', 'failed'],
+  ['cancelled', 'failed'],
+  ['blocked', 'failed'],
+] as const) {
+  it(`grades a crashed run that ends as ${status} as ${outcome}`, () => {
+    const result = grade(status, { task: crashedIssueRunTask, started: false })
+    assert.equal(
+      result.match({
+        ok: (report) => report.outcome,
+        err: (error) => assert.fail(error.message),
+      }),
+      outcome,
+    )
+  })
+}
+
+for (const run of [
+  { status: 'succeeded', started: false },
+  { status: 'failed', started: true },
+] as const) {
+  it(`refuses to grade a crash that did not happen: ${run.status}, started ${run.started}`, () => {
+    const result = grade(run.status, {
+      task: crashedIssueRunTask,
+      started: run.started,
+    })
+    assert.equal(result.isErr() && result.error.code, 'crash_not_triggered')
+    assert.equal(
+      result.isErr() && result.error.invalidReason,
+      'fixture_setup_failed',
+    )
+  })
+}
+
+it('refuses a crash fixture that does not ask for the crash seed', () => {
+  const result = prepareIssueRunTask({
+    ...crashedIssueRunTask,
+    fixture: { ...crashedIssueRunTask.fixture, seed: undefined },
+  })
+  assert.equal(result.isErr(), true)
 })

@@ -77,6 +77,12 @@ export const taskDefinitionSchema = z
       .object({
         fixtureId: z.string().min(1),
         version: z.number().int().positive(),
+        /**
+         * The state the reset seeds before the trial. Omit it for the default
+         * agent. `packages/eval-fixtures/src/reset-postgres.ts` owns the seeds
+         * and refuses a name it does not know.
+         */
+        seed: z.enum(['agent_without_permissions']).optional(),
       })
       .strict(),
     title: z.string().min(1),

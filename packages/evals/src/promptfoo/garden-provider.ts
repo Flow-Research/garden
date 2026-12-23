@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { Result } from 'better-result'
 import { z } from 'zod'
 import { chatEvalTasks } from '../examples/chat-tasks.ts'
-import { issueRunTaskExample } from '../examples/issue-run-task.ts'
+import { issueRunEvalTasks } from '../examples/issue-run-task.ts'
 import { evalConfigurationSchema } from '../index.ts'
 import {
   createInvalidChatTrialReport,
@@ -53,8 +53,7 @@ export default class GardenProvider {
     if (typeof vars.resetError === 'string')
       return invalid(vars.resetError, taskId)
     const chat = taskId ? chatEvalTasks.get(taskId) : undefined
-    const issue =
-      taskId === issueRunTaskExample.taskId ? issueRunTaskExample : undefined
+    const issue = taskId ? issueRunEvalTasks.get(taskId) : undefined
     const task = chat?.definition ?? issue
     if (!task) return invalid('Promptfoo named an unknown Garden task.')
     const receipt = resetReceiptSchema.safeParse({
@@ -133,7 +132,11 @@ export default class GardenProvider {
               }),
             })
           : (await runIssueRunTask({ task, identity, config })).match({
-              ok: (report) => ({ report, output: '', unconfirmed: false }),
+              ok: ({ report, cleanupUnconfirmed }) => ({
+                report,
+                output: '',
+                unconfirmed: cleanupUnconfirmed,
+              }),
               err: (error) => ({
                 report: createInvalidTrialReport({
                   identity,

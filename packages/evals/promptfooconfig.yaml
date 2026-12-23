@@ -18,6 +18,12 @@ tests:
     vars:
       taskId: durability.issue-run-status-succeeds
 
+  # Keep this task last. If Garden does not confirm that a crashed run stopped,
+  # every later trial in the run is skipped.
+  - description: Report an issue run that crashes before it starts
+    vars:
+      taskId: durability.crashed-run-is-marked-failed
+
 defaultTest:
   assert:
     - type: javascript

@@ -3,7 +3,7 @@ title: Eval environment
 description: The isolated eval deploy target that Garden's evals run against, and the checks that keep it apart from dev and staging.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-23
 ---
 
 Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Flow-Research/garden/blob/dev/docs/specs/eval-copy.md). Decision: [Isolated eval deploy target](../../decisions/2026-12-eval-deploy-target.md).
@@ -12,7 +12,7 @@ Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Fl
 
 Garden's evals give Garden real tasks through its public APIs and score the results. They run against `garden-eval`, a fourth deploy target with its own Worker, Cloudflare resources, Neon branch and Helix stack. A maintainer deploys the current `dev` commit to it from the **Evals** GitHub Actions workflow.
 
-The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The seeded agent receives `DEFAULT_AGENT_PERMISSIONS`, matching agents created by the app, and the reset verifies that value. The nightly workflow calls this command before each trial.
+The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The seeded agent receives `DEFAULT_AGENT_PERMISSIONS`, matching agents created by the app, and the reset verifies that value. A task can name another starting state with `--seed`. The only other seed is `agent_without_permissions`, which makes an issue run crash before it starts. The nightly workflow calls this command before each trial.
 
 Reset refusals report the failed check and a classified cause. The classifier does not include raw Helix errors because their messages and details can include the Helix URL. The database check retries connection failures up to two times. The Helix marker read retries network failures and HTTP 429 or 5xx responses up to two times. Each retry waits 500 ms. Authentication failures and other safety refusals stop without a retry.
 
@@ -31,7 +31,7 @@ In scope:
 
 - the `eval` entry in `deploy-targets.mjs` and `helixEnvForTarget`;
 - `pnpm deploy:eval` and its guards;
-- the scheduled and manual **Evals** workflow, with a health check and a report for both tasks;
+- the scheduled and manual **Evals** workflow, with a health check and a report for every task;
 - the database checks, Helix marker, and per-trial reset and minimal seed.
 
 Out of scope here, and specified in the spec:
@@ -56,7 +56,7 @@ Out of scope here, and specified in the spec:
 
 ## Run the nightly suite
 
-**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Set the manual workflow's **reset** input to false for a deploy and health check only.
+**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the uploaded brief, issue status and crashed run tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Set the manual workflow's **reset** input to false for a deploy and health check only.
 
 The uploaded brief grader first checks that the answer contains the expected owner and date, in an accepted date format, and no other written date. If that check passes, Jev grades whether both facts are plain, correct, and current. The grader requires model version `jev-1.13.0`. A score of `0.7` or higher passes. A score of `0.1` or lower fails. A score between those values makes the trial invalid with `grader_unsure`. Jev errors, invalid responses, or another model version make the trial invalid with `grader_unavailable`. Reports keep each Jev score and model version in the check details.
 
@@ -80,6 +80,7 @@ The deploy reads the `organization` table of the eval database and then migrates
 
 ## Gaps and follow-up
 
-- The first full nightly run on the dedicated target must verify both task reports and sign-out.
+- The first full nightly run on the dedicated target must verify every task report and sign-out.
+- The crashed run task fails until Garden closes issue runs whose Workflow fails. See [known gaps](../../reference/known-gaps.md). It runs last because an unconfirmed cleanup skips every later trial.
 - The reset's dry run and first real run on the eval stack are manual. The URL guards refuse every host except the pinned eval ones, so no test can run the whole `reset.ts` end to end.
 - The end-to-end path where a pinned-host URL reaches a database with a non-eval workspace runs only on the real eval branch. Tests cover the workspace guard against a test Postgres.

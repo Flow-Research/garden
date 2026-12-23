@@ -10,6 +10,7 @@ import { expect, it } from 'vitest'
 import {
   countPostgres,
   evalOwnerId,
+  isEvalSeed,
   lockReset,
   seedPostgres,
   wipePostgres,
@@ -193,6 +194,47 @@ it('repeats the reset without changing counts, trial IDs or the eval account', a
       await db.$count(schema.account, eq(schema.account.id, account.id)),
     ).toBe(1)
   })().finally(cleanup)
+})
+
+it('seeds an agent without permissions only when a trial asks for it', async () => {
+  const { db, cleanup } = await startTestDb()
+  await (async () => {
+    const [user] = await db
+      .insert(schema.user)
+      .values({ email: 'garden-eval@example.test' })
+      .returning()
+    if (!user) throw new Error('missing eval user')
+    const crash = trialIdentity('42-1', 'durability.crash', 1)
+    await db.transaction((tx) =>
+      seedPostgres(tx, crash, user.id, 'agent_without_permissions'),
+    )
+    const readAgents = () =>
+      db
+        .select({ id: schema.agent.id, permissions: schema.agent.permissions })
+        .from(schema.agent)
+    const [crashAgent] = await readAgents()
+    expect(crashAgent).toEqual({ id: crash.agentId, permissions: null })
+    // The run authority parses permissions the same way and refuses this agent.
+    expect(
+      AgentPermissionsSchema.safeParse(crashAgent?.permissions).success,
+    ).toBe(false)
+
+    const next = trialIdentity('42-1', 'answers.brief', 1)
+    await db.transaction(async (tx) => {
+      await wipePostgres(tx)
+      await seedPostgres(tx, next, user.id)
+    })
+    expect(await readAgents()).toEqual([
+      { id: next.agentId, permissions: DEFAULT_AGENT_PERMISSIONS },
+    ])
+  })().finally(cleanup)
+})
+
+it('accepts only the seeds it defines', () => {
+  expect(isEvalSeed('default')).toBe(true)
+  expect(isEvalSeed('agent_without_permissions')).toBe(true)
+  expect(isEvalSeed('toString')).toBe(false)
+  expect(isEvalSeed('')).toBe(false)
 })
 
 /**
