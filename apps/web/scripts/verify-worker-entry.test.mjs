@@ -66,6 +66,24 @@ test('a class that lost its name fails, even when its export alias is right', ()
   assert.throws(() => verify('renamed', files), /lost their name: AgentDO/)
 })
 
+test('an unrelated class with the right name does not hide a lost one', () => {
+  const files = {
+    'index.js':
+      'class AgentDO{}class a{}new AgentDO;export{a as AgentDO,a as CodemodeRuntime};',
+  }
+  assert.throws(() => verify('unrelated', files), /lost their name: AgentDO/)
+})
+
+test('a class is found through imports and re-exports', () => {
+  const files = {
+    'index.js':
+      'import{t as e}from"./a.js";export{e as AgentDO,e as CodemodeRuntime};',
+    'a.js': 'export{n as t}from"./b.js"',
+    'b.js': 'var r=class AgentDO{};export{r as n}',
+  }
+  assert.equal(verify('imported', files).files, 3)
+})
+
 test('a renamed class passes when the bundler restores its name', () => {
   const files = {
     'index.js':
