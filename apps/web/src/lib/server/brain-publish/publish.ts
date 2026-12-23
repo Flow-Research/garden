@@ -9,6 +9,7 @@ import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import { archiveInboxItemsByKey } from '@garden/db/inbox'
 import { lockNotesFile } from '@garden/db/runtime'
 import { schema, type Db } from '@/lib/server/db'
+import { failureFields } from '../meeting-source/failure-fields'
 import {
   DeletedDecisionLinks,
   decisionWasPublished,
@@ -147,6 +148,18 @@ export const publishApprovedProposal = async ({
       failure instanceof DeletedDecisionLinks ? failure : undefined
     const retry = retryable(failure)
     const published = Exit.isSuccess(exit)
+    if (failure) {
+      console.warn(
+        JSON.stringify({
+          event: 'brain_proposal_publish_failed',
+          jobId,
+          proposalId: proposal.id,
+          attempt: row.attempts,
+          willRetry: retry,
+          ...failureFields(failure),
+        }),
+      )
+    }
     await tx
       .update(job)
       .set({
