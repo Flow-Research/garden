@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, sql } from 'drizzle-orm'
 import { Cause, Effect, Exit } from 'effect'
 import { HttpClientError } from 'effect/unstable/http'
 import type { BrainShape } from '@garden/brain/services/brain'
@@ -8,7 +8,11 @@ import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import { archiveInboxItemsByKey } from '@garden/db/inbox'
 import { lockNotesFile } from '@garden/db/runtime'
 import { schema, type Db } from '@/lib/server/db'
-import { dispatchPublication, publishers } from './publishers'
+import {
+  decisionWasPublished,
+  dispatchPublication,
+  publishers,
+} from './publishers'
 
 type PublishInput = {
   db: Db
@@ -63,6 +67,7 @@ export const publishApprovedProposal = async ({
       .select({
         proposal: proposals,
         operationKey: job.operationKey,
+        attempts: job.attempts,
         approvedVersion: job.approvedVersion,
       })
       .from(job)
@@ -80,7 +85,7 @@ export const publishApprovedProposal = async ({
           eq(job.leaseToken, leaseToken),
           gt(job.leaseUntil, sql`now()`),
           eq(proposals.reviewVersion, job.approvedVersion),
-          eq(proposals.status, 'approved'),
+          inArray(proposals.status, ['approved', 'superseded']),
           eq(proposals.approvedVersion, job.approvedVersion),
         ),
       )
@@ -106,6 +111,16 @@ export const publishApprovedProposal = async ({
         : []
     const exit = await Effect.runPromiseExit(
       Effect.gen(function* () {
+        // A lost response or a rolled-back transaction can leave an indexed
+        // decision behind. A retired job may only confirm that earlier write.
+        if (
+          proposal.proposalType === 'decision' &&
+          row.attempts > 1 &&
+          (yield* decisionWasPublished(brain, proposal))
+        )
+          return
+        if (proposal.status !== 'approved')
+          return yield* Effect.fail(new Error('Decision was superseded'))
         if (!membership || !decidedBy || !decidedAt)
           return yield* Effect.fail(new Error('The approver is unavailable'))
         if (proposal.proposalType === 'knowledge')
@@ -145,7 +160,11 @@ export const publishApprovedProposal = async ({
       .where(and(eq(job.id, jobId), eq(job.leaseToken, leaseToken)))
     await tx
       .update(proposals)
-      .set({ publishStatus: published ? 'published' : 'failed' })
+      .set(
+        published
+          ? { status: 'approved', publishStatus: 'published' }
+          : { publishStatus: 'failed' },
+      )
       .where(eq(proposals.id, proposal.id))
     if (published)
       await archiveInboxItemsByKey({

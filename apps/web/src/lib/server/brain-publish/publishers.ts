@@ -1,5 +1,6 @@
 import { DateTime, Effect } from 'effect'
 import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
+import { WriteConflict } from '@garden/brain/errors'
 import type { ScopeViewer } from '@garden/brain/domain/scope'
 import type { BrainShape } from '@garden/brain/services/brain'
 import type { Db, schema } from '@/lib/server/db'
@@ -23,6 +24,32 @@ type Approval<K extends string> = Review<K> & {
   decidedBy: string
   decidedAt: Date
 }
+
+/** Only the conditional final write indexes the claim with its human approval. */
+export const decisionWasPublished = (brain: BrainShape, proposal: Row) =>
+  brain
+    .readNoteByCanonicalKey({
+      tenantId: WorkspaceId.make(proposal.workspaceId),
+      type: 'decision',
+      key: proposal.id,
+      canonicalType: 'brain_write_proposal',
+    })
+    .pipe(
+      Effect.map((item) =>
+        Boolean(
+          item?.indexed &&
+          item.body === proposal.claim &&
+          item.origin.actor._tag === 'Human' &&
+          item.origin.actor.userId === proposal.decidedBy &&
+          DateTime.toEpochMillis(item.origin.at) ===
+            proposal.decidedAt?.getTime(),
+        ),
+      ),
+      Effect.mapError(
+        () =>
+          new WriteConflict({ message: 'Decision publication is unconfirmed' }),
+      ),
+    )
 
 /** Each destination owns its permissions and writes. Review, evidence and job leases are shared. */
 export type PublisherRegistry<K extends string = Destination> = {
@@ -82,23 +109,33 @@ export const publishers: PublisherRegistry = {
             actor,
           })
         }
-        yield* brain.addText({
-          ...identity,
-          actor,
-          scope: source.scope,
-          body: proposal.claim,
-          label: proposal.claim.slice(0, 80),
-          publishDecision: {
-            id: decision.id,
-            approvedAt: decidedAt,
-            meetingId: source.meeting.id,
-            meetingRevision: source.meeting.revision,
-            documentId: source.document.id,
-            documentRevision: source.documentRevision,
-            decidedByItemId,
-            aboutProjectItemId,
-          },
-        })
+        yield* brain
+          .addText({
+            ...identity,
+            actor,
+            scope: source.scope,
+            body: proposal.claim,
+            label: proposal.claim.slice(0, 80),
+            publishDecision: {
+              id: decision.id,
+              approvedAt: decidedAt,
+              meetingId: source.meeting.id,
+              meetingRevision: source.meeting.revision,
+              documentId: source.document.id,
+              documentRevision: source.documentRevision,
+              decidedByItemId,
+              aboutProjectItemId,
+            },
+          })
+          .pipe(
+            Effect.catch((error) =>
+              decisionWasPublished(brain, proposal).pipe(
+                Effect.flatMap((saved) =>
+                  saved ? Effect.void : Effect.fail(error),
+                ),
+              ),
+            ),
+          )
       }),
   },
 }

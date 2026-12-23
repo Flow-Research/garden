@@ -55,7 +55,8 @@ vi.mock('@garden/brain/services/web', async () => {
           addItem: mockAddItem,
           addText: (input) => mockAddText(input),
           updateIndexStatus: () => Effect.die('unused updateIndexStatus'),
-          readNoteByCanonicalKey: mockNotes,
+          readNoteByCanonicalKey: (input) =>
+            input.type === 'decision' ? Effect.succeed(null) : mockNotes(input),
           deleteMeeting: () => Effect.die('unused deleteMeeting'),
           deleteItemByKey: () => Effect.die('unused deleteItemByKey'),
           deleteMeetingNotes: () => Effect.die('unused deleteMeetingNotes'),
@@ -304,13 +305,11 @@ it('publishes only the reviewed version and retries the same approval after a tr
     userId: ownerId,
     role: 'member',
   })
-  await db
-    .insert(schema.calendarMeeting)
-    .values({
-      workspaceId,
-      meetingKey: 'gcal:test',
-      attendeeUserIds: [ownerId],
-    })
+  await db.insert(schema.calendarMeeting).values({
+    workspaceId,
+    meetingKey: 'gcal:test',
+    attendeeUserIds: [ownerId],
+  })
   await db.insert(schema.meetingNotes).values({
     workspaceId,
     meetingKey: 'gcal:test',

@@ -269,6 +269,97 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         expect(item ? await f.read(item.id, tunde.id) : null).toBeNull()
       })
 
+      it.each([false, true])(
+        'confirms a lost save after notes advance (confirmation delayed = %s)',
+        async (delayed) => {
+          const f = await ready(database.db)
+          const p = await approveDecision(f)
+          const interrupted: BrainShape = {
+            ...f.brain,
+            readNoteByCanonicalKey: (input) =>
+              delayed && input.type === 'decision'
+                ? Effect.fail(
+                    new HelixError({ message: 'offline', status: 503 }),
+                  )
+                : f.brain.readNoteByCanonicalKey(input),
+            addText: (args) =>
+              f.brain
+                .addText(args)
+                .pipe(
+                  Effect.flatMap(() =>
+                    Effect.fail(
+                      new HelixError({ message: 'response lost', status: 503 }),
+                    ),
+                  ),
+                ),
+          }
+          await drainBrainPublishJobs({ ...f, brain: interrupted })
+          const item = await p.decision()
+          if (!item?.indexed) throw new Error('Expected Helix to commit')
+          await f.save({
+            text: 'Updated notes',
+            modifiedTime: editedModifiedTime,
+          })
+          if (delayed) {
+            const addText = vi.fn(f.brain.addText.bind(f.brain))
+            expect(
+              await drainBrainPublishJobs({
+                ...f,
+                brain: { ...f.brain, addText },
+              }),
+            ).toEqual({ claimed: 1, published: 1 })
+            expect(addText).not.toHaveBeenCalled()
+          }
+          expect((await f.read(item.id, f.ada.id))?.body).toBe(
+            'Ship Cobalt in May',
+          )
+          const row = await p.row()
+          const [job] = await f.db
+            .select()
+            .from(brainPublishJob)
+            .where(eq(brainPublishJob.proposalId, p.id))
+          expect({
+            status: row.status,
+            publishStatus: row.publishStatus,
+            job: job?.status,
+          }).toEqual({
+            status: 'approved',
+            publishStatus: 'published',
+            job: 'published',
+          })
+        },
+      )
+
+      it('never finishes a hidden decision once its source has changed', async () => {
+        const f = await ready(database.db)
+        const p = await approveDecision(f)
+        await drainBrainPublishJobs({
+          ...f,
+          brain: {
+            ...f.brain,
+            addText: () =>
+              Effect.fail(new HelixError({ message: 'offline', status: 503 })),
+          },
+        })
+        await f.save({
+          text: 'Updated notes',
+          modifiedTime: editedModifiedTime,
+        })
+        expect(await drainBrainPublishJobs(f)).toEqual({
+          claimed: 1,
+          published: 0,
+        })
+        expect(await p.row()).toMatchObject({
+          status: 'superseded',
+          publishStatus: 'failed',
+        })
+        expect((await p.decision())?.indexed).toBe(false)
+        expect(await drainBrainPublishJobs(f)).toEqual({
+          claimed: 0,
+          published: 0,
+        })
+      })
+
       it('preserves a new review of the surviving meeting during a partial detach', async () => {
         const f = await ready(database.db)
         const uid = randomUUID()

@@ -340,7 +340,9 @@ export async function retireDecisionProposals(
     await tx
       .update(brainPublishJob)
       .set({
-        status: 'failed',
+        // An attempted job can still need read-only confirmation from Brain.
+        status: sql`case when ${brainPublishJob.attempts} > 0 then 'pending' else 'failed' end`,
+        nextAttemptAt: sql`now()`,
         lastError: 'Decision or source unavailable',
         leaseToken: null,
         leaseUntil: null,

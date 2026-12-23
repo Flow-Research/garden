@@ -21,7 +21,7 @@ Use the local Garden stack with local Postgres and Brain services. Create one wo
 12. Seed a pending decision before migration 0082, then upgrade through 0086. Confirm the original claim remains superseded, cannot publish as knowledge, and can be proposed again with fresh meeting evidence.
 13. Submit a live meeting finding with no run owner. Check membership, evidence and notes access, including a non-reader and an explicit null reviewer. Replay with the same finding key and different wording. Confirm one pending row per key and no reassignment. Verify only the assigned reviewer can approve and the published Decision credits that reviewer.
 14. Route a second test-only destination through the registry. Confirm stale versions, changed evidence and denied destination permissions prevent its write. Confirm the valid handler receives the approval and operation key without invoking Decision publication.
-
 15. Interrupt Calendar after it records a detach or reduced attendance and before Brain sync finishes. Confirm the publisher blocks access based on the Calendar change. With a shared file, start a new review for the remaining Meeting during cleanup and confirm it survives.
+16. Lose the response after Brain saves a decision and advance the notes before confirmation. Verify the original approval is recorded as published without writing again. Repeat with only a hidden item and confirm the old decision stays unpublished.
 
 Record `PASS`, `FAIL`, or `INCONCLUSIVE` for each path. A mocked Brain cannot prove the no-partial-search guarantee; use the local Brain integration path for that case. If the test runner cannot spawn workers, record that environment limitation separately rather than treating it as a product pass.
