@@ -541,6 +541,50 @@ it('does not grade a run after the caller aborts, and still stops it', async () 
   assert.equal(cancels, 1)
 })
 
+for (const [cleanup, afterCancel] of [
+  ['confirmed', 'cancelled'],
+  ['unconfirmed', undefined],
+] as const) {
+  it(`does not grade a run when the caller aborts during a cancel that is ${cleanup}`, async () => {
+    const controller = new AbortController()
+    const result = await runStuckTask(
+      stuckRunFetch({
+        runStatus: 'queued',
+        startedAt: null,
+        afterCancel,
+        onCancel: () => controller.abort(),
+      }),
+      crashedIssueRunTask,
+      { signal: controller.signal },
+    )
+
+    assert.ok(result.isErr())
+    assert.equal(result.error.code, 'step_aborted')
+    assert.equal(
+      result.error.cleanupUnconfirmed === true,
+      cleanup === 'unconfirmed',
+    )
+  })
+}
+
+it('makes the crash task invalid when a read during cleanup returns another agent', async () => {
+  const queued = stuckRunFetch({ runStatus: 'queued', startedAt: null })
+  const otherAgent = stuckRunFetch({
+    runStatus: 'queued',
+    startedAt: null,
+    agentId: '00000000-0000-4000-8000-000000000009',
+  })
+  let cancelled = false
+  const result = await runStuckTask(async (url, init) => {
+    cancelled ||= String(url).endsWith('/cancel')
+    return (cancelled ? otherAgent : queued)(url, init)
+  }, crashedIssueRunTask)
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'identity_mismatch')
+  assert.equal(result.error.cleanupUnconfirmed, true)
+})
+
 for (const cleanupMs of [Number.NaN, 0, 1.5, 2_147_483_648]) {
   it(`refuses a cleanup limit of ${cleanupMs} before it creates an issue`, async () => {
     let requests = 0

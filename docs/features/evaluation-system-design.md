@@ -256,7 +256,9 @@ deadline, even if Garden ends it soon after, or ends with another status. The
 runner reads the run once more after the deadline and compares its finish time,
 so a late reply does not fail a run that ended in time. If any read, including
 those during cleanup, shows that the run started or succeeded, the crash did
-not happen and the trial is `invalid`. The task fails until Garden closes crashed
+not happen and the trial is `invalid`. The trial is also `invalid` when a
+cleanup read returns another run's identity, or when the caller aborts before
+the run is graded. The task fails until Garden closes crashed
 issue runs; see [known gaps](../reference/known-gaps.md).
 
 Garden owns the run status. The eval runner reads that status instead of

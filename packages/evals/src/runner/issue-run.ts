@@ -197,7 +197,9 @@ function isTerminalRunStatus(status: IssueRunStatus) {
   }
 }
 
-type StopOutcome = { confirmed: boolean; lastStatus?: IssueRunStatus }
+type StopOutcome =
+  | { confirmed: true }
+  | { confirmed: false; error: GardenEvalError }
 
 /**
  * Cancels a run the runner gave up on and waits until Garden stores a terminal
@@ -222,7 +224,7 @@ async function stopIssueRun(
   })
   return terminal.match<StopOutcome>({
     ok: () => ({ confirmed: true }),
-    err: (error) => ({ confirmed: false, lastStatus: error.runStatus }),
+    err: (error) => ({ confirmed: false, error }),
   })
 }
 
@@ -376,39 +378,33 @@ export async function runIssueRunTask(input: {
           ...cleanup,
           deadlineAt: Date.now() + Math.max(1, Math.floor(cleanupMs / 4)),
         })
-        outcome = signal?.aborted
-          ? Result.err(
-              new GardenEvalError({
-                stage: 'evidence_collection',
-                code: 'step_aborted',
-                message:
-                  'The eval step was aborted before the issue run was graded.',
-                invalidReason: 'required_evidence_unavailable',
-                issueId: issue.id,
-                runId: start.runId,
-                runStatus: polled.error.runStatus,
-              }),
-            )
-          : reread.mapError(
-              (error) =>
-                new GardenEvalError({
-                  stage: error.stage,
-                  code: error.code,
-                  message: `${error.message} The run could not be read after the eval deadline.`,
-                  invalidReason: error.invalidReason,
-                  issueId: issue.id,
-                  runId: start.runId,
-                  runStatus: polled.error.runStatus,
-                  cause: error.cause,
-                }),
-            )
+        outcome = reread.mapError(
+          (error) =>
+            new GardenEvalError({
+              stage: error.stage,
+              code: error.code,
+              message: `${error.message} The run could not be read after the eval deadline.`,
+              invalidReason: error.invalidReason,
+              issueId: issue.id,
+              runId: start.runId,
+              runStatus: polled.error.runStatus,
+              cause: error.cause,
+            }),
+        )
       }
       const beforeCancel = reads.at(-1)
       let lastStatus: IssueRunStatus | undefined
       if (!beforeCancel || !isTerminalRunStatus(beforeCancel.status)) {
         const stopped = await stopIssueRun(cleanup)
-        cleanupUnconfirmed = !stopped.confirmed
-        lastStatus = stopped.lastStatus
+        if (!stopped.confirmed) {
+          cleanupUnconfirmed = true
+          lastStatus = stopped.error.runStatus
+          // The earlier reads cannot be trusted once the run ID returns
+          // another run's identity.
+          if (stopped.error.code === 'identity_mismatch') {
+            outcome = Result.err(stopped.error)
+          }
+        }
       }
       // The run can start while the cancel is in flight. The status before the
       // cancel still decides the verdict for a run that never started.
@@ -416,6 +412,22 @@ export async function runIssueRunTask(input: {
       if (task.expectsCrash && latest && issueRunStarted(latest)) {
         outcome = Result.err(
           crashNotTriggeredError({ issueId: issue.id, run: latest }),
+        )
+      }
+      // Checked after cleanup, which ignores the caller's signal and can outlast
+      // an abort.
+      if (signal?.aborted && outcome.isOk()) {
+        outcome = Result.err(
+          new GardenEvalError({
+            stage: 'evidence_collection',
+            code: 'step_aborted',
+            message:
+              'The eval step was aborted before the issue run was graded.',
+            invalidReason: 'required_evidence_unavailable',
+            issueId: issue.id,
+            runId: start.runId,
+            runStatus: polled.error.runStatus,
+          }),
         )
       }
       if (cleanupUnconfirmed) {
