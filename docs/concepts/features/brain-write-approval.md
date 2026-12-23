@@ -49,8 +49,9 @@ Out of scope:
    The reviewer can search for a person or project by name, replace either link or clear it. The source Meeting stays fixed because the passage and audience depend on it. Reject a proposal with the wrong Meeting and propose it again with the correct evidence. Garden verifies the current source and selected Brain items before saving edits.
 2. The reviewer approves or rejects the complete edited version. Only the assigned reviewer can take either action.
 3. After approval, the Inbox card shows an `Approved` badge with the reviewer’s name and local approval time. When the reviewer has no display name, the card reads “Approved by you” and still shows the time. These details stay visible during retries. The card shows `Saving` while Garden publishes the Brain item and links.
-4. A failed publish shows `Couldn't save` and offers retry for the same approved version. Active Decision cards cannot be archived by a single-item or bulk archive, and a refresh restores one archived by an older client. Successful publication archives the card. If the source revision changes first, the superseded decision leaves the Inbox.
-5. If no eligible reviewer exists, the proposal remains unpublished and does not become an actionable Inbox item.
+4. If a linked person or project was deleted, Garden archives the old card and creates a draft for the same reviewer. It clears only deleted links. The original text, links, reviewer and approval time stay in the history. The draft needs fresh approval before it can publish.
+5. A failed publish shows `Couldn't save` and offers retry for the same approved version. Active Decision cards cannot be archived by a single-item or bulk archive, and a refresh restores one archived by an older client. Successful publication archives the card. If the source revision changes first, the superseded decision leaves the Inbox.
+6. If no eligible reviewer exists, the proposal remains unpublished and does not become an actionable Inbox item.
 
 ## Where it lives
 
@@ -82,7 +83,7 @@ The worker dispatches by the stored proposal type through `publishers` in `apps/
 
 After an uncertain final write and before retrying, Garden looks up the decision by proposal ID. An indexed claim with the same text, approver and approval time confirms success. A hidden item cannot confirm success. If Brain is unavailable the check runs again, even after the source changes. A superseded proposal can only confirm a previous save.
 
-The publisher saves the job result, clears its lease and updates the proposal in one Postgres transaction. A temporary service failure, including an interrupted Helix response body, schedules another attempt in five minutes. A malformed response, changed source, revoked access or invalid link stops automatic retries. The reviewer can retry an available failed decision immediately unless another publisher already holds its lease.
+The publisher saves the job result, clears its lease and updates the proposal in one Postgres transaction. A temporary service failure, including an interrupted Helix response body, schedules another attempt in five minutes. After a failed link check or write, the publisher checks whether the linked items still exist in the workspace. Only confirmed deletion creates a corrected draft. A loss of access keeps the original links. A malformed response, changed source, revoked access or invalid link stops automatic retries once the outcome is known. The reviewer can retry an available failed decision immediately unless another publisher already holds its lease.
 
 ## How to verify it
 

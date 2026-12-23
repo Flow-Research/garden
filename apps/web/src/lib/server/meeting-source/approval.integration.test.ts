@@ -26,6 +26,8 @@ import {
   member,
 } from '@garden/db/schema'
 import * as runtime from '@garden/db/runtime'
+import * as webDb from '../db'
+import { reconcileInboxItems } from '../inbox-compute'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
@@ -123,6 +125,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         opts: {
           snapshot?: boolean
           project?: string
+          person?: string
           meetingKey?: string
         } = {},
       ) {
@@ -168,7 +171,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               sourceDocumentRevision: doc.revision,
               supportingPassage: 'Decisions',
               links: {
-                decidedByItemId: null,
+                decidedByItemId: opts.person ?? null,
                 aboutProjectItemId: opts.project ?? null,
               },
             },
@@ -177,7 +180,10 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         if (submission.status !== 'created')
           throw new Error('Expected a new proposal')
         const { id } = submission
-        const resolve = (action: 'approve' | 'reject' = 'approve') => {
+        const resolve = (
+          action: 'approve' | 'reject' = 'approve',
+          proposalId = id,
+        ) => {
           const request = new Request('https://garden.test/resolve', {
             method: 'POST',
             headers: { 'X-Workspace-ID': f.workspaceId },
@@ -188,7 +194,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             db: async () => f.db,
             auth: { getSession: async () => ({ user }) },
           } as AppRequestContext
-          return resolveBrainProposal({ request, context, params: { id } })
+          return resolveBrainProposal({
+            request,
+            context,
+            params: { id: proposalId },
+          })
         }
         expect((await resolve()).status).toBe(200)
         const row = async () => {
@@ -399,6 +409,138 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           publishStatus: 'pending',
         })
       })
+
+      it.each([false, true])(
+        'requires fresh approval when a project is deleted (after failed attempt = %s)',
+        async (retry) => {
+          const f = await ready(database.db)
+          const canonical = {
+            type: 'project',
+            value: 'project:' + randomUUID(),
+          }
+          const doc = await f.document()
+          if (!doc) throw new Error('Missing notes')
+          const project = await Effect.runPromise(
+            f.brain.addItem({
+              tenantId: f.workspaceId,
+              kind: Kind.make('note'),
+              type: 'project',
+              label: 'Cobalt',
+              canonical,
+              scope: orgScope(),
+              origin: doc.origin,
+            }),
+          )
+          const person = await Effect.runPromise(
+            f.brain.addItem({
+              tenantId: f.workspaceId,
+              kind: Kind.make('note'),
+              type: 'person',
+              label: 'Ada',
+              scope: orgScope(),
+              origin: doc.origin,
+            }),
+          )
+          const p = await approveDecision(f, {
+            project: project.id,
+            person: person.id,
+          })
+          const approved = await p.row()
+          const getDb = vi.spyOn(webDb, 'getDb').mockResolvedValue(f.db)
+          onTestFinished(() => getDb.mockRestore())
+          const cards = async () =>
+            (
+              await reconcileInboxItems({
+                workspaceId: f.workspaceId,
+                userId: f.ada.id,
+              })
+            ).filter((item) => item.details?.proposal_type === 'decision')
+          expect(await cards()).toMatchObject([
+            { id: `brain_proposal:${p.id}` },
+          ])
+          if (retry) {
+            const restricted: BrainShape = {
+              ...f.brain,
+              read: (id, workspaceId, viewer) =>
+                id === project.id && viewer !== null
+                  ? Effect.succeed(null)
+                  : f.brain.read(id, workspaceId, viewer),
+            }
+            await drainBrainPublishJobs({ ...f, brain: restricted })
+            expect(await p.row()).toMatchObject({
+              status: 'approved',
+              publishStatus: 'failed',
+              links: approved.links,
+            })
+          }
+          await Effect.runPromise(
+            f.brain.deleteItemByKey({
+              tenantId: f.workspaceId,
+              canonicalValue: canonical.value,
+            }),
+          )
+          if (retry) expect((await p.resolve()).status).toBe(200)
+          expect(await drainBrainPublishJobs(f)).toEqual({
+            claimed: 1,
+            published: 0,
+          })
+          expect(await p.row()).toMatchObject({
+            status: 'superseded',
+            publishStatus: 'failed',
+            approvedVersion: approved.approvedVersion,
+            decidedBy: approved.decidedBy,
+            decidedAt: approved.decidedAt,
+            links: approved.links,
+          })
+          expect((await p.resolve()).status).toBe(409)
+          expect((await p.resolve('reject')).status).toBe(409)
+          const drafts = await f.db
+            .select()
+            .from(brainWriteProposal)
+            .where(
+              and(
+                eq(brainWriteProposal.workspaceId, f.workspaceId),
+                eq(brainWriteProposal.status, 'pending'),
+              ),
+            )
+          expect(drafts).toMatchObject([
+            {
+              claim: approved.claim,
+              assignedReviewerId: f.ada.id,
+              supportingPassage: approved.supportingPassage,
+              sourceDocumentRevision: approved.sourceDocumentRevision,
+              links: { decidedByItemId: person.id, aboutProjectItemId: null },
+              decidedBy: null,
+              decidedAt: null,
+              approvedVersion: null,
+              publishStatus: 'not_required',
+            },
+          ])
+          const [draft] = drafts
+          if (!draft) throw new Error('Missing corrected proposal')
+          expect(await cards()).toMatchObject([
+            {
+              id: `brain_proposal:${draft.id}`,
+              details: {
+                decided_by_label: 'Ada',
+                about_project_item_id: '',
+                publish_status: 'not_required',
+              },
+            },
+          ])
+          expect(await drainBrainPublishJobs(f)).toEqual({
+            claimed: 0,
+            published: 0,
+          })
+          expect((await p.resolve('approve', draft.id)).status).toBe(200)
+          expect(await drainBrainPublishJobs(f)).toEqual({
+            claimed: 1,
+            published: 1,
+          })
+          expect(await p.decision()).toBeNull()
+          expect(await cards()).toEqual([])
+        },
+      )
     })
 
     it('submits live meeting proposals without a run owner and never assigns a replay', async () => {

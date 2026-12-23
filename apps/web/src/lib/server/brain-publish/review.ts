@@ -138,7 +138,8 @@ export async function resolveMeetingReview({
     Effect.gen(function* () {
       const brain = yield* Brain
       const source = yield* readProposalSource(db, brain, row, viewer)
-      if (action === 'approve')
+      // A retry must reach the publisher to reconcile a lost save or a deleted link.
+      if (action === 'approve' && !retry)
         return yield* Effect.result(
           publisher.validate({ db, brain, proposal: row, viewer, source }),
         )

@@ -1,3 +1,4 @@
+import { TaggedError } from 'better-result'
 import { DateTime, Effect } from 'effect'
 import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
 import { WriteConflict } from '@garden/brain/errors'
@@ -51,6 +52,33 @@ export const decisionWasPublished = (brain: BrainShape, proposal: Row) =>
       ),
     )
 
+/** A corrected decision must go back to its reviewer before publication. */
+export class DeletedDecisionLinks extends TaggedError('DeletedDecisionLinks')<{
+  links: NonNullable<Row['links']>
+}>() {}
+
+// A reviewer-scoped read cannot distinguish missing access from deletion.
+// Only a confirmed absence in this workspace can remove a link from a draft.
+const checkForDeletion =
+  (brain: BrainShape, proposal: Row) => (error: unknown) =>
+    Effect.gen(function* () {
+      if (!proposal.links || proposal.status !== 'approved')
+        return yield* Effect.fail(error)
+      const links = { ...proposal.links }
+      const tenantId = WorkspaceId.make(proposal.workspaceId)
+      for (const field of ['decidedByItemId', 'aboutProjectItemId'] as const) {
+        const id = links[field]
+        if (id && (yield* brain.read(ItemId.make(id), tenantId, null)) === null)
+          links[field] = null
+      }
+      if (
+        links.decidedByItemId !== proposal.links.decidedByItemId ||
+        links.aboutProjectItemId !== proposal.links.aboutProjectItemId
+      )
+        return yield* Effect.fail(new DeletedDecisionLinks({ links }))
+      return yield* Effect.fail(error)
+    })
+
 /** Each destination owns its permissions and writes. Review, evidence and job leases are shared. */
 export type PublisherRegistry<K extends string = Destination> = {
   [P in K]: {
@@ -67,7 +95,9 @@ export type PublisherRegistry<K extends string = Destination> = {
 export const publishers: PublisherRegistry = {
   decision: {
     validate: ({ brain, proposal, viewer }) =>
-      checkDecisionLinks(brain, proposal, viewer),
+      checkDecisionLinks(brain, proposal, viewer).pipe(
+        Effect.catch(checkForDeletion(brain, proposal)),
+      ),
     publish: ({ brain, proposal, source, decidedBy, decidedAt }) =>
       Effect.gen(function* () {
         if (!source.meeting.revision)
@@ -101,13 +131,15 @@ export const publishers: PublisherRegistry = {
           ['ABOUT', aboutProjectItemId],
         ] as const) {
           if (target === null) continue
-          yield* brain.linkItems({
-            tenantId,
-            from: decision.id,
-            to: ItemId.make(target),
-            edge,
-            actor,
-          })
+          yield* brain
+            .linkItems({
+              tenantId,
+              from: decision.id,
+              to: ItemId.make(target),
+              edge,
+              actor,
+            })
+            .pipe(Effect.catch(checkForDeletion(brain, proposal)))
         }
         yield* brain
           .addText({
@@ -131,7 +163,9 @@ export const publishers: PublisherRegistry = {
             Effect.catch((error) =>
               decisionWasPublished(brain, proposal).pipe(
                 Effect.flatMap((saved) =>
-                  saved ? Effect.void : Effect.fail(error),
+                  saved
+                    ? Effect.void
+                    : checkForDeletion(brain, proposal)(error),
                 ),
               ),
             ),

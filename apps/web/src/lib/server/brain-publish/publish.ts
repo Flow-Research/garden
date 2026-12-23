@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { and, eq, gt, inArray, sql } from 'drizzle-orm'
 import { Cause, Effect, Exit } from 'effect'
 import { HttpClientError } from 'effect/unstable/http'
@@ -9,6 +10,7 @@ import { archiveInboxItemsByKey } from '@garden/db/inbox'
 import { lockNotesFile } from '@garden/db/runtime'
 import { schema, type Db } from '@/lib/server/db'
 import {
+  DeletedDecisionLinks,
   decisionWasPublished,
   dispatchPublication,
   publishers,
@@ -141,6 +143,8 @@ export const publishApprovedProposal = async ({
       }),
     )
     const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+    const correction =
+      failure instanceof DeletedDecisionLinks ? failure : undefined
     const retry = retryable(failure)
     const published = Exit.isSuccess(exit)
     await tx
@@ -163,10 +167,33 @@ export const publishApprovedProposal = async ({
       .set(
         published
           ? { status: 'approved', publishStatus: 'published' }
-          : { publishStatus: 'failed' },
+          : correction
+            ? { status: 'superseded', publishStatus: 'failed' }
+            : { publishStatus: 'failed' },
       )
       .where(eq(proposals.id, proposal.id))
-    if (published)
+    if (correction) {
+      const operationKey = `corrected-decision:${proposal.id}`
+      await tx.insert(proposals).values({
+        workspaceId,
+        runId: proposal.runId,
+        operationKey,
+        claimHash: createHash('sha256').update(operationKey).digest('hex'),
+        proposalType: 'decision',
+        claim: proposal.claim,
+        kind: proposal.kind,
+        confidence: proposal.confidence,
+        scope: proposal.scope,
+        evidence: proposal.evidence,
+        sourceMeetingItemId: proposal.sourceMeetingItemId,
+        sourceDocumentKey: proposal.sourceDocumentKey,
+        sourceDocumentRevision: proposal.sourceDocumentRevision,
+        supportingPassage: proposal.supportingPassage,
+        assignedReviewerId: proposal.assignedReviewerId,
+        links: correction.links,
+      })
+    }
+    if (published || correction)
       await archiveInboxItemsByKey({
         db: tx,
         workspaceId,
