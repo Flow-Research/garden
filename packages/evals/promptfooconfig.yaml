@@ -21,6 +21,12 @@ tests:
     vars:
       taskId: durability.issue-run-status-succeeds
 
+  # Keep this task after the ones above. If Garden does not confirm that a stuck
+  # run stopped, every later trial in the run is skipped.
+  - description: Resume a waiting issue run once after a reply
+    vars:
+      taskId: durability.waiting-run-resumes-once
+
 defaultTest:
   assert:
     - type: javascript
