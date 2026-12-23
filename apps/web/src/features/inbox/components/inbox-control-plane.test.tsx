@@ -78,147 +78,26 @@ describe('InboxControlPlane connect', () => {
   })
 })
 
-it('reviews the saved decision and retries without offering another edit or rejection', async () => {
-  const client = new QueryClient()
+it('opens a decision card with its safe title while detail loading is not available', async () => {
   const details = {
     proposal_type: 'decision',
     proposal_id: 'd',
-    review_version: '0',
-    source_meeting_title: 'Launch review',
-    visibility: 'Only you',
-  }
-  const approvedAt = '2026-12-21T13:30:00.000Z'
-  const show = (status: string, version = '0') => (
-    <QueryClientProvider client={client}>
-      <WorkspaceIdProvider wsId="ws-1">
-        <InboxControlPlane
-          item={{
-            ...ITEM,
-            type: 'brain_proposal',
-            body: 'Use blue',
-            details: {
-              ...details,
-              publish_status: status,
-              ...(status === 'not_required'
-                ? {}
-                : { approved_by: 'Ada Williams', approved_at: approvedAt }),
-              review_version: version,
-            },
-          }}
-        />
-      </WorkspaceIdProvider>
-    </QueryClientProvider>
-  )
-  const ui = render(show('not_required'))
-  expect(screen.queryByText('Approved')).toBeNull()
-  expect(screen.getByText('Launch review')).toBeTruthy()
-  expect(screen.getByText('Only you')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
-  fireEvent.change(screen.getByRole('textbox', { name: 'Decision text' }), {
-    target: { value: 'Use sky blue' },
-  })
-  mocks.edit.mockResolvedValueOnce({
-    ok: true,
-    proposal: { id: 'd', claim: 'Use sky blue', links: null, reviewVersion: 1 },
-  })
-  fireEvent.click(screen.getByRole('button', { name: 'Save edit' }))
-  expect(await screen.findByText('Use sky blue')).toBeTruthy()
-  mocks.resolve.mockResolvedValue({
-    ok: true,
-    status: 'approved_pending_publish',
-  })
-  fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
-  await waitFor(() =>
-    expect(mocks.resolve).toHaveBeenCalledWith({
-      id: 'd',
-      action: 'approve',
-      reviewVersion: 1,
-    }),
-  )
-  const checkApproval = () => {
-    expect(screen.getByText('Approved')).toBeTruthy()
-    expect(screen.getByText('by Ada Williams')).toBeTruthy()
-    expect(
-      screen.getByText(
-        new Date(approvedAt).toLocaleString(undefined, {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        }),
-      ),
-    ).toHaveAttribute('datetime', approvedAt)
-  }
-  ui.rerender(show('pending', '1'))
-  checkApproval()
-  expect(screen.getByText('Saving decision…')).toBeTruthy()
-  expect(screen.queryByRole('button')).toBeNull()
-  ui.rerender(show('failed', '1'))
-  checkApproval()
-  expect(screen.queryAllByRole('button')).toHaveLength(1)
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  await waitFor(() => expect(mocks.resolve).toHaveBeenCalledTimes(2))
-})
-
-it('searches by name, replaces a person and clears a project without displaying raw IDs', async () => {
-  vi.clearAllMocks()
-  const details = {
-    proposal_id: 'd',
-    proposal_type: 'decision',
-    review_version: '1',
-    decided_by_item_id: 'pid',
-    decided_by_label: 'Ada',
-    about_project_item_id: 'project-id',
-    about_project_label: 'Garden',
-    supporting_passage: 'A short passage',
   }
   render(
     <QueryClientProvider client={new QueryClient()}>
       <WorkspaceIdProvider wsId="ws-1">
         <InboxControlPlane
-          item={{ ...ITEM, type: 'brain_proposal', body: 'Use green', details }}
+          item={{
+            ...ITEM,
+            type: 'brain_proposal',
+            title: 'Review a decision from a meeting',
+            body: null,
+            details,
+          }}
         />
       </WorkspaceIdProvider>
     </QueryClientProvider>,
   )
-  expect(screen.getByText('Ada')).toBeTruthy()
-  expect(screen.getByText('Garden')).toBeTruthy()
-  expect(screen.getByText('A short passage')).toBeTruthy()
-  expect(screen.queryByText('project-id')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Clear Project' }))
-  mocks.search.mockResolvedValueOnce([{ id: 'p2', label: 'Tunde' }])
-  fireEvent.click(screen.getByRole('button', { name: 'Decision-maker' }))
-  fireEvent.change(await screen.findByPlaceholderText('Search people…'), {
-    target: { value: 'Tun' },
-  })
-  fireEvent.click(await screen.findByText('Tunde'))
-  expect(mocks.search).toHaveBeenCalledWith(
-    expect.objectContaining({ id: 'd', q: 'Tun', type: 'person' }),
-  )
-  const save = screen.getByRole('button', { name: 'Save edit' })
-  fireEvent.change(screen.getByRole('textbox', { name: 'Decision text' }), {
-    target: { value: ' ' },
-  })
-  expect(save).toBeDisabled()
-  fireEvent.change(screen.getByRole('textbox', { name: 'Decision text' }), {
-    target: { value: 'Use blue' },
-  })
-  const links = { decidedByItemId: 'p2', aboutProjectItemId: null }
-  mocks.edit.mockResolvedValueOnce({
-    proposal: {
-      claim: 'Use blue',
-      links,
-      reviewVersion: 2,
-      decidedByLabel: 'Tunde',
-    },
-  })
-  fireEvent.click(save)
-  expect(await screen.findByText('Use blue')).toBeTruthy()
-  expect(mocks.edit).toHaveBeenCalledWith({
-    id: 'd',
-    claim: 'Use blue',
-    reviewVersion: 1,
-    links,
-  })
-  expect(screen.queryByText('Garden')).toBeNull()
-  expect(screen.getByText('Tunde')).toBeTruthy()
+  expect(screen.getByText('Review a decision from a meeting')).toBeTruthy()
+  expect(screen.queryByRole('button')).toBeNull()
 })

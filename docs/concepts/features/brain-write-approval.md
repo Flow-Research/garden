@@ -45,8 +45,7 @@ Out of scope:
 
 ## What the user sees
 
-1. An eligible reviewer sees the decision proposal in the Inbox with its supporting passage, source Meeting, visibility summary, editable decision text, and editable links.
-   The reviewer can search for a person or project by name, replace either link or clear it. The source Meeting stays fixed because the passage and audience depend on it. Reject a proposal with the wrong Meeting and propose it again with the correct evidence. Garden verifies the current source and selected Brain items before saving edits.
+1. An eligible reviewer sees a decision card in the Inbox with a plain title and its publish state. The list, Home activity, and unread count use Postgres and do not read Helix. Decision text, source Meeting details, supporting passages, and link labels are not stored in or returned with the card.
 2. The reviewer approves or rejects the complete edited version. Only the assigned reviewer can take either action.
 3. After approval, the Inbox card shows an `Approved` badge with the reviewer’s name and local approval time. When the reviewer has no display name, the card reads “Approved by you” and still shows the time. These details stay visible during retries. The card shows `Saving` while Garden publishes the Brain item and links.
 4. If a linked person or project was deleted, Garden archives the old card and creates a draft for the same reviewer. It clears only deleted links. The original text, links, reviewer and approval time stay in the history. The draft needs fresh approval before it can publish.

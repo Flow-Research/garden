@@ -142,6 +142,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         expect(response.status).toBe(200)
         const body: unknown = await response.json()
         if (surface === 'list') {
+          const serialized = JSON.stringify(body)
+          expect(serialized).not.toContain('Baseline decision')
+          expect(serialized).not.toContain('Decisions')
+          expect(serialized).not.toContain('Planning')
+          expect(serialized).not.toContain('source_meeting_title')
           expect(
             (body as Array<{ id: string }>).filter((item) =>
               item.id.startsWith('brain_proposal:'),
@@ -154,23 +159,41 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       return measurement
     }
 
-    it('records request counts for each surface with zero and ten decisions', async () => {
-      for (const surface of ['list', 'unread', 'home'] as const)
-        console.log(await invoke(surface))
+    it('makes no Helix requests for each surface with zero and ten decisions', async () => {
+      for (const surface of ['list', 'unread', 'home'] as const) {
+        const measurement = await invoke(surface)
+        console.log(measurement)
+        expect(measurement).toMatch(
+          new RegExp(`^HELIX_MEASURE ${surface} 0 requests=0 ms=\\d+$`),
+        )
+      }
 
       for (let index = 0; index < 10; index += 1) {
         await addDecisionProposal(index)
         proposalCount += 1
       }
 
-      for (const surface of ['list', 'unread', 'home'] as const)
-        console.log(await invoke(surface))
+      for (const surface of ['list', 'unread', 'home'] as const) {
+        const measurement = await invoke(surface)
+        console.log(measurement)
+        expect(measurement).toMatch(
+          new RegExp(`^HELIX_MEASURE ${surface} 10 requests=0 ms=\\d+$`),
+        )
+      }
 
       const proposals = await testDb.db
         .select({ id: brainWriteProposal.id })
         .from(brainWriteProposal)
         .where(eq(brainWriteProposal.workspaceId, source.workspaceId))
       expect(proposals).toHaveLength(10)
+
+      env.HELIX_URL = 'http://127.0.0.1:1'
+      bindAppEnv(env)
+      expect(await invoke('list')).toMatch(
+        /^HELIX_MEASURE list 10 requests=0 ms=\d+$/,
+      )
+      env.HELIX_URL = helixUrl
+      bindAppEnv(env)
     })
   },
 )

@@ -1,11 +1,3 @@
-import { Brain } from '@garden/brain/services/brain'
-import { makeWebBrainLive } from '@garden/brain/services/web'
-import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
-import { Effect, Exit } from 'effect'
-import {
-  readDecisionLinks,
-  readProposalSource,
-} from './brain-publish/decision-source'
 import { randomUUID } from 'node:crypto'
 import { Result } from 'better-result'
 import {
@@ -481,105 +473,6 @@ export const activeMeetingProposals = (workspaceId: string, userId: string) =>
 
 export const proposalKey = sql<string>`'brain_proposal:' || ${schema.brainWriteProposal.id}`
 
-// Stored meeting cards contain no source text. Only hydrate supported types
-// after rechecking live access, even if reconciliation left a stale card.
-async function meetingProposalDetails(
-  db: Db,
-  { workspaceId, userId }: { workspaceId: string; userId: string },
-  keys: string[],
-) {
-  const visible = new Map<
-    string,
-    Pick<InboxItem, 'title' | 'body' | 'details'>
-  >()
-  if (!keys.length || !appEnv.HELIX_URL) return visible
-  const proposals = await db
-    .select({
-      proposal: schema.brainWriteProposal,
-      reviewerName: schema.user.name,
-    })
-    .from(schema.brainWriteProposal)
-    .leftJoin(
-      schema.user,
-      eq(schema.user.id, schema.brainWriteProposal.decidedBy),
-    )
-    .where(
-      and(
-        activeProposals(workspaceId, userId),
-        eq(schema.brainWriteProposal.proposalType, 'decision'),
-        inArray(proposalKey, keys),
-      ),
-    )
-  if (!proposals.length) return visible
-  const viewer = {
-    userId,
-    teamIds: new Set(await loadBrainViewerTeamIds(db, { workspaceId, userId })),
-  }
-  const layer = makeWebBrainLive({
-    baseUrl: appEnv.HELIX_URL,
-    apiKey: appEnv.HELIX_API_KEY,
-    ai: appEnv.AI,
-    files: appEnv.BRAIN_FILES,
-  })
-  await Effect.runPromise(
-    Effect.gen(function* () {
-      const brain = yield* Brain
-      yield* Effect.forEach(
-        proposals,
-        ({ proposal, reviewerName }) =>
-          Effect.gen(function* () {
-            const checked = yield* Effect.exit(
-              readProposalSource(db, brain, proposal, viewer),
-            )
-            if (Exit.isFailure(checked)) return
-            const { meeting, scope } = checked.value
-            const targets = proposal.links
-              ? yield* Effect.exit(readDecisionLinks(brain, proposal, viewer))
-              : undefined
-            const labels =
-              targets && Exit.isSuccess(targets) ? targets.value : undefined
-            const audience =
-              scope.kind === 'org'
-                ? 'Everyone in the workspace'
-                : scope.kind === 'members'
-                  ? `${scope.userIds.length} ${scope.userIds.length === 1 ? 'person' : 'people'} with access to the meeting and notes`
-                  : scope.kind === 'user'
-                    ? 'Only you'
-                    : 'Members of the source team'
-            visible.set(`brain_proposal:${proposal.id}`, {
-              title: `Review decision: ${proposal.claim.slice(0, 60)}`,
-              body: proposal.claim,
-              details: {
-                proposal_id: proposal.id,
-                proposal_type: proposal.proposalType,
-                review_version: String(proposal.reviewVersion),
-                publish_status: proposal.publishStatus,
-                ...(proposal.status === 'approved' &&
-                proposal.decidedAt &&
-                proposal.decidedBy === userId
-                  ? {
-                      approved_by: reviewerName?.trim() || 'you',
-                      approved_at: proposal.decidedAt.toISOString(),
-                    }
-                  : {}),
-                source_meeting_item_id: meeting.id,
-                source_meeting_title: meeting.label,
-                visibility: audience,
-                supporting_passage: proposal.supportingPassage ?? '',
-                decided_by_label: labels?.person?.label ?? '',
-                about_project_label: labels?.project?.label ?? '',
-                decided_by_item_id: proposal.links?.decidedByItemId ?? '',
-                about_project_item_id: proposal.links?.aboutProjectItemId ?? '',
-              },
-            })
-          }),
-        { concurrency: 4, discard: true },
-      )
-    }).pipe(Effect.provide(layer)),
-  )
-  return visible
-}
-
 async function loadInboxScope(args: {
   db?: Db
   workspaceId: string
@@ -1028,7 +921,9 @@ async function computeInboxSourceItems(
       issueId: null,
       title: knowledge
         ? `Review knowledge: ${proposal.claim.slice(0, 60)}`
-        : `Review ${proposal.proposalType}`,
+        : proposal.proposalType === 'decision'
+          ? 'Review a decision from a meeting'
+          : `Review ${proposal.proposalType}`,
       body: knowledge ? proposal.claim : null,
       issueStatus: null,
       ...actorFromAgentId(run?.agentId ?? null),
@@ -1275,14 +1170,6 @@ async function persistInboxSourceItems(
     )
 }
 
-function isMeetingProposalCard(item: InboxItem): boolean {
-  return (
-    item.type === 'brain_proposal' &&
-    typeof item.details?.proposal_type === 'string' &&
-    item.details.proposal_type !== 'knowledge'
-  )
-}
-
 async function readNewestInboxItems(
   scope: InboxScope,
   approvals: boolean,
@@ -1298,42 +1185,13 @@ async function readNewestInboxItems(
       .limit(limit)
     return rows.map(rowToInboxItem)
   }
-  // Hidden decision cards still have stored rows. Page past them so they do
-  // not consume the visible list budget.
-  const pageSize = Math.max(100, limit)
-  const visible: InboxItem[] = []
-  for (let offset = 0; visible.length < limit; offset += pageSize) {
-    const rows = await db
-      .select()
-      .from(schema.inboxItem)
-      .where(and(itemFilter, ne(schema.inboxItem.type, 'meeting_approval')))
-      .orderBy(desc(schema.inboxItem.activityAt), desc(schema.inboxItem.id))
-      .offset(offset)
-      .limit(pageSize)
-    if (rows.length === 0) break
-    const items = rows.map(rowToInboxItem)
-    const details = await meetingProposalDetails(
-      db,
-      scope,
-      items.filter(isMeetingProposalCard).map((item) => item.id),
-    )
-    for (const item of items) {
-      if (isMeetingProposalCard(item)) {
-        const live = details.get(item.id)
-        if (live)
-          visible.push({
-            ...item,
-            ...live,
-            details: { ...item.details, ...live.details },
-          })
-      } else {
-        visible.push(item)
-      }
-      if (visible.length >= limit) break
-    }
-    if (rows.length < pageSize || visible.length >= limit) break
-  }
-  return visible
+  const rows = await db
+    .select()
+    .from(schema.inboxItem)
+    .where(and(itemFilter, ne(schema.inboxItem.type, 'meeting_approval')))
+    .orderBy(desc(schema.inboxItem.activityAt), desc(schema.inboxItem.id))
+    .limit(limit)
+  return rows.map(rowToInboxItem)
 }
 
 async function readInboxItems(
@@ -1424,13 +1282,8 @@ export async function computeInboxUnreadCount(args: {
   const [row] = await db
     .select({
       count: count(),
-      meetingProposals: sql<
-        string[] | null
-      >`array_agg(${schema.inboxItem.itemKey}) filter (where ${schema.inboxItem.type} = 'brain_proposal' and ${schema.inboxItem.details}->>'proposal_type' <> 'knowledge')`,
     })
     .from(schema.inboxItem)
     .where(and(itemFilter, eq(schema.inboxItem.read, false)))
-  if (!row?.meetingProposals) return row?.count ?? 0
-  const visible = await meetingProposalDetails(db, args, row.meetingProposals)
-  return row.count - row.meetingProposals.length + visible.size
+  return row?.count ?? 0
 }

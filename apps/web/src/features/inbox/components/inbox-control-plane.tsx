@@ -332,6 +332,14 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
 
   if (!proposalId) return null
 
+  if (proposalType === 'decision') {
+    return (
+      <div className="rounded-lg border bg-card px-3 py-3 text-sm">
+        {item.title}
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-3 rounded-lg border bg-card px-3 py-3">
       {(isPublishing || publishFailed) && approvedAt && approvedBy && (

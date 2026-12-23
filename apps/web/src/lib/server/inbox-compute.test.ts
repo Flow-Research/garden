@@ -413,7 +413,7 @@ describe('inbox recipient scoping (integration)', () => {
     expect(await cards()).toEqual(first)
   })
 
-  it('scopes before limiting and checks live access even on a stored decision card', async (test) => {
+  it('scopes before limiting and keeps decision cards private without source access', async (test) => {
     const id = randomUUID()
     const key = `brain_proposal:${id}`
     const reviewer = { workspaceId, userId: ownerUserId }
@@ -461,26 +461,28 @@ describe('inbox recipient scoping (integration)', () => {
       }),
     )
     const cards = await reconcileInboxItems(reviewer)
-    expect(cards.find((item) => item.id === key)).toMatchObject({
-      body: decision.claim,
-      details: {
-        supporting_passage: decision.supportingPassage,
-        source_meeting_title: 'Planning',
-        visibility: '1 person with access to the meeting and notes',
-      },
+    const card = cards.find((item) => item.id === key)
+    expect(card).toMatchObject({
+      title: 'Review a decision from a meeting',
+      body: null,
     })
+    expect(JSON.stringify(card)).not.toContain(decision.claim)
+    expect(JSON.stringify(card)).not.toContain(decision.supportingPassage)
+    expect(JSON.stringify(card)).not.toContain('Planning')
     const [stored] = await testDb.db
       .select()
       .from(schema.inboxItem)
       .where(eq(schema.inboxItem.itemKey, key))
     expect(stored?.body).toBeNull()
-    expect(stored?.details).not.toHaveProperty('supporting_passage')
+    expect(JSON.stringify(stored)).not.toContain(decision.claim)
+    expect(JSON.stringify(stored)).not.toContain(decision.supportingPassage)
+    expect(JSON.stringify(stored)).not.toContain('Planning')
     const before = await computeInboxUnreadCount(reviewer)
     mockSource.mockReturnValue(Effect.fail(new Error('revoked')))
     expect(
       (await computeInboxItems(reviewer)).some((item) => item.id === key),
-    ).toBe(false)
-    expect(await computeInboxUnreadCount(reviewer)).toBe(before - 1)
+    ).toBe(true)
+    expect(await computeInboxUnreadCount(reviewer)).toBe(before)
   })
 
   it('shows the proposal to the run owner', async () => {
@@ -601,7 +603,7 @@ describe('inbox recipient scoping (integration)', () => {
       scope: { kind: 'org' as const },
     })
 
-  it('keeps approval attribution when the reviewer has no display name', async () => {
+  it('keeps decision cards private and shows publish state', async () => {
     const { workspaceId } = await decisionWorkspace()
     const userId = randomUUID()
     await testDb.db
@@ -621,7 +623,7 @@ describe('inbox recipient scoping (integration)', () => {
       runId: 'run',
       claimHash: id,
       operationKey: id,
-      claim: 'Ship on Friday',
+      claim: 'PRIVATE DECISION CLAIM',
       kind: 'decision',
       proposalType: 'decision',
       scope: { kind: 'org' },
@@ -630,7 +632,7 @@ describe('inbox recipient scoping (integration)', () => {
       sourceMeetingItemId: 'meeting',
       sourceDocumentKey: 'gdrive:file',
       sourceDocumentRevision: 'r1',
-      supportingPassage: 'Ship on Friday.',
+      supportingPassage: 'PRIVATE SUPPORTING PASSAGE',
       status: 'approved',
       approvedVersion: 0,
       publishStatus: 'pending',
@@ -650,13 +652,24 @@ describe('inbox recipient scoping (integration)', () => {
           .where(eq(schema.brainWriteProposal.id, id))
       }
       const cards = await reconcileInboxItems({ workspaceId, userId })
-      expect(
-        cards.find((item) => item.id === `brain_proposal:${id}`)?.details,
-      ).toMatchObject({
-        approved_by: 'you',
-        approved_at: decidedAt.toISOString(),
-        publish_status: publishStatus,
+      const card = cards.find((item) => item.id === `brain_proposal:${id}`)
+      expect(card).toMatchObject({
+        title: 'Review a decision from a meeting',
+        body: null,
+        details: { proposal_type: 'decision', publish_status: publishStatus },
       })
+      const [stored] = await testDb.db
+        .select()
+        .from(schema.inboxItem)
+        .where(eq(schema.inboxItem.itemKey, `brain_proposal:${id}`))
+      expect(JSON.stringify({ card, stored })).not.toContain(
+        'PRIVATE DECISION CLAIM',
+      )
+      expect(JSON.stringify({ card, stored })).not.toContain(
+        'PRIVATE SUPPORTING PASSAGE',
+      )
+      expect(JSON.stringify({ card, stored })).not.toContain('Planning')
+      expect(JSON.stringify({ card, stored })).not.toContain('decided_by_label')
     }
   })
 
@@ -722,6 +735,7 @@ describe('inbox recipient scoping (integration)', () => {
           decidedAt,
         })
         .where(eq(schema.brainWriteProposal.id, id))
+      await reconcileInboxItems(reviewer)
       expect(await archiveInboxThread({ ...reviewer, itemKey: key })).toBe(
         'decision_required',
       )
@@ -730,11 +744,7 @@ describe('inbox recipient scoping (integration)', () => {
       expect(
         (await computeInboxItems(reviewer)).find((item) => item.id === key)
           ?.details,
-      ).toMatchObject({
-        approved_by: 'Owner',
-        approved_at: decidedAt.toISOString(),
-        publish_status: publishStatus,
-      })
+      ).toMatchObject({ publish_status: publishStatus })
     }
 
     // A stale client cannot leave an active decision archived.
@@ -855,7 +865,7 @@ describe('inbox recipient scoping (integration)', () => {
     )
   })
 
-  it('pages past hidden decision cards instead of losing visible cards to the limit', async () => {
+  it('keeps decision cards in the visible list even when source access is unavailable', async () => {
     const { workspaceId, userId } = await decisionWorkspace()
     const base = Date.now()
     const decisions = Array.from({ length: 100 }, (_, index) => {
@@ -916,7 +926,12 @@ describe('inbox recipient scoping (integration)', () => {
     mockSource.mockReset()
     mockSource.mockReturnValue(Effect.fail(new Error('revoked')))
 
-    const items = await computeInboxItems({ workspaceId, userId })
-    expect(items.map((item) => item.id)).toEqual([connectorKey])
+    const items = await computeInboxItems({ workspaceId, userId, limit: 200 })
+    expect(items.map((item) => item.id)).toEqual(
+      expect.arrayContaining([
+        connectorKey,
+        ...decisions.map(({ proposal }) => `brain_proposal:${proposal.id}`),
+      ]),
+    )
   })
 })
