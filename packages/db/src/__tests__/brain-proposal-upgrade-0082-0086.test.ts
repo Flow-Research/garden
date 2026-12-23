@@ -31,15 +31,30 @@ it('upgrades existing brain proposals through migrations 0082 to 0086', async (t
   )
 
   const proposalInputs = [
-    { name: 'pending fact', status: 'pending', kind: 'fact', scope: { kind: 'org' } },
+    {
+      name: 'pending fact',
+      status: 'pending',
+      kind: 'fact',
+      scope: { kind: 'org' },
+    },
     {
       name: 'pending legacy decision',
       status: 'pending',
       kind: ' Decision ',
       scope: { kind: 'org' },
     },
-    { name: 'approved decision', status: 'approved', kind: 'decision', scope: { kind: 'org' } },
-    { name: 'rejected fact', status: 'rejected', kind: 'fact', scope: { kind: 'org' } },
+    {
+      name: 'approved decision',
+      status: 'approved',
+      kind: 'decision',
+      scope: { kind: 'org' },
+    },
+    {
+      name: 'rejected fact',
+      status: 'rejected',
+      kind: 'fact',
+      scope: { kind: 'org' },
+    },
     {
       name: 'pending user fact',
       status: 'pending',
@@ -73,17 +88,25 @@ it('upgrades existing brain proposals through migrations 0082 to 0086', async (t
       ],
     )
   }
-  const before = await testDb.pool.query<{ id: string; value: Record<string, unknown> }>(
+  const before = await testDb.pool.query<{
+    id: string
+    value: Record<string, unknown>
+  }>(
     'SELECT id, to_jsonb(proposal) AS value FROM brain_write_proposal proposal ORDER BY id',
   )
 
   await migrate(testDb.db, { migrationsFolder: MIGRATIONS_DIR })
 
-  const after = await testDb.pool.query<{ id: string; value: Record<string, unknown> }>(
+  const after = await testDb.pool.query<{
+    id: string
+    value: Record<string, unknown>
+  }>(
     'SELECT id, to_jsonb(proposal) AS value FROM brain_write_proposal proposal ORDER BY id',
   )
   expect(after.rows).toHaveLength(before.rows.length)
-  expect(after.rows.map(({ id }) => id)).toEqual(before.rows.map(({ id }) => id))
+  expect(after.rows.map(({ id }) => id)).toEqual(
+    before.rows.map(({ id }) => id),
+  )
 
   const beforeById = new Map(before.rows.map(({ id, value }) => [id, value]))
   const afterById = new Map(after.rows.map(({ id, value }) => [id, value]))
@@ -123,9 +146,9 @@ it('upgrades existing brain proposals through migrations 0082 to 0086', async (t
       assigned_reviewer_id: expectedReviewer.get(row.id),
     })
   }
-  expect(afterById.get(proposalIds.get('pending legacy decision')!)?.status).toBe(
-    'superseded',
-  )
+  expect(
+    afterById.get(proposalIds.get('pending legacy decision')!)?.status,
+  ).toBe('superseded')
   expect(after.rows.map(({ value }) => value.status).sort()).toEqual([
     'approved',
     'pending',
@@ -138,7 +161,12 @@ it('upgrades existing brain proposals through migrations 0082 to 0086', async (t
   await testDb.pool.query(
     `INSERT INTO brain_publish_job (id, workspace_id, proposal_id, operation_key, approved_version)
      VALUES ($1, $2, $3, $4, 0)`,
-    [publishJobId, workspaceId, proposalIds.get('approved decision'), 'upgrade-publish'],
+    [
+      publishJobId,
+      workspaceId,
+      proposalIds.get('approved decision'),
+      'upgrade-publish',
+    ],
   )
   const publishJob = await testDb.pool.query(
     'SELECT status, attempts, lease_until, lease_token, last_error, completed_at FROM brain_publish_job WHERE id = $1',

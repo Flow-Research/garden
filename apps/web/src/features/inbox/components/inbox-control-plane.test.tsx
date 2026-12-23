@@ -147,13 +147,19 @@ describe('decision review card', () => {
 
   it('says the decision is no longer available when the detail read returns 409', async () => {
     mocks.getDecision.mockRejectedValue(
-      new ApiError({ message: 'Conflict', status: 409, statusText: 'Conflict' }),
+      new ApiError({
+        message: 'Conflict',
+        status: 409,
+        statusText: 'Conflict',
+      }),
     )
 
     renderDecision()
 
     expect(
-      await screen.findByText('This decision is no longer available to review.'),
+      await screen.findByText(
+        'This decision is no longer available to review.',
+      ),
     ).toBeTruthy()
   })
 
@@ -170,7 +176,9 @@ describe('decision review card', () => {
 
     renderDecision()
 
-    expect(await screen.findByText('Could not load this decision.')).toBeTruthy()
+    expect(
+      await screen.findByText('Could not load this decision.'),
+    ).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
 
     expect(await screen.findByText('Use blue')).toBeTruthy()
@@ -207,7 +215,10 @@ describe('decision review card', () => {
 
   it('approves the decision with the review version from the detail read', async () => {
     mocks.getDecision.mockResolvedValue(decision())
-    mocks.resolve.mockResolvedValue({ ok: true, status: 'approved_pending_publish' })
+    mocks.resolve.mockResolvedValue({
+      ok: true,
+      status: 'approved_pending_publish',
+    })
 
     renderDecision()
 
@@ -224,7 +235,11 @@ describe('decision review card', () => {
 
   it('shows the saving state while publish_status is pending', async () => {
     mocks.getDecision.mockResolvedValue(
-      decision({ publishStatus: 'pending', approvedBy: 'Ada Williams', approvedAt: '2026-12-21T13:30:00.000Z' }),
+      decision({
+        publishStatus: 'pending',
+        approvedBy: 'Ada Williams',
+        approvedAt: '2026-12-21T13:30:00.000Z',
+      }),
     )
 
     renderDecision()
@@ -235,9 +250,16 @@ describe('decision review card', () => {
 
   it('shows the publish failure and retries the same approved version', async () => {
     mocks.getDecision.mockResolvedValue(
-      decision({ publishStatus: 'failed', approvedBy: 'Ada Williams', approvedAt: '2026-12-21T13:30:00.000Z' }),
+      decision({
+        publishStatus: 'failed',
+        approvedBy: 'Ada Williams',
+        approvedAt: '2026-12-21T13:30:00.000Z',
+      }),
     )
-    mocks.resolve.mockResolvedValue({ ok: true, status: 'approved_pending_publish' })
+    mocks.resolve.mockResolvedValue({
+      ok: true,
+      status: 'approved_pending_publish',
+    })
 
     renderDecision()
 
