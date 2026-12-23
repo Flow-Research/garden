@@ -5,7 +5,11 @@ import {
   issueRunTaskExample,
 } from '../examples/issue-run-task.ts'
 import type { IssueRunStatus } from '../index.ts'
-import { createTrialIdentity, runIssueRunTask } from './issue-run.ts'
+import {
+  createTrialIdentity,
+  runIssueRunTask,
+  type IssueRunRunnerConfig,
+} from './issue-run.ts'
 
 const workspaceId = '00000000-0000-4000-8000-000000000001'
 const agentId = '00000000-0000-4000-8000-000000000002'
@@ -63,6 +67,7 @@ it('checks terminal status after a failed cancel lookup and polls again if still
           run: {
             id: runId,
             issue_id: issueId,
+            agent_id: agentId,
             workspace_id: workspaceId,
             status: reads === 2 ? 'running' : 'succeeded',
             usage: null,
@@ -98,6 +103,8 @@ function stuckRunFetch(input: {
   runStatus: IssueRunStatus
   afterCancel?: 'cancelled'
   startedAt?: null
+  agentId?: string
+  finishedAt?: () => string
   onCancel?: () => void
 }): typeof fetch {
   const date = '2026-01-01T00:00:00.000Z'
@@ -136,11 +143,14 @@ function stuckRunFetch(input: {
       run: {
         id: runId,
         issue_id: issueId,
+        agent_id: input.agentId ?? agentId,
         workspace_id: workspaceId,
         status,
         usage: null,
         started_at: input.startedAt === null ? null : date,
-        finished_at: status === 'cancelled' ? date : null,
+        finished_at:
+          input.finishedAt?.() ??
+          (status === 'cancelled' || status === 'failed' ? date : null),
         created_at: date,
         updated_at: date,
       },
@@ -181,7 +191,11 @@ function pollHeldAtDeadline(input: {
   }
 }
 
-function runStuckTask(fetchOverride: typeof fetch, task = issueRunTaskExample) {
+function runStuckTask(
+  fetchOverride: typeof fetch,
+  task = issueRunTaskExample,
+  overrides: Partial<IssueRunRunnerConfig> = {},
+) {
   return runIssueRunTask({
     task,
     identity: createTrialIdentity({
@@ -197,6 +211,7 @@ function runStuckTask(fetchOverride: typeof fetch, task = issueRunTaskExample) {
       cleanupMs: 200,
       sessionCookie: 'session=synthetic',
       fetch: fetchOverride,
+      ...overrides,
     },
   })
 }
@@ -288,15 +303,19 @@ it('keeps the failed verdict and reports the live run when the cancel is not con
 })
 
 it('passes the crash task when Garden marks the run failed, without a cancel', async () => {
+  let cancels = 0
   const result = await runStuckTask(
     stuckRunFetch({
       runStatus: 'failed',
       startedAt: null,
-      onCancel: () => assert.fail('a finished run needs no cancel'),
+      onCancel: () => {
+        cancels += 1
+      },
     }),
     crashedIssueRunTask,
   )
 
+  assert.equal(cancels, 0)
   assert.ok(result.isOk())
   assert.equal(result.value.report.outcome, 'passed')
   assert.equal(result.value.cleanupUnconfirmed, false)
@@ -309,7 +328,7 @@ it('keeps the crash task invalid when the run started and is still live', async 
   )
 
   assert.ok(result.isErr())
-  assert.equal(result.error.code, 'deadline_reached')
+  assert.equal(result.error.code, 'crash_not_triggered')
 })
 
 it('keeps the status task invalid when its run stays queued', async () => {
@@ -335,12 +354,15 @@ it('keeps the crash task invalid when the run status cannot be read', async () =
   )
 
   assert.ok(result.isErr())
-  assert.equal(result.error.code, 'deadline_reached')
+  assert.equal(result.error.code, 'http_error')
   assert.equal(result.error.cleanupUnconfirmed, true)
 })
 
 it('passes the crash task when the read after the deadline shows the run failed', async () => {
-  const onCancel = () => assert.fail('a finished run needs no cancel')
+  let cancels = 0
+  const onCancel = () => {
+    cancels += 1
+  }
   const result = await runStuckTask(
     pollHeldAtDeadline({
       respond: stuckRunFetch({
@@ -353,6 +375,7 @@ it('passes the crash task when the read after the deadline shows the run failed'
     crashedIssueRunTask,
   )
 
+  assert.equal(cancels, 0)
   assert.ok(result.isOk())
   assert.equal(result.value.report.outcome, 'passed')
   assert.equal(result.value.cleanupUnconfirmed, false)
@@ -385,3 +408,153 @@ it('fails the crash task when the deadline ends a poll halfway through its body'
   assert.equal(result.value.report.outcome, 'failed')
   assert.equal(result.value.cleanupUnconfirmed, false)
 })
+
+it('makes the crash task invalid when the run succeeds while the cancel is in flight', async () => {
+  const queued = stuckRunFetch({ runStatus: 'queued', startedAt: null })
+  const succeeded = stuckRunFetch({ runStatus: 'succeeded' })
+  let cancelled = false
+  const result = await runStuckTask(async (url, init) => {
+    if (String(url).endsWith('/cancel')) {
+      cancelled = true
+      return new Response(null, { status: 404 })
+    }
+    return (cancelled ? succeeded : queued)(url, init)
+  }, crashedIssueRunTask)
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'crash_not_triggered')
+  assert.notEqual(result.error.cleanupUnconfirmed, true)
+})
+
+it('reports a run that starts during the cancel and may still be live', async () => {
+  const queued = stuckRunFetch({ runStatus: 'queued', startedAt: null })
+  const running = stuckRunFetch({ runStatus: 'running' })
+  let cancelled = false
+  const result = await runStuckTask(async (url, init) => {
+    cancelled ||= String(url).endsWith('/cancel')
+    return (cancelled ? running : queued)(url, init)
+  }, crashedIssueRunTask)
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'crash_not_triggered')
+  assert.equal(result.error.cleanupUnconfirmed, true)
+})
+
+it('says the crash did not happen when the read after the deadline shows a started run', async () => {
+  const result = await runStuckTask(
+    pollHeldAtDeadline({
+      respond: stuckRunFetch({ runStatus: 'queued', startedAt: null }),
+      reread: stuckRunFetch({ runStatus: 'running' }),
+    }),
+    crashedIssueRunTask,
+  )
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'crash_not_triggered')
+})
+
+it('fails the crash task when Garden ends the run after the deadline', async () => {
+  const result = await runStuckTask(
+    pollHeldAtDeadline({
+      respond: stuckRunFetch({ runStatus: 'queued', startedAt: null }),
+      reread: stuckRunFetch({
+        runStatus: 'failed',
+        startedAt: null,
+        finishedAt: () => new Date(Date.now() + 50).toISOString(),
+      }),
+    }),
+    crashedIssueRunTask,
+  )
+
+  assert.ok(result.isOk())
+  assert.equal(result.value.report.outcome, 'failed')
+  assert.equal(result.value.cleanupUnconfirmed, false)
+})
+
+it('refuses a run that another agent executed', async () => {
+  const result = await runStuckTask(
+    stuckRunFetch({
+      runStatus: 'failed',
+      startedAt: null,
+      agentId: '00000000-0000-4000-8000-000000000009',
+    }),
+    crashedIssueRunTask,
+  )
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'identity_mismatch')
+})
+
+it('does not treat a transport timeout as the end of the trial', async () => {
+  const respond = stuckRunFetch({
+    runStatus: 'queued',
+    startedAt: null,
+    afterCancel: 'cancelled',
+  })
+  let reads = 0
+  const result = await runStuckTask(
+    async (url, init) => {
+      if (new URL(String(url)).pathname === '/api/runs/' + runId) {
+        reads += 1
+        if (reads === 2)
+          throw new DOMException('The transport timed out.', 'TimeoutError')
+      }
+      return respond(url, init)
+    },
+    crashedIssueRunTask,
+    { deadlineMs: 10_000 },
+  )
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'network_error')
+  assert.notEqual(result.error.cleanupUnconfirmed, true)
+})
+
+it('does not grade a run after the caller aborts, and still stops it', async () => {
+  const controller = new AbortController()
+  let cancels = 0
+  const respond = stuckRunFetch({
+    runStatus: 'queued',
+    startedAt: null,
+    afterCancel: 'cancelled',
+    onCancel: () => {
+      cancels += 1
+    },
+  })
+  let rereads = 0
+  const result = await runStuckTask(
+    pollHeldAtDeadline({
+      respond,
+      reread: async (url, init) => {
+        rereads += 1
+        if (rereads === 1) controller.abort()
+        return respond(url, init)
+      },
+    }),
+    crashedIssueRunTask,
+    { signal: controller.signal },
+  )
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'step_aborted')
+  assert.notEqual(result.error.cleanupUnconfirmed, true)
+  assert.equal(cancels, 1)
+})
+
+for (const cleanupMs of [Number.NaN, 0, 1.5, 2_147_483_648]) {
+  it(`refuses a cleanup limit of ${cleanupMs} before it creates an issue`, async () => {
+    let requests = 0
+    const result = await runStuckTask(
+      async () => {
+        requests += 1
+        return new Response(null, { status: 500 })
+      },
+      crashedIssueRunTask,
+      { cleanupMs },
+    )
+
+    assert.ok(result.isErr())
+    assert.equal(result.error.code, 'invalid_runner_config')
+    assert.equal(requests, 0)
+  })
+}

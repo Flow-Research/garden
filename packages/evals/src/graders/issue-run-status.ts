@@ -147,6 +147,28 @@ export function prepareIssueRunTask(
   })
 }
 
+/** Garden sets `started_at` in `markRunStarted`, after the permission check. */
+export function issueRunStarted(run: GardenIssueRunResponse['run']) {
+  return run.started_at !== null || run.status === 'succeeded'
+}
+
+/** The run started, so nothing can be said about how Garden shows a crash. */
+export function crashNotTriggeredError(input: {
+  issueId: string
+  run: GardenIssueRunResponse['run']
+}) {
+  return new GardenEvalError({
+    stage: 'fixture_setup',
+    code: 'crash_not_triggered',
+    message:
+      'The issue run started, so the fixture did not cause the crash this task grades.',
+    invalidReason: 'fixture_setup_failed',
+    issueId: input.issueId,
+    runId: input.run.id,
+    runStatus: input.run.status,
+  })
+}
+
 /**
  * Grades only the stored issue-run status. Before the grader existed, the eval
  * contract had no deterministic status check. A crash task also needs proof
@@ -161,22 +183,11 @@ export function gradeIssueRunStatus(input: {
   issueId: string
   run: GardenIssueRunResponse['run']
   evidence: IssueRunEvidenceBundle
+  /** True when Garden ended the run only after the deadline, which fails it. */
+  endedAfterDeadline?: boolean
 }): Result<TrialReport, GardenEvalError> {
-  if (
-    input.task.expectsCrash &&
-    (input.run.started_at !== null || input.run.status === 'succeeded')
-  ) {
-    return Result.err(
-      new GardenEvalError({
-        stage: 'fixture_setup',
-        code: 'crash_not_triggered',
-        message:
-          'The issue run started, so the fixture did not cause the crash this task grades.',
-        invalidReason: 'fixture_setup_failed',
-        issueId: input.issueId,
-        runId: input.run.id,
-      }),
-    )
+  if (input.task.expectsCrash && issueRunStarted(input.run)) {
+    return Result.err(crashNotTriggeredError(input))
   }
   if (
     !input.task.expectsCrash &&
@@ -195,7 +206,9 @@ export function gradeIssueRunStatus(input: {
   }
   const checks = input.task.criteria.map((criterion) => ({
     criterionId: criterion.criterionId,
-    passed: input.run.status === criterion.expectedStatus,
+    passed:
+      !input.endedAfterDeadline &&
+      input.run.status === criterion.expectedStatus,
     evidenceReferences: [`issue-run:${input.run.id}`],
   }))
   const outcome = checks.every((check) => check.passed) ? 'passed' : 'failed'

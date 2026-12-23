@@ -238,7 +238,8 @@ a run that never started and never ended is the failure under test. The runner r
 through the public API and keeps the run ID for follow-up. The invalid report
 names the run's last status at the deadline and, when Garden does not confirm
 that the run stopped, its last status after the cancel request. The cancellation
-request for an issue has its own limit, `ISSUE_RUN_CLEANUP_MS`. If the chat turn does not end
+request for an issue has its own limit, `ISSUE_RUN_CLEANUP_MS`. The report sets
+`cleanupUnconfirmed` and shows a warning when the run may still be live. If the chat turn does not end
 cleanly, the report identifies the thread for follow-up.
 
 The first evidence adapter stores the run ID, issue ID, workspace ID, status,
@@ -250,9 +251,12 @@ token counts, and the time Garden recorded them when the API includes usage.
 The crash task, `durability.crashed-run-is-marked-failed`, asks the reset for an
 agent with no permissions. Garden's run authority refuses that agent, so the
 Workflow fails before the run starts. The task passes when Garden marks the run
-`failed`. It fails when the run stays live until the deadline or ends with
-another status. If the run succeeded, or has a start time, the crash did not
-happen and the trial is `invalid`. The task fails until Garden closes crashed
+`failed` before the deadline. It fails when the run is still live at the
+deadline, even if Garden ends it soon after, or ends with another status. The
+runner reads the run once more after the deadline and compares its finish time,
+so a late reply does not fail a run that ended in time. If any read, including
+those during cleanup, shows that the run started or succeeded, the crash did
+not happen and the trial is `invalid`. The task fails until Garden closes crashed
 issue runs; see [known gaps](../reference/known-gaps.md).
 
 Garden owns the run status. The eval runner reads that status instead of

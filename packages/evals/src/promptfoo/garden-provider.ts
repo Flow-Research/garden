@@ -157,7 +157,13 @@ export default class GardenProvider {
         await unlink(active)
         return {
           output: outcome.output,
-          metadata: { garden: { ...outcome.report, ...receipt.data } },
+          metadata: {
+            garden: {
+              ...outcome.report,
+              ...receipt.data,
+              cleanupUnconfirmed: outcome.unconfirmed,
+            },
+          },
         }
       },
       // An unexpected failure after claiming the provider keeps the marker.

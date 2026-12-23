@@ -70,6 +70,7 @@ it('reports a stuck crashed run as failed and stops later trials if it may still
       run: {
         id: runId,
         issue_id: issueId,
+        agent_id: agentId,
         workspace_id: workspaceId,
         status: 'queued',
         usage: null,
@@ -95,6 +96,9 @@ it('reports a stuck crashed run as failed and stops later trials if it may still
   })
 
   assert.equal(result.metadata.garden.outcome, 'failed')
+  assert.partialDeepStrictEqual(result.metadata.garden, {
+    cleanupUnconfirmed: true,
+  })
   assert.equal(existsSync(join(dir, 'reset-poisoned')), true)
   assert.equal(existsSync(join(dir, 'provider-active')), false)
 })
