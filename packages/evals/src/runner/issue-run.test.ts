@@ -150,6 +150,37 @@ function stuckRunFetch(input: {
   }
 }
 
+/**
+ * Rejects when the request's deadline signal fires. AbortSignal.timeout does
+ * not keep Node running; the held timer does.
+ */
+function untilAborted(signal: AbortSignal | null | undefined) {
+  return new Promise<never>((_, reject) => {
+    const hold = setTimeout(() => {}, 10_000)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(hold)
+      reject(signal.reason)
+    })
+  })
+}
+
+/** Serves the first run read, holds the second until the deadline, then `reread`. */
+function pollHeldAtDeadline(input: {
+  respond: typeof fetch
+  held?: (signal: AbortSignal | null | undefined) => Promise<Response>
+  reread: typeof fetch
+}): typeof fetch {
+  let reads = 0
+  return async (url, init) => {
+    if (new URL(String(url)).pathname !== '/api/runs/' + runId)
+      return input.respond(url, init)
+    reads += 1
+    if (reads === 1) return input.respond(url, init)
+    if (reads === 2) return (input.held ?? untilAborted)(init?.signal)
+    return input.reread(url, init)
+  }
+}
+
 function runStuckTask(fetchOverride: typeof fetch, task = issueRunTaskExample) {
   return runIssueRunTask({
     task,
@@ -210,14 +241,7 @@ it('keeps the last verified status when a later poll is still in flight at the d
     reads += 1
     if (reads === 1) return respond(url, init)
     // Later polls never answer, so the request's deadline signal ends them.
-    // AbortSignal.timeout does not keep Node running; the held timer does.
-    return new Promise<Response>((_, reject) => {
-      const hold = setTimeout(() => {}, 10_000)
-      init?.signal?.addEventListener('abort', () => {
-        clearTimeout(hold)
-        reject(init.signal?.reason)
-      })
-    })
+    return untilAborted(init?.signal)
   })
 
   assert.ok(result.isErr())
@@ -302,15 +326,62 @@ it('keeps the status task invalid when its run stays queued', async () => {
 })
 
 it('keeps the crash task invalid when the run status cannot be read', async () => {
-  const respond = stuckRunFetch({ runStatus: 'queued', startedAt: null })
   const result = await runStuckTask(
-    async (url, init) =>
-      new URL(String(url)).pathname === '/api/runs/' + runId
-        ? new Response(null, { status: 502 })
-        : respond(url, init),
+    pollHeldAtDeadline({
+      respond: stuckRunFetch({ runStatus: 'queued', startedAt: null }),
+      reread: async () => new Response(null, { status: 502 }),
+    }),
     crashedIssueRunTask,
   )
 
   assert.ok(result.isErr())
+  assert.equal(result.error.code, 'deadline_reached')
   assert.equal(result.error.cleanupUnconfirmed, true)
+})
+
+it('passes the crash task when the read after the deadline shows the run failed', async () => {
+  const onCancel = () => assert.fail('a finished run needs no cancel')
+  const result = await runStuckTask(
+    pollHeldAtDeadline({
+      respond: stuckRunFetch({
+        runStatus: 'queued',
+        startedAt: null,
+        onCancel,
+      }),
+      reread: stuckRunFetch({ runStatus: 'failed', startedAt: null }),
+    }),
+    crashedIssueRunTask,
+  )
+
+  assert.ok(result.isOk())
+  assert.equal(result.value.report.outcome, 'passed')
+  assert.equal(result.value.cleanupUnconfirmed, false)
+})
+
+it('fails the crash task when the deadline ends a poll halfway through its body', async () => {
+  const respond = stuckRunFetch({
+    runStatus: 'queued',
+    startedAt: null,
+    afterCancel: 'cancelled',
+  })
+  const result = await runStuckTask(
+    pollHeldAtDeadline({
+      respond,
+      held: async (signal) =>
+        new Response(
+          new ReadableStream({
+            start: (controller) => {
+              controller.enqueue(new TextEncoder().encode('{"run":'))
+              untilAborted(signal).catch((reason) => controller.error(reason))
+            },
+          }),
+        ),
+      reread: respond,
+    }),
+    crashedIssueRunTask,
+  )
+
+  assert.ok(result.isOk())
+  assert.equal(result.value.report.outcome, 'failed')
+  assert.equal(result.value.cleanupUnconfirmed, false)
 })

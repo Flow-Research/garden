@@ -188,8 +188,11 @@ async function requestJson<TSchema extends z.ZodType>(
         catch: (cause) =>
           new GardenEvalError({
             stage: input.stage,
-            code: 'invalid_json',
-            message: `Garden API returned invalid JSON during ${input.operation}.`,
+            // The deadline can also end a reply whose body is still arriving.
+            code: signal.aborted ? 'deadline_reached' : 'invalid_json',
+            message: signal.aborted
+              ? `Garden API request failed during ${input.operation}.`
+              : `Garden API returned invalid JSON during ${input.operation}.`,
             invalidReason: input.invalidReason,
             issueId: input.issueId,
             threadId: input.threadId,
