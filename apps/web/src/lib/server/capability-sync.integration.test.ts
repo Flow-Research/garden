@@ -234,7 +234,7 @@ it('scopes personal connection revocation to the owning member agent', async () 
   await testDb.db.insert(schema.capability).values({
     id: capabilityId,
     connectorType: 'gmail',
-    name: 'send_email',
+    name: 'send_draft',
     riskClass: 'send_external',
   })
   await testDb.db.insert(schema.permissionGrant).values([

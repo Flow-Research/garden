@@ -13,8 +13,8 @@ import {
 import { RuntimeMcpController, type McpHost } from './runtime-mcp-controller'
 
 const CONNECTOR_ID = 'github'
-const TOOL_NAME = 'add_issue_comment'
-const TOOL_ARGS = { body: 'team policy probe' }
+const TOOL_NAME = 'create_branch'
+const TOOL_ARGS = { branch: 'team-policy-probe' }
 
 type Seeded = {
   workspaceId: string
