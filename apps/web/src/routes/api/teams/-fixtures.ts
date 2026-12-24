@@ -43,12 +43,14 @@ export function handlerFor(route: unknown, method: string) {
  * Builds a request context over the test database. Session and Better Auth's
  * `hasPermission` primitive are stubbed so tests exercise routes, access
  * helpers, and SQL against real rows; the role matrix is driven by `role`.
+ * `authApi` adds the Better Auth calls that a route makes itself.
  */
 export function makeContext(args: {
   testDb: TestDb
   userId: string
   role: FakeRole
   request: Request
+  authApi?: Record<string, unknown>
 }): AppRequestContext {
   return {
     env: {} as AppRequestContext['env'],
@@ -60,6 +62,7 @@ export function makeContext(args: {
         ({
           api: {
             hasPermission: async () => ({ success: args.role !== 'member' }),
+            ...args.authApi,
           },
         }) as unknown as Awaited<
           ReturnType<AppRequestContext['auth']['getAuth']>
