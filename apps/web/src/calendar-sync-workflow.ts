@@ -20,6 +20,7 @@ import {
 } from '@/lib/server/google-calendar-reader'
 import { failureFields } from '@/lib/server/meeting-source/failure-fields'
 import { publishPendingMeetingApprovals } from '@/lib/server/meeting-source/publish-approval'
+import { processMeetingExtraction } from '@/lib/server/meeting-source/process-extraction'
 import {
   calendarNotesAttachmentNearMissMetrics,
   planMeeting,
@@ -384,6 +385,106 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             ...failureFields(error.cause),
           }),
         )
+        const extractionRows = await Result.tryPromise(() =>
+          withDb(
+            this.env,
+            owner,
+            (db) =>
+              db
+                .selectDistinct({ extraction: schema.meetingExtraction })
+                .from(schema.meetingExtraction)
+                .innerJoin(
+                  schema.meetingNotes,
+                  and(
+                    eq(
+                      schema.meetingNotes.workspaceId,
+                      schema.meetingExtraction.workspaceId,
+                    ),
+                    eq(
+                      schema.meetingNotes.fileId,
+                      schema.meetingExtraction.fileId,
+                    ),
+                    eq(schema.meetingNotes.leadUserId, owner.userId),
+                    eq(schema.meetingNotes.detaching, false),
+                  ),
+                )
+                .where(
+                  and(
+                    eq(schema.meetingExtraction.workspaceId, owner.workspaceId),
+                    inArray(schema.meetingExtraction.state, [
+                      'queued',
+                      'completed',
+                    ]),
+                  ),
+                )
+                .orderBy(schema.meetingExtraction.createdAt),
+            'notes',
+          ),
+        )
+        if (extractionRows.isErr()) {
+          logger.warn('meeting_extraction.queue_read_failed', {
+            ...owner,
+            ...failureFields(extractionRows.error.cause),
+          })
+        }
+        for (const { extraction: row } of extractionRows.unwrapOr([])) {
+          const extractionResult = await Result.tryPromise(() =>
+            step.do(`meeting-extraction-${row.id}`, () =>
+              withDb(
+                this.env,
+                owner,
+                async (db) => {
+                  const processed = await Effect.runPromise(
+                    Effect.flatMap(Brain, (brain) =>
+                      Effect.tryPromise(() =>
+                        processMeetingExtraction({
+                          db,
+                          brain,
+                          env: this.env,
+                          workspaceId: owner.workspaceId,
+                          row,
+                        }),
+                      ),
+                    ).pipe(Effect.provide(this.brainLayer())),
+                  )
+                  if ('failed' in processed)
+                    logger.warn('meeting_extraction.failed', {
+                      ...owner,
+                      extractionId: row.id,
+                      reason: processed.failed,
+                      findings: 0,
+                      submitted: processed.submitted ?? 0,
+                    })
+                  else if ('skipped' in processed)
+                    logger.info('meeting_extraction.skipped', {
+                      ...owner,
+                      extractionId: row.id,
+                      reason: processed.skipped,
+                      findings: 0,
+                      submitted: 0,
+                    })
+                },
+                'notes',
+              ),
+            ),
+          )
+          extractionResult.tapError((error) => {
+            const cause = error.cause
+            logger.warn('meeting_extraction.failed', {
+              ...owner,
+              extractionId: row.id,
+              reason:
+                cause instanceof Error &&
+                'reason' in cause &&
+                typeof cause.reason === 'string'
+                  ? cause.reason
+                  : 'workflow_error',
+              findings: 0,
+              submitted: 0,
+              ...failureFields(cause),
+            })
+          })
+        }
       }
       return execution.value
     }

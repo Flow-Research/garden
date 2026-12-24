@@ -27,6 +27,12 @@ Eligible owners and admins get **Meeting notes ready to share**. A later edit st
 
 After approval, edits update the live Document. The workspace keeps the last approved version until a reviewer approves a replacement. Attendees can see both Documents. If sharing fails after approval, Garden retries publication without asking for another decision.
 
+## Review decisions from the notes
+
+After Calendar sync saves new notes, Garden checks each queued notes version in a separate durable Workflow step. It extracts settled decisions and verifies each quoted passage against the saved Document. Garden sends each decision to the readable matched owner. If that person cannot read the notes, it selects the readable member organizer, then the readable lead Calendar member. If no one can review it, Garden records the reason and creates no Inbox card. Every Decision waits for human approval.
+
+Garden saves checked findings with the notes text hash. A revision that changes only the audience reuses those findings and submits them against the current Document revision. A text edit creates a new extraction record. An approved or rejected finding does not return after a repeated sync or small edit. Files attached to several active Meetings are skipped because the source Meeting is not clear.
+
 ## Finding and refreshing notes
 
 The Calendar attachment must be a Google Doc with a file ID. Calendar accepts the exact short Gemini label or the full meeting-and-time title. The Drive reader accepts only the full title ending and still checks that a visible owner matches the event organizer. A title that only starts with the short label does not qualify. A non-lead guest’s private attachment cannot create a tracking row.
@@ -216,4 +222,4 @@ Follow the [meeting source verification path](../../../.agents/skills/verify/fea
 - Refresh depends on the lead’s Calendar staying connected. Calendar lead replacement requires another member’s active copy to sync.
 - Shared-drive notes are skipped because they expose no individual owner for the organizer check.
 - Calendars synced before notes storage need a one-time full resync to discover older attached notes. Before [PR #530](https://github.com/Flow-Research/garden/pull/530), Garden did not detect real Gemini notes titles at all.
-- Full Drive sync, other notes providers, embeddings, automatic extraction and review of findings are separate work.
+- Full Drive sync, other notes providers and embeddings remain separate work.

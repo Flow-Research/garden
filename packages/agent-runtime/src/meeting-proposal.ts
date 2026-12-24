@@ -112,6 +112,10 @@ export async function submitMeetingProposal(input: Submission) {
           ]),
         )
   const reviewerId = producer.reviewerId
+  const operationKey =
+    producer.type === 'extraction'
+      ? `${runId}:${producer.proposalKey}:${claimHash}`
+      : `${runId}:${claimHash}`
   const store = () =>
     db.transaction(async (tx) => {
       await lockNotesFile(
@@ -224,7 +228,7 @@ export async function submitMeetingProposal(input: Submission) {
           ...proposal,
           workspaceId,
           runId,
-          operationKey: `${runId}:${claimHash}`,
+          operationKey,
           claimHash,
           confidence,
           assignedReviewerId: reviewerId,
