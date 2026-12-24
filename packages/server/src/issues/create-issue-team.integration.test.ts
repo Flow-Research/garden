@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { and, asc, eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as schema from '@garden/db/schema'
@@ -161,6 +162,33 @@ describe('createIssue Team rules (integration)', () => {
       assigneeId: s.otherMemberId,
     })
     expect(result.isOk()).toBe(true)
+  })
+
+  it('refuses a Team issue without waiting for the workspace lock', async () => {
+    const s = await seedScenario()
+    const lockHolder = await testDb.pool.connect()
+    const lockKey = `issue-number:${s.workspaceId}`
+    await lockHolder.query('select pg_advisory_lock(hashtextextended($1, 0))', [
+      lockKey,
+    ])
+
+    const refused = create({
+      workspaceId: s.workspaceId,
+      teamId: s.teamId,
+      createdBy: s.nonMemberId,
+    }).then((result) => (result.isErr() ? result.error.code : 'created'))
+    const outcome = await Promise.race([
+      refused,
+      delay(3_000, 'still waiting', { ref: false }),
+    ]).finally(async () => {
+      await lockHolder.query(
+        'select pg_advisory_unlock(hashtextextended($1, 0))',
+        [lockKey],
+      )
+      lockHolder.release()
+    })
+
+    expect(outcome).toBe('team_access_denied')
   })
 
   describe('retried creation', () => {

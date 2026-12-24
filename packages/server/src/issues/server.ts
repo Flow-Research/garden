@@ -919,13 +919,12 @@ export type TeamIssueCreateInput = {
  * only assign themselves (the Team owner and workspace managers may assign
  * others); any assignee must be a Team member (user or Team agent).
  *
- * Before: these rules lived only inline in the web `POST /api/issues` route,
- * so the agent `create_issue` tool, which calls `createIssue` directly, could
- * file Team issues for non-members and assign anyone. After: the issue service
- * owns the rules; `createIssue` applies them whenever `teamId` is set, and the
- * web route calls this function to keep its pre-validation ordering.
- * Reference: `apps/web/src/routes/api/issues.ts` (previous inline block) and
- * `isWorkspaceManagerRole` in `@garden/db/team-issue-visibility`.
+ * The issue service owns these rules so that every caller gets them, including
+ * the agent `create_issue` tool. `createIssue` applies them before it inserts
+ * an issue with a `teamId`. A retry that returns an existing issue skips them,
+ * so its success does not prove that the creator still has Team access. The web
+ * `POST /api/issues` route also calls this function first, to keep its
+ * validation order.
  */
 export async function authorizeTeamIssueCreate(
   db: Pick<IssueDb, 'select'>,
@@ -1053,6 +1052,26 @@ export async function createIssue(
   }
 
   const db = getIssueDb(parsed.data.databaseUrl)
+  const authorizeTeam = async (
+    executor: Pick<IssueDb, 'select'>,
+  ): Promise<ResultValue<void, IssueServiceError>> =>
+    parsed.data.teamId
+      ? await authorizeTeamIssueCreate(executor, {
+          workspaceId: parsed.data.workspaceId,
+          teamId: parsed.data.teamId,
+          createdBy: parsed.data.createdBy,
+          assigneeType: parsed.data.assigneeType,
+          assigneeId: parsed.data.assigneeId,
+        })
+      : Result.ok(undefined)
+
+  // Without an `id` there is no earlier issue to look for, so check the Team
+  // rules before taking the workspace lock that other creates wait for.
+  if (!parsed.data.id) {
+    const teamResult = await authorizeTeam(db)
+    if (teamResult.isErr()) return Result.err(teamResult.error)
+  }
+
   // Read before the insert: a failure here must not report a saved issue as
   // an error.
   const prefixResult = await Result.tryPromise({
@@ -1083,16 +1102,7 @@ export async function createIssue(
               ? Result.ok(existing)
               : Result.err(issueIdConflictError())
           }
-        }
-
-        if (parsed.data.teamId) {
-          const teamResult = await authorizeTeamIssueCreate(tx, {
-            workspaceId: parsed.data.workspaceId,
-            teamId: parsed.data.teamId,
-            createdBy: parsed.data.createdBy,
-            assigneeType: parsed.data.assigneeType,
-            assigneeId: parsed.data.assigneeId,
-          })
+          const teamResult = await authorizeTeam(tx)
           if (teamResult.isErr()) return Result.err(teamResult.error)
         }
 
