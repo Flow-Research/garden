@@ -56,6 +56,15 @@ describe('brain write proposal contract', () => {
     ).toBe(false)
   })
 
+  it('rejects a similar proposal link from a submitter', () => {
+    expect(
+      brainWriteProposalPayloadSchema.safeParse({
+        ...decision,
+        similarToProposalId: '018f1f3e-7c5a-7b7e-9d7a-2f5a3c1b0e11',
+      }).success,
+    ).toBe(false)
+  })
+
   it.each(['decision', ' Decision '])(
     'rejects %s as ordinary knowledge',
     (kind) => {

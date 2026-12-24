@@ -12,6 +12,7 @@ import {
   timestamp,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
 import { user } from './users.js'
 import { organization } from './workspaces.js'
@@ -110,6 +111,11 @@ export const brainWriteProposal = pgTable(
       decidedByItemId: string | null
       aboutProjectItemId: string | null
     }>(),
+    /** Reviewed finding this one resembles. Set only by server-side extraction. */
+    similarToProposalId: uuid('similar_to_proposal_id').references(
+      (): AnyPgColumn => brainWriteProposal.id,
+      { onDelete: 'set null' },
+    ),
     assignedReviewerId: uuid('assigned_reviewer_id').references(() => user.id),
     reviewVersion: integer('review_version').notNull().default(0),
     approvedVersion: integer('approved_version'),

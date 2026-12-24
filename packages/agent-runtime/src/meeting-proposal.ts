@@ -36,6 +36,7 @@ const extractionProducer = z
     extractionId: z.string().trim().min(1),
     proposalKey: z.string().trim().min(1),
     reviewerId: z.uuid().nullable(),
+    similarToProposalId: z.uuid().optional(),
   })
   .strict()
 
@@ -233,6 +234,10 @@ export async function submitMeetingProposal(input: Submission) {
           confidence,
           assignedReviewerId: reviewerId,
           scope: producer.type === 'run' ? producer.scope : orgScope(),
+          similarToProposalId:
+            producer.type === 'extraction'
+              ? producer.similarToProposalId
+              : null,
           status: 'pending',
         })
         .onConflictDoNothing()

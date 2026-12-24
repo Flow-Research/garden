@@ -1118,6 +1118,222 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(card?.links).toMatchObject({ aboutProjectItemId: atlas.id })
     })
 
+    const policy = 'Julian will send the policy by Friday.'
+    const revisedPolicy = 'Julian will send the revised policy by Friday.'
+    const decisionsFrom = (
+      ...items: readonly (readonly [evidence: string, outcome: string])[]
+    ) =>
+      Result.ok(
+        meetingExtractionSchema.parse({
+          decisions: items.map(([evidence, outcome]) => ({
+            ownerWording: null,
+            evidence,
+            outcome,
+            project: null,
+          })),
+          actionItems: [],
+        }),
+      )
+    const decide = async (
+      f: Fixture,
+      card: typeof brainWriteProposal.$inferSelect | undefined,
+      status: 'approved' | 'rejected',
+    ) => {
+      if (!card) throw new Error('Missing proposal to decide')
+      const review = await resolveMeetingReview({
+        db: database.db,
+        row: { ...card, proposalType: 'decision' },
+        layer: Layer.succeed(Brain, Brain.of(f.brain)),
+        userId: f.ada.id,
+        action: status === 'approved' ? 'approve' : 'reject',
+        reviewVersion: card.reviewVersion,
+      })
+      expect(review.isOk()).toBe(true)
+    }
+    /** Saves `text`, then processes it with a model that returns `items`. */
+    const extract = async (
+      f: Fixture,
+      text: string,
+      modifiedTime: string,
+      ...items: readonly (readonly [evidence: string, outcome: string])[]
+    ) => {
+      model.mockResolvedValue(decisionsFrom(...items))
+      await f.save({ text, modifiedTime })
+      return processRow(f, await extractionRow(f))
+    }
+    const pendingOf = async (f: Fixture) =>
+      (await proposalsOf(f)).filter((item) => item.status === 'pending')
+
+    it.each(['rejected', 'approved'] as const)(
+      'links the card for a reworded passage to the earlier %s decision',
+      async (status) => {
+        const f = await setup(database.db)
+        await writeRecent(f, f.ada.id)
+        await extract(f, policy, firstModifiedTime, [policy, 'Send the policy'])
+        const [earlier] = await proposalsOf(f)
+        await decide(f, earlier, status)
+
+        await expect(
+          extract(f, revisedPolicy, editedModifiedTime, [
+            revisedPolicy,
+            'Send the revised policy',
+          ]),
+        ).resolves.toMatchObject({ submitted: 1 })
+        await expect(pendingOf(f)).resolves.toMatchObject([
+          {
+            supportingPassage: revisedPolicy,
+            similarToProposalId: earlier?.id,
+          },
+        ])
+
+        await processRow(f, await extractionRow(f))
+        await expect(proposalsOf(f)).resolves.toHaveLength(2)
+      },
+    )
+
+    it.each(['rejected', 'approved'] as const)(
+      'creates no card when only the formatting of a %s passage changes',
+      async (status) => {
+        const f = await setup(database.db)
+        await writeRecent(f, f.ada.id)
+        await extract(f, policy, firstModifiedTime, [policy, 'Send the policy'])
+        const [earlier] = await proposalsOf(f)
+        await decide(f, earlier, status)
+
+        const reformatted = 'JULIAN will send the policy by Friday'
+        await expect(
+          extract(f, reformatted, editedModifiedTime, [
+            reformatted,
+            'Send the policy',
+          ]),
+        ).resolves.toMatchObject({
+          submitted: 0,
+          skippedByReason: { duplicate: 1 },
+        })
+        await expect(proposalsOf(f)).resolves.toHaveLength(1)
+      },
+    )
+
+    it('keeps the other finding of a passage when one was declined', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await extract(
+        f,
+        policy,
+        firstModifiedTime,
+        [policy, 'Send the policy'],
+        [policy, 'Finish by Friday'],
+      )
+      const declined = (await proposalsOf(f)).find(
+        (item) => item.claim === 'Send the policy',
+      )
+      await decide(f, declined, 'rejected')
+
+      const reformatted = 'Julian will send the policy by friday'
+      await expect(
+        extract(
+          f,
+          reformatted,
+          editedModifiedTime,
+          [reformatted, 'Send the policy'],
+          [reformatted, 'Finish by Friday'],
+        ),
+      ).resolves.toMatchObject({
+        submitted: 1,
+        skippedByReason: { duplicate: 1 },
+      })
+      await expect(pendingOf(f)).resolves.toMatchObject([
+        { claim: 'Finish by Friday', similarToProposalId: null },
+      ])
+    })
+
+    it('never matches the same wording in another file or workspace', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await extract(f, policy, firstModifiedTime, [policy, 'Send the policy'])
+      await decide(f, (await proposalsOf(f))[0], 'rejected')
+
+      const uid = crypto.randomUUID()
+      await writeRecent(
+        f,
+        f.ada.id,
+        f.event(f.ada.id, {
+          iCalUID: uid,
+          attachments: [
+            {
+              fileId: crypto.randomUUID(),
+              title: 'Review - Notes by Gemini',
+              mimeType: 'application/vnd.google-apps.document',
+            },
+          ],
+        }),
+      )
+      await f.save({
+        text: policy,
+        modifiedTime: firstModifiedTime,
+        meetingKey: `gcal:${uid}`,
+      })
+      const other = await extractionRow(f)
+      expect(other.fileId).not.toBe(f.fileId)
+      await processRow(f, other)
+      await expect(pendingOf(f)).resolves.toMatchObject([
+        { supportingPassage: policy, similarToProposalId: null },
+      ])
+
+      const elsewhere = await setup(database.db)
+      await writeRecent(elsewhere, elsewhere.ada.id)
+      await extract(elsewhere, revisedPolicy, firstModifiedTime, [
+        revisedPolicy,
+        'Send the revised policy',
+      ])
+      await expect(pendingOf(elsewhere)).resolves.toMatchObject([
+        { similarToProposalId: null },
+      ])
+    })
+
+    it('keeps the link when a pending card is withdrawn and resubmitted', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await extract(f, policy, firstModifiedTime, [policy, 'Send the policy'])
+      const [earlier] = await proposalsOf(f)
+      await decide(f, earlier, 'rejected')
+      await extract(f, revisedPolicy, editedModifiedTime, [
+        revisedPolicy,
+        'Send the revised policy',
+      ])
+      const linked = [
+        { supportingPassage: revisedPolicy, similarToProposalId: earlier?.id },
+      ]
+      await expect(pendingOf(f)).resolves.toMatchObject(linked)
+
+      const calls = model.mock.calls.length
+      await f.save({
+        text: 'Nothing was decided.',
+        modifiedTime: '2026-12-03T15:00:00Z',
+      })
+      await expect(pendingOf(f)).resolves.toEqual([])
+      await f.save({
+        text: revisedPolicy,
+        modifiedTime: '2026-12-04T15:00:00Z',
+      })
+      const back = await extractionRow(f)
+      expect(back.state).toBe('resubmit')
+      await processRow(f, back)
+      await expect(pendingOf(f)).resolves.toMatchObject(linked)
+
+      await reviseAudience(f)
+      const document = await f.document()
+      if (!document?.occurredAt) throw new Error('Missing notes Document')
+      await database.db
+        .update(meetingNotes)
+        .set({ modifiedTime: DateTime.formatIso(document.occurredAt) })
+        .where(eq(meetingNotes.workspaceId, f.workspaceId))
+      await expect(pendingOf(f)).resolves.toEqual([])
+      await processRow(f, await extractionRow(f))
+      await expect(pendingOf(f)).resolves.toMatchObject(linked)
+      expect(model).toHaveBeenCalledTimes(calls)
+    })
+
     it('clears saved findings when the notes Document is deleted', async () => {
       const f = await setup(database.db)
       await writeRecent(f, f.ada.id)
