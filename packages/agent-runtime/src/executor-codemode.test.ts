@@ -193,7 +193,16 @@ describe('extractExecutorToolRefs', () => {
       'const half = total / 2',
       'await tools.google_drive.user.drive.drive.files.list({})',
     ].join('; ')
-    for (const dividend of ['"6"', "'6'", '`6`', '`${six}`', 'i++', '{}']) {
+    for (const dividend of [
+      '"6"',
+      "'6'",
+      '`6`',
+      '`${six}`',
+      'i++',
+      '{}',
+      '(a + b)',
+      'result.return',
+    ]) {
       const code = `const ratio = ${dividend} / 2; ${calls}`
       for (const input of [code, { code }]) {
         expect(
@@ -201,6 +210,30 @@ describe('extractExecutorToolRefs', () => {
           dividend,
         ).toEqual(['gmail.users.messages.send', 'drive.files.list'])
         expect(mentionsUnparsedExecutorTools(input), dividend).toBe(false)
+      }
+    }
+  })
+
+  it('keeps calls between two regex literals that hold a quote', () => {
+    const calls = [
+      'await tools.google_gmail.user.gmail.gmail.users.messages.send({})',
+      "const b = /'/",
+      'await tools.google_drive.user.drive.drive.files.list({})',
+    ].join('; ')
+    for (const start of [
+      "const a = /tools'/;",
+      "if (ok) /'/.test(note);",
+      "if (ok) {} /'/.test(note);",
+      "const a = 4 / 2, c = [/'/];",
+      "const a = { b: /'/ };",
+    ]) {
+      const code = `${start} ${calls}`
+      for (const input of [code, { code }]) {
+        expect(
+          extractExecutorToolRefsFromInput(input).map((ref) => ref.tool),
+          start,
+        ).toEqual(['gmail.users.messages.send', 'drive.files.list'])
+        expect(mentionsUnparsedExecutorTools(input), start).toBe(false)
       }
     }
   })

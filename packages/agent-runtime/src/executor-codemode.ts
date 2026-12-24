@@ -152,6 +152,13 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   'yield',
 ])
 
+/** What an open bracket holds, which decides how a slash after it reads. */
+type Opener = 'block' | 'control' | 'group' | 'object' | 'template'
+
+/** The identifier or keyword that ends `code`, or null after a property name. */
+const trailingWord = (code: string) =>
+  /(?<![\w$.])[\w$]+$/.exec(code)?.[0] ?? null
+
 const isLineTerminator = (char: string) =>
   char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029'
 
@@ -171,9 +178,6 @@ function stripNonExecutableTokens(code: string): string {
     | 'single-quote'
     | 'double-quote'
     | 'template' = 'code'
-  let braceDepth = 0
-  // Brace depth at which each open `${` expression returns to its template.
-  const templateExpressionDepths: number[] = []
 
   const appendSpace = () => {
     if (!output.endsWith(' ')) output += ' '
@@ -182,24 +186,52 @@ function stripNonExecutableTokens(code: string): string {
     output += ' "" '
   }
 
+  const openers: Opener[] = []
+  // What the most recent `)` or `}` closed. Read only right after that bracket.
+  let lastClosed: Opener | undefined
+
+  const parenOpener = (): Opener =>
+    /(?<![\w$.])(?:if|while|for|for\s+await|with)\s*$/.test(output)
+      ? 'control'
+      : 'group'
+
+  const braceOpener = (): Opener => {
+    const trimmed = output.trimEnd()
+    const previous = trimmed.at(-1)
+    if (previous === undefined || ';{})'.includes(previous)) return 'block'
+    if (trimmed.endsWith('=>')) return 'block'
+    if (previous === ':') {
+      const isLabel =
+        /(?:(?<![\w$.])case\b[^;{}?]*|(?<![\w$.])default\s*|(?:^|[;{}])\s*[\w$]+\s*):$/
+      return openers.at(-1) !== 'object' && isLabel.test(trimmed)
+        ? 'block'
+        : 'object'
+    }
+    const word = trailingWord(trimmed)
+    if (word === null) return 'object'
+    return REGEX_PRECEDING_KEYWORDS.has(word) &&
+      word !== 'do' &&
+      word !== 'else'
+      ? 'object'
+      : 'block'
+  }
+
   // A regex literal can hold a quote, and a stray quote would otherwise start
-  // string mode and swallow executable code after it. Treat `/` as a regex
-  // start where a value may begin; the fallback is division.
+  // string mode and swallow executable code after it. A slash starts a regex
+  // where a value may begin, and divides where one just ended.
   const startsRegexLiteral = () => {
     const trimmed = output.trimEnd()
     const previous = trimmed.at(-1)
     if (previous === undefined) return true
-    if ('(,=:[!&|?{};+-*%<>~^'.includes(previous)) return true
-    if (!/[A-Za-z0-9_$]/.test(previous)) return false
-    // `return /re/` and `case /re/:` start a regex even though the character
-    // before the slash is part of a word.
-    const word = /[A-Za-z0-9_$]+$/.exec(trimmed)?.[0] ?? ''
-    return REGEX_PRECEDING_KEYWORDS.has(word)
+    if (previous === ')') return lastClosed === 'control'
+    if (previous === '}') return lastClosed === 'block'
+    if (trimmed.endsWith('++') || trimmed.endsWith('--')) return false
+    if ('(,=:[!&|?{;+-*/%<>~^'.includes(previous)) return true
+    const word = trailingWord(trimmed)
+    return word !== null && REGEX_PRECEDING_KEYWORDS.has(word)
   }
 
-  // Returns the index after the closing slash, or -1 for division. The start
-  // heuristic can misread `i++ / 2` or `{} / 2`, so a body that names `tools` is
-  // scanned as code: a false approval prompt is safer than a hidden call.
+  // Returns the index after the closing slash, or -1 for division.
   const skipRegexLiteral = () => {
     let cursor = index + 1
     let inCharacterClass = false
@@ -212,9 +244,7 @@ function stripNonExecutableTokens(code: string): string {
       }
       if (current === '[') inCharacterClass = true
       else if (current === ']') inCharacterClass = false
-      else if (current === '/' && !inCharacterClass) {
-        return /\btools\b/.test(code.slice(index, cursor)) ? -1 : cursor + 1
-      }
+      else if (current === '/' && !inCharacterClass) return cursor + 1
       cursor += 1
     }
     return -1
@@ -272,7 +302,7 @@ function stripNonExecutableTokens(code: string): string {
       }
       if (char === '$' && next === '{') {
         index += 2
-        templateExpressionDepths.push(braceDepth)
+        openers.push('template')
         output += ' ('
         mode = 'code'
         continue
@@ -319,25 +349,16 @@ function stripNonExecutableTokens(code: string): string {
       mode = 'template'
       continue
     }
-    if (char === '{') {
-      braceDepth += 1
-      output += char
-      index += 1
-      continue
-    }
-    if (char === '}') {
-      const templateDepth = templateExpressionDepths.at(-1)
-      if (templateDepth !== undefined && templateDepth === braceDepth) {
-        templateExpressionDepths.pop()
+    if (char === '(') openers.push(parenOpener())
+    if (char === '{') openers.push(braceOpener())
+    if (char === ')' || char === '}') {
+      lastClosed = openers.pop()
+      if (lastClosed === 'template') {
         index += 1
         output += ') '
         mode = 'template'
         continue
       }
-      braceDepth -= 1
-      output += char
-      index += 1
-      continue
     }
 
     output += char
