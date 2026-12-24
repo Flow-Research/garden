@@ -15,6 +15,7 @@ file when a shipped user path needs repeatable proof.
 | [Internal handbook](./handbook.md) | Sign in, open `/handbook`, browse the Diátaxis sections, follow links, scroll a long page | Documented; checked by hand on PR #262 |
 | [GitHub issue sync](./github-issue-sync.md) | Link a repository to a Team, see its open issues imported, see a new GitHub issue arrive assigned | Documented; route and UI tests pass; live check pending |
 | [Google Calendar meeting source](./meeting-source.md) | Sync a Meeting, check attendee access, request sharing, review notes in Inbox, and verify sharing, edits and revocation | Browser proof pending local Google OAuth credentials |
+| [C11 human approval for Brain write-back](./brain-write-approval.md) | Review, edit, approve or reject a decision proposal, then publish one complete decision and its links with retry-safe visibility | Local end-to-end proof pending |
 | [Shared skills client](./shared-client.md) | Read skills, refuse access and switch sessions without stale data | Automated portable/HTTP/UI fixtures; local-app check recorded separately |
 | [Home dashboard](./dashboard.md) | Overview, distributions, detail panels, responsive layout, and navigation | Component regression coverage; local-app evidence recorded separately |
 | [Settings page](./settings.md) | Direct section links, browser history, responsive shell, and entry points | Shell route regression coverage; local-app evidence recorded separately |

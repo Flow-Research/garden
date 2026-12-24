@@ -3,7 +3,7 @@ title: Google Drive meeting notes
 description: How attendees read Gemini notes, attendees request sharing and workspace owners and admins approve a version.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 ---
 
 ## What the feature does
@@ -87,15 +87,18 @@ A change to the ledger must keep these invariants:
 
 `apps/web/src/lib/server/meeting-source/notes-change.ts` exports `MeetingNotesChange` and the `meetingNotesChangeHandlers` list. The notes writer calls each handler inside the same Postgres transaction as the final ledger change. If a handler fails, the ledger change rolls back with it. Handlers write their own Postgres rows. Consumers that need content read the Brain using the canonical keys.
 
-Each change carries `workspaceId`, the live `fileKey` (`gdrive:<fileId>`), `meetingKeys` and a `change` value. Only `saved` carries `modifiedTime` and `contentHash`.
+Each change carries `workspaceId`, the live `fileKey` (`gdrive:<fileId>`), `meetingKeys` and a `change` value. Both `saved` and `revised` carry the Brain Document `revision`. Only `saved` carries the Drive version fields `modifiedTime` and `contentHash`.
 
 | Change     | When it happens                                                                                                                                                                                                                                                                  |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `saved`    | The writer records the saved Drive version after writing and linking the live Document. Its `occurredAt` holds the Drive modification time. The hash identifies the content.                                                                                                     |
+| `saved`    | The writer records the saved Drive version after writing and linking the live Document. Its `occurredAt` holds the Drive modification time. The hash identifies the content. `revision` is the Brain Document revision from that write.                                          |
+| `revised`  | Reconciliation checks the live revision without a new Drive checkpoint. This covers audience changes and cleanup after an interrupted save.                                                                                                                                      |
 | `detached` | The Meeting writer removes a dropped attachment in its final guarded transaction. Another Meeting still uses the file.                                                                                                                                                           |
 | `deleted`  | The last attachment goes away or the live Document loses its entire audience. An empty audience clears the modification time. It sends `deleted` even when no checkpoint was set, because a partial detach can leave a request for a Meeting whose reservation never saved text. |
 
-An empty placeholder or a change to access alone never starts a review. A Brain `revision` can change on an access update, so it cannot identify a saved Drive version.
+An empty placeholder or a change to access alone never starts a meeting-sharing review. A Brain revision can change on an access update. [Decision proposals](./brain-write-approval.md) depend on that revision even when the text is unchanged. Reconciliation supersedes pending reviews and unpublished approvals pinned to a missing or different revision and stops their publication jobs. Calendar takes the same file lock as the publisher before recording a narrower audience or marking an attachment as detaching. It retires decision proposals for the departing Meeting at that point. Finishing a partial detach leaves current reviews for the remaining Meetings intact.
+
+Before its final Helix read, the writer lists the proposal revisions that the checkpoint would supersede. It compares that list and the attachment ledger again under the file lock in Postgres. If either changed, the writer retries from fresh reads. This protects proposals created against a newer live revision while its checkpoint is still pending. The Helix read stays outside the Postgres transaction.
 
 ## The meeting_approval ledger
 

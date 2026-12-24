@@ -582,6 +582,41 @@
       "when": 1797496983645,
       "tag": "0082_executor_risk_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797839913845,
+      "tag": "0083_curious_devos",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797841803139,
+      "tag": "0084_cynical_misty_knight",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1797843986169,
+      "tag": "0085_perpetual_unus",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1797956632986,
+      "tag": "0086_backfill_brain_proposal_reviewers",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1797962300393,
+      "tag": "0087_supersede_legacy_decisions",
+      "breakpoints": true
     }
   ]
 }

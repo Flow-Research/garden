@@ -55,4 +55,31 @@ describe('InboxListItemV2', () => {
     await userEvent.click(screen.getByText('Review the release notes'))
     expect(onClick).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ['not_required', 'Waiting'],
+    ['pending', 'Saving'],
+    ['failed', "Couldn't save"],
+  ])(
+    'shows decision publish state %s from stored details',
+    (publishStatus, label) => {
+      render(
+        <InboxListItemV2
+          item={{
+            ...ITEM,
+            type: 'brain_proposal',
+            details: {
+              proposal_type: 'decision',
+              publish_status: publishStatus,
+            },
+          }}
+          eventCount={1}
+          isSelected={false}
+          onClick={vi.fn()}
+          onArchive={vi.fn()}
+        />,
+      )
+      expect(screen.getByText(label)).toBeTruthy()
+    },
+  )
 })

@@ -3,7 +3,7 @@ title: Google Calendar meeting source
 description: Who can read a Google Calendar Meeting in the Brain before and after a workspace owner or admin approves sharing.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 ---
 
 Related issue [#512](https://github.com/Flow-Research/garden/issues/512).
@@ -98,6 +98,8 @@ Joining leaves the version alone, so guests who join together do not cancel each
 ### How notes follow access
 
 Only the confirmed lead copy can add or remove a notes attachment. A non-lead guest’s private attachment is ignored. Calendar accepts a Google Doc whose title is the exact short Gemini label or ends with the full meeting-and-time title. Drive accepts only the full title ending and checks that a visible owner matches the event organizer. The event planner returns file IDs only for matching Calendar attachments; an attachment without a file ID cannot be fetched. A confirmed attachment is reserved in a guarded Postgres write before Brain calls so a concurrent Meeting update can discover it. The final guarded transaction completes lead identity and attachment changes and notifies [notes change handlers](./meeting-notes.md#transactional-notes-changes) before Calendar can save its next token.
+
+Garden writes the live notes to Helix first. A separate Postgres transaction records the Drive checkpoint and supersedes stale [decision proposals](./brain-write-approval.md) and their unpublished jobs. If that transaction fails, the Helix write remains. Approval and publication still check the live revision, and reconciliation retries the cleanup. An audience change alone can replace the Brain revision without changing the Drive checkpoint. Detach and deletion retire all pending and approved but unpublished decisions for the file.
 
 Every Meeting save attempt reconciles its live notes after writing the Meeting and before the final transaction, including unchanged and deleted Meetings. It reads each Document and its revision before reading the Meeting. It saves the Document’s current audience with `ifRevision`, or deletes a source Document whose Meeting is gone. Taking access away forces a revision write even if the stored scope already matches, so an in-flight notes save cannot restore the old audience. A conflict restarts from fresh reads using the Meeting writer’s retry. A save that removes members or attaches a file another Meeting already uses first stores its new audience as the Meeting’s pending audience, and narrows notes to it before writing the Meeting. Notes saves intersect with that pending audience until the save finishes, so a refresh that read the old Meeting cannot give access back. Another save keeps a pending audience it finds: it intersects its own narrowing with it, narrows notes to it before writing the Meeting, and clears it only after its own Meeting write. [Meeting notes access](./meeting-notes.md#saving-and-access).
 

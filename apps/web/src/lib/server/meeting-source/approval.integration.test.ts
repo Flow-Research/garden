@@ -1,8 +1,33 @@
+import { Kind, WorkspaceId } from '@garden/brain/domain'
+import {
+  editBrainProposal,
+  searchDecisionLinks,
+} from '@/routes/api/brain/proposals/$id/edit'
+import { submitMeetingProposal } from '@garden/agent-runtime/src/meeting-proposal'
+import { createBrainWriteBackTools } from '@garden/agent-runtime/src/brain-write-back'
+import { bindAppEnv, type AppEnv } from '@/lib/server/env'
+import type { AppRequestContext } from '@/lib/server/context'
+import { resolveBrainProposal } from '@/routes/api/brain/proposals/$id/resolve'
+import {
+  dispatchPublication,
+  publishers,
+  type PublisherRegistry,
+} from '../brain-publish/publishers'
+import { drainBrainPublishJobs } from '../brain-publish/drain'
 import { randomUUID } from 'node:crypto'
 import { membersScope, orgScope } from '@garden/brain/domain/scope'
 import { HelixError } from '@garden/brain/errors'
 import type { BrainShape } from '@garden/brain/services/brain'
-import { meetingApproval, member } from '@garden/db/schema'
+import {
+  brainPublishJob,
+  brainWriteProposal,
+  calendarMeeting,
+  meetingApproval,
+  member,
+} from '@garden/db/schema'
+import * as runtime from '@garden/db/runtime'
+import * as webDb from '../db'
+import { reconcileInboxItems } from '../inbox-compute'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
@@ -17,7 +42,12 @@ import {
 } from 'vitest'
 import * as changes from './notes-change'
 import { saveMeetingNotes } from './notes'
-import { documentCount, editedModifiedTime, setup } from '@/test/meeting-notes'
+import {
+  documentCount,
+  editedModifiedTime,
+  helixUrl,
+  setup,
+} from '@/test/meeting-notes'
 import {
   publishMeetingApproval,
   publishPendingMeetingApprovals,
@@ -78,9 +108,916 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     let database: TestDb
     beforeAll(async () => {
       database = await startTestDb()
+      bindAppEnv({
+        HELIX_URL: helixUrl,
+        DATABASE_URL: database.databaseUrl,
+        BETTER_AUTH_URL: 'https://garden.test',
+        BETTER_AUTH_SECRET: 'test',
+      } as AppEnv)
     })
     afterAll(async () => {
       await database?.cleanup()
+    })
+
+    describe('decision publication recovery', () => {
+      async function approveDecision(
+        f: Awaited<ReturnType<typeof ready>>,
+        opts: {
+          snapshot?: boolean
+          project?: string
+          person?: string
+          meetingKey?: string
+        } = {},
+      ) {
+        const doc = opts.snapshot ? await f.snapshot() : await f.document()
+        const meeting = await f.meeting(opts.meetingKey)
+        if (!meeting || !doc?.revision || !doc.canonical)
+          throw new Error('Missing source')
+        const user = opts.snapshot ? f.third : f.ada
+        const runId = randomUUID()
+        const submission = (
+          await submitMeetingProposal({
+            db: f.db,
+            brain: f.brain,
+            workspaceId: f.workspaceId,
+            confidence: 1,
+            producer: opts.snapshot
+              ? {
+                  type: 'run',
+                  runId,
+                  claimHash: randomUUID(),
+                  scope: orgScope(),
+                  reviewerId: user.id,
+                  getContext: () => ({
+                    workspaceId: f.workspaceId,
+                    userId: user.id,
+                    agentId: 'agent',
+                    runId,
+                    readAudience: 'org' as const,
+                  }),
+                }
+              : {
+                  type: 'extraction',
+                  extractionId: runId,
+                  reviewerId: user.id,
+                  proposalKey: 'release',
+                },
+            proposal: {
+              proposalType: 'decision',
+              kind: 'decision',
+              claim: 'Ship Cobalt in May',
+              sourceMeetingItemId: meeting.id,
+              sourceDocumentKey: doc.canonical.value,
+              sourceDocumentRevision: doc.revision,
+              supportingPassage: 'Decisions',
+              links: {
+                decidedByItemId: opts.person ?? null,
+                aboutProjectItemId: opts.project ?? null,
+              },
+            },
+          })
+        ).unwrap()
+        if (submission.status !== 'created')
+          throw new Error('Expected a new proposal')
+        const { id } = submission
+        const resolve = (
+          action: 'approve' | 'reject' = 'approve',
+          proposalId = id,
+        ) => {
+          const request = new Request('https://garden.test/resolve', {
+            method: 'POST',
+            headers: { 'X-Workspace-ID': f.workspaceId },
+            body: JSON.stringify({ action, reviewVersion: 0 }),
+          })
+          const context = {
+            request,
+            db: async () => f.db,
+            auth: { getSession: async () => ({ user }) },
+          } as AppRequestContext
+          return resolveBrainProposal({
+            request,
+            context,
+            params: { id: proposalId },
+          })
+        }
+        expect((await resolve()).status).toBe(200)
+        const row = async () => {
+          const [proposal] = await f.db
+            .select()
+            .from(brainWriteProposal)
+            .where(eq(brainWriteProposal.id, id))
+          if (!proposal) throw new Error('Missing proposal')
+          return proposal
+        }
+        const decision = () =>
+          Effect.runPromise(
+            f.brain.readNoteByCanonicalKey({
+              tenantId: f.workspaceId,
+              type: 'decision',
+              key: id,
+            }),
+          )
+        return { id, resolve, row, decision, doc }
+      }
+
+      it('blocks a snapshot publication once Calendar commits the detach', async () => {
+        const f = await ready(database.db)
+        await f.publish((await f.claim()).id)
+        const p = await approveDecision(f, { snapshot: true })
+        const detach = f.event(f.ada.id, { attachments: [] })
+        const failing: BrainShape = {
+          ...f.brain,
+          addItem: (item, options) =>
+            item.type === 'meeting'
+              ? Effect.fail(
+                  new HelixError({ message: 'temporary outage', status: 503 }),
+                )
+              : f.brain.addItem(item, options),
+        }
+        await expect(f.write(f.ada.id, detach, failing)).rejects.toThrow()
+        expect((await f.rows())[0]?.detaching).toBe(true)
+        const result = await drainBrainPublishJobs(f)
+        await f.write(f.ada.id, detach)
+        expect(await f.snapshot()).toBeNull()
+        const item = await p.decision()
+        expect({
+          published: result.published,
+          visibleToNonAttendee: item
+            ? ((await f.read(item.id, f.third.id))?.body ?? null)
+            : null,
+        }).toEqual({ published: 0, visibleToNonAttendee: null })
+      })
+
+      it('honors committed attendee restrictions while the notes write is pending', async () => {
+        const f = await ready(database.db)
+        const p = await approveDecision(f)
+        const { ada, tunde } = f
+        const changed = f.event(ada.id, {
+          attendees: [
+            { email: ada.email, self: true, responseStatus: 'accepted' },
+          ],
+        })
+        const failing: BrainShape = {
+          ...f.brain,
+          addItem: (item, options) =>
+            item.type === 'document'
+              ? Effect.fail(
+                  new HelixError({ message: 'temporary outage', status: 503 }),
+                )
+              : f.brain.addItem(item, options),
+        }
+        await expect(f.write(ada.id, changed, failing)).rejects.toThrow()
+        const [meeting] = await f.db
+          .select()
+          .from(calendarMeeting)
+          .where(eq(calendarMeeting.workspaceId, f.workspaceId))
+        expect(meeting?.pendingUserIds).toEqual([ada.id])
+        expect(await drainBrainPublishJobs(f)).toEqual({
+          claimed: 1,
+          published: 0,
+        })
+        expect(await p.decision()).toBeNull()
+        await f.write(ada.id, changed)
+        const item = await p.decision()
+        expect(await f.read(p.doc.id, tunde.id)).toBeNull()
+        expect(item ? await f.read(item.id, tunde.id) : null).toBeNull()
+      })
+
+      it.each([false, true])(
+        'confirms a lost save after notes advance (confirmation delayed = %s)',
+        async (delayed) => {
+          const f = await ready(database.db)
+          const p = await approveDecision(f)
+          const interrupted: BrainShape = {
+            ...f.brain,
+            readNoteByCanonicalKey: (input) =>
+              delayed && input.type === 'decision'
+                ? Effect.fail(
+                    new HelixError({ message: 'offline', status: 503 }),
+                  )
+                : f.brain.readNoteByCanonicalKey(input),
+            addText: (args) =>
+              f.brain
+                .addText(args)
+                .pipe(
+                  Effect.flatMap(() =>
+                    Effect.fail(
+                      new HelixError({ message: 'response lost', status: 503 }),
+                    ),
+                  ),
+                ),
+          }
+          await drainBrainPublishJobs({ ...f, brain: interrupted })
+          const item = await p.decision()
+          if (!item?.indexed) throw new Error('Expected Helix to commit')
+          await f.save({
+            text: 'Updated notes',
+            modifiedTime: editedModifiedTime,
+          })
+          if (delayed) {
+            const addText = vi.fn(f.brain.addText.bind(f.brain))
+            expect(
+              await drainBrainPublishJobs({
+                ...f,
+                brain: { ...f.brain, addText },
+              }),
+            ).toEqual({ claimed: 1, published: 1 })
+            expect(addText).not.toHaveBeenCalled()
+          }
+          expect((await f.read(item.id, f.ada.id))?.body).toBe(
+            'Ship Cobalt in May',
+          )
+          const row = await p.row()
+          const [job] = await f.db
+            .select()
+            .from(brainPublishJob)
+            .where(eq(brainPublishJob.proposalId, p.id))
+          expect({
+            status: row.status,
+            publishStatus: row.publishStatus,
+            job: job?.status,
+          }).toEqual({
+            status: 'approved',
+            publishStatus: 'published',
+            job: 'published',
+          })
+        },
+      )
+
+      it('never finishes a hidden decision once its source has changed', async () => {
+        const f = await ready(database.db)
+        const p = await approveDecision(f)
+        await drainBrainPublishJobs({
+          ...f,
+          brain: {
+            ...f.brain,
+            addText: () =>
+              Effect.fail(new HelixError({ message: 'offline', status: 503 })),
+          },
+        })
+        await f.save({
+          text: 'Updated notes',
+          modifiedTime: editedModifiedTime,
+        })
+        expect(await drainBrainPublishJobs(f)).toEqual({
+          claimed: 1,
+          published: 0,
+        })
+        expect(await p.row()).toMatchObject({
+          status: 'superseded',
+          publishStatus: 'failed',
+        })
+        expect((await p.decision())?.indexed).toBe(false)
+        expect(await drainBrainPublishJobs(f)).toEqual({
+          claimed: 0,
+          published: 0,
+        })
+      })
+
+      it('preserves a new review of the surviving meeting during a partial detach', async () => {
+        const f = await ready(database.db)
+        const uid = randomUUID()
+        const second = 'gcal:' + uid
+        await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: uid }))
+        const oldDoc = await f.document()
+        const parent = await f.meeting(second)
+        const reviews: Awaited<ReturnType<typeof approveDecision>>[] = []
+        // Submit after Helix saves the new revision and before Calendar finishes detaching the other parent.
+        const writer: BrainShape = {
+          ...f.brain,
+          linkItems: (args) =>
+            f.brain.linkItems(args).pipe(
+              Effect.tap(() =>
+                Effect.promise(async () => {
+                  if (
+                    args.edge === 'HAS_NOTES' &&
+                    args.from === parent?.id &&
+                    !reviews.length
+                  )
+                    reviews.push(
+                      await approveDecision(f, { meetingKey: second }),
+                    )
+                }),
+              ),
+            ),
+        }
+        await f.write(f.ada.id, f.event(f.ada.id, { attachments: [] }), writer)
+        const [review] = reviews
+        const latest = await f.document()
+        if (!review || !latest) throw new Error('Missing review or source')
+        expect(latest.revision).not.toBe(oldDoc?.revision)
+        expect(latest.revision).toBe(review.doc.revision)
+        expect(await f.noteLinks(second)).toContain(latest.id)
+        expect(await review.row()).toMatchObject({
+          status: 'approved',
+          publishStatus: 'pending',
+        })
+        expect(await drainBrainPublishJobs(f)).toEqual({
+          claimed: 1,
+          published: 1,
+        })
+        expect(await review.decision()).toMatchObject({
+          indexed: true,
+          body: 'Ship Cobalt in May',
+        })
+      })
+
+      it.each([false, true])(
+        'requires fresh approval when a project is deleted (after failed attempt = %s)',
+        async (retry) => {
+          const f = await ready(database.db)
+          const canonical = {
+            type: 'project',
+            value: 'project:' + randomUUID(),
+          }
+          const doc = await f.document()
+          if (!doc) throw new Error('Missing notes')
+          const project = await Effect.runPromise(
+            f.brain.addItem({
+              tenantId: f.workspaceId,
+              kind: Kind.make('note'),
+              type: 'project',
+              label: 'Cobalt',
+              canonical,
+              scope: orgScope(),
+              origin: doc.origin,
+            }),
+          )
+          const person = await Effect.runPromise(
+            f.brain.addItem({
+              tenantId: f.workspaceId,
+              kind: Kind.make('note'),
+              type: 'person',
+              label: 'Ada',
+              scope: orgScope(),
+              origin: doc.origin,
+            }),
+          )
+          const p = await approveDecision(f, {
+            project: project.id,
+            person: person.id,
+          })
+          const approved = await p.row()
+          const getDb = vi.spyOn(webDb, 'getDb').mockResolvedValue(f.db)
+          onTestFinished(() => getDb.mockRestore())
+          const cards = async () =>
+            (
+              await reconcileInboxItems({
+                workspaceId: f.workspaceId,
+                userId: f.ada.id,
+              })
+            ).filter((item) => item.details?.proposal_type === 'decision')
+          expect(await cards()).toMatchObject([
+            { id: `brain_proposal:${p.id}` },
+          ])
+          if (retry) {
+            const restricted: BrainShape = {
+              ...f.brain,
+              read: (id, workspaceId, viewer) =>
+                id === project.id && viewer !== null
+                  ? Effect.succeed(null)
+                  : f.brain.read(id, workspaceId, viewer),
+            }
+            await drainBrainPublishJobs({ ...f, brain: restricted })
+            expect(await p.row()).toMatchObject({
+              status: 'approved',
+              publishStatus: 'failed',
+              links: approved.links,
+            })
+          }
+          await Effect.runPromise(
+            f.brain.deleteItemByKey({
+              tenantId: f.workspaceId,
+              canonicalValue: canonical.value,
+            }),
+          )
+          if (retry) expect((await p.resolve()).status).toBe(200)
+          expect(await drainBrainPublishJobs(f)).toEqual({
+            claimed: 1,
+            published: 0,
+          })
+          expect(await p.row()).toMatchObject({
+            status: 'superseded',
+            publishStatus: 'failed',
+            approvedVersion: approved.approvedVersion,
+            decidedBy: approved.decidedBy,
+            decidedAt: approved.decidedAt,
+            links: approved.links,
+          })
+          expect((await p.resolve()).status).toBe(409)
+          expect((await p.resolve('reject')).status).toBe(409)
+          const drafts = await f.db
+            .select()
+            .from(brainWriteProposal)
+            .where(
+              and(
+                eq(brainWriteProposal.workspaceId, f.workspaceId),
+                eq(brainWriteProposal.status, 'pending'),
+              ),
+            )
+          expect(drafts).toMatchObject([
+            {
+              claim: approved.claim,
+              assignedReviewerId: f.ada.id,
+              supportingPassage: approved.supportingPassage,
+              sourceDocumentRevision: approved.sourceDocumentRevision,
+              links: { decidedByItemId: person.id, aboutProjectItemId: null },
+              decidedBy: null,
+              decidedAt: null,
+              approvedVersion: null,
+              publishStatus: 'not_required',
+            },
+          ])
+          const [draft] = drafts
+          if (!draft) throw new Error('Missing corrected proposal')
+          expect(await cards()).toMatchObject([
+            {
+              id: `brain_proposal:${draft.id}`,
+              details: { publish_status: 'not_required' },
+            },
+          ])
+          expect(await drainBrainPublishJobs(f)).toEqual({
+            claimed: 0,
+            published: 0,
+          })
+          expect((await p.resolve('approve', draft.id)).status).toBe(200)
+          expect(await drainBrainPublishJobs(f)).toEqual({
+            claimed: 1,
+            published: 1,
+          })
+          expect(await p.decision()).toBeNull()
+          expect(await cards()).toEqual([])
+        },
+      )
+    })
+
+    it('submits live meeting proposals without a run owner and never assigns a replay', async () => {
+      const f = await ready(database.db)
+      const meeting = await f.meeting()
+      const notes = await f.document()
+      if (!meeting || !notes?.revision) throw new Error('Missing source')
+      const proposal = {
+        proposalType: 'decision' as const,
+        kind: 'decision' as const,
+        claim: 'Release on Friday',
+        sourceMeetingItemId: meeting.id,
+        sourceDocumentKey: `gdrive:${f.fileId}`,
+        sourceDocumentRevision: notes.revision,
+        supportingPassage: 'Decisions',
+        links: { decidedByItemId: null, aboutProjectItemId: null },
+      }
+      const submit = (
+        reviewerId: string | null,
+        proposalKey: string,
+        fields = proposal,
+      ) =>
+        submitMeetingProposal({
+          db: f.db,
+          brain: f.brain,
+          workspaceId: f.workspaceId,
+          confidence: 1,
+          producer: {
+            type: 'extraction',
+            extractionId: randomUUID(),
+            proposalKey,
+            reviewerId,
+          },
+          proposal: fields,
+        })
+      expect((await submit(randomUUID(), 'foreign')).isErr()).toBe(true)
+      expect((await submit(f.third.id, 'non-reader')).isErr()).toBe(true)
+      expect(
+        (
+          await submit(f.ada.id, 'stale', {
+            ...proposal,
+            sourceDocumentRevision: 'old',
+          })
+        ).isErr(),
+      ).toBe(true)
+      expect(
+        (
+          await submit(null, 'unsupported', {
+            ...proposal,
+            supportingPassage: 'Not in notes',
+          })
+        ).isErr(),
+      ).toBe(true)
+      expect((await submit(null, 'unresolved')).unwrap()).toMatchObject({
+        status: 'created',
+      })
+      expect((await submit(f.ada.id, 'unresolved')).unwrap()).toEqual({
+        status: 'duplicate',
+      })
+      const assigned = (await submit(f.ada.id, 'assigned')).unwrap()
+      expect(assigned).toMatchObject({ status: 'created' })
+      expect(
+        (
+          await submit(f.tunde.id, 'assigned', {
+            ...proposal,
+            claim: 'Changed wording',
+          })
+        ).unwrap(),
+      ).toEqual({ status: 'duplicate' })
+      const rows = await f.db
+        .select()
+        .from(brainWriteProposal)
+        .where(eq(brainWriteProposal.workspaceId, f.workspaceId))
+      expect(rows).toHaveLength(2)
+      expect(rows).toEqual(
+        expect.arrayContaining(
+          [null, f.ada.id].map((assignedReviewerId) =>
+            expect.objectContaining({
+              assignedReviewerId,
+              status: 'pending',
+              claim: proposal.claim,
+              decidedBy: null,
+              sourceDocumentRevision: notes.revision,
+            }),
+          ),
+        ),
+      )
+      expect(
+        await f.db
+          .select()
+          .from(brainPublishJob)
+          .where(eq(brainPublishJob.workspaceId, f.workspaceId)),
+      ).toHaveLength(0)
+
+      const approve = async (id: string, user: typeof f.ada) => {
+        const request = new Request('https://garden.test/resolve', {
+          method: 'POST',
+          headers: { 'X-Workspace-ID': f.workspaceId },
+          body: JSON.stringify({ action: 'approve', reviewVersion: 0 }),
+        })
+        const context = {
+          request,
+          db: async () => f.db,
+          auth: { getSession: async () => ({ user }) },
+        } as AppRequestContext
+        return resolveBrainProposal({ request, context, params: { id } })
+      }
+      const unassigned = rows.find((row) => row.assignedReviewerId === null)
+      const review = rows.find((row) => row.assignedReviewerId === f.ada.id)
+      if (!unassigned || !review) throw new Error('Missing proposals')
+      expect((await approve(unassigned.id, f.ada)).status).toBe(404)
+      expect((await approve(review.id, f.tunde)).status).toBe(404)
+      expect((await approve(review.id, f.ada)).status).toBe(200)
+      expect(await drainBrainPublishJobs(f)).toMatchObject({ published: 1 })
+      expect(
+        await Effect.runPromise(
+          f.brain.readNoteByCanonicalKey({
+            tenantId: f.workspaceId,
+            type: 'decision',
+            key: review.id,
+          }),
+        ),
+      ).toMatchObject({
+        body: proposal.claim,
+        origin: { actor: { _tag: 'Human', userId: f.ada.id } },
+      })
+    })
+
+    it('routes a second destination through source, version and destination checks', async () => {
+      const f = await ready(database.db)
+      const meeting = await f.meeting()
+      const notes = await f.document()
+      if (!meeting || !notes?.revision) throw new Error('Missing source')
+      const id = randomUUID()
+      const decidedAt = new Date()
+      const [row] = await f.db
+        .insert(brainWriteProposal)
+        .values({
+          workspaceId: f.workspaceId,
+          runId: id,
+          claimHash: id,
+          operationKey: id,
+          proposalType: 'decision',
+          kind: 'decision',
+          claim: 'Use blue',
+          confidence: 1,
+          sourceMeetingItemId: meeting.id,
+          sourceDocumentKey: `gdrive:${f.fileId}`,
+          sourceDocumentRevision: notes.revision,
+          supportingPassage: 'Decisions',
+          assignedReviewerId: f.ada.id,
+          scope: orgScope(),
+          status: 'approved',
+          decidedBy: f.ada.id,
+          decidedAt,
+          approvedVersion: 0,
+          publishStatus: 'pending',
+        })
+        .returning()
+      if (!row) throw new Error('Missing proposal')
+      const validate = vi.fn(() => Effect.void)
+      const publish = vi.fn(() => Effect.void)
+      const decision = vi.fn(
+        publishers.decision.publish.bind(publishers.decision),
+      )
+      const registry: PublisherRegistry<'decision' | 'test-destination'> = {
+        decision: { ...publishers.decision, publish: decision },
+        'test-destination': { validate, publish },
+      }
+      const input = {
+        db: f.db,
+        brain: f.brain,
+        viewer: { userId: f.ada.id, teamIds: new Set<string>() },
+        proposal: { ...row, proposalType: 'test-destination' as const },
+        decidedBy: f.ada.id,
+        decidedAt,
+        approvedVersion: 0,
+        operationKey: id,
+      }
+      for (const invalid of [
+        { ...input, approvedVersion: 1 },
+        {
+          ...input,
+          proposal: { ...input.proposal, sourceDocumentRevision: 'stale' },
+        },
+      ]) {
+        expect(
+          (await Effect.runPromiseExit(dispatchPublication(registry, invalid)))
+            ._tag,
+        ).toBe('Failure')
+      }
+      expect(validate).not.toHaveBeenCalled()
+      const denied = {
+        ...registry,
+        'test-destination': {
+          publish,
+          validate: () => Effect.fail(new Error('Destination denied')),
+        },
+      }
+      expect(
+        (await Effect.runPromiseExit(dispatchPublication(denied, input)))._tag,
+      ).toBe('Failure')
+      expect(publish).not.toHaveBeenCalled()
+      await Effect.runPromise(dispatchPublication(registry, input))
+      expect(validate).toHaveBeenCalledBefore(publish)
+      expect(publish).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          operationKey: id,
+          approvedVersion: 0,
+          decidedBy: f.ada.id,
+          decidedAt,
+          source: expect.objectContaining({ scope: notes.scope }),
+        }),
+      )
+      expect(decision).not.toHaveBeenCalled()
+    })
+
+    it('takes an org-only issue proposal from an approved snapshot through human approval and publication', async () => {
+      const f = await ready(database.db)
+      await f.publish((await f.claim()).id)
+      const snapshot = await f.snapshot()
+      const live = await f.document()
+      const meeting = await f.meeting()
+      if (!snapshot?.revision || !live?.revision || !meeting)
+        throw new Error('Missing notes')
+      const env = { HELIX_URL: helixUrl }
+      const pool = vi.spyOn(runtime, 'getPooledDb').mockReturnValue(database.db)
+      onTestFinished(() => pool.mockRestore())
+      const tools = createBrainWriteBackTools({
+        env,
+        ai: { run: async () => ({ data: [] }) },
+        files: { get: async () => null },
+        databaseUrl: database.databaseUrl,
+        getContext: () => ({
+          workspaceId: f.workspaceId,
+          agentId: 'agent',
+          runId: 'brain-write-back:issue:run',
+          userId: f.third.id,
+          readAudience: 'org',
+        }),
+      })
+      const propose = (
+        source: typeof snapshot,
+        claim: string,
+        decidedByItemId: string | null = null,
+      ) =>
+        tools.propose_brain_item.execute?.(
+          {
+            kind: 'decision',
+            proposalType: 'decision',
+            confidence: 1,
+            sensitive: false,
+            claim,
+            links: { decidedByItemId, aboutProjectItemId: null },
+            sourceMeetingItemId: meeting.id,
+            supportingPassage: 'Decisions',
+            sourceDocumentKey: source.canonical?.value,
+            sourceDocumentRevision: source.revision,
+          },
+          { toolCallId: claim, messages: [], context: {} },
+        )
+      await expect(propose(live, 'Private')).resolves.toMatchObject({
+        ok: false,
+      })
+      const person = {
+        kind: Kind.make('note'),
+        type: 'person' as const,
+        label: 'Review lead',
+        origin: snapshot.origin,
+        tenantId: f.workspaceId,
+        scope: orgScope(),
+      }
+      const foreign = await Effect.runPromise(
+        f.brain.addItem({
+          ...person,
+          tenantId: WorkspaceId.make(randomUUID()),
+        }),
+      )
+      const privatePerson = await Effect.runPromise(
+        f.brain.addItem({
+          ...person,
+          scope: membersScope([f.third.id]),
+        }),
+      )
+      for (const id of [foreign.id, privatePerson.id, meeting.id]) {
+        await expect(
+          propose(snapshot, 'Invalid link', id),
+        ).resolves.toMatchObject({
+          ok: false,
+          error: expect.stringContaining('readable'),
+        })
+      }
+      const visible = await Effect.runPromise(f.brain.addItem(person))
+      await expect(
+        propose(snapshot, 'Release in May', visible.id),
+      ).resolves.toMatchObject({
+        action: 'proposed',
+      })
+      await expect(propose(snapshot, 'Release in June')).resolves.toMatchObject(
+        { action: 'proposed' },
+      )
+      const rows = () =>
+        f.db
+          .select()
+          .from(brainWriteProposal)
+          .where(eq(brainWriteProposal.workspaceId, f.workspaceId))
+          .orderBy(brainWriteProposal.claim)
+      await f.save({ text: 'New notes', modifiedTime: editedModifiedTime })
+      const proposals = await rows()
+      expect(proposals).toHaveLength(2)
+      expect(
+        proposals.every(
+          (row) =>
+            row.status === 'pending' && row.assignedReviewerId === f.third.id,
+        ),
+      ).toBe(true)
+      const proposal = proposals.find((row) => row.claim === 'Release in May')
+      if (!proposal) throw new Error('Missing proposal')
+      expect(proposal.links?.decidedByItemId).toBe(visible.id)
+      const request = new Request('https://garden.test/resolve', {
+        method: 'POST',
+        headers: { 'X-Workspace-ID': f.workspaceId },
+        body: JSON.stringify({ action: 'approve', reviewVersion: 0 }),
+      })
+      const context = {
+        request,
+        db: async () => f.db,
+        auth: { getSession: async () => ({ user: f.third }) },
+      } as AppRequestContext
+      expect(
+        (
+          await resolveBrainProposal({
+            request,
+            context,
+            params: { id: proposal.id },
+          })
+        ).status,
+      ).toBe(200)
+      expect(await drainBrainPublishJobs(f)).toMatchObject({ published: 1 })
+      expect(
+        await Effect.runPromise(
+          f.brain.readNoteByCanonicalKey({
+            tenantId: f.workspaceId,
+            type: 'decision',
+            key: proposal.id,
+          }),
+        ),
+      ).toMatchObject({
+        body: proposal.claim,
+        scope: orgScope(),
+        origin: { actor: { _tag: 'Human', userId: f.third.id } },
+      })
+      await f.publish((await f.claim()).id)
+      expect(await rows()).toMatchObject([
+        { status: 'superseded' },
+        { status: 'approved', publishStatus: 'published' },
+      ])
+    })
+
+    it('searches by visible name, checks edited links and locks a rejected review', async () => {
+      const f = await ready(database.db)
+      const meeting = await f.meeting()
+      const live = await f.document()
+      if (!meeting || !live?.revision) throw new Error('Missing notes')
+      const base = {
+        kind: Kind.make('note'),
+        tenantId: f.workspaceId,
+        scope: orgScope(),
+        origin: live.origin,
+        label: 'Garden [North]',
+        type: 'person' as const,
+      }
+      const person = await Effect.runPromise(f.brain.addItem(base))
+      const project = await Effect.runPromise(
+        f.brain.addItem({ ...base, type: 'project' }),
+      )
+      const foreign = await Effect.runPromise(
+        f.brain.addItem({
+          ...base,
+          tenantId: WorkspaceId.make(crypto.randomUUID()),
+        }),
+      )
+      const hidden = await Effect.runPromise(
+        f.brain.addItem({ ...base, scope: membersScope([f.third.id]) }),
+      )
+      const id = crypto.randomUUID()
+      await f.db.insert(brainWriteProposal).values({
+        id,
+        workspaceId: f.workspaceId,
+        kind: 'decision',
+        proposalType: 'decision',
+        claim: 'Use green',
+        runId: 'run',
+        operationKey: id,
+        claimHash: id,
+        confidence: 1,
+        scope: orgScope(),
+        assignedReviewerId: f.ada.id,
+        sourceDocumentKey: `gdrive:${f.fileId}`,
+        sourceDocumentRevision: live.revision,
+        sourceMeetingItemId: meeting.id,
+        supportingPassage: 'Decisions',
+      })
+      const props = (request: Request, user = f.ada) => {
+        request.headers.set('X-Workspace-ID', f.workspaceId)
+        return {
+          context: {
+            request,
+            db: async () => f.db,
+            auth: { getSession: async () => ({ user }) },
+          } as AppRequestContext,
+          params: { id },
+          request,
+        }
+      }
+      const search = new Request(
+        'https://garden.test/edit?type=person&q=%5BnOr',
+      )
+      expect((await searchDecisionLinks(props(search, f.tunde))).status).toBe(
+        409,
+      )
+      const result = await searchDecisionLinks(props(search))
+      expect(await result.json()).toEqual([
+        { id: person.id, label: base.label },
+      ])
+      const edit = (
+        decidedByItemId: string,
+        claim = 'Use yellow',
+        reviewVersion = 0,
+      ) =>
+        editBrainProposal(
+          props(
+            new Request('https://garden.test/edit', {
+              method: 'PATCH',
+              body: JSON.stringify({
+                claim,
+                reviewVersion,
+                links: { decidedByItemId, aboutProjectItemId: project.id },
+              }),
+            }),
+          ),
+        )
+      for (const target of [foreign, hidden, project]) {
+        const denied = await edit(target.id)
+        expect(denied.status).toBe(400)
+        expect(await denied.json()).toMatchObject({
+          error: expect.stringContaining('decision-maker'),
+        })
+      }
+      expect((await edit(person.id, ' ')).status).toBe(400)
+      expect(await (await edit(person.id)).json()).toMatchObject({
+        proposal: {
+          reviewVersion: 1,
+          decidedByLabel: base.label,
+          aboutProjectLabel: base.label,
+        },
+      })
+      const reject = new Request('https://garden.test/resolve', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'reject', reviewVersion: 1 }),
+      })
+      expect((await resolveBrainProposal(props(reject))).status).toBe(200)
+      expect((await edit(person.id, 'Use blue', 1)).status).toBe(409)
+      expect(
+        await f.db
+          .select()
+          .from(brainPublishJob)
+          .where(eq(brainPublishJob.proposalId, id)),
+      ).toEqual([])
     })
 
     it('commits delivery with the checkpoint and retries without losing the reviewed version', async () => {
@@ -109,6 +1046,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         meetingKeys: [f.key],
         fileKey: `gdrive:${f.fileId}`,
         change: 'saved',
+        revision: expect.any(String),
         contentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
         modifiedTime: '2026-12-01T15:00:00.000Z',
       })
