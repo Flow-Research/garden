@@ -181,30 +181,36 @@ export async function matchFindings<Finding extends { passage: string }>({
   )
   for (const plain of new Set(identified.map((current) => current.plain))) {
     const group = identified.filter((current) => current.plain === plain)
-    const unclaimed = group.filter((current) => !repeated.has(current))
     const passages = new Set(
       earlier
         .filter((other) => other.plain === plain)
         .map(({ item }) => collapseSpacing(item.supportingPassage)),
     )
-    const openPositions = await Promise.all(
+    const openPlaces = await Promise.all(
       [...passages].map(async (passage) => {
-        const keys = await Promise.all(
-          group.map((_, position) => proposalKeyOf(passage, position)),
+        // Stored positions count one passage's findings, so a finding claimed
+        // by a differently formatted passage holds no place among them.
+        const places = group.filter(
+          (current) => !repeated.has(current) || current.passage === passage,
         )
-        // Claimed findings no longer hold a place, so later ones move up.
-        return keys
-          .filter((key) => !claimedKeys.has(key))
-          .flatMap((key, position) => (isReviewed(key) ? [position] : []))
+        const keys = await Promise.all(
+          places.map((_, position) => proposalKeyOf(passage, position)),
+        )
+        return keys.flatMap((key, position) => {
+          if (!isReviewed(key) || claimedKeys.has(key)) return []
+          // When an exact match sits in this place, its own place is free
+          // instead: formatting changed on a finding before it.
+          let current = places[position]
+          while (current && repeated.has(current))
+            current = places[current.position]
+          return current ? [group.indexOf(current)] : []
+        })
       }),
     )
-    let next = 0
-    for (const position of openPositions.flat().sort((a, b) => a - b)) {
-      // Differently formatted passages can share a position; take the next one.
-      const at = Math.max(position, next)
-      const current = unclaimed[at]
+    for (const place of openPlaces.flat().sort((a, b) => a - b)) {
+      // Differently formatted passages can share a place; take the next one.
+      const current = group.slice(place).find((item) => !repeated.has(item))
       if (current) repeated.add(current)
-      next = at + 1
     }
   }
 

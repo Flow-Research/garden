@@ -341,6 +341,24 @@ describe('several findings', () => {
     ).resolves.toEqual([duplicate, duplicate])
   })
 
+  it('shows an unreviewed finding when formatting changes on those before the last', async () => {
+    const plain = 'Julian will send the policy by Friday'
+    await expect(
+      matchAll(
+        [plain, plain, policy],
+        [reviewed(policy), reviewed(policy, { position: 2 })],
+      ),
+    ).resolves.toEqual([duplicate, fresh, duplicate])
+  })
+
+  it('counts positions separately for differently formatted passages', async () => {
+    const plain = 'Julian will send the policy by Friday'
+    const both = [reviewed(policy), reviewed(plain, { position: 1 })]
+    await expect(
+      matchAll([policy, `${plain};`, `${plain};`], both),
+    ).resolves.toEqual([duplicate, fresh, duplicate])
+  })
+
   it('does not let two reviews of one finding hide another', async () => {
     const plain = 'Julian will send the policy by Friday'
     await expect(
