@@ -12,6 +12,7 @@ const REQUIRED_HEADINGS = [
   '## Documentation',
   '## Checks',
   '## Verification',
+  '## Blast radius',
   '## Risk and follow-up',
 ]
 
