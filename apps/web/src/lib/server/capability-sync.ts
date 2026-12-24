@@ -219,6 +219,22 @@ type CapabilityToolLike = {
   outputSchema?: unknown
 }
 
+const riskOrder: Record<RiskClass, number> = {
+  read: 0,
+  write: 1,
+  send_external: 2,
+  destructive: 3,
+}
+
+function stricterRisk(
+  registryRisk: RiskClass,
+  upstreamRisk: RiskClass,
+): RiskClass {
+  return riskOrder[registryRisk] >= riskOrder[upstreamRisk]
+    ? registryRisk
+    : upstreamRisk
+}
+
 const toCapabilityValue = Effect.fn('CapabilitySync.toCapabilityValue')(
   function* (args: {
     connectorId: string
@@ -293,11 +309,15 @@ export const syncCapabilities = Effect.fn('CapabilitySync.sync')(function* (
       ) {
         continue
       }
+      const upstream: RiskClass = tool.requiresApproval ? 'write' : 'read'
+      const listed = connector.tools[tool.name]
       liveRows.push(
         yield* toCapabilityValue({
           connectorId,
           tool: { name: tool.name, description: tool.description },
-          riskOverride: tool.requiresApproval ? 'write' : 'read',
+          riskOverride: listed
+            ? stricterRisk(listed.riskClass, upstream)
+            : upstream,
         }),
       )
     }

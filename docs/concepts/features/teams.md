@@ -203,6 +203,8 @@ Design controls with no backing in Garden still render, disabled, with a **Comin
 - **Executor calls.** The Executor tool is one entry point for many connectors. Its call is refused before it runs when its code names a blocked connector or a tool of a blocked risk class.
 - **Approvals.** In `runtime-mcp-controller.ts`, a connector call waits for approval when trust resolution says `ask` or any of the user's Teams marks its risk class **Approval required**. The Team rule also overrides the agent's `approval_overrides`. A request held by one Team records its id in `permission_request.team_id`. A request held by several Teams leaves that id empty and names every Team in its context. Only a workspace member with `permissionManage` can decide it. A prior approval is reused only when the Team scope and context still match.
 
+Executor tools use the stricter of the connector registry risk and Executor's `requiresApproval` flag. The flag can raise a registry `read` tool to `write`; it cannot lower a registry risk such as `send_external`. When a registry risk stricter than `write` is added for an Executor connector, a data migration resets existing tool grants to `ask` and adds missing tool grants as `ask`. The migration leaves connection grants alone.
+
 ### The Team owner approves
 
 An approval held by one Team goes to the Team owner's Inbox. If the owner has left the workspace, it goes to workspace owners and admins instead. An approval held by several Teams goes to workspace owners and admins. `teamPolicyApproverIds` in `packages/db/src/inbox.ts` routes it.
