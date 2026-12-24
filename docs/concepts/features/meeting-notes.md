@@ -31,7 +31,25 @@ After approval, edits update the live Document. The workspace keeps the last app
 
 After Calendar sync saves new notes, Garden checks each queued notes version in a separate durable Workflow step. It extracts settled decisions and verifies each quoted passage against the saved Document. Garden sends each decision to the readable matched owner. If that person cannot read the notes, it selects the readable member organizer, then the readable lead Calendar member. If no one can review it, Garden records the reason and creates no Inbox card. Every Decision waits for human approval.
 
-Garden saves checked findings with the notes text hash. A revision that changes only the audience reuses those findings and submits them against the current Document revision. A text edit creates a new extraction record. A finding is identified by its supporting passage, with spacing ignored, and by its place among the decisions the extraction took from that passage, so two decisions from one passage each get a card. Once a finding from a file has an approved or rejected proposal, it does not return after a repeated sync or an edit elsewhere in the notes, even when the model words the claim differently. An approval that a notes change supersedes before publishing finishes still counts as decided. The project link is set when exactly one readable project has the exact name, even if other project names contain it. Files attached to several active Meetings are skipped because the source Meeting is not clear.
+Garden saves checked findings with the notes text hash. A revision that changes only the audience reuses those findings and submits them against the current Document revision. A text edit creates a new extraction record. A finding is identified by its supporting passage, with spacing ignored, and by its place among the decisions the extraction took from that passage, so two decisions from one passage each get a card. Once a finding from a file has an approved or rejected proposal, it does not return after a repeated sync or an edit elsewhere in the notes, even when the model words the claim differently. An approval that a notes change supersedes before publishing finishes still counts as decided. [Edited passages](#when-a-reviewed-passage-is-edited) follow the rules below. The project link is set when exactly one readable project has the exact name, even if other project names contain it. Files attached to several active Meetings are skipped because the source Meeting is not clear.
+
+### When a reviewed passage is edited
+
+Garden compares each finding with reviewed findings that extraction took from the same file in the same workspace. `matchFindings` in `apps/web/src/lib/server/meeting-source/repeat-matching.ts` applies the first rule that fits:
+
+| Case | Result |
+| --- | --- |
+| Same passage and position | No card |
+| Passage differs only in letter case, spacing, quote or dash style, or one trailing `.`, `,`, `;` or `:` | No card |
+| The earlier passage is gone from the notes and the new one is similar | A card linked to the earlier finding |
+| The earlier passage is still in the notes, and one quote contains the other | A card linked to the earlier finding |
+| Anything else | A normal card |
+
+A similar passage always gets a card, because “We will share notes” and “We will not share notes” are nearly the same words with opposite meanings.
+
+Passages are similar when their word overlap is at least 0.8. The overlap is twice the number of shared words divided by the number of words in both passages, ignoring word order. One changed word in a five-word sentence scores exactly 0.8. The labelled examples in `repeat-matching.test.ts` set the cutoff: the edits it should recognize score 0.8 or more, and separate decisions with similar wording score 0.75 or less. When several earlier findings fit, Garden links the closest one, then the one decided last.
+
+The link is stored in `similar_to_proposal_id` and worked out again each time a card is submitted. The reviewer sees only [the earlier outcome](./brain-write-approval.md#what-the-user-sees).
 
 ## Finding and refreshing notes
 
@@ -220,6 +238,10 @@ Follow the [meeting source verification path](../../../.agents/skills/verify/fea
 
 ## Gaps and follow-up
 
+- A rewritten passage gets a card with no label, for example “Ada decided to keep notes private” changed to “Ada decided that the notes stay private”. So does one changed word in a sentence of four words or fewer. Languages written without spaces between words rarely match.
+- A separate decision that replaces a deleted one and differs by one word is labelled as similar, for example “send the invoice” instead of “send the policy”.
+- When a passage with several decisions is reworded, each of its new cards links to the reviewed one.
+- Findings from one passage are told apart by position. If the model returns them in another order, a reviewed one can stand in for the other. The same can happen if two quotes differed only in formatting and that formatting then changes.
 - A vague promise such as “I’ll handle it” is often missed, even when nearby text names the work.
 - A deadline on a separate line can be correct but missing from the quote.
 - One task may be split into two.
