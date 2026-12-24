@@ -63,7 +63,7 @@ The uploaded brief task runs three times because the model words its answer diff
 | Limit | Value | Reason |
 | --- | --- | --- |
 | One trial | 240 s, `GARDEN_EVAL_DEADLINE_MS` | The most that any task can have. Three graded issue status trials took 42 to 56 s, too few to set a shorter limit. |
-| One uploaded brief trial | 90 s, `deadlineMs` in the task | Three times the slowest of 10 trials from 16 to 22 Dec 2026, which took 17 to 30 s. |
+| One uploaded brief trial | 90 s, `deadlineMs` in the task | Three times the slowest of 10 graded trials in Evals runs from 16 to 22 Dec 2026, which took 17 to 30 s. The factor of three is a judgment call. 7 of the 10 passed; `chat-tasks.ts` names the runs. |
 | The whole job | 60 min, `timeout-minutes` in `evals.yml` | Promptfoo writes its report only when it ends. Before it signs in, the runner checks that every trial at its full step cap, plus sign-in and sign-out, fits in the job after the longest measured setup, 187 s. |
 
 No limit stops Promptfoo in the middle of a trial, so each trial finishes its own cancel and records the result. If the budget check fails, the runner stops before sign-in with a message naming the worst case and the time the job allows.
