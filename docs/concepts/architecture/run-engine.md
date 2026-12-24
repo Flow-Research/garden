@@ -3,7 +3,7 @@ title: The run engine pairs Think submissions with Cloudflare Workflows
 description: How Garden turns an issue_run or automation_run row into a durable, resumable, cancellable Think agent loop, and which work does not belong there.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 ---
 
 Garden runs two product surfaces, issues and automations, through one durable executor. The engine turns an `issue_run` or `automation_run` row into a Think agent loop that survives Durable Object eviction, waits for people, and stops when cancelled.
@@ -39,7 +39,7 @@ A run moves through these steps:
 
 9. **Hit the cap.** After 200 turns with no end, the Workflow reports `max_turns_exceeded`.
 
-10. **Close a crash.** `RunWorkflow` wraps the turn loop, `RunTurnsWorkflow`. When a step uses up its retries, or the SDK cannot reach the agent before the loop starts, the Workflow of an automation run marks the row `failed` through `failAutomationRun` in a last step, `run-failed`. That step writes to Postgres and does not call `AgentDO`, which may be what crashed. The Workflow then throws the original error, so the instance ends as errored. Issue runs do not have this step yet ([known gaps](../../reference/known-gaps.md)).
+10. **Close a crash.** `RunWorkflow` wraps the turn loop, `RunTurnsWorkflow`. When a step uses up its retries, or the SDK cannot reach the agent before the loop starts, the Workflow marks the row `failed` in a last step, `run-failed`, through `failAutomationRun` for an automation run or `failIssueRun` for an issue run. That step writes to Postgres and does not call `AgentDO`, which may be what crashed. `failIssueRun` also clears `issue.active_run_id` and appends `issue_run:failed`, the same writes the issue run agent makes when it fails a run. The Workflow then throws the original error, so the instance ends as errored.
 
 ## Failure data stays typed at each boundary
 
