@@ -1096,7 +1096,7 @@ export async function createIssue(
           if (teamResult.isErr()) return Result.err(teamResult.error)
         }
 
-        const [issue] = await tx
+        const [inserted] = await tx
           .insert(schema.issue)
           .values({
             id: parsed.data.id ?? crypto.randomUUID(),
@@ -1119,12 +1119,12 @@ export async function createIssue(
           .returning()
         // The lock covers one workspace, so only another workspace can have
         // taken the ID since the read above.
-        if (!issue) return Result.err(issueIdConflictError())
+        if (!inserted) return Result.err(issueIdConflictError())
 
         if (parsed.data.source) {
           await attachSourceBindingInTransaction(tx, {
             workspaceId: parsed.data.workspaceId,
-            issueId: issue.id,
+            issueId: inserted.id,
             connectorId: parsed.data.source.connectorId,
             sourceKind: parsed.data.source.sourceKind,
             externalId: parsed.data.source.externalId,
@@ -1136,14 +1136,14 @@ export async function createIssue(
           db: tx,
           workspaceId: parsed.data.workspaceId,
           attachmentIds: parsed.data.attachmentIds,
-          issueId: issue.id,
+          issueId: inserted.id,
           uploaderType: 'member',
           uploaderId: parsed.data.createdBy,
         })
 
         // Saved with the issue: a retry returns the existing issue without
         // writing, so it could not add participants that were missed here.
-        const assigneeType = assigneeToSubscriberType(issue.assigneeType)
+        const assigneeType = assigneeToSubscriberType(inserted.assigneeType)
         const initialSubscribers: SubscriberEntry[] = [
           {
             userType: 'member',
@@ -1151,20 +1151,27 @@ export async function createIssue(
             reason: 'creator',
           },
         ]
-        if (assigneeType && issue.assigneeId) {
+        if (assigneeType && inserted.assigneeId) {
           initialSubscribers.push({
             userType: assigneeType,
-            userId: issue.assigneeId,
+            userId: inserted.assigneeId,
             reason: 'assignee',
           })
         }
         await addIssueSubscribers(tx, {
           workspaceId: parsed.data.workspaceId,
-          issueId: issue.id,
+          issueId: inserted.id,
           entries: initialSubscribers,
         })
 
-        return Result.ok(issue)
+        if (!parsed.data.source) return Result.ok(inserted)
+        // Attaching the source also set the issue's source summary and
+        // `updatedAt`, so the inserted row is out of date.
+        const [withSource] = await tx
+          .select()
+          .from(schema.issue)
+          .where(eq(schema.issue.id, inserted.id))
+        return Result.ok(withSource ?? inserted)
       }),
     catch: (cause) => serviceDbError('create issue', cause),
   })

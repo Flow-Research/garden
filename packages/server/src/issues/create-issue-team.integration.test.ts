@@ -235,6 +235,26 @@ describe('createIssue Team rules (integration)', () => {
       expect(await tasksIn(s.workspaceId)).toHaveLength(1)
     })
 
+    it('returns the source summary from the first call', async () => {
+      const s = await seedScenario()
+      const input = {
+        id: randomUUID(),
+        workspaceId: s.workspaceId,
+        createdBy: s.memberId,
+        source: {
+          connectorId: 'github' as const,
+          sourceKind: 'issue' as const,
+          externalId: randomUUID(),
+        },
+      }
+      const first = (await createTask(input)).unwrap()
+
+      expect(first.source_summary?.display_ref).toContain(
+        input.source.externalId,
+      )
+      expect((await createTask(input)).unwrap()).toEqual(first)
+    })
+
     it('keeps edits made before the retry', async () => {
       const s = await seedScenario()
       const input = {
