@@ -31,7 +31,7 @@ After approval, edits update the live Document. The workspace keeps the last app
 
 After Calendar sync saves new notes, Garden checks each queued notes version in a separate durable Workflow step. It extracts settled decisions and verifies each quoted passage against the saved Document. Garden sends each decision to the readable matched owner. If that person cannot read the notes, it selects the readable member organizer, then the readable lead Calendar member. If no one can review it, Garden records the reason and creates no Inbox card. Every Decision waits for human approval.
 
-Garden saves checked findings with the notes text hash. A revision that changes only the audience reuses those findings and submits them against the current Document revision. A text edit creates a new extraction record. An approved or rejected finding does not return after a repeated sync or small edit. Files attached to several active Meetings are skipped because the source Meeting is not clear.
+Garden saves checked findings with the notes text hash. A revision that changes only the audience reuses those findings and submits them against the current Document revision. A text edit creates a new extraction record. A finding is identified by its supporting passage, with spacing ignored. Once a passage from a file has an approved or rejected proposal, it does not return after a repeated sync or an edit elsewhere in the notes, even when the model words the claim differently. Files attached to several active Meetings are skipped because the source Meeting is not clear.
 
 ## Finding and refreshing notes
 

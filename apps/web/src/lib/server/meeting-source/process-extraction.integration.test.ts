@@ -649,9 +649,13 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(model).toHaveBeenCalledTimes(1)
     })
 
-    it.each(['approved', 'rejected'] as const)(
-      'does not restore a %s decision after a small notes edit',
-      async (status) => {
+    it.each([
+      ['approved', 'Keep notes private'],
+      ['rejected', 'Keep notes private'],
+      ['rejected', 'The team will not share its notes'],
+    ] as const)(
+      'does not restore a %s decision after an edit elsewhere, claim: %s',
+      async (status, outcome) => {
         const f = await setup(database.db)
         await writeRecent(f, f.ada.id)
         await f.save({
@@ -696,7 +700,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
                 {
                   ownerWording: 'Ada',
                   evidence: 'Ada decided to keep notes private.',
-                  outcome: 'Keep notes private',
+                  outcome,
                   project: null,
                 },
               ],

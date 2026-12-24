@@ -150,7 +150,7 @@ export async function processMeetingExtraction(input: {
   const existing = await db
     .select({
       runId: brainWriteProposal.runId,
-      operationKey: brainWriteProposal.operationKey,
+      supportingPassage: brainWriteProposal.supportingPassage,
     })
     .from(brainWriteProposal)
     .where(
@@ -189,8 +189,9 @@ export async function processMeetingExtraction(input: {
 
     const claim = normalize(decision.outcome)
     const passage = normalize(decision.evidence)
+    // Keyed by passage alone: the model may reword the claim for the same evidence.
     const proposalKey = await claimDigest(
-      JSON.stringify(['meeting-decision', row.fileId, claim, passage]),
+      JSON.stringify(['meeting-decision', row.fileId, passage]),
     )
     const extractionId = await claimDigest(
       JSON.stringify(['meeting-extraction-document', workspaceId, row.fileId]),
@@ -200,7 +201,7 @@ export async function processMeetingExtraction(input: {
       existing.some(
         (item) =>
           item.runId === runId &&
-          item.operationKey.startsWith(`${runId}:${proposalKey}:`),
+          normalize(item.supportingPassage ?? '') === passage,
       )
     ) {
       skip('duplicate')
