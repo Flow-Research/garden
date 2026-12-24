@@ -103,6 +103,10 @@ async function ready(db: TestDb['db']) {
   return { ...fixture, requests, snapshot, claim, publish, submitter }
 }
 
+// These tests drive publication themselves; the route's drain has no env here.
+const ignoreDrain = (promise: Promise<unknown>) =>
+  void promise.catch(() => undefined)
+
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
   'Meeting publication',
   () => {
@@ -194,6 +198,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             request,
             db: async () => f.db,
             auth: { getSession: async () => ({ user }) },
+            waitUntil: ignoreDrain,
           } as AppRequestContext
           return resolveBrainProposal({
             request,
@@ -725,6 +730,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           request,
           db: async () => f.db,
           auth: { getSession: async () => ({ user }) },
+          waitUntil: ignoreDrain,
         } as AppRequestContext
         return resolveBrainProposal({ request, context, params: { id } })
       }
@@ -949,6 +955,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         request,
         db: async () => f.db,
         auth: { getSession: async () => ({ user: f.third }) },
+        waitUntil: ignoreDrain,
       } as AppRequestContext
       expect(
         (
@@ -1031,6 +1038,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             request,
             db: async () => f.db,
             auth: { getSession: async () => ({ user }) },
+            waitUntil: ignoreDrain,
           } as AppRequestContext,
           params: { id },
           request,
