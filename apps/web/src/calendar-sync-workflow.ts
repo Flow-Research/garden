@@ -952,10 +952,16 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       startsBeforeWindow(event, cursor.windowStart),
     )
     const late = events.filter((event) => startsAfterHorizon(event, now))
-    // Far-future events are never rewritten, even when an earlier run linked
-    // them. Cancelling a linked one costs one write, so it still happens.
-    const lateCancelled = late.filter((event) => event.status === 'cancelled')
-    const checked = [...early, ...lateCancelled]
+    // A full sync lists every expansion, so it never rewrites a far-future
+    // event, even one an earlier run linked; cancelling a linked one costs one
+    // write, so that still happens. An incremental sync carries only changed
+    // events, so it applies every change to a linked one, including an
+    // attendee removed from a rescheduled Meeting.
+    const lateChecked =
+      cursor.syncToken === null
+        ? late.filter((event) => event.status === 'cancelled')
+        : late
+    const checked = [...early, ...lateChecked]
     const link = schema.calendarEventLink
     const linked =
       checked.length === 0
@@ -977,11 +983,11 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     // The window limits imports. Known Meetings still need their changes applied.
     const skipped = new Set(checked.map(({ id }) => id))
     for (const { id } of linked) skipped.delete(id)
-    // Beyond the horizon only a cancellation of a linked event is written.
+    const lateCheckedIds = new Set(lateChecked.map(({ id }) => id))
     const beyondHorizon = new Set(
       late
         .filter(
-          (event) => event.status !== 'cancelled' || skipped.has(event.id),
+          (event) => !lateCheckedIds.has(event.id) || skipped.has(event.id),
         )
         .map(({ id }) => id),
     )

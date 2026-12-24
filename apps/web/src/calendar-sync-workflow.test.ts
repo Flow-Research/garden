@@ -1084,8 +1084,7 @@ describe('Calendar sync', () => {
     ).toEqual(['linked'])
   })
 
-  it('writes no event more than 30 days ahead except a linked cancellation', async () => {
-    await seedCursor('existing')
+  it('writes no event more than 30 days ahead in a full sync except a linked cancellation', async () => {
     const day = 86_400_000
     const at = (offset: number) => ({
       dateTime: new Date(Date.now() + offset).toISOString(),
@@ -1124,6 +1123,33 @@ describe('Calendar sync', () => {
     expect(
       writeMeeting.mock.calls.map(([{ googleEventId }]) => googleEventId),
     ).toEqual(['recent', 'soon', 'linked-cancelled'])
+  })
+
+  it('applies an incremental change to a linked far-future Meeting', async () => {
+    await seedCursor('existing')
+    const start = {
+      dateTime: new Date(Date.now() + 60 * 86_400_000).toISOString(),
+    }
+    await database.db.insert(calendarEventLink).values({
+      workspaceId,
+      userId,
+      calendarKey: primary.key,
+      googleEventId: 'moved-out',
+      meetingKey: 'gcal:moved-out',
+    })
+    reader.mockReturnValueOnce(
+      page({
+        items: [
+          { id: 'moved-out', status: 'confirmed', start },
+          { id: 'new-far', status: 'confirmed', start },
+        ],
+        nextSyncToken: 'next',
+      }),
+    )
+    await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+    expect(
+      writeMeeting.mock.calls.map(([{ googleEventId }]) => googleEventId),
+    ).toEqual(['moved-out'])
   })
 
   it('writes a skipped repeat once Google resends it with notes attached', async () => {
