@@ -3,6 +3,7 @@ import {
   account,
   calendarEventLink,
   calendarSyncState,
+  meetingExtraction,
   meetingNotes,
   member,
   organization,
@@ -90,6 +91,9 @@ const getPrimaryCalendar = vi.hoisted(() =>
     >
   >(),
 )
+const processExtraction = vi.hoisted(() =>
+  vi.fn<(input: { row: { fileId: string } }) => Promise<unknown>>(),
+)
 
 vi.mock('cloudflare:workers', () => ({ WorkflowEntrypoint: class {} }))
 vi.mock('@/lib/server/executor-runtime', () => ({
@@ -111,6 +115,9 @@ vi.mock('@/lib/server/meeting-source/write-meeting', () => ({
 }))
 vi.mock('@/lib/server/meeting-source/read-notes', () => ({
   readMeetingNotes: notesReader,
+}))
+vi.mock('@/lib/server/meeting-source/process-extraction', () => ({
+  processMeetingExtraction: processExtraction,
 }))
 vi.mock('@/lib/server/meeting-source/notes', async (importOriginal) => ({
   ...(await importOriginal<typeof Notes>()),
@@ -158,6 +165,7 @@ beforeEach(async () => {
     readDocument,
     notesReader,
     notesWriter,
+    processExtraction,
   ])
     mock.mockReset()
   getPrimaryCalendar.mockReturnValue(
@@ -346,6 +354,46 @@ async function claim(runId: string, now: Date, endedRunId?: string) {
 }
 
 describe('Calendar sync', () => {
+  it('continues to the next extraction document when one document step fails', async () => {
+    await seedCursor('previous')
+    reader.mockReturnValueOnce(
+      page({ items: [], nextSyncToken: 'saved-token' }),
+    )
+    const ids = ['extraction-bad', 'extraction-good']
+    const rows = notesRows(ids).map((row) => ({
+      ...row,
+      occurredAt: null,
+      modifiedTime: null,
+    }))
+    await database.db.insert(meetingNotes).values(rows)
+    await database.db.insert(meetingExtraction).values(
+      ids.map((fileId, index) => ({
+        workspaceId,
+        fileId,
+        contentHash: fileId,
+        createdAt: new Date(Date.UTC(2026, 0, index + 1)),
+      })),
+    )
+    processExtraction.mockImplementation(async ({ row }) => {
+      if (row.fileId === 'extraction-bad') throw new Error('Document failed')
+      return { findings: 1, submitted: 1 }
+    })
+    const steps: string[] = []
+    await expect(
+      runWorkflow((name) => {
+        if (name.startsWith('meeting-extraction-')) steps.push(name)
+      }),
+    ).resolves.toEqual({ status: 'idle' })
+    expect(
+      processExtraction.mock.calls.map(([input]) => input.row.fileId),
+    ).toEqual(ids)
+    expect(steps).toHaveLength(1)
+    expect(await state()).toMatchObject({
+      status: 'idle',
+      syncToken: 'saved-token',
+    })
+  })
+
   it.each(['missing', 'placeholder'] as const)(
     'finishes Calendar before notes and keeps its token after failure with a %s Document',
     async (documentKind) => {
