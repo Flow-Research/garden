@@ -60,7 +60,7 @@
     },
     "eval:nightly": {
       "cache": false,
-      "passThroughEnv": ["EVAL_*", "CLOUDFLARE_ACCOUNT_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "PG*"]
+      "passThroughEnv": ["EVAL_*", "CLOUDFLARE_ACCOUNT_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "GITHUB_STEP_SUMMARY", "PG*"]
     },
     "reset": {
       "cache": false,
