@@ -26,6 +26,26 @@ Keeping the issue apart from its runs lets one issue carry several attempts. A f
 
 An issue keeps one status for the work. Each agent attempt is an `issue_run`, and its transitions move the issue.
 
+## Creating an issue is safe to retry
+
+`createIssue` in `packages/server/src/issues/server.ts` accepts an optional `id`. A server job that may run more than once passes the same `id` each time and gets one issue. The web API and the agent tools do not accept an `id`, so a client can never choose one.
+
+| Case | Result |
+| --- | --- |
+| No `id` | A new issue with a random ID on every call |
+| `id` not used yet | A new issue with that ID, after the usual [Team checks](teams.md) |
+| `id` used by the same workspace and creator | The existing issue, unchanged |
+| `id` used by another workspace or creator | `issue_id_conflict`, with no detail about that issue |
+
+A retry returns the issue as it is now, including later edits. It does not attach sources or attachments again or add subscribers again. It also skips the Team checks, because the work already succeeded, so a creator who has since left the Team still gets the issue back. Calls that run at the same time create one issue: the workspace lock that allocates issue numbers orders them, and the primary key settles calls from different workspaces.
+
+The issue prefix is read before the insert, so a failed read leaves no issue behind.
+
+Two limits remain:
+
+- Subscribers are written after the issue is saved, on a best-effort basis. A crash right after saving can leave them missing, and a retry does not add them.
+- If an issue is deleted before a retry, the retry creates it again.
+
 ## A run flows from the service to a Think facet through a Workflow
 
 When you assign an issue to an agent and start it, the work passes through four layers:

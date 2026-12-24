@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { and, asc, eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
-import { createIssue } from './server'
+import { createIssue, type CreateIssueInput } from './server'
 
 const testDbRef = vi.hoisted(() => ({ url: '', db: undefined as unknown }))
 
@@ -160,5 +161,249 @@ describe('createIssue Team rules (integration)', () => {
       assigneeId: s.otherMemberId,
     })
     expect(result.isOk()).toBe(true)
+  })
+
+  describe('retried creation', () => {
+    function createTask(
+      input: Pick<CreateIssueInput, 'workspaceId' | 'createdBy'> &
+        Partial<CreateIssueInput>,
+    ) {
+      return createIssue({
+        databaseUrl: testDb.databaseUrl,
+        title: 'Original title',
+        ...input,
+      })
+    }
+
+    function tasksIn(workspaceId: string) {
+      return testDb.db
+        .select()
+        .from(schema.issue)
+        .where(eq(schema.issue.workspaceId, workspaceId))
+        .orderBy(asc(schema.issue.number))
+    }
+
+    it('returns the same Task when one id is used twice', async () => {
+      const s = await seedScenario()
+      const input = {
+        id: randomUUID(),
+        workspaceId: s.workspaceId,
+        createdBy: s.memberId,
+      }
+      const first = (await createTask(input)).unwrap()
+      const second = (await createTask(input)).unwrap()
+
+      expect(first.id).toBe(input.id)
+      expect(second).toEqual(first)
+      expect(await tasksIn(s.workspaceId)).toHaveLength(1)
+    })
+
+    it('creates one Task when calls with one id run at the same time', async () => {
+      const s = await seedScenario()
+      const input = {
+        id: randomUUID(),
+        workspaceId: s.workspaceId,
+        createdBy: s.memberId,
+        teamId: s.teamId,
+      }
+      const results = await Promise.all(
+        Array.from({ length: 5 }, () => createTask(input)),
+      )
+
+      expect(results.map((result) => result.unwrap().id)).toEqual(
+        Array(5).fill(input.id),
+      )
+      expect(await tasksIn(s.workspaceId)).toHaveLength(1)
+    })
+
+    it('keeps edits made before the retry', async () => {
+      const s = await seedScenario()
+      const input = {
+        id: randomUUID(),
+        workspaceId: s.workspaceId,
+        createdBy: s.memberId,
+      }
+      ;(await createTask(input)).unwrap()
+      await testDb.db
+        .update(schema.issue)
+        .set({ title: 'Edited title', status: 'done' })
+        .where(eq(schema.issue.id, input.id))
+      const edited = await tasksIn(s.workspaceId)
+
+      const retried = (await createTask(input)).unwrap()
+
+      expect(retried).toMatchObject({ title: 'Edited title', status: 'done' })
+      expect(await tasksIn(s.workspaceId)).toEqual(edited)
+    })
+
+    it('does not attach sources, attachments or subscribers again', async () => {
+      const s = await seedScenario()
+      const attachmentId = randomUUID()
+      await testDb.db.insert(schema.issueAttachment).values({
+        id: attachmentId,
+        workspaceId: s.workspaceId,
+        uploaderType: 'member',
+        uploaderId: s.memberId,
+        filename: 'notes.txt',
+        r2Key: `test/${attachmentId}`,
+        contentType: 'text/plain',
+      })
+      const input = {
+        id: randomUUID(),
+        workspaceId: s.workspaceId,
+        createdBy: s.memberId,
+        attachmentIds: [attachmentId],
+        source: {
+          connectorId: 'github' as const,
+          sourceKind: 'issue' as const,
+          externalId: randomUUID(),
+        },
+      }
+      const load = async () => ({
+        sources: await testDb.db
+          .select()
+          .from(schema.issueSourceBinding)
+          .where(eq(schema.issueSourceBinding.issueId, input.id)),
+        attachments: await testDb.db
+          .select()
+          .from(schema.issueAttachment)
+          .where(eq(schema.issueAttachment.issueId, input.id)),
+        subscribers: await testDb.db
+          .select()
+          .from(schema.issueSubscriber)
+          .where(eq(schema.issueSubscriber.issueId, input.id)),
+      })
+      ;(await createTask(input)).unwrap()
+      const created = await load()
+      expect(created.sources).toHaveLength(1)
+      expect(created.attachments).toHaveLength(1)
+      expect(created.subscribers).toHaveLength(1)
+
+      // The person removes all three; a retry must not bring them back.
+      await testDb.db
+        .delete(schema.issueSourceBinding)
+        .where(eq(schema.issueSourceBinding.issueId, input.id))
+      await testDb.db
+        .update(schema.issueAttachment)
+        .set({ issueId: null })
+        .where(eq(schema.issueAttachment.id, attachmentId))
+      await testDb.db
+        .delete(schema.issueSubscriber)
+        .where(eq(schema.issueSubscriber.issueId, input.id))
+      ;(await createTask(input)).unwrap()
+
+      expect(await load()).toEqual({
+        sources: [],
+        attachments: [],
+        subscribers: [],
+      })
+    })
+
+    it('returns the Task after the creator lost Team access', async () => {
+      const s = await seedScenario()
+      const input = {
+        id: randomUUID(),
+        workspaceId: s.workspaceId,
+        createdBy: s.memberId,
+        teamId: s.teamId,
+      }
+      const first = (await createTask(input)).unwrap()
+      await testDb.db
+        .delete(schema.teamMember)
+        .where(
+          and(
+            eq(schema.teamMember.teamId, s.teamId),
+            eq(schema.teamMember.userId, s.memberId),
+          ),
+        )
+
+      expect((await createTask(input)).unwrap()).toEqual(first)
+    })
+
+    it('refuses an unused id from someone outside the Team', async () => {
+      const s = await seedScenario()
+      const result = await createTask({
+        id: randomUUID(),
+        workspaceId: s.workspaceId,
+        createdBy: s.nonMemberId,
+        teamId: s.teamId,
+      })
+
+      expect(result.isErr() && result.error.code).toBe('team_access_denied')
+      expect(await tasksIn(s.workspaceId)).toEqual([])
+    })
+
+    it('refuses an id used by another workspace or creator without Task details', async () => {
+      const s = await seedScenario()
+      const other = await seedScenario()
+      const id = randomUUID()
+      const input = { id, workspaceId: s.workspaceId, createdBy: s.memberId }
+      ;(await createTask(input)).unwrap()
+      const before = await tasksIn(s.workspaceId)
+
+      const results = [
+        await createTask({ ...input, createdBy: s.otherMemberId }),
+        await createTask({ ...input, workspaceId: other.workspaceId }),
+      ]
+
+      for (const result of results) {
+        const error = result.isErr() ? result.error : null
+        expect(error).toMatchObject({
+          code: 'issue_id_conflict',
+          message: 'Issue ID is not available',
+        })
+        expect(error?.cause).toBeUndefined()
+      }
+      expect(await tasksIn(s.workspaceId)).toEqual(before)
+      expect(await tasksIn(other.workspaceId)).toEqual([])
+    })
+
+    it('gives one id to only one of two workspaces creating at the same time', async () => {
+      const s = await seedScenario()
+      const other = await seedScenario()
+      const id = randomUUID()
+      const results = await Promise.all([
+        createTask({ id, workspaceId: s.workspaceId, createdBy: s.memberId }),
+        createTask({
+          id,
+          workspaceId: other.workspaceId,
+          createdBy: other.memberId,
+        }),
+      ])
+
+      expect(results.filter((result) => result.isOk())).toHaveLength(1)
+      expect(
+        results.flatMap((result) =>
+          result.isErr() ? [result.error.code] : [],
+        ),
+      ).toEqual(['issue_id_conflict'])
+    })
+
+    it('leaves no Task behind when the issue prefix cannot be read', async () => {
+      const s = await seedScenario()
+      await testDb.pool.query(
+        'alter table organization rename column issue_prefix to issue_prefix_hidden',
+      )
+      const result = await createTask({
+        workspaceId: s.workspaceId,
+        createdBy: s.memberId,
+      })
+      await testDb.pool.query(
+        'alter table organization rename column issue_prefix_hidden to issue_prefix',
+      )
+
+      expect(result.isErr() && result.error.code).toBe('db_error')
+      expect(await tasksIn(s.workspaceId)).toEqual([])
+    })
+
+    it('creates separate, consecutively numbered Tasks without an id', async () => {
+      const s = await seedScenario()
+      const input = { workspaceId: s.workspaceId, createdBy: s.memberId }
+      const first = (await createTask(input)).unwrap()
+      const second = (await createTask(input)).unwrap()
+
+      expect(second.id).not.toBe(first.id)
+      expect([first.number, second.number]).toEqual([1, 2])
+    })
   })
 })
