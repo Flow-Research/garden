@@ -78,8 +78,17 @@ export const Route = createFileRoute('/api/agents/$id')({
           )
         }
 
-        const { agent, hostName, threadIds } = updateResult.value
-        if (hostName) {
+        const { agent, hostName, threadIds: threadLookup } = updateResult.value
+        if (threadLookup.isErr()) {
+          logApiFailure({
+            request,
+            event: 'agent.update.thread_lookup_failed',
+            fields: { agentId: params.id },
+            error: threadLookup.error,
+            level: 'warn',
+          })
+        } else if (hostName) {
+          const threadIds = threadLookup.value
           const refreshResults = await Promise.allSettled(
             threadIds.map((threadId) =>
               refreshChatThreadPromptConfig({
