@@ -328,6 +328,8 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
     proposalType === 'decision' && detail.data?.publishStatus === 'pending'
   const publishFailed =
     proposalType === 'decision' && detail.data?.publishStatus === 'failed'
+  const similarOutcome =
+    isPublishing || publishFailed ? null : detail.data?.similarOutcome
   const approvedAt = detail.data?.approvedAt
   const approvedBy = detail.data?.approvedBy
   const editMutation = useMutation({
@@ -420,6 +422,13 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
       {publishFailed && (
         <p className="text-sm text-destructive">
           Couldn&apos;t save decision. Retry with the same approved version.
+        </p>
+      )}
+      {similarOutcome && (
+        <p className="text-sm text-muted-foreground">
+          {similarOutcome === 'rejected'
+            ? 'Similar to a decision that was declined earlier.'
+            : 'Similar to a decision that was already approved. Approving this saves another one.'}
         </p>
       )}
       {proposalType === 'decision' && (

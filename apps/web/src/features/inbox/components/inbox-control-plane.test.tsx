@@ -71,6 +71,7 @@ const decision = (overrides: Record<string, unknown> = {}) => ({
   },
   reviewVersion: 7,
   publishStatus: 'not_required',
+  similarOutcome: null,
   approvedBy: null,
   approvedAt: null,
   ...overrides,
@@ -143,6 +144,37 @@ describe('decision review card', () => {
     expect(screen.getByText('Ada Williams')).toBeTruthy()
     expect(screen.getByText('Garden launch')).toBeTruthy()
     expect(mocks.getDecision).toHaveBeenCalledWith('d', expect.any(AbortSignal))
+  })
+
+  it.each([
+    ['rejected', 'Similar to a decision that was declined earlier.'],
+    [
+      'approved',
+      'Similar to a decision that was already approved. Approving this saves another one.',
+    ],
+  ])('labels a decision similar to one already %s', async (outcome, label) => {
+    mocks.getDecision.mockResolvedValue(decision({ similarOutcome: outcome }))
+
+    renderDecision()
+
+    expect(await screen.findByText(label)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeTruthy()
+  })
+
+  it('shows no similar label without an earlier outcome or after approval', async () => {
+    mocks.getDecision.mockResolvedValue(decision())
+    const view = renderDecision()
+    expect(await screen.findByText('Use blue')).toBeTruthy()
+    expect(screen.queryByText(/Similar to a decision/)).toBeNull()
+    view.unmount()
+
+    mocks.getDecision.mockResolvedValue(
+      decision({ similarOutcome: 'approved', publishStatus: 'pending' }),
+    )
+    renderDecision()
+    expect(await screen.findByText('Saving decision…')).toBeTruthy()
+    expect(screen.queryByText(/Similar to a decision/)).toBeNull()
   })
 
   it('says the decision is no longer available when the detail read returns 409', async () => {

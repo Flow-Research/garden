@@ -95,8 +95,69 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         supportingPassage: 'Decisions',
         sourceMeetingTitle: 'Notes integration meeting',
         visibility: '2 people with access to the meeting and notes',
+        similarOutcome: null,
       })
     })
+
+    it.each([
+      ['rejected', 'rejected'],
+      ['approved', 'approved'],
+      // A notes edit supersedes an approval that had not finished publishing.
+      ['superseded', 'approved'],
+    ] as const)(
+      'returns only the outcome of a similar %s decision',
+      async (status, similarOutcome) => {
+        const { source, proposal, request } = await fixture()
+        const [earlier] = await testDb.db
+          .insert(brainWriteProposal)
+          .values({
+            workspaceId: source.workspaceId,
+            runId: 'meeting-extraction:detail-test',
+            operationKey: crypto.randomUUID(),
+            claimHash: crypto.randomUUID(),
+            claim: 'Private earlier claim',
+            kind: 'decision',
+            proposalType: 'decision',
+            confidence: 1,
+            scope: { kind: 'org' },
+            assignedReviewerId: other.userId,
+            supportingPassage: 'Private earlier passage',
+            status,
+            decidedBy: other.userId,
+            decidedAt: new Date(),
+          })
+          .returning({ id: brainWriteProposal.id })
+        if (!earlier) throw new Error('Expected earlier proposal')
+        await testDb.db
+          .update(brainWriteProposal)
+          .set({ similarToProposalId: earlier.id })
+          .where(eq(brainWriteProposal.id, proposal.id))
+
+        const response = await request(owner)
+        expect(response.status).toBe(200)
+        const text = await response.text()
+        expect(JSON.parse(text)).toMatchObject({
+          similarOutcome,
+          approvedBy: null,
+        })
+        for (const hidden of ['Private earlier', earlier.id, other.userId])
+          expect(text).not.toContain(hidden)
+
+        for (const actor of [other, outsider]) {
+          const denied = await request(actor)
+          expect(denied.status).toBe(404)
+          expect(await denied.text()).not.toContain('similarOutcome')
+        }
+
+        await testDb.db
+          .delete(brainWriteProposal)
+          .where(eq(brainWriteProposal.id, earlier.id))
+        const unlinked = await request(owner)
+        await expect(unlinked.json()).resolves.toMatchObject({
+          similarOutcome: null,
+        })
+      },
+    )
 
     it('returns no content when the reviewer lost access to the decision', async () => {
       const { source, proposal, request } = await fixture()
