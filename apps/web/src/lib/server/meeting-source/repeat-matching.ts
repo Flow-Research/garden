@@ -10,13 +10,26 @@ type ReviewedFinding = {
   operationKey: string
   supportingPassage: string
   decidedAt: Date | null
+  createdAt: Date | null
+  sourceDocumentRevision: string | null
 }
 
+/** A card submitted earlier for a finding from the same file, reviewed or not. */
+type SubmittedFinding = Pick<
+  ReviewedFinding,
+  'supportingPassage' | 'createdAt' | 'sourceDocumentRevision'
+> & { similarToProposalId: string | null }
+
+/** How a finding relates to reviewed ones: only a `duplicate` gets no card. */
 export type FindingMatch =
   | { kind: 'duplicate' }
   | { kind: 'similar'; proposalId: string }
   | { kind: 'new' }
 
+/**
+ * Makes spacing irrelevant when comparing text. Stored `operationKey` values
+ * hash its output, so changing it stops reviewed findings from matching.
+ */
 export const collapseSpacing = (value: string) =>
   value.trim().replace(/\s+/gu, ' ')
 
@@ -48,6 +61,18 @@ const contains = (text: string, part: string) =>
     wordEdge + part.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`) + wordEdge,
     'u',
   ).test(text)
+
+/**
+ * Whether formatted notes hold a formatted passage. The notes keep a capital
+ * right after a number, such as a date or time on the line before, so the
+ * passage's first word may be capitalized there.
+ */
+const notesContain = (notesText: string, plain: string) =>
+  contains(notesText, plain) ||
+  contains(
+    notesText,
+    plain.replace(/^\p{Ll}/u, (letter) => letter.toUpperCase()),
+  )
 
 const words = (value: string) =>
   value.toLowerCase().match(/[\p{L}\p{M}\p{N}]+(?:[.,]\p{N}+)*/gu) ?? []
@@ -86,12 +111,14 @@ export async function matchFindings<Finding extends { passage: string }>({
   findings,
   notes,
   reviewed,
+  submitted,
   runId,
   proposalKeyOf,
 }: {
   findings: readonly Finding[]
   notes: string
   reviewed: readonly ReviewedFinding[]
+  submitted: readonly SubmittedFinding[]
   runId: string
   /** Rebuilds the stored identity of a finding from its passage and position. */
   proposalKeyOf: (passage: string, position: number) => Promise<string>
@@ -121,8 +148,28 @@ export async function matchFindings<Finding extends { passage: string }>({
   const notesText = plainStyle(notes)
   const earlier = reviewed.map((item) => {
     const plain = ignoringFormat(item.supportingPassage)
-    return { item, plain, inNotes: contains(notesText, plain) }
+    return { item, plain, inNotes: notesContain(notesText, plain) }
   })
+
+  const submissions = submitted
+    .map((item) => ({ item, plain: ignoringFormat(item.supportingPassage) }))
+    .sort(
+      (a, b) =>
+        (b.item.createdAt?.getTime() ?? 0) - (a.item.createdAt?.getTime() ?? 0),
+    )
+  /**
+   * The latest card for this passage that was submitted from the same notes as
+   * the reviewed finding, or after it. The two were compared while both could
+   * be in the notes, so deleting the reviewed one does not make this a rewording.
+   */
+  const comparedBefore = (plain: string, other: ReviewedFinding) =>
+    submissions.find(
+      ({ item, plain: submittedPlain }) =>
+        submittedPlain === plain &&
+        ((item.sourceDocumentRevision !== null &&
+          item.sourceDocumentRevision === other.sourceDocumentRevision) ||
+          (item.createdAt?.getTime() ?? 0) > (other.createdAt?.getTime() ?? 0)),
+    )?.item
 
   // Exact matches claim their reviewed finding first. What is left on each side
   // of a passage pairs up by position, whatever the formatting.
@@ -168,9 +215,12 @@ export async function matchFindings<Finding extends { passage: string }>({
       // Another finding from the same passage, not a reworded one.
       if (plain === current.plain) continue
       const overlap = wordOverlap(item.supportingPassage, current.passage)
+      const before = inNotes ? undefined : comparedBefore(current.plain, item)
       const similar = inNotes
         ? contains(plain, current.plain) || contains(current.plain, plain)
-        : overlap >= SIMILAR_OVERLAP
+        : before
+          ? before.similarToProposalId === item.id
+          : overlap >= SIMILAR_OVERLAP
       if (!similar) continue
       const later =
         (item.decidedAt?.getTime() ?? 0) >

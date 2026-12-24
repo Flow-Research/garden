@@ -51,6 +51,8 @@ A similar passage always gets a card, because “We will share notes” and “W
 
 Passages are similar when their word overlap is at least 0.8. The overlap is twice the number of shared words divided by the number of words in both passages, ignoring word order. One changed word in a five-word sentence scores exactly 0.8. The labelled examples in `repeat-matching.test.ts` set the cutoff: the edits it should recognize score 0.8 or more, and separate decisions with similar wording score 0.75 or less. When several earlier findings fit, Garden links the closest one, then the one decided last.
 
+A passage that already had a card, submitted from the same notes as the reviewed finding or later, was compared with it then. If the reviewed passage is deleted, that card keeps its earlier link, or stays unlabelled if it had none.
+
 The link is stored in `similar_to_proposal_id` and worked out again each time a card is submitted. The reviewer sees only [the earlier outcome](./brain-write-approval.md#what-the-user-sees).
 
 ## Finding and refreshing notes

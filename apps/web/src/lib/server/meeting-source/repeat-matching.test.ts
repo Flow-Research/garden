@@ -11,11 +11,15 @@ const reviewed = (
     id = 'earlier',
     position = 0,
     decidedAt = new Date('2026-12-01T10:00:00Z'),
+    createdAt = new Date('2026-12-01T09:00:00Z'),
+    sourceDocumentRevision = 'first',
   } = {},
 ) => ({
   id,
   supportingPassage,
   decidedAt,
+  createdAt,
+  sourceDocumentRevision,
   operationKey: `${runId}:${JSON.stringify([collapseSpacing(supportingPassage), position])}:claim-hash`,
 })
 
@@ -23,11 +27,13 @@ const matchAll = async (
   passages: readonly string[],
   earlier: ReturnType<typeof reviewed>[],
   notes = passages.join('\n'),
+  submitted: Parameters<typeof matchFindings>[0]['submitted'] = [],
 ) => {
   const matches = await matchFindings({
     findings: passages.map((passage) => ({ passage })),
     notes,
     reviewed: earlier,
+    submitted,
     runId,
     proposalKeyOf,
   })
@@ -212,6 +218,17 @@ describe('a passage still in the notes', () => {
     ).resolves.toEqual([fresh])
   })
 
+  it.each([
+    ['a date', 'Notes 24 Dec 2026\n'],
+    ['a time', '10:30 '],
+  ])('recognises the passage right after %s', async (_, before) => {
+    const other = 'Julian will send the invoice by Friday.'
+    for (const wording of [policy, 'julian will send the policy by friday'])
+      await expect(
+        matchAll([other], [reviewed(wording)], `${before}${policy}\n${other}`),
+      ).resolves.toEqual([fresh])
+  })
+
   it('recognises the passage when its trailing punctuation changed', async () => {
     const plain = 'Julian will send the policy by Friday'
     const other = 'Julian will send the invoice by Friday.'
@@ -235,6 +252,55 @@ describe('a passage still in the notes', () => {
     await expect(
       matchAll(['Ship plan Atlas.'], [reviewed('Ship plan A')], notes),
     ).resolves.toEqual([fresh])
+  })
+})
+
+describe('a passage submitted before', () => {
+  const invoice = 'Julian will send the invoice by Friday.'
+  const card = (
+    supportingPassage: string,
+    {
+      createdAt = new Date('2026-12-01T09:00:00Z'),
+      sourceDocumentRevision = 'first',
+      similarToProposalId = null as string | null,
+    } = {},
+  ) => ({
+    supportingPassage,
+    createdAt,
+    sourceDocumentRevision,
+    similarToProposalId,
+  })
+  const later = {
+    createdAt: new Date('2026-12-02T09:00:00Z'),
+    sourceDocumentRevision: 'second',
+  }
+
+  it.each([
+    ['from the same notes', card(invoice)],
+    ['after it', card(invoice, later)],
+    ['with other formatting', card('julian will send the invoice by Friday')],
+  ])(
+    'gets no label when a finding submitted %s is deleted',
+    async (_, before) => {
+      await expect(
+        matchAll([invoice], [reviewed(policy)], invoice, [before]),
+      ).resolves.toEqual([fresh])
+    },
+  )
+
+  it('keeps the label it had', async () => {
+    await expect(
+      matchAll([invoice], [reviewed(policy)], invoice, [
+        card(invoice, { ...later, similarToProposalId: 'earlier' }),
+      ]),
+    ).resolves.toEqual([similar])
+  })
+
+  it('is labelled when a reviewed edit of it is reverted', async () => {
+    const revised = 'Julian will send the revised policy by Friday.'
+    await expect(
+      matchAll([policy], [reviewed(revised, later)], policy, [card(policy)]),
+    ).resolves.toEqual([similar])
   })
 })
 
@@ -311,6 +377,7 @@ describe('several findings', () => {
       findings: [{ passage: policy }],
       notes: policy,
       reviewed: [reviewed(policy)],
+      submitted: [],
       runId: 'meeting-extraction:other',
       proposalKeyOf,
     })

@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 import {
   submitMeetingProposal,
@@ -171,12 +171,16 @@ export async function processMeetingExtraction(input: {
     JSON.stringify(['meeting-extraction-document', workspaceId, row.fileId]),
   )
   const runId = `meeting-extraction:${extractionId}`
-  const reviewed = await db
+  const submittedBefore = await db
     .select({
       id: brainWriteProposal.id,
       operationKey: brainWriteProposal.operationKey,
       supportingPassage: sql<string>`coalesce(${brainWriteProposal.supportingPassage}, '')`,
+      status: brainWriteProposal.status,
       decidedAt: brainWriteProposal.decidedAt,
+      createdAt: brainWriteProposal.createdAt,
+      sourceDocumentRevision: brainWriteProposal.sourceDocumentRevision,
+      similarToProposalId: brainWriteProposal.similarToProposalId,
     })
     .from(brainWriteProposal)
     .where(
@@ -185,16 +189,15 @@ export async function processMeetingExtraction(input: {
         eq(brainWriteProposal.runId, runId),
         eq(brainWriteProposal.sourceDocumentKey, `gdrive:${row.fileId}`),
         eq(brainWriteProposal.proposalType, 'decision'),
-        or(
-          inArray(brainWriteProposal.status, ['approved', 'rejected']),
-          // A notes edit supersedes an approval whose publication is unfinished.
-          and(
-            eq(brainWriteProposal.status, 'superseded'),
-            isNotNull(brainWriteProposal.decidedAt),
-          ),
-        ),
       ),
     )
+  const reviewed = submittedBefore.filter(
+    ({ status, decidedAt }) =>
+      status === 'approved' ||
+      status === 'rejected' ||
+      // A notes edit supersedes an approval whose publication is unfinished.
+      (status === 'superseded' && decidedAt !== null),
+  )
 
   let submitted = 0
   const skippedByReason: Record<string, number> = {}
@@ -226,6 +229,7 @@ export async function processMeetingExtraction(input: {
     findings: reviewable,
     notes: notesBody,
     reviewed,
+    submitted: submittedBefore,
     runId,
     // Keyed by passage and its place among this extraction's decisions from
     // that passage, not by claim: the model may reword the claim next time.

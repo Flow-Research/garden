@@ -1247,6 +1247,33 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ])
     })
 
+    it('adds no label to an unchanged passage when a reviewed one is deleted', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      const invoice = 'Julian will send the invoice by Friday.'
+      await extract(
+        f,
+        `${policy}\n${invoice}`,
+        firstModifiedTime,
+        [policy, 'Send the policy'],
+        [invoice, 'Send the invoice'],
+      )
+      await decide(
+        f,
+        (await proposalsOf(f)).find(
+          (item) => item.supportingPassage === policy,
+        ),
+        'rejected',
+      )
+
+      await expect(
+        extract(f, invoice, editedModifiedTime, [invoice, 'Send the invoice']),
+      ).resolves.toMatchObject({ submitted: 1 })
+      await expect(pendingOf(f)).resolves.toMatchObject([
+        { supportingPassage: invoice, similarToProposalId: null },
+      ])
+    })
+
     it('never matches the same wording in another file or workspace', async () => {
       const f = await setup(database.db)
       await writeRecent(f, f.ada.id)
