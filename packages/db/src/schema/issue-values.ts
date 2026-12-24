@@ -114,6 +114,7 @@ export const issueWorkProductStatusValues = [
   'draft',
   'review',
   'approved',
+  'applying',
   'applied',
   'superseded',
 ] as const

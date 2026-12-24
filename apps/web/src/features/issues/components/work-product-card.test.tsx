@@ -141,6 +141,26 @@ describe('WorkProductCard', () => {
       '/api/brain/files/file-1/docx',
     )
   })
+
+  it('keeps a status region mounted and fills it while applying', () => {
+    const { rerender } = render(
+      <WorkProductCard
+        workProduct={workProduct({ status: 'approved' })}
+        connectorId="github"
+      />,
+    )
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+
+    rerender(
+      <WorkProductCard
+        workProduct={workProduct({ status: 'applying' })}
+        connectorId="github"
+      />,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Applying to the connector…',
+    )
+  })
 })
 
 describe('WorkProductList Save to Files', () => {

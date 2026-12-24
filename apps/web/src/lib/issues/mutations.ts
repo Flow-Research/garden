@@ -809,7 +809,12 @@ export function useReviewWorkProduct(issueId: string | null) {
         void queryClient.invalidateQueries({ queryKey: brainFolderKeys.all })
       }
     },
-    onError: () => toast.error('Failed to update work product'),
+    onError: () => {
+      // A failed apply can be a claim conflict; refetch so the cached status
+      // reflects the apply already in progress.
+      invalidate()
+      toast.error('Failed to update work product')
+    },
   })
 }
 

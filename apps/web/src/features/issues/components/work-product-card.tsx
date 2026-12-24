@@ -10,6 +10,7 @@ import {
   GitPullRequest,
   History,
   ListChecks,
+  Loader2,
   MessageSquare,
   Send,
   Sparkles,
@@ -44,6 +45,7 @@ export type WorkProductStatus =
   | 'draft'
   | 'review'
   | 'approved'
+  | 'applying'
   | 'applied'
   | 'superseded'
 
@@ -128,6 +130,7 @@ const STATUS_BADGE_CLASS: Record<WorkProductStatus, string> = {
   draft: 'bg-muted text-muted-foreground',
   review: 'bg-warning/15 text-warning',
   approved: 'bg-info/15 text-info',
+  applying: 'bg-info/15 text-info animate-pulse motion-reduce:animate-none',
   applied: 'bg-success/15 text-success',
   superseded: 'bg-muted/50 text-muted-foreground/70 line-through',
 }
@@ -209,7 +212,9 @@ export function WorkProductCard({
         isSuperseded && 'opacity-60 border-dashed',
         workProduct.status === 'review' &&
           'border-warning/30 bg-warning/[0.03]',
-        workProduct.status === 'approved' && 'border-info/20 bg-info/[0.03]',
+        (workProduct.status === 'approved' ||
+          workProduct.status === 'applying') &&
+          'border-info/20 bg-info/[0.03]',
         workProduct.status === 'applied' &&
           'border-success/20 bg-success/[0.03]',
         (workProduct.status === 'draft' ||
@@ -356,6 +361,23 @@ export function WorkProductCard({
         pendingLabel="Posting…"
         onConfirm={() => (onApply ? onApply() : Promise.resolve())}
       />
+
+      <div
+        role="status"
+        aria-live="polite"
+        className={
+          workProduct.status === 'applying'
+            ? 'flex items-center gap-2 border-t border-info/15 px-4 py-2.5 text-xs text-muted-foreground'
+            : 'sr-only'
+        }
+      >
+        {workProduct.status === 'applying' && (
+          <>
+            <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
+            Applying to the connector…
+          </>
+        )}
+      </div>
 
       {workProduct.status === 'applied' && workProduct.applied_external_url && (
         <div className="flex items-center gap-2 border-t border-success/15 px-4 py-2.5">
