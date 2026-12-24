@@ -3,7 +3,7 @@ title: Issues are the shared ledger of work for people and agents
 description: How an issue becomes an agent run, where that run's events and outputs live, and how issues connect to chat and the Inbox.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-24
 ---
 
 An issue is a unit of work that a person or an agent owns. The UI calls issues Tasks and shows them at `/tasks`. Assigning an issue to an agent turns it into a run: the agent works on the issue in the background, records what it did, and returns reviewable outputs to the same issue.
@@ -38,6 +38,8 @@ When you assign an issue to an agent and start it, the work passes through four 
 Each agent gets at most one live run per issue. `startIssueRun` takes a Postgres advisory lock on the issue ID, then checks for a live run by the same agent before it inserts. A second start for that agent, from a double click, a retry, or another actor, returns `{ kind: 'already_running', runId }` with the existing run, and no second row or Workflow is created. A waiting run is resumed instead (`resumed`). The Workflow instance ID is the run ID, so retrying the runtime start for the same run cannot create a second instance. Different agents can each run on the same issue, for example after a comment mentions them.
 
 If the runtime start fails after the row is written, `markStartFailed` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed`. The timeline, active-run panel, Inbox, and chat transcript use the same failure cause and approved copy. They do not show raw runtime errors.
+
+If the run's Workflow crashes later, for example because the agent's Durable Object runs out of memory on every try or cannot be reached, `RunWorkflow` fails the run through `failIssueRun` in `packages/server/src/issues/run-service.ts`. The agent uses the same function when it fails a run. It writes Postgres without calling the agent, marks the run `failed` with the classified cause, clears `issue.active_run_id` and appends `issue_run:failed`. The issue's own status does not change, and the Inbox shows the failed run like any other. A run that had already ended is left as it is.
 
 ## Failed runs show a cause and a next step
 
@@ -106,11 +108,15 @@ Each time the agent lists or reads issues, Garden checks the [chat owner's curre
 
 A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores the link, `/api/chat/threads/:id/primary-issue` sets it, and the chat title bar shows the issue as a pill. From an issue's detail header you can open an agent chat about that issue. Issue mentions in chat messages render as links through `MentionAwareAnchor` in `apps/web/src/components/ai-elements/message.tsx`.
 
-## The Inbox is computed, not stored
+## How Inbox refreshes saved notifications
 
-The Inbox has no table of items. `apps/web/src/lib/server/inbox-compute.ts` computes it on each request from approvals, mentions, blockers, and failed runs. It includes agent comments and comments by other users, and leaves out your own. Permission requests join through `agent.workspace_id`, so each workspace sees only its own approvals, and a request whose `expires_at` has passed stops counting as an approval. Mentions match with `commentMentionsUserSql()`, a JSON containment query on `issue_comment.mentions` backed by the `issue_comment_mentions_gin` index. `matchMentions()` in `packages/server/src/issues/server.ts` fills that column: composer links (`mention://member/<id>`, `mention://user/<id>`, `mention://agent/<id>`) resolve by id, limited to members and active or pending agents of the workspace, and typed `@name` tokens still match by name or email alias. Dismissing an item writes an `inbox_dismissal` row.
+`apps/web/src/lib/server/inbox-compute.ts` refreshes saved `inbox_item` rows from approvals, mentions, blockers, and failed runs. It includes agent comments and comments by other users, and leaves out your own. Permission requests join through `agent.workspace_id`, so each workspace sees only its own approvals, and a request whose `expires_at` has passed stops counting as an approval. Mentions match with `commentMentionsUserSql()`, a JSON containment query on `issue_comment.mentions` backed by the `issue_comment_mentions_gin` index. `matchMentions()` in `packages/server/src/issues/server.ts` fills that column: composer links (`mention://member/<id>`, `mention://user/<id>`, `mention://agent/<id>`) resolve by id, limited to members and active or pending agents of the workspace, and typed `@name` tokens still match by name or email alias.
 
-Computing the Inbox keeps it consistent with the data it summarizes. An item disappears when its cause is resolved, with no second record to clean up.
+Inbox uses one Postgres snapshot to find active notifications and archive stale ones. This keeps a change in [Team access](./teams.md#team-members-work-the-whole-team-board) during a refresh from marking a hidden mention as read. If a concurrent update causes a serialization failure, Inbox retries the entire refresh once with a fresh snapshot. After the transaction commits, Inbox checks current access again before returning saved notifications.
+
+Inbox refresh creates a card for every active [Brain proposal](./brain-write-approval.md) assigned to the reviewer, even when more than 100 newer proposals exist. The 100-card limit applies when reading the list. A Decision card in the list shows only the title "Review a decision from a meeting" and its publish state: waiting, saving or couldn't save. It contains no claim, Meeting title, supporting passage or link names, and the list, Home activity and unread count read it from Postgres without calling HelixDB. Opening the card loads the details through one authorized read that checks the reviewer, the proposal and current access to the Meeting and its notes. When the source changed or access was lost, the card says the decision is no longer available to review. When HelixDB is unavailable, it shows an error with a retry. Approval keeps the card visible until the publisher saves the Decision and all approved links. Rejection archives it immediately. Single-item and bulk archive skip active Decision cards, stale reconciliation keeps them unarchived, and a refresh restores a Decision card that an older client archived early.
+
+When text or audience changes replace the notes revision, pending proposals and unpublished approvals tied to a different or missing revision leave the Inbox. Proposals already checked against the live revision stay reviewable.
 
 ## The UI polls active runs and listens for issue events
 

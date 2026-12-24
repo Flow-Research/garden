@@ -449,6 +449,15 @@ type CapabilityToolLike = {
   outputSchema?: unknown
 }
 
+function stricterRisk(
+  registryRisk: RiskClass,
+  upstreamRisk: RiskClass,
+): RiskClass {
+  return riskRank(registryRisk) >= riskRank(upstreamRisk)
+    ? registryRisk
+    : upstreamRisk
+}
+
 const toCapabilityValue = Effect.fn('CapabilitySync.toCapabilityValue')(
   function* (args: {
     connectorId: string
@@ -534,14 +543,17 @@ export const syncCapabilities = Effect.fn('CapabilitySync.sync')(function* (
       if (tool.integration !== connector.executorSlug) {
         continue
       }
-      // Pass no riskOverride so toCapabilityValue reads the curated registry
-      // classification.  If the connector has no entry for this tool the
-      // function returns an error (unclassified_tool) — the caller should
-      // record a default and gate at execution time.
+      const listed = connector.tools[tool.name]
+      const upstream: RiskClass = tool.requiresApproval ? 'write' : 'read'
       liveRows.push(
         yield* toCapabilityValue({
           connectorId,
           tool: { name: tool.name, description: tool.description },
+          // An unlisted tool gets no override: Executor's flag is not a
+          // classification, so toCapabilityValue stores it as destructive.
+          riskOverride: listed
+            ? stricterRisk(listed.riskClass, upstream)
+            : undefined,
         }),
       )
     }

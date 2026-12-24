@@ -1,6 +1,11 @@
+import { lockNotesFile } from '@garden/db/runtime'
+export { lockNotesFile } from '@garden/db/runtime'
 import {
+  brainPublishJob,
+  brainWriteProposal,
   meetingApproval as approval,
   meetingNotes,
+  meetingExtraction,
   calendarMeeting,
   member,
 } from '@garden/db/schema'
@@ -9,8 +14,11 @@ import {
   desc,
   eq,
   exists,
+  gte,
+  inArray,
   isNotNull,
   isNull,
+  lte,
   ne,
   notExists,
   or,
@@ -32,22 +40,16 @@ export type MeetingNotesChange = {
   fileKey: `gdrive:${string}`
   meetingKeys: readonly string[]
 } & (
-  | ({ change: 'saved' } & NotesVersion)
+  | ({
+      change: 'saved'
+      /** Brain revision written by this save. */
+      revision: string
+    } & NotesVersion)
+  | { change: 'revised'; revision: string }
   | { change: 'detached' | 'deleted'; modifiedTime?: never }
 )
 
 type Handler = (tx: Transaction, event: MeetingNotesChange) => Promise<void>
-
-/** Serializes version decisions even before the first approval row exists. */
-export async function lockNotesFile(
-  tx: Transaction,
-  workspaceId: string,
-  fileId: string,
-) {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.meeting-notes', workspaceId, fileId])}, 0))`,
-  )
-}
 
 /**
  * Locks several files in code-unit order. Two transactions that take the same
@@ -147,6 +149,56 @@ const publishedParents = (
       ),
     )
 
+/** Calendar may have committed a restriction before Helix reflects it. */
+export async function currentDecisionAudience(
+  db: Db,
+  workspaceId: string,
+  fileId: string,
+  meetingKey: string,
+  audience: readonly string[] | 'snapshot',
+) {
+  if (audience === 'snapshot') {
+    const [parent] = await publishedParents(
+      db,
+      workspaceId,
+      meetingKey,
+      fileId,
+    ).limit(1)
+    return parent !== undefined
+  }
+  const parents = await db
+    .select({
+      key: meetingNotes.meetingKey,
+      attendees: calendarMeeting.attendeeUserIds,
+      pending: calendarMeeting.pendingUserIds,
+    })
+    .from(meetingNotes)
+    .leftJoin(
+      calendarMeeting,
+      and(
+        eq(calendarMeeting.workspaceId, meetingNotes.workspaceId),
+        eq(calendarMeeting.meetingKey, meetingNotes.meetingKey),
+      ),
+    )
+    .where(
+      and(
+        eq(meetingNotes.workspaceId, workspaceId),
+        eq(meetingNotes.fileId, fileId),
+        eq(meetingNotes.detaching, false),
+      ),
+    )
+  return (
+    parents.some((parent) => parent.key === meetingKey) &&
+    parents.every(({ attendees, pending }) =>
+      audience.every(
+        (id) =>
+          (attendees ?? pending)?.includes(id) &&
+          (pending === null || pending.includes(id)),
+      ),
+    )
+  )
+}
+
 /** Only a published decision on a current attachment widens a Meeting. */
 export const publishedAttachment = (db: Db, workspaceId: string, key: string) =>
   exists(publishedParents(db, workspaceId, key)).mapWith(Boolean)
@@ -227,9 +279,129 @@ const latestReview = (tx: Transaction, workspaceId: string, fileId: string) =>
     .orderBy(desc(approval.modifiedTime), desc(approval.seq))
     .limit(1)
 
+const supersededProposals = (
+  workspaceId: string,
+  fileKey: string,
+  revision: string | undefined,
+) =>
+  and(
+    eq(brainWriteProposal.workspaceId, workspaceId),
+    eq(brainWriteProposal.sourceDocumentKey, fileKey),
+    or(
+      eq(brainWriteProposal.status, 'pending'),
+      and(
+        eq(brainWriteProposal.status, 'approved'),
+        inArray(brainWriteProposal.publishStatus, ['pending', 'failed']),
+      ),
+    ),
+    revision !== undefined
+      ? or(
+          isNull(brainWriteProposal.sourceDocumentRevision),
+          ne(brainWriteProposal.sourceDocumentRevision, revision),
+        )
+      : undefined,
+  )
+
+/** Lists the source revisions that a checkpoint would retire, in stable order. */
+export const conflictingProposalRevisions = (
+  db: Db,
+  workspaceId: string,
+  fileKey: string,
+  revision: string,
+) =>
+  db
+    .selectDistinct({ revision: brainWriteProposal.sourceDocumentRevision })
+    .from(brainWriteProposal)
+    .where(supersededProposals(workspaceId, fileKey, revision))
+    .orderBy(brainWriteProposal.sourceDocumentRevision)
+
+/** Retires reviews and unfinished publications under the source file lock. */
+export async function retireDecisionProposals(
+  tx: Transaction,
+  workspaceId: string,
+  fileKey: string,
+  revision: string | undefined,
+  meetingId?: string,
+) {
+  const retired = await tx
+    .update(brainWriteProposal)
+    .set({
+      status: 'superseded',
+      publishStatus: sql`case when ${brainWriteProposal.status} = 'approved'
+        then 'failed' else ${brainWriteProposal.publishStatus} end`,
+    })
+    .where(
+      and(
+        supersededProposals(workspaceId, fileKey, revision),
+        meetingId
+          ? eq(brainWriteProposal.sourceMeetingItemId, meetingId)
+          : undefined,
+      ),
+    )
+    .returning({ id: brainWriteProposal.id })
+  if (retired.length > 0)
+    await tx
+      .update(brainPublishJob)
+      .set({
+        // An attempted job can still need read-only confirmation from Brain.
+        status: sql`case when ${brainPublishJob.attempts} > 0 then 'pending' else 'failed' end`,
+        nextAttemptAt: sql`now()`,
+        lastError: 'Decision or source unavailable',
+        leaseToken: null,
+        leaseUntil: null,
+      })
+      .where(
+        and(
+          eq(brainPublishJob.workspaceId, workspaceId),
+          inArray(
+            brainPublishJob.proposalId,
+            retired.map((row) => row.id),
+          ),
+          eq(brainPublishJob.status, 'pending'),
+        ),
+      )
+}
+
 const reviewChange: Handler = async (tx, event) => {
   const { workspaceId, meetingKeys } = event
   const fileId = event.fileKey.slice('gdrive:'.length)
+  // The initial detach already retired this parent under the file lock.
+  // Other parents can have new approvals for the reconciled revision.
+  if (event.change === 'detached') return
+  await retireDecisionProposals(
+    tx,
+    workspaceId,
+    event.fileKey,
+    'revision' in event ? event.revision : undefined,
+  )
+  // Retiring pending cards reschedules saved findings for the same text:
+  // an audience-only revision, a new Drive version with identical text, or
+  // an edit back to earlier text. A new hash gets its own row below.
+  const contentHash =
+    event.change === 'saved'
+      ? event.contentHash
+      : event.change === 'revised'
+        ? (await latestReview(tx, workspaceId, fileId))[0]?.contentHash
+        : undefined
+  if (contentHash)
+    await tx
+      .update(meetingExtraction)
+      .set({
+        state: sql`case when ${meetingExtraction.state} = 'queued' then 'queued' else 'resubmit' end`,
+        failureReason: null,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(meetingExtraction.workspaceId, workspaceId),
+          eq(meetingExtraction.fileId, fileId),
+          eq(meetingExtraction.contentHash, contentHash),
+          inArray(meetingExtraction.state, ['queued', 'resubmit', 'submitted']),
+        ),
+      )
+  // An access rewrite changes the Brain revision without introducing a
+  // Drive version for the meeting-sharing review.
+  if (event.change === 'revised') return
   if (event.change !== 'saved') {
     // `leavePendingReview` already moved the request off a detached Meeting.
     // A later import can recreate the Document with other text at the same
@@ -363,8 +535,64 @@ async function requestReview(
   })
 }
 
+const recordExtraction = async (tx: Transaction, event: MeetingNotesChange) => {
+  const fileId = event.fileKey.slice('gdrive:'.length)
+  // Findings quote the notes, so they go when the Document goes.
+  if (event.change === 'deleted') {
+    await tx
+      .update(meetingExtraction)
+      .set({ findings: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(meetingExtraction.workspaceId, event.workspaceId),
+          eq(meetingExtraction.fileId, fileId),
+        ),
+      )
+    return
+  }
+  if (event.change !== 'saved') return
+  const [earlier] = await tx
+    .select({ id: meetingExtraction.id })
+    .from(meetingExtraction)
+    .where(
+      and(
+        eq(meetingExtraction.workspaceId, event.workspaceId),
+        eq(meetingExtraction.fileId, fileId),
+      ),
+    )
+    .limit(1)
+  if (!earlier) {
+    const cutoff = new Date(Date.now() - 72 * 60 * 60 * 1000)
+    const [recent] = await tx
+      .select({ meetingKey: meetingNotes.meetingKey })
+      .from(meetingNotes)
+      .where(
+        and(
+          eq(meetingNotes.workspaceId, event.workspaceId),
+          eq(meetingNotes.fileId, fileId),
+          eq(meetingNotes.detaching, false),
+          gte(meetingNotes.occurredAt, cutoff),
+          lte(meetingNotes.occurredAt, new Date()),
+        ),
+      )
+      .limit(1)
+    if (!recent) return
+  }
+  await tx
+    .insert(meetingExtraction)
+    .values({
+      workspaceId: event.workspaceId,
+      fileId,
+      contentHash: event.contentHash,
+    })
+    .onConflictDoNothing()
+}
+
 /** Register transaction-local consumers here. Handlers may write only their own ledger. */
-export const meetingNotesChangeHandlers: readonly Handler[] = [reviewChange]
+export const meetingNotesChangeHandlers: readonly Handler[] = [
+  reviewChange,
+  recordExtraction,
+]
 
 /** Deliver before committing the source checkpoint, while holding the file lock. */
 export async function notifyNotesChange(

@@ -83,6 +83,8 @@ const MEMBER_LEVEL_ROUTES: Record<string, string> = {
     'members update and delete their own Gmail drafts',
   'brain/proposals/$id/resolve.ts':
     'workspace members approve or reject shared brain proposals',
+  'brain/proposals/$id/edit.ts':
+    'the assigned reviewer edits only their own pending brain proposal',
 }
 
 function routeFiles(dir: string): string[] {

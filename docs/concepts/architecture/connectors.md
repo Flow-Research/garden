@@ -3,7 +3,7 @@ title: Connectors run through Executor inside the Garden Worker
 description: How Garden installs external integrations, gates their tools, and exposes them to agents through scoped Executor MCP sessions and the direct Decide path.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-23
 ---
 
 Garden has one application Worker. Executor v1.5.40 (`@executor-js/sdk` and its plugins in `apps/web/package.json`) runs inside that Worker. Executor handles the connector catalog, installation, OAuth, connections, execution, and hibernating MCP sessions. Garden API routes call the Executor SDK directly. The Worker also exports Executor's MCP session and execution-owner Durable Objects, bound as `EXECUTOR_MCP_SESSION` and `EXECUTOR_MCP_EXECUTION_OWNER` in `apps/web/wrangler.jsonc`.
@@ -36,7 +36,7 @@ Executor stores integration and connection state in the `EXECUTOR_DB` D1 databas
 
 `packages/connectors/src/sdk.ts` defines four risk classes: `read`, `write`, `send_external`, and `destructive`. An agent's trust level for a tool is `auto`, `allow`, or `ask`. `packages/connectors/src/capabilities.ts` maps a risk class to its default trust and resolves the effective trust for a connection. Team agent policy can also require approval for a risk class, and it is checked before any rule that skips approval.
 
-Capability sync stores every Executor tool with the curated risk class from the connector registry. Unclassified tools (no registry entry) default to `destructive` so they cannot run silently. Sync preserves the registry's risk class — it never overrides a curated classification. Disconnect cleanup is scoped to the connection owner for personal accounts and to the workspace for shared connections. Resync refreshes connections and synchronizes capability risks, so a newly stricter classification resets looser grants. The runtime approval check fails closed: missing capability rows at call time require approval, unregistered Executor slugs require approval using a generic shared capability row, and unparsed code references (bracket/destructured calls the regex parser misses) require approval. Executor receives tenant and member identity from Garden, and it never replaces Garden's workspace authorization checks.
+Capability sync stores every Executor tool with the curated risk class from the connector registry, raised from `read` to `write` when Executor marks the tool `requiresApproval`. Unclassified tools (no registry entry) default to `destructive` so they cannot run silently. Sync never lowers a curated risk class. Disconnect cleanup is scoped to the connection owner for personal accounts and to the workspace for shared connections. Resync refreshes connections and synchronizes capability risks, so a newly stricter classification resets looser grants. The runtime approval check fails closed: missing capability rows at call time require approval, unregistered Executor slugs require approval using a generic shared capability row, and unparsed code references (bracket/destructured calls the regex parser misses) require approval. Executor receives tenant and member identity from Garden, and it never replaces Garden's workspace authorization checks.
 
 ## Each runtime gets its own Executor MCP session
 
@@ -59,6 +59,8 @@ The [meeting source](../features/meeting-source.md) also uses Executor from a Wo
 ## Whose GitHub access a run uses
 
 GitHub tools in a run come from the workspace GitHub App installation. They do not come from the member who triggered the run, and they do not come from the agent owner's personal GitHub account.
+
+GitHub list and search tools return short items on both the native REST and hosted MCP routes. The shared field table is in `packages/connectors/src/github/list-results.ts`. It keeps page metadata and leaves out bodies and descriptions. Tools that read one item, such as `issue_read`, return it in full. The hosted `list_issue_types` and `list_issue_fields` also return their definitions in full, because no tool reads a single one.
 
 The runtime identity for an issue run names the agent owner as `userId`. `IssueRunSubAgent.resolveMcpIdentity` in `packages/agent-runtime/src/issue-run-sub-agent.ts` reads `schema.agent.ownerUserId` for the run's agent. The triggering member is never part of that identity. When Abiola comments on or assigns an issue, the run still acts as the agent and its owner.
 

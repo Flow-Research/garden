@@ -14,6 +14,7 @@ import {
   runFailure,
   runFailureEventPayloadSchema,
   toPublicRunFailure,
+  type RunFailure,
 } from '@garden/core/runs/failure'
 import {
   canResumeWaitingRun,
@@ -585,6 +586,79 @@ export async function appendIssueRunEvent(args: {
     )
   }
   return Result.ok(toIssueRunEvent(result.value))
+}
+
+/**
+ * Fails a live issue run, clears it from its issue and records
+ * `issue_run:failed`. The run's agent calls it, and so does `RunWorkflow` when
+ * the Workflow crashes, because that agent may be what crashed.
+ */
+export async function failIssueRun(
+  env: Pick<IssueRunEnv, 'HYPERDRIVE'>,
+  input: { runId: string; failure: RunFailure },
+): Promise<ResultValue<{ closed: boolean }, IssueRunServiceError>> {
+  const db = getDb(env)
+  const now = new Date()
+  return Result.gen(async function* () {
+    const failedRun = yield* Result.await(
+      Result.tryPromise({
+        try: () =>
+          db.transaction(async (tx) => {
+            const [run] = await tx
+              .update(schema.issueRun)
+              .set({
+                status: 'failed',
+                error: input.failure.cause,
+                resultJson: {
+                  resolution: 'failed',
+                  failure: toPublicRunFailure(input.failure),
+                },
+                finishedAt: now,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(schema.issueRun.id, input.runId),
+                  inArray(schema.issueRun.status, LIVE_RUN_STATUSES),
+                ),
+              )
+              .returning({
+                issueId: schema.issueRun.issueId,
+                workspaceId: schema.issueRun.workspaceId,
+              })
+            if (!run) return null
+            await tx
+              .update(schema.issue)
+              .set({ activeRunId: null, updatedAt: now })
+              .where(
+                and(
+                  eq(schema.issue.id, run.issueId),
+                  eq(schema.issue.activeRunId, input.runId),
+                ),
+              )
+            return run
+          }),
+        catch: (cause) => serviceDbError('force close failed issue run', cause),
+      }),
+    )
+    if (!failedRun) return Result.ok({ closed: false })
+    yield* Result.await(
+      appendIssueRunEvent({
+        env,
+        workspaceId: failedRun.workspaceId,
+        issueId: failedRun.issueId,
+        runId: input.runId,
+        eventType: 'issue_run:failed',
+        stream: 'system',
+        level: 'error',
+        message: 'Run failed',
+        payload: runFailureEventPayloadSchema.parse({
+          failure: toPublicRunFailure(input.failure),
+        }),
+      }),
+    )
+    return Result.ok({ closed: true })
+  })
 }
 
 async function markStartFailed(args: {

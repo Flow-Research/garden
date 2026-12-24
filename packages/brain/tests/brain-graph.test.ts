@@ -2689,3 +2689,127 @@ it.live.skipIf(skipHelixIntegration)(
       ),
     ),
 )
+
+it.live.skipIf(skipHelixIntegration)(
+  'only indexes a linked decision against the current Meeting and notes revisions',
+  () =>
+    Effect.gen(function* () {
+      const brain = yield* testBrainWithClient(yield* HelixClient, {
+        title: 'test',
+        body: 'test',
+      })
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(crypto.randomUUID())
+      const actor = { _tag: 'Human' as const, userId: 'reviewer' }
+      const approvedAt = new Date('2026-11-02T00:00:00Z')
+      const origin = { actor, at: DateTime.makeUnsafe(approvedAt) }
+      const scope = membersScope(['reviewer', 'guest'])
+      const viewer = { userId: 'reviewer', teamIds: new Set<string>() }
+      const base = { tenantId, origin, scope, kind: Kind.make('note') }
+      const meeting = yield* brain.addItem(
+        {
+          ...base,
+          type: 'meeting',
+          label: 'Meeting',
+          canonical: { type: 'gcal', value: 'gcal:m' },
+        },
+        { ifRevision: null },
+      )
+      const notes = {
+        ...base,
+        type: 'document' as const,
+        label: 'Notes',
+        body: 'test',
+        canonical: { type: 'gdrive', value: 'gdrive:file' },
+      }
+      const document = yield* brain.addItem(notes, { ifRevision: null })
+      yield* brain.linkItems({
+        tenantId,
+        from: meeting.id,
+        to: document.id,
+        edge: 'HAS_NOTES',
+        actor,
+      })
+      const canonical = {
+        type: 'brain_write_proposal',
+        value: crypto.randomUUID(),
+      }
+      const draft = yield* brain.addItem(
+        { ...base, type: 'decision', label: '', canonical },
+        'return',
+      )
+      const publish = (revision: string, audience = scope) =>
+        brain.addText({
+          tenantId,
+          actor,
+          scope: audience,
+          type: 'decision',
+          kind: Kind.make('decision'),
+          canonical,
+          label: 'Relaunch',
+          body: 'Relaunch in May',
+          publishDecision: {
+            id: draft.id,
+            approvedAt,
+            meetingId: meeting.id,
+            meetingRevision: meeting.revision ?? '',
+            documentId: document.id,
+            documentRevision: revision,
+            decidedByItemId: null,
+            aboutProjectItemId: null,
+          },
+        })
+      const revision = document.revision ?? ''
+      expect(yield* Effect.flip(publish(revision))).toMatchObject({
+        _tag: 'WriteConflict',
+      })
+      yield* brain.linkItems({
+        tenantId,
+        from: draft.id,
+        to: meeting.id,
+        edge: 'DECIDED_IN',
+        actor,
+      })
+      const restricted = membersScope(['reviewer'])
+      const current = yield* brain.addItem(
+        { ...notes, scope: restricted },
+        { ifRevision: revision },
+      )
+      expect(yield* Effect.flip(publish(revision))).toMatchObject({
+        _tag: 'WriteConflict',
+      })
+      expect(yield* brain.read(draft.id, tenantId, viewer)).toBeNull()
+      expect(
+        yield* brain.search({ tenantId, query: 'Relaunch', k: 5, viewer }),
+      ).not.toContainEqual(
+        expect.objectContaining({
+          item: expect.objectContaining({ id: draft.id }),
+        }),
+      )
+      const saved = yield* publish(current.revision ?? '', restricted)
+      expect(saved).toMatchObject({
+        id: draft.id,
+        scope: restricted,
+        indexed: true,
+        type: 'decision',
+        body: 'Relaunch in May',
+        origin: { actor },
+      })
+      expect(DateTime.toEpochMillis(saved.origin.at)).toBe(approvedAt.getTime())
+      expect(
+        yield* brain.read(saved.id, tenantId, { ...viewer, userId: 'guest' }),
+      ).toBeNull()
+      expect(
+        (yield* brain.search({
+          tenantId,
+          query: 'Relaunch',
+          k: 5,
+          viewer,
+        })).map((hit) => hit.item.id),
+      ).toContain(saved.id)
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)

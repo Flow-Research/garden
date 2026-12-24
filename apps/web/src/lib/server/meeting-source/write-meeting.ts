@@ -39,6 +39,7 @@ import {
   notifyRemovedAttachment,
   publishedAttachment,
   reviewNewAttachment,
+  retireDecisionProposals,
 } from './notes-change'
 import {
   calendarIsFresh,
@@ -154,7 +155,7 @@ export const eventLinkColumns = [
   calendarEventLink.googleEventId,
 ]
 
-const CANCELLED_SUMMARY = 'Cancelled'
+export const CANCELLED_SUMMARY = 'Cancelled'
 const CANCELLED_BODY_LINE = 'Status: cancelled'
 const CANCELLED_BODY_PREFIX = `${CANCELLED_BODY_LINE}\n`
 const ATTENDED_BY = 'ATTENDED_BY'
@@ -637,8 +638,8 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
         const keeps = reservesNotes ? (change.notes?.fileIds ?? []) : null
         // A notes save locks its file before writing the attachment row, so
         // the attachments this save detaches are locked before any row write.
-        const detaching =
-          gone || keeps !== null
+        const attachedFiles =
+          gone || keeps !== null || fenced
             ? (
                 await tx
                   .select({ fileId: meetingNotes.fileId })
@@ -649,11 +650,17 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
                       eq(meetingNotes.detaching, false),
                     ),
                   )
-              )
-                .map((row) => row.fileId)
-                .filter((fileId) => gone || !keeps?.includes(fileId))
+              ).map((row) => row.fileId)
             : []
-        await lockNotesFiles(tx, workspaceId, [...detaching, ...(keeps ?? [])])
+        const detaching = attachedFiles.filter(
+          (fileId) => gone || (keeps !== null && !keeps.includes(fileId)),
+        )
+        // A pending audience cut must serialize with publication even when
+        // Calendar keeps every attachment.
+        await lockNotesFiles(tx, workspaceId, [
+          ...attachedFiles,
+          ...(keeps ?? []),
+        ])
         // Reservations are visible before any Brain write can narrow shared
         // notes, and a detach commits before reconciliation widens them.
         if (change.notes !== undefined && reservesNotes) {
@@ -708,8 +715,19 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
             .update(meetingNotes)
             .set({ detaching: true })
             .where(notesMeetingFilter(workspaceId, key))
-        for (const fileId of detaching)
+        for (const fileId of detaching) {
           await leavePendingReview(tx, workspaceId, fileId, key)
+          if (stored) {
+            for (const suffix of ['', '#approved'])
+              await retireDecisionProposals(
+                tx,
+                workspaceId,
+                `gdrive:${fileId}${suffix}`,
+                undefined,
+                stored.id,
+              )
+          }
+        }
         return 'saved'
       })
       if (guarded === 'superseded') return superseded

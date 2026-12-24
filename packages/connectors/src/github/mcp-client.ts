@@ -16,6 +16,7 @@ import {
   mintGitHubInstallationAccessToken,
   withGitHubTokenRejectedRemintOnce,
 } from './installation-auth.ts'
+import { shortenGitHubHostedMcpResult } from './list-results.ts'
 import { GitHubAppConfig, type GitHubAppConfigShape } from './rest-client.ts'
 
 const GITHUB_MCP_URL = 'https://api.githubcopilot.com/mcp/'
@@ -350,7 +351,7 @@ export const makeGitHubHostedMcpClientLayer = (): Layer.Layer<
                 },
                 expectsResult: true,
               })
-              return response.result
+              return shortenGitHubHostedMcpResult(name, response.result)
             },
           )
           return yield* withGitHubTokenRejectedRemintOnce(

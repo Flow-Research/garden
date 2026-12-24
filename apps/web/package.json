@@ -14,7 +14,7 @@
     "preview": "vite preview",
     "worker:types": "wrangler types worker-configuration.d.ts --include-runtime false --env-file ../../.env.example",
     "worker:types:check": "wrangler types worker-configuration.d.ts --include-runtime false --env-file ../../.env.example --check",
-    "verify:worker-entry": "node ./scripts/verify-worker-entry.mjs",
+    "verify:worker-entry": "node --test scripts/verify-worker-entry.test.mjs && node ./scripts/verify-worker-entry.mjs",
     "skills:seed-builtin": "python3 ./scripts/seed_builtin_skills.py",
     "typecheck": "pnpm run worker:types && tsc -p tsconfig.executor.json --pretty false && tsc -b tsconfig.shared.json --pretty false && tsc -b tsconfig.server.json --pretty false && tsc -b tsconfig.entry.json --pretty false && tsc -p tsconfig.client.json --pretty false && tsc -p tsconfig.tooling.json --pretty false && tsc -p tsconfig.test.json --pretty false",
     "test": "vitest run",
@@ -175,7 +175,7 @@
     "@vitejs/plugin-react": "^6.0.1",
     "alchemy": "2.0.0-beta.74",
     "jsdom": "^29.0.1",
-    "vite": "8.2.4",
+    "vite": "8.2.6",
     "vitest": "^4.1.12",
     "wrangler": "catalog:"
   }

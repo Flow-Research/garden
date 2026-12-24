@@ -317,6 +317,25 @@ describe('executor tool approval gate (integration)', () => {
     }
   })
 
+  it('honours an allow grant when sync raised a flagged read tool to write', async () => {
+    const seeded = await seedBase('allow')
+    try {
+      await testDb.db
+        .update(schema.capability)
+        .set({ riskClass: 'write' })
+        .where(eq(schema.capability.id, seeded.capabilityId))
+      expect(
+        await needsApprovalForExecute(
+          makeController(seeded),
+          GMAIL_LIST_CODE,
+          `call-${randomUUID()}`,
+        ),
+      ).toBe(false)
+    } finally {
+      await cleanupSeeded(seeded)
+    }
+  })
+
   it('requires approval for unmapped integrations and records the fallback request', async () => {
     const seeded = await seedBase('ask')
     try {

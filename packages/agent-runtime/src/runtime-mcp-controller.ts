@@ -1549,12 +1549,17 @@ export class RuntimeMcpController {
       teamPolicyResult.value,
       capability.riskClass,
     )
+    // Capability sync raises a registry `read` to `write` when Executor flags
+    // the tool. Any other difference is a row sync has not classified yet.
+    const hasSyncedRisk =
+      registeredRiskClass !== undefined &&
+      (capability.riskClass === registeredRiskClass ||
+        (registeredRiskClass === 'read' && capability.riskClass === 'write'))
     const forceApproval =
       args.forceApproval === true ||
       capabilityWasMissing ||
       isUnregisteredConnector ||
-      registeredRiskClass === undefined ||
-      capability.riskClass !== registeredRiskClass
+      !hasSyncedRisk
 
     if (
       !forceApproval &&

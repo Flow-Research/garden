@@ -3,7 +3,7 @@ title: Teams group people and agents, and scope who sees which issues
 description: How Teams work in a workspace, who can manage them, how invites add people to Teams, how admins reach them from Settings, how a Team agent policy caps agents, and why Team realtime events carry identifiers only.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 ---
 
 Related issue: [#155](https://github.com/Flow-Research/garden/issues/155)
@@ -51,9 +51,13 @@ The rule lives in one module, `packages/db/src/team-issue-visibility.ts`. `canVi
 | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Issue detail, update, comments, and subresources                                                     | `requireIssueAccess` in `apps/web/src/lib/server/issue-access.ts`                                                                                                     |
 | Issue list, search, and child progress                                                               | `apps/web/src/routes/api/issues.ts`, `issues/search.ts`, `issues/child-progress.ts`                                                                                   |
+| Home recent issues, counts, charts and agent workloads                                               | `loadDashboardIssues` in `apps/web/src/features/dashboard/dashboard.server.ts`                                                                                        |
+| Inbox notifications, Home activity and unread counts                                                 | `loadInboxScope` in `apps/web/src/lib/server/inbox-compute.ts`                                                                                                        |
 | Realtime issue and comment events                                                                    | `canReceiveRealtimeEvent` in `packages/agent-runtime/src/realtime-audience.ts`                                                                                        |
 | The chat agent's `list_issues` tool                                                                  | `listIssues` in `packages/server/src/issues/server.ts`, as the chat owner sees the workspace                                                                          |
 | Chat tools `read_issue`, `read_run`, `post_issue_comment`, `assign_issue`, and `update_issue_status` | `readIssue` and `resolveVisibleIssue` in `packages/server/src/issues/server.ts`, as the chat owner sees the workspace. A hidden Team issue returns `Issue not found.` |
+
+Home counts only issues the viewer can read. It applies the rule before selecting the eight most recent issues. Inbox checks the same rule during reconciliation and again when it reads saved notifications. After a member leaves a Team or an issue moves to another Team, the next read excludes inaccessible notifications from Home, Inbox and unread counts. If Team access returns during a refresh, a hidden unread mention stays unread. Notifications without a linked issue follow their own access rules, including [meeting reviews](./meeting-notes.md#review-in-inbox).
 
 The Team owner needs no separate term. Creating a Team adds its owner as a member, an ownership transfer requires an existing member, and the owner cannot be removed. Team issue counts in `GET /api/teams` and `GET /api/teams/:teamId` count the whole board, because only managers and members can open a Team.
 
@@ -198,6 +202,8 @@ Design controls with no backing in Garden still render, disabled, with a **Comin
 - **Tool existence.** `evaluateRuntimeToolPermission` in `packages/agent-runtime/src/chat-permissions.ts` checks the Team ceiling first, then the agent's permissions. A blocked tool is left out of the chat or run tool list and refused if called. Each native tool's area comes from `AGENT_TOOL_AREAS` in the same file. Connector and Executor tools are in Connections, and a connector tool's risk class comes from the connector registry. A tool with no area tag is always allowed by area rules.
 - **Executor calls.** The Executor tool is one entry point for many connectors. Its call is refused before it runs when its code names a blocked connector or a tool of a blocked risk class.
 - **Approvals.** In `runtime-mcp-controller.ts`, a connector call waits for approval when trust resolution says `ask` or any of the user's Teams marks its risk class **Approval required**. The Team rule also overrides the agent's `approval_overrides`. A request held by one Team records its id in `permission_request.team_id`. A request held by several Teams leaves that id empty and names every Team in its context. Only a workspace member with `permissionManage` can decide it. A prior approval is reused only when the Team scope and context still match.
+
+Executor tools use the stricter of the connector registry risk and Executor's `requiresApproval` flag. The flag can raise a registry `read` tool to `write`; it cannot lower a registry risk such as `send_external`. A tool with no registry entry is stored as `destructive` whatever the flag says. When a tool's risk rises, [capability sync](./permissions.md#sync-keeps-history-and-follows-risk-changes) resets looser tool grants and adds a stricter tool grant for agents that relied on a looser connection grant. Connection grants stay as they are.
 
 ### The Team owner approves
 
