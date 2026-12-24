@@ -217,8 +217,9 @@ export function useToolApprovals({
             const result = await recordDecision({ toolCallId })
             const approvalId = group.approvalIds[index]
             const decision = result && storedDecision(result, toolCallId)
+            // A Deny click never runs a call, even one approved elsewhere.
             return approvalId && decision !== null
-              ? [{ id: approvalId, approved: decision }]
+              ? [{ id: approvalId, approved: approved && decision }]
               : []
           }),
         ).then((settled) => settled.flat())

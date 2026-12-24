@@ -4,7 +4,10 @@ import { eq } from 'drizzle-orm'
 import { Pool } from 'pg'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import * as schema from '@garden/db/schema'
-import { resolveConnectorWritePermissionRequests } from './permission-request'
+import {
+  loadSettledToolCall,
+  resolveConnectorWritePermissionRequests,
+} from './permission-request'
 
 let testDb: TestDb
 
@@ -19,7 +22,7 @@ afterAll(async () => {
 type RequestSeed = Partial<
   Pick<
     typeof schema.permissionRequest.$inferInsert,
-    'argsJson' | 'expiresAt' | 'status' | 'toolCallId'
+    'argsJson' | 'expiresAt' | 'requestedAt' | 'status' | 'toolCallId'
   >
 >
 
@@ -63,6 +66,7 @@ async function seedCall(requests: RequestSeed[]) {
     })
     requestIds.push(requestId)
   }
+  /** Decides one request, as an Inbox card does. */
   const resolve = (approved: boolean, permissionRequestId = requestIds[0]) =>
     resolveConnectorWritePermissionRequests({
       approved,
@@ -71,7 +75,28 @@ async function seedCall(requests: RequestSeed[]) {
       permissionRequestId,
       workspaceId,
     }).then((result) => result.unwrap())
-  return { requestIds, resolve, toolCallId, userId, workspaceId }
+  /** Decides the whole call, as the chat card does. */
+  const resolveCall = (approved: boolean) =>
+    resolveConnectorWritePermissionRequests({
+      approved,
+      actorUserId: userId,
+      db: testDb.db,
+      toolCallId,
+      workspaceId,
+    }).then((result) => result.unwrap())
+  const loadSettled = () =>
+    loadSettledToolCall({ db: testDb.db, agentId, toolCallId }).then((result) =>
+      result.unwrap(),
+    )
+  return {
+    loadSettled,
+    requestIds,
+    resolve,
+    resolveCall,
+    toolCallId,
+    userId,
+    workspaceId,
+  }
 }
 
 async function seedPendingRequest() {
@@ -148,7 +173,7 @@ it('refuses a request that capability sync expires while the decision waits on t
 
 it('returns a call once when it holds one request per capability', async () => {
   const seeded = await seedCall([{}, {}])
-  const outcome = await seeded.resolve(true)
+  const outcome = await seeded.resolveCall(true)
   expect([...outcome.permissionRequestIds].sort()).toEqual(
     [...seeded.requestIds].sort(),
   )
@@ -229,4 +254,53 @@ it('reports a call as pending when another approver settled only part of it', as
     client.release()
     await blocker.end()
   }
+})
+
+it('approves only the request an Inbox card shows', async () => {
+  const seeded = await seedCall([{}, {}])
+  const outcome = await seeded.resolve(true)
+  expect(outcome.permissionRequestIds).toEqual([seeded.requestIds[0]])
+  expect(outcome.toolCallIds).toEqual([])
+  expect(outcome.pendingToolCallIds).toEqual([seeded.toolCallId])
+})
+
+it('never approves a call after sync revoked one of its approvals', async () => {
+  const seeded = await seedCall([
+    { status: 'approved', expiresAt: new Date(Date.now() - 1000) },
+    {},
+  ])
+  const outcome = await seeded.resolve(true, seeded.requestIds[1])
+  expect(outcome.toolCallIds).toEqual([])
+  expect(outcome.expiredToolCallIds).toEqual([seeded.toolCallId])
+})
+
+it('approves a call when a new request replaced a revoked approval', async () => {
+  const seeded = await seedCall([
+    {
+      status: 'approved',
+      expiresAt: new Date(Date.now() - 1000),
+      requestedAt: new Date(Date.now() - 60_000),
+    },
+    {},
+  ])
+  const [revoked] = await testDb.db
+    .select({ capabilityId: schema.permissionRequest.capabilityId })
+    .from(schema.permissionRequest)
+    .where(eq(schema.permissionRequest.id, seeded.requestIds[0]!))
+  await testDb.db
+    .update(schema.permissionRequest)
+    .set({ capabilityId: revoked!.capabilityId })
+    .where(eq(schema.permissionRequest.id, seeded.requestIds[1]!))
+
+  const outcome = await seeded.resolve(true, seeded.requestIds[1])
+  expect(outcome.toolCallIds).toEqual([seeded.toolCallId])
+})
+
+it('reads a stored decision only once the whole call is settled', async () => {
+  const seeded = await seedCall([{}, {}])
+  expect(await seeded.loadSettled()).toBeNull()
+  await seeded.resolve(true)
+  expect(await seeded.loadSettled()).toBeNull()
+  await seeded.resolve(true, seeded.requestIds[1])
+  expect(await seeded.loadSettled()).toBe('approved')
 })

@@ -60,17 +60,17 @@ Older planning documents used `ask_always`, `ask_on_risky`, and `never_ask`. Tho
 
 What changes when a tool's exposure changes:
 
-| Change                             | Tool grants (`permission_grant`)                             | Open requests                 | Capability row |
-| ---------------------------------- | ------------------------------------------------------------ | ----------------------------- | -------------- |
-| Risk class rises                   | Grants looser than the new default are reset to that default | Approved reusable ones expire | Kept           |
-| Risk class drops                   | Kept                                                         | Kept                          | Kept           |
-| Tool disappears from the connector | Revoked for this workspace's agents                          | Pending ones expire           | Kept           |
-| Discovery returns no tools         | Kept                                                         | Kept                          | Kept           |
-| Connection or integration removed  | Revoked for this workspace's agents                          | Pending ones expire           | Kept           |
+| Change                             | Tool grants (`permission_grant`)                             | Open requests               | Capability row |
+| ---------------------------------- | ------------------------------------------------------------ | --------------------------- | -------------- |
+| Risk class rises                   | Grants looser than the new default are reset to that default | Approved and pending expire | Kept           |
+| Risk class drops                   | Kept                                                         | Kept                        | Kept           |
+| Tool disappears from the connector | Revoked for this workspace's agents                          | Pending ones expire         | Kept           |
+| Discovery returns no tools         | Kept                                                         | Kept                        | Kept           |
+| Connection or integration removed  | Revoked for this workspace's agents                          | Pending ones expire         | Kept           |
 
 An empty discovery result is treated as a failed discovery, not as every tool disappearing. Sync logs `capability_sync.empty_prune_refused` and changes nothing.
 
-Sync never deletes `connection_grant` rows, so an agent's connection-level trust survives a removed connection and applies again after a reconnect. When a tool's risk rises, sync adds a stricter tool grant for each agent whose connection grant is looser, because a tool grant wins over a connection grant. Removing a personal account revokes tool grants only for agents owned by that member.
+Sync never deletes `connection_grant` rows, so an agent's connection-level trust survives a removed connection and applies again after a reconnect. When a tool's risk rises, sync expires its pending requests as well, because they name the approver that the old risk called for. Sync also adds a stricter tool grant for each agent whose connection grant is looser, because a tool grant wins over a connection grant. Removing a personal account revokes tool grants only for agents owned by that member.
 
 An approval without an `expiresAt` can be reused inside the 60-second reuse window. One with an `expiresAt` stops being reusable when that time passes, even inside the window. A pending request whose `expiresAt` has passed can no longer be approved. Capabilities are a global catalogue, so a risk rise resets every workspace's grants for the affected tools; removal and tool-disappearance cleanup only touch agents in the workspace that owns the connection.
 
@@ -83,10 +83,12 @@ Executor tool calls are resolved to their connector first and checked the same w
 - **Unregistered Executor slugs** require approval, whatever grants exist. An approved call runs without a Garden connector mapping. Their shared catalog row is generic; the exact connector and tool names stay in the scoped permission request.
 - **Missing capability rows** at call time require approval — a tool added after sync or from an unregistered source cannot run silently.
 - **Unparsed code references** (bracket/destructured/mixed calls the regex parser misses) require approval — the parser is not the enforcement boundary.
-- **Mixed calls** resume only after every approval for their outer tool-call ID is settled; one decision cannot release another pending capability action. One denial or one expired request settles the whole call as not approved. A chat card that groups identical calls records a decision for each call.
+- **Mixed calls** resume only after every approval for their outer tool-call ID is settled; one decision cannot release another pending capability action. One denial, one expired request, or one approval that a risk rise revoked settles the whole call as not approved. A chat card decides every request for its call, and a card that groups identical calls records a decision for each one. An Inbox card names one capability and decides only that request.
 - **Executor admin tools** (`policies.create`, `policies.update`, `policies.remove`) carry SDK `annotations.requiresApproval` and are gated through the same pause/resume mechanism.
 
 The model cannot self-approve an Executor tool pause. `ExecutorMcpSession.forwardModelResumeToOwner` returns `execution_forbidden`, and the model-facing `resume` tool never accepts an `action` or `content`. Chat message consent does not count. Garden does not yet serve the browser approval page that would record a human decision, so an Executor-level pause fails closed with `user_approval_unavailable` and the paused action does not run. The host declines consecutive pauses through the resume lifecycle; if a fourth pause remains, it is handed to the host's configured pause-cleanup lifecycle instead of being orphaned. Garden's own approval cards above are unaffected.
+
+When several people must approve one call, the chat turn waits until the last request is settled. The person who settles it may do so from the Inbox, which does not notify the chat. The owner of the chat thread chooses **Approve** again on the card, and `POST /api/chat/threads/:id/tool-approval` returns the stored decision without recording a new one. Choosing **Deny** there never runs the call.
 
 An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
 

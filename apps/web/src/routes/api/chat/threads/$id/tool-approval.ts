@@ -10,6 +10,7 @@ import {
 import { json } from '@/lib/server/control-plane'
 import { getThreadAccess } from '@/lib/server/chat-threads'
 import {
+  loadSettledToolCall,
   resolveConnectorWritePermissionRequests,
   teamOwnerApprovalScope,
 } from '@/lib/server/permission-request'
@@ -114,6 +115,31 @@ export const Route = createFileRoute('/api/chat/threads/$id/tool-approval')({
         const toolCallId = bodyResult.value.toolCallId
         if (!toolCallId) {
           return json({ error: 'Tool call id is required' }, 400)
+        }
+
+        // An approver with no open request left would get 403 or 404 below, and
+        // the chat turn would never hear how the call was settled.
+        const settledResult = await loadSettledToolCall({
+          db: access.db,
+          agentId: access.thread.agentId,
+          toolCallId,
+        })
+        if (settledResult.isErr()) {
+          return json(
+            { error: settledResult.error.message },
+            settledResult.error.status,
+          )
+        }
+        const settled = settledResult.value
+        if (settled) {
+          return Response.json({
+            ok: true,
+            settledToolCalls:
+              settled === 'expired'
+                ? []
+                : [{ approved: settled === 'approved', toolCallId }],
+            expiredToolCallIds: settled === 'expired' ? [toolCallId] : [],
+          })
         }
 
         // Workspace approvers decide any call. A Team owner decides only calls

@@ -185,6 +185,25 @@ describe('useToolApprovals', () => {
     ])
   })
 
+  it('never runs a call on a Deny click, even one approved elsewhere', async () => {
+    mocks.resolveToolApproval.mockImplementation(
+      async ({ toolCallId }: { toolCallId: string }) => ({
+        ...EMPTY_OUTCOME,
+        settledToolCalls: [{ approved: true, toolCallId }],
+      }),
+    )
+    const { addToolApprovalResponse, result } = renderGroupedApprovals()
+
+    await act(async () => {
+      await result.current.handleResolveToolApproval(GROUPED, false)
+    })
+
+    expect(addToolApprovalResponse.mock.calls).toEqual([
+      [{ id: 'approval-1', approved: false }],
+      [{ id: 'approval-2', approved: false }],
+    ])
+  })
+
   it('keeps the card for a grouped call that failed to record', async () => {
     mocks.resolveToolApproval.mockImplementation(
       async ({ toolCallId }: { toolCallId: string }) => {

@@ -63,9 +63,11 @@ function createDb(args: {
                 }),
               }),
             }),
-            select: () => ({
+            selectDistinctOn: () => ({
               from: () => ({
-                where: () => Promise.resolve(args.callRequests),
+                where: () => ({
+                  orderBy: () => Promise.resolve(args.callRequests),
+                }),
               }),
             }),
             insert: () => ({

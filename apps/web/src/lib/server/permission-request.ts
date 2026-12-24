@@ -1,5 +1,15 @@
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
-import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from 'drizzle-orm'
 import { canonicalJsonString } from '@garden/connectors/capabilities'
 import { schema, type Db } from './db'
 
@@ -43,19 +53,50 @@ const notExpiredInDatabase = () =>
 type ToolCallState = 'approved' | 'denied' | 'expired' | 'pending'
 
 /**
- * A call runs only when every request for it is approved. One denial or one
- * undecided expiry settles the call against running, whatever its siblings say.
+ * A call runs only when every request for it is approved and still valid. One
+ * denial or one expiry settles the call against running, whatever its siblings
+ * say. Capability sync revokes an approval by expiring it, so an expired
+ * approval counts the same as an expired pending request.
  */
 function toolCallState(
   requests: Array<{ status: string; isExpired: boolean }>,
 ): ToolCallState {
   if (requests.some((request) => request.status === 'denied')) return 'denied'
-  const undecided = requests.filter((request) => request.status === 'pending')
   // No rows means the requests were deleted under this decision; never run it.
-  if (requests.length === 0 || undecided.some((request) => request.isExpired)) {
+  if (requests.length === 0 || requests.some((request) => request.isExpired)) {
     return 'expired'
   }
-  return undecided.length > 0 ? 'pending' : 'approved'
+  return requests.some((request) => request.status === 'pending')
+    ? 'pending'
+    : 'approved'
+}
+
+/**
+ * The latest request per capability for one tool call. The runtime files a new
+ * request when a retried call finds its approval expired, and that new request
+ * replaces the expired one.
+ */
+function loadCallRequests(
+  db: Pick<ServerDb, 'selectDistinctOn'>,
+  call: { agentId: string; toolCallId: string },
+) {
+  return db
+    .selectDistinctOn([schema.permissionRequest.capabilityId], {
+      status: schema.permissionRequest.status,
+      isExpired: sql<boolean>`coalesce(${schema.permissionRequest.expiresAt} <= clock_timestamp(), false)`,
+    })
+    .from(schema.permissionRequest)
+    .where(
+      and(
+        eq(schema.permissionRequest.agentId, call.agentId),
+        eq(schema.permissionRequest.toolCallId, call.toolCallId),
+        eq(schema.permissionRequest.kind, 'connector_write'),
+      ),
+    )
+    .orderBy(
+      schema.permissionRequest.capabilityId,
+      desc(schema.permissionRequest.requestedAt),
+    )
 }
 
 export class PermissionRequestServiceError extends TaggedError(
@@ -72,7 +113,9 @@ export type ResolveConnectorWritePermissionInput = {
   actorUserId: string
   db: ServerDb
   issueId?: string
+  /** Decides this one request, as the Inbox card shows it. */
   permissionRequestId?: string
+  /** Decides every request for the call that the actor may decide. */
   toolCallId?: string
   /**
    * Set when the actor decides as a Team owner rather than as a workspace
@@ -324,11 +367,15 @@ export async function resolveConnectorWritePermissionRequests(
   if (referenceRequestResult.isErr())
     return Result.err(referenceRequestResult.error)
 
-  const matchingRequestsResult = await loadMatchingPendingRequests({
-    db: input.db,
-    referenceRequest: referenceRequestResult.value,
-    teamId: input.teamId,
-  })
+  // An Inbox card names one capability, so it must not approve the siblings it
+  // does not show. The chat card shows the whole call.
+  const matchingRequestsResult = input.permissionRequestId
+    ? Result.ok([referenceRequestResult.value])
+    : await loadMatchingPendingRequests({
+        db: input.db,
+        referenceRequest: referenceRequestResult.value,
+        teamId: input.teamId,
+      })
   if (matchingRequestsResult.isErr())
     return Result.err(matchingRequestsResult.error)
 
@@ -394,19 +441,7 @@ export async function resolveConnectorWritePermissionRequests(
         // The SDK answers a whole tool call, which can hold one request per
         // capability and Team. Read every request back under the advisory lock
         // so the answer follows the stored decisions, not only this caller's.
-        const callRequests = await tx
-          .select({
-            status: schema.permissionRequest.status,
-            isExpired: sql<boolean>`coalesce(${schema.permissionRequest.expiresAt} <= clock_timestamp(), false)`,
-          })
-          .from(schema.permissionRequest)
-          .where(
-            and(
-              eq(schema.permissionRequest.agentId, reference.agentId),
-              eq(schema.permissionRequest.toolCallId, reference.toolCallId),
-              eq(schema.permissionRequest.kind, 'connector_write'),
-            ),
-          )
+        const callRequests = await loadCallRequests(tx, reference)
         return { updated, callState: toolCallState(callRequests) }
       }),
     catch: (cause) =>
@@ -439,6 +474,39 @@ export async function resolveConnectorWritePermissionRequests(
       ? [{ approved: callState === 'approved', toolCallId }]
       : [],
     expiredToolCallIds: callState === 'expired' ? [toolCallId] : [],
+  })
+}
+
+/**
+ * Reads how a call was settled without deciding anything, so the chat can
+ * resume after another approver settled it from the Inbox. Returns null while a
+ * request is still open or when the call has none. The caller must authorize
+ * access to the chat thread that made the call.
+ */
+export async function loadSettledToolCall(input: {
+  db: ServerDb
+  agentId: string
+  toolCallId: string
+}): Promise<
+  ResultValue<
+    Exclude<ToolCallState, 'pending'> | null,
+    PermissionRequestServiceError
+  >
+> {
+  return Result.tryPromise({
+    try: async () => {
+      const requests = await loadCallRequests(input.db, input)
+      if (requests.length === 0) return null
+      const state = toolCallState(requests)
+      return state === 'pending' ? null : state
+    },
+    catch: (cause) =>
+      new PermissionRequestServiceError({
+        code: 'database_failed',
+        status: 500,
+        message: 'Failed to load the stored approval decision',
+        cause,
+      }),
   })
 }
 
