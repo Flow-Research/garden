@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { brainWriteProposalPayloadSchema } from '../validation/index.js'
 
@@ -87,4 +88,14 @@ describe('brain write proposal contract', () => {
       }),
     ).toMatchObject({ proposalType: 'knowledge', kind: 'schedule' })
   })
+})
+
+it('bounds the lock wait of the similar-proposal migration', () => {
+  const migration = readFileSync(
+    new URL('../../drizzle/0089_milky_sister_grimm.sql', import.meta.url),
+    'utf8',
+  )
+  expect(migration.split('--> statement-breakpoint')[0]?.trim()).toBe(
+    "SET LOCAL lock_timeout = '5s';",
+  )
 })
