@@ -430,7 +430,7 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
             ? 'Similar to a decision that was declined earlier.'
             : similarOutcome === 'published'
               ? 'Similar to a decision that was already approved. Approving this saves another one.'
-              : "Similar to a decision that was approved but hasn't been saved."}
+              : "Similar to a decision that was approved, but its save isn't confirmed."}
         </p>
       )}
       {proposalType === 'decision' && (

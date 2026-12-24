@@ -150,7 +150,7 @@ describe('decision review card', () => {
     ['rejected', 'Similar to a decision that was declined earlier.'],
     [
       'approved',
-      "Similar to a decision that was approved but hasn't been saved.",
+      "Similar to a decision that was approved, but its save isn't confirmed.",
     ],
     [
       'published',
