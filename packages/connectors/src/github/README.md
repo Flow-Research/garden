@@ -32,6 +32,22 @@ With a connected install that has repository access:
 3. Disconnect or degrade the install → classified `install_*` refusal.
 4. Sandbox `curl`/`gh` to `api.github.com` should not be the agent’s path.
 
+## List results
+
+Native tools and hosted MCP tools use the same field table in
+`list-results.ts`. List and search results keep small item fields and paging
+metadata. They omit bodies and descriptions. `get_file_contents` keeps a single
+file complete and shortens directory entries.
+
+The native `execute` handler shortens REST results. The hosted MCP `callTool`
+handler shortens JSON text and structured content. Errors and non-JSON text
+stay unchanged. A tool that is not in the table returns its input unchanged.
+
+When you add a list or search tool, add its item fields to `githubListFields`
+and add a test through native `execute` and hosted `callTool`. Add the tool to
+the guard test's explicit exemption list only when its result is a small
+definition with no single-item read.
+
 ## Path discipline
 
 Agents must call GitHub only through Garden connector tools (`github.*` /

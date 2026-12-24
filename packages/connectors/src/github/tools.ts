@@ -2,6 +2,7 @@ import { Effect, Schema } from 'effect'
 import { boundedPageInput } from '../effect/http.ts'
 import { defineNativeConnectorTool } from '../effect/native.ts'
 import { GitHubRestClient, type GitHubRequest } from './rest-client.ts'
+import { shortenGitHubListResult } from './list-results.ts'
 
 // GitHub caps per_page at 100; pages past 100 are almost always a runaway loop.
 const Pagination = {
@@ -215,6 +216,11 @@ const requestGitHub = (request: GitHubRequest) =>
     return yield* client.request(request)
   })
 
+const requestGitHubList = (toolName: string, request: GitHubRequest) =>
+  requestGitHub(request).pipe(
+    Effect.map((result) => shortenGitHubListResult(toolName, result)),
+  )
+
 const base64Utf8 = (value: string): string => {
   let binary = ''
   for (const byte of new TextEncoder().encode(value)) {
@@ -227,12 +233,12 @@ export const githubNativeTools = [
   defineNativeConnectorTool({
     name: 'list_repositories',
     description:
-      'List repositories available to the Garden GitHub App installation.',
+      'List repositories available to the Garden GitHub App installation. Returns a short summary of each.',
     riskClass: 'read',
     requiredScopes: ['metadata:read'],
     input: RepositoryListInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('list_repositories', {
         operation: 'github.listRepositories',
         path: '/installation/repositories',
         query: { page: input.page, per_page: input.perPage },
@@ -241,12 +247,12 @@ export const githubNativeTools = [
   defineNativeConnectorTool({
     name: 'get_file_contents',
     description:
-      'Read a file or directory from an installed GitHub repository.',
+      'Read a file in full, or list a directory, from an installed GitHub repository.',
     riskClass: 'read',
     requiredScopes: ['contents:read'],
     input: FileInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('get_file_contents', {
         operation: 'github.getFileContents',
         path: `${repositoryPath(input.owner, input.repo)}/contents/${input.path
           .split('/')
@@ -257,12 +263,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'search_code',
-    description: 'Search code inside one installed GitHub repository.',
+    description:
+      'Search code inside one installed GitHub repository. Returns a short summary of each. Use get_file_contents to read one file in full.',
     riskClass: 'read',
     requiredScopes: ['contents:read'],
     input: SearchCodeInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('search_code', {
         operation: 'github.searchCode',
         path: '/search/code',
         query: {
@@ -274,12 +281,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'list_issues',
-    description: 'List issues in an installed GitHub repository.',
+    description:
+      'List issues in an installed GitHub repository. Returns a short summary of each. Use issue_read to read one in full.',
     riskClass: 'read',
     requiredScopes: ['issues:read'],
     input: IssueListInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('list_issues', {
         operation: 'github.listIssues',
         path: `${repositoryPath(input.owner, input.repo)}/issues`,
         query: {
@@ -372,12 +380,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'list_pull_requests',
-    description: 'List pull requests in an installed GitHub repository.',
+    description:
+      'List pull requests in an installed GitHub repository. Returns a short summary of each. Use pull_request_read to read one in full.',
     riskClass: 'read',
     requiredScopes: ['pull_requests:read'],
     input: PullRequestListInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('list_pull_requests', {
         operation: 'github.listPullRequests',
         path: `${repositoryPath(input.owner, input.repo)}/pulls`,
         query: {
@@ -449,12 +458,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'list_branches',
-    description: 'List branches in an installed GitHub repository.',
+    description:
+      'List branches in an installed GitHub repository. Returns a short summary of each.',
     riskClass: 'read',
     requiredScopes: ['contents:read'],
     input: BranchListInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('list_branches', {
         operation: 'github.listBranches',
         path: `${repositoryPath(input.owner, input.repo)}/branches`,
         query: { page: input.page, per_page: input.perPage },
@@ -476,12 +486,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'list_commits',
-    description: 'List commits in an installed GitHub repository.',
+    description:
+      'List commits in an installed GitHub repository. Returns a short summary of each. Use get_commit to read one in full.',
     riskClass: 'read',
     requiredScopes: ['contents:read'],
     input: CommitListInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('list_commits', {
         operation: 'github.listCommits',
         path: `${repositoryPath(input.owner, input.repo)}/commits`,
         query: {
@@ -538,7 +549,8 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'list_workflow_runs',
-    description: 'List GitHub Actions workflow runs.',
+    description:
+      'List GitHub Actions workflow runs. Returns a short summary of each.',
     riskClass: 'read',
     requiredScopes: ['actions:read'],
     input: WorkflowRunsInput,
@@ -547,7 +559,7 @@ export const githubNativeTools = [
       if (input.workflowId !== undefined) {
         path = `${repositoryPath(input.owner, input.repo)}/actions/workflows/${encodeURIComponent(input.workflowId)}/runs`
       }
-      return requestGitHub({
+      return requestGitHubList('list_workflow_runs', {
         operation: 'github.listWorkflowRuns',
         path,
         query: {
@@ -587,12 +599,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'search_commits',
-    description: 'Search commits in one installed GitHub repository.',
+    description:
+      'Search commits in one installed GitHub repository. Returns a short summary of each. Use get_commit to read one in full.',
     riskClass: 'read',
     requiredScopes: ['contents:read'],
     input: ScopedSearchInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('search_commits', {
         operation: 'github.searchCommits',
         path: '/search/commits',
         query: {
@@ -604,12 +617,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'search_issues',
-    description: 'Search issues in one installed GitHub repository.',
+    description:
+      'Search issues in one installed GitHub repository. Returns a short summary of each. Use issue_read to read one in full.',
     riskClass: 'read',
     requiredScopes: ['issues:read'],
     input: ScopedSearchInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('search_issues', {
         operation: 'github.searchIssues',
         path: '/search/issues',
         query: {
@@ -621,12 +635,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'search_pull_requests',
-    description: 'Search pull requests in one installed GitHub repository.',
+    description:
+      'Search pull requests in one installed GitHub repository. Returns a short summary of each. Use pull_request_read to read one in full.',
     riskClass: 'read',
     requiredScopes: ['pull_requests:read'],
     input: ScopedSearchInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('search_pull_requests', {
         operation: 'github.searchPullRequests',
         path: '/search/issues',
         query: {
@@ -638,12 +653,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'search_repositories',
-    description: 'Search GitHub repositories available to the installation.',
+    description:
+      'Search GitHub repositories available to the installation. Returns a short summary of each.',
     riskClass: 'read',
     requiredScopes: ['metadata:read'],
     input: RepositorySearchInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('search_repositories', {
         operation: 'github.searchRepositories',
         path: '/search/repositories',
         query: {
@@ -669,12 +685,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'list_releases',
-    description: 'List releases in an installed GitHub repository.',
+    description:
+      'List releases in an installed GitHub repository. Returns a short summary of each. Use get_release_by_tag to read one in full.',
     riskClass: 'read',
     requiredScopes: ['contents:read'],
     input: RepositoryInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('list_releases', {
         operation: 'github.listReleases',
         path: `${repositoryPath(input.owner, input.repo)}/releases`,
       }),
@@ -705,12 +722,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'list_tags',
-    description: 'List tags in an installed GitHub repository.',
+    description:
+      'List tags in an installed GitHub repository. Returns a short summary of each.',
     riskClass: 'read',
     requiredScopes: ['contents:read'],
     input: RepositoryInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('list_tags', {
         operation: 'github.listTags',
         path: `${repositoryPath(input.owner, input.repo)}/tags`,
       }),
@@ -729,12 +747,13 @@ export const githubNativeTools = [
   }),
   defineNativeConnectorTool({
     name: 'list_repository_collaborators',
-    description: 'List collaborators for an installed GitHub repository.',
+    description:
+      'List collaborators for an installed GitHub repository. Returns a short summary of each.',
     riskClass: 'read',
     requiredScopes: ['metadata:read'],
     input: RepositoryInput,
     handler: (input) =>
-      requestGitHub({
+      requestGitHubList('list_repository_collaborators', {
         operation: 'github.listRepositoryCollaborators',
         path: `${repositoryPath(input.owner, input.repo)}/collaborators`,
       }),
