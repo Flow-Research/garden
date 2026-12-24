@@ -83,6 +83,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         testDb.db,
       )
       await write(ada.id)
+      // First extraction work needs a Meeting that started in the last 72 hours.
+      await db
+        .update(meetingNotes)
+        .set({ occurredAt: new Date() })
+        .where(eq(meetingNotes.workspaceId, workspaceId))
       await save({ text: 'Decision: keep the notes private.' })
       const rows = () =>
         db
