@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   publishWorkspaceEvent: vi.fn(async () => undefined),
   getWorkspaceIssuePrefix: vi.fn(async () => 'GDN'),
   toIssue: vi.fn((row: { id: string }) => ({ id: row.id, title: 't' })),
+  toIssueReaction: vi.fn(),
+  listIssueReactionRows: vi.fn(async () => []),
 }))
 
 vi.mock('@garden/db/inbox', () => ({
@@ -33,6 +35,11 @@ vi.mock('@/lib/server/realtime', () => ({
 vi.mock('@/lib/server/control-plane', () => ({
   getWorkspaceIssuePrefix: mocks.getWorkspaceIssuePrefix,
   toIssue: mocks.toIssue,
+  toIssueReaction: mocks.toIssueReaction,
+}))
+
+vi.mock('@/lib/server/queries/issues', () => ({
+  listIssueReactionRows: mocks.listIssueReactionRows,
 }))
 
 describe('applyIssueMutationSideEffects', () => {

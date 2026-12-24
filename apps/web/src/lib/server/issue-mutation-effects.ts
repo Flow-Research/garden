@@ -11,9 +11,14 @@ import {
   startIssueRun,
   type IssueRunEnv,
 } from '@garden/server/issues/run-service'
-import { getWorkspaceIssuePrefix, toIssue } from '@/lib/server/control-plane'
+import {
+  getWorkspaceIssuePrefix,
+  toIssue,
+  toIssueReaction,
+} from '@/lib/server/control-plane'
 import { schema, type Db } from '@/lib/server/db'
 import { publishWorkspaceEvent } from '@/lib/server/realtime'
+import { listIssueReactionRows } from '@/lib/server/queries/issues'
 import type { AppEnv } from '@/lib/server/env'
 
 const logger = createGardenLogger({
@@ -120,7 +125,15 @@ export async function applyIssueMutationSideEffects(args: {
   }
 
   const issuePrefix = await getWorkspaceIssuePrefix(args.db, args.workspaceId)
-  const updatedIssue = toIssue(args.nextIssue, { issuePrefix })
+  // The client and realtime listeners replace their cached issue with this
+  // one, so it must carry the stored reactions, not an empty list.
+  const reactionRows = await listIssueReactionRows(args.db, args.nextIssue.id)
+  const updatedIssue = toIssue(args.nextIssue, {
+    issuePrefix,
+    reactions: reactionRows.map((row) =>
+      toIssueReaction({ ...row, issueId: args.nextIssue.id }),
+    ),
+  })
   args.waitUntil(
     publishWorkspaceEvent(args.env, args.workspaceId, {
       type: 'issue:updated',

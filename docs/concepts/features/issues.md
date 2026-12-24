@@ -3,7 +3,7 @@ title: Issues are the shared ledger of work for people and agents
 description: How an issue becomes an agent run, where that run's events and outputs live, and how issues connect to chat and the Inbox.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-22
 ---
 
 An issue is a unit of work that a person or an agent owns. The UI calls issues Tasks and shows them at `/tasks`. Assigning an issue to an agent turns it into a run: the agent works on the issue in the background, records what it did, and returns reviewable outputs to the same issue.
@@ -145,6 +145,21 @@ Comment cards place the avatar beside author and time, with the action menu at
 the top right. Reactions and Reply sit below the body, followed by an inset
 divider. Collapse and expand live in the action menu alongside existing copy,
 edit, and delete actions. Comment bodies, metadata, and actions wrap on phones.
+
+Reactions on a task and on its comments are saved in the `issue_reaction`
+table (`packages/db/src/reactions.ts`). Each row targets either the issue or
+one comment, never both. A person holds at most one row per emoji on a target,
+so `POST /api/issues/$id/reactions` and `POST /api/comments/$id/reactions`
+return the existing row when the same emoji is added twice. `DELETE` on the
+same routes removes the caller's row for the emoji in the body and leaves other
+people's reactions alone. The emoji is at most 32 characters, so the routes
+reject text that is not a single emoji with a 400. Task detail
+(`GET /api/issues/$id`), the issue returned by an edit and its `issue:updated`
+event, the comment list, the timeline, and an edited comment all return the
+stored reactions. Issue lists, search results, and the agent's paged comment
+reads still return an empty list. Deleting the task or comment deletes its
+reactions. Reactions do not notify anyone or publish a realtime event yet, so
+another viewer sees a new reaction on their next refetch.
 
 Agent runs, questions, approvals, plans, and reviewable outputs stay above the
 tabs so either view can reach them. Composer instructions describe an agent run
