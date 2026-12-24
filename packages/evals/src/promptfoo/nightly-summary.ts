@@ -53,7 +53,9 @@ function taskLine(taskId: string, rows: Row[]) {
   const times = rows.flatMap(gradedTrialMs)
   const slowest = times.length > 0 ? Math.max(...times) : undefined
   const limit = reports.find((report) => report?.configuration)?.configuration
-  return `| \`${taskId}\` | ${count('passed')} of ${rows.length} | ${count('failed')} | ${count('invalid')} | ${count(undefined)} | ${seconds(slowest)} | ${seconds(limit?.deadlineMs)} |`
+  // Every trial must pass, matching the Promptfoo assert's pass^k rule.
+  const verdict = count('passed') === rows.length ? 'Pass' : 'Fail'
+  return `| \`${taskId}\` | ${verdict} | ${count('passed')} of ${rows.length} | ${count('failed')} | ${count('invalid')} | ${count(undefined)} | ${seconds(slowest)} | ${seconds(limit?.deadlineMs)} |`
 }
 
 /**
@@ -73,8 +75,8 @@ export function renderNightlySummary(report: unknown): Result<string, string> {
     [
       '## Garden evals',
       '',
-      '| Task | Passed | Failed | Invalid | No result | Slowest graded trial | Time limit |',
-      '| --- | --- | --- | --- | --- | --- | --- |',
+      '| Task | Verdict | Passed | Failed | Invalid | No result | Slowest graded trial | Time limit |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- |',
       ...[...byTask].map(([taskId, rows]) => taskLine(taskId, rows)),
       '',
       'No result means that Promptfoo ended the trial or never started it.',

@@ -58,7 +58,7 @@ Out of scope here, and specified in the spec:
 
 **Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Set the manual workflow's **reset** input to false for a deploy and health check only.
 
-The uploaded brief task runs three times because the model words its answer differently each time. The issue status task runs once. One failed trial fails the run. The GitHub run page shows a table with the passed, failed and invalid trials of each task, the slowest graded trial, and the time limit.
+The uploaded brief task runs three times because the model words its answer differently each time. The issue status task runs once. Every trial must pass: one failed or invalid trial fails the run. The GitHub run page shows a table with each task's verdict under that rule, its passed, failed and invalid trials, the slowest graded trial, and the time limit.
 
 | Limit | Value | Reason |
 | --- | --- | --- |

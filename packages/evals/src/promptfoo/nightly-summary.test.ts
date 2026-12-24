@@ -39,9 +39,12 @@ it('counts every repeat of a task and times only graded trials', () => {
   ])
   assert.match(
     summary,
-    /\| `a\.varies` \| 1 of 3 \| 1 \| 1 \| 0 \| 31 s \| 90 s \|/,
+    /\| `a\.varies` \| Fail \| 1 of 3 \| 1 \| 1 \| 0 \| 31 s \| 90 s \|/,
   )
-  assert.match(summary, /\| `b\.once` \| 1 of 1 \| 0 \| 0 \| 0 \| 5 s \|/)
+  assert.match(
+    summary,
+    /\| `b\.once` \| Pass \| 1 of 1 \| 0 \| 0 \| 0 \| 5 s \|/,
+  )
 })
 
 it('counts trials that Promptfoo ended or never started', () => {
@@ -50,7 +53,7 @@ it('counts trials that Promptfoo ended or never started', () => {
     { ...row('a.varies'), response: null, error: 'AbortError' },
     { ...row('a.varies'), error: 'Evaluation exceeded max duration' },
   ])
-  assert.match(summary, /\| `a\.varies` \| 1 of 3 \| 0 \| 0 \| 2 \|/)
+  assert.match(summary, /\| `a\.varies` \| Fail \| 1 of 3 \| 0 \| 0 \| 2 \|/)
 })
 
 it('reads the short report of a trial whose reset failed', () => {
@@ -60,7 +63,10 @@ it('reads the short report of a trial whose reset failed', () => {
       response: { metadata: { garden: { outcome: 'invalid' } } },
     },
   ])
-  assert.match(summary, /\| `a\.varies` \| 0 of 1 \| 0 \| 1 \| 0 \| - \| - \|/)
+  assert.match(
+    summary,
+    /\| `a\.varies` \| Fail \| 0 of 1 \| 0 \| 1 \| 0 \| - \| - \|/,
+  )
 })
 
 it('refuses a report it does not understand', () => {
