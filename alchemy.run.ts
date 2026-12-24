@@ -111,6 +111,15 @@ const calendarSyncWorkflow = Cloudflare.WorkflowResource(
   },
 )
 
+const connectorSyncWorkflow = Cloudflare.WorkflowResource(
+  deployTarget.connectorSyncWorkflowId,
+  {
+    workflowName: deployTarget.connectorSyncWorkflowName,
+    className: 'ConnectorSyncWorkflow',
+    scriptName: deployTarget.workerName,
+  },
+)
+
 const githubRepoImportWorkflow = Cloudflare.WorkflowResource(
   deployTarget.githubRepoImportWorkflowId,
   {
@@ -383,6 +392,19 @@ export default Alchemy.Stack(
             name: 'CALENDAR_SYNC_WORKFLOW',
             workflowName: deployedCalendarSyncWorkflow.workflowName,
             className: 'CalendarSyncWorkflow',
+          },
+        ],
+      })
+      const deployedConnectorSyncWorkflow = yield* connectorSyncWorkflow.pipe(
+        Effect.provide(Cloudflare.Workflows.WorkflowProvider()),
+      )
+      yield* deployed.bind(deployTarget.connectorSyncWorkflowId, {
+        bindings: [
+          {
+            type: 'workflow',
+            name: 'CONNECTOR_SYNC_WORKFLOW',
+            workflowName: deployedConnectorSyncWorkflow.workflowName,
+            className: 'ConnectorSyncWorkflow',
           },
         ],
       })

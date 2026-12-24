@@ -43,6 +43,14 @@
         "packages/app-state/src/surface-tabs/store.ts"
       ]
     },
+    "connector-sync": {
+      "watches": [
+        "apps/web/src/connector-sync-workflow.ts",
+        "apps/web/src/lib/server/connector-sync/",
+        "apps/web/src/lib/server/google-drive-sync-reader.ts",
+        "packages/db/src/schema/connector-sync.ts"
+      ]
+    },
     "dashboard": {
       "watches": ["apps/web/src/features/dashboard/"]
     },
@@ -61,6 +69,14 @@
     },
     "dependency-security-baseline": {
       "watches": []
+    },
+    "drive-sync": {
+      "watches": [
+        "apps/web/src/features/connections/components/drive-folder-picker.tsx",
+        "apps/web/src/lib/server/drive-sync/",
+        "apps/web/src/lib/server/google-drive-folder-reader.ts",
+        "apps/web/src/routes/api/drive-sync/"
+      ]
     },
     "eval-environment": {
       "watches": [

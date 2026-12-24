@@ -19,6 +19,8 @@
     "meeting-source",
     "handbook",
     "meeting-notes",
+    "drive-sync",
+    "connector-sync",
     "database-load-testing",
     "model-health-check",
     "eval-environment"

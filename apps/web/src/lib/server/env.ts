@@ -39,6 +39,8 @@ export type AppEnv = AgentModelEnv & {
   RUN_WORKFLOW: RequiredEnvBinding<'RUN_WORKFLOW'>
   /** Absent on preview, where Calendar sync is off. */
   CALENDAR_SYNC_WORKFLOW?: RequiredEnvBinding<'CALENDAR_SYNC_WORKFLOW'>
+  /** Absent on preview, where connector sync is off. */
+  CONNECTOR_SYNC_WORKFLOW?: RequiredEnvBinding<'CONNECTOR_SYNC_WORKFLOW'>
   DECIDE_ANALYSIS_WORKFLOW: RequiredEnvBinding<'DECIDE_ANALYSIS_WORKFLOW'>
   GITHUB_REPO_IMPORT_WORKFLOW: RequiredEnvBinding<'GITHUB_REPO_IMPORT_WORKFLOW'>
   ENVIRONMENT?: 'development' | 'test' | 'staging' | 'production'

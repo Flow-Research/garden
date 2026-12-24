@@ -107,6 +107,11 @@
       "class_name": "CalendarSyncWorkflow",
     },
     {
+      "name": "garden-connector-sync-workflow-local",
+      "binding": "CONNECTOR_SYNC_WORKFLOW",
+      "class_name": "ConnectorSyncWorkflow",
+    },
+    {
       "name": "garden-run-workflow-local",
       "binding": "RUN_WORKFLOW",
       "class_name": "RunWorkflow",

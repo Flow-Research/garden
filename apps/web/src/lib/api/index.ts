@@ -18,6 +18,7 @@ export * from './gmail'
 export * from './files'
 export * from './projects'
 export * from './connections'
+export * from './drive-sync'
 export * from './chat-threads'
 export * from './decide-analyses'
 export * from './documents'
@@ -35,6 +36,7 @@ import * as gmail from './gmail'
 import * as files from './files'
 import * as projects from './projects'
 import * as connections from './connections'
+import * as driveSync from './drive-sync'
 import * as chatThreads from './chat-threads'
 import * as documents from './documents'
 import * as automations from './automations'
@@ -57,6 +59,7 @@ export const api = {
   ...files,
   ...projects,
   ...connections,
+  ...driveSync,
   ...chatThreads,
   ...documents,
   ...automations,

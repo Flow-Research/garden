@@ -16,6 +16,7 @@ const harness = vi.hoisted(() => ({
   reconcile: vi.fn(),
   modelHealthCheck: vi.fn(),
   calendarSync: vi.fn(),
+  connectorSync: vi.fn(),
   meetingExpiry: vi.fn(),
 }))
 
@@ -43,10 +44,16 @@ vi.mock('@garden/agent-runtime', () => ({
 vi.mock('./calendar-sync-workflow', () => ({
   CalendarSyncWorkflow: class {},
 }))
+vi.mock('./connector-sync-workflow', () => ({
+  ConnectorSyncWorkflow: class {},
+}))
 vi.mock('@/lib/server/meeting-source/schedule', async (importOriginal) => ({
   ...(await importOriginal<typeof CalendarSchedule>()),
   scheduleCalendarSyncs: harness.calendarSync,
   scheduleMeetingAccessExpiry: harness.meetingExpiry,
+}))
+vi.mock('@/lib/server/connector-sync/schedule', () => ({
+  scheduleConnectorSyncs: harness.connectorSync,
 }))
 vi.mock('./decide-analysis-workflow', () => ({
   DecideAnalysisWorkflow: class {},
@@ -469,6 +476,9 @@ describe('scheduled', () => {
       report: { status: 'healthy' },
       alert: 'not_needed',
     })
+    harness.calendarSync.mockResolvedValue(undefined)
+    harness.connectorSync.mockResolvedValue(undefined)
+    harness.meetingExpiry.mockResolvedValue(undefined)
   })
 
   it('runs only the reconciler on its cron', async () => {
@@ -493,6 +503,23 @@ describe('scheduled', () => {
       expect.anything(),
       scheduledTime,
     )
+    expect(harness.connectorSync).toHaveBeenCalledWith(
+      expect.anything(),
+      scheduledTime,
+    )
+  })
+
+  it('still dispatches connector sync when Calendar scheduling fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    harness.calendarSync.mockRejectedValue(new Error('calendar'))
+
+    await fire(CALENDAR_SYNC_CRON)
+
+    expect(harness.connectorSync).toHaveBeenCalledWith(
+      expect.anything(),
+      scheduledTime,
+    )
+    expect(error).toHaveBeenCalled()
     expect(harness.reconcile).not.toHaveBeenCalled()
     expect(harness.modelHealthCheck).not.toHaveBeenCalled()
   })

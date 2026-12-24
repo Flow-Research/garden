@@ -66,6 +66,8 @@ import { Route as ApiDecideAnalysesRunIdRouteImport } from './routes/api/decide-
 import { Route as ApiDevIssueRunPlanRouteImport } from './routes/api/dev/issue-run-plan'
 import { Route as ApiDiscordInstallRouteImport } from './routes/api/discord/install'
 import { Route as ApiDiscordSetupRouteImport } from './routes/api/discord/setup'
+import { Route as ApiDriveSyncFoldersRouteImport } from './routes/api/drive-sync/folders'
+import { Route as ApiDriveSyncSelectionRouteImport } from './routes/api/drive-sync/selection'
 import { Route as ApiExecutorInstallRouteImport } from './routes/api/executor/install'
 import { Route as ApiExecutorPreviewRouteImport } from './routes/api/executor/preview'
 import { Route as ApiExecutorRegistryRouteImport } from './routes/api/executor/registry'
@@ -473,6 +475,16 @@ const ApiDiscordInstallRoute = ApiDiscordInstallRouteImport.update({
 const ApiDiscordSetupRoute = ApiDiscordSetupRouteImport.update({
   id: '/api/discord/setup',
   path: '/api/discord/setup',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiDriveSyncFoldersRoute = ApiDriveSyncFoldersRouteImport.update({
+  id: '/api/drive-sync/folders',
+  path: '/api/drive-sync/folders',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiDriveSyncSelectionRoute = ApiDriveSyncSelectionRouteImport.update({
+  id: '/api/drive-sync/selection',
+  path: '/api/drive-sync/selection',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiExecutorInstallRoute = ApiExecutorInstallRouteImport.update({
@@ -1158,6 +1170,8 @@ export interface FileRoutesByFullPath {
   '/api/dev/issue-run-plan': typeof ApiDevIssueRunPlanRoute
   '/api/discord/install': typeof ApiDiscordInstallRoute
   '/api/discord/setup': typeof ApiDiscordSetupRoute
+  '/api/drive-sync/folders': typeof ApiDriveSyncFoldersRoute
+  '/api/drive-sync/selection': typeof ApiDriveSyncSelectionRoute
   '/api/executor/install': typeof ApiExecutorInstallRoute
   '/api/executor/preview': typeof ApiExecutorPreviewRoute
   '/api/executor/registry': typeof ApiExecutorRegistryRoute
@@ -1324,6 +1338,8 @@ export interface FileRoutesByTo {
   '/api/dev/issue-run-plan': typeof ApiDevIssueRunPlanRoute
   '/api/discord/install': typeof ApiDiscordInstallRoute
   '/api/discord/setup': typeof ApiDiscordSetupRoute
+  '/api/drive-sync/folders': typeof ApiDriveSyncFoldersRoute
+  '/api/drive-sync/selection': typeof ApiDriveSyncSelectionRoute
   '/api/executor/install': typeof ApiExecutorInstallRoute
   '/api/executor/preview': typeof ApiExecutorPreviewRoute
   '/api/executor/registry': typeof ApiExecutorRegistryRoute
@@ -1499,6 +1515,8 @@ export interface FileRoutesById {
   '/api/dev/issue-run-plan': typeof ApiDevIssueRunPlanRoute
   '/api/discord/install': typeof ApiDiscordInstallRoute
   '/api/discord/setup': typeof ApiDiscordSetupRoute
+  '/api/drive-sync/folders': typeof ApiDriveSyncFoldersRoute
+  '/api/drive-sync/selection': typeof ApiDriveSyncSelectionRoute
   '/api/executor/install': typeof ApiExecutorInstallRoute
   '/api/executor/preview': typeof ApiExecutorPreviewRoute
   '/api/executor/registry': typeof ApiExecutorRegistryRoute
@@ -1673,6 +1691,8 @@ export interface FileRouteTypes {
     | '/api/dev/issue-run-plan'
     | '/api/discord/install'
     | '/api/discord/setup'
+    | '/api/drive-sync/folders'
+    | '/api/drive-sync/selection'
     | '/api/executor/install'
     | '/api/executor/preview'
     | '/api/executor/registry'
@@ -1839,6 +1859,8 @@ export interface FileRouteTypes {
     | '/api/dev/issue-run-plan'
     | '/api/discord/install'
     | '/api/discord/setup'
+    | '/api/drive-sync/folders'
+    | '/api/drive-sync/selection'
     | '/api/executor/install'
     | '/api/executor/preview'
     | '/api/executor/registry'
@@ -2013,6 +2035,8 @@ export interface FileRouteTypes {
     | '/api/dev/issue-run-plan'
     | '/api/discord/install'
     | '/api/discord/setup'
+    | '/api/drive-sync/folders'
+    | '/api/drive-sync/selection'
     | '/api/executor/install'
     | '/api/executor/preview'
     | '/api/executor/registry'
@@ -2166,6 +2190,8 @@ export interface RootRouteChildren {
   ApiDevIssueRunPlanRoute: typeof ApiDevIssueRunPlanRoute
   ApiDiscordInstallRoute: typeof ApiDiscordInstallRoute
   ApiDiscordSetupRoute: typeof ApiDiscordSetupRoute
+  ApiDriveSyncFoldersRoute: typeof ApiDriveSyncFoldersRoute
+  ApiDriveSyncSelectionRoute: typeof ApiDriveSyncSelectionRoute
   ApiExecutorInstallRoute: typeof ApiExecutorInstallRoute
   ApiExecutorPreviewRoute: typeof ApiExecutorPreviewRoute
   ApiExecutorRegistryRoute: typeof ApiExecutorRegistryRoute
@@ -2594,6 +2620,20 @@ declare module '@tanstack/react-router' {
       path: '/api/discord/setup'
       fullPath: '/api/discord/setup'
       preLoaderRoute: typeof ApiDiscordSetupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/drive-sync/folders': {
+      id: '/api/drive-sync/folders'
+      path: '/api/drive-sync/folders'
+      fullPath: '/api/drive-sync/folders'
+      preLoaderRoute: typeof ApiDriveSyncFoldersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/drive-sync/selection': {
+      id: '/api/drive-sync/selection'
+      path: '/api/drive-sync/selection'
+      fullPath: '/api/drive-sync/selection'
+      preLoaderRoute: typeof ApiDriveSyncSelectionRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/executor/install': {
@@ -4090,6 +4130,8 @@ const rootRouteChildren: RootRouteChildren = {
   ApiDevIssueRunPlanRoute: ApiDevIssueRunPlanRoute,
   ApiDiscordInstallRoute: ApiDiscordInstallRoute,
   ApiDiscordSetupRoute: ApiDiscordSetupRoute,
+  ApiDriveSyncFoldersRoute: ApiDriveSyncFoldersRoute,
+  ApiDriveSyncSelectionRoute: ApiDriveSyncSelectionRoute,
   ApiExecutorInstallRoute: ApiExecutorInstallRoute,
   ApiExecutorPreviewRoute: ApiExecutorPreviewRoute,
   ApiExecutorRegistryRoute: ApiExecutorRegistryRoute,

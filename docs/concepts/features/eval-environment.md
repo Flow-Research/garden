@@ -3,7 +3,7 @@ title: Eval environment
 description: The isolated eval deploy target that Garden's evals run against, and the checks that keep it apart from dev and staging.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-17
 ---
 
 Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Flow-Research/garden/blob/dev/docs/specs/eval-copy.md). Decision: [Isolated eval deploy target](../../decisions/2026-12-eval-deploy-target.md).
@@ -18,7 +18,7 @@ Reset refusals report the failed check and a classified cause. The classifier do
 
 ## Why it works this way
 
-- **Nothing is shared with dev or staging.** An eval writes issues, chats, documents and Brain notes. A shared database or Helix stack would mix test data with the team's real data. Each eval resource has its own name in `deploy-targets.mjs`, and `scripts/verify-deploy-config.mjs` fails CI if two targets share one.
+- **Nothing is shared with dev or staging.** An eval writes issues, chats, documents and Brain notes. A shared database or Helix stack would mix test data with the team's real data. Each eval resource has its own name in `deploy-targets.mjs`, including Connector sync Workflow id and name, and `scripts/verify-deploy-config.mjs` fails CI if two targets share one.
 - **The deploy proves it has the eval database before it migrates.** `deploy-targets.mjs` pins the database identity: the direct and pooled host names of Neon endpoint `ep-billowing-mode-abiagx2w` and the database name `garden-eval`. A URL with another host, a host list, no `sslmode=require` or stronger, or a query option that can redirect the connection is refused. A second guard refuses any database that holds a workspace whose slug is outside the reserved `garden-eval` and `garden-eval-` namespace. Comparing against dev's URL was rejected because the eval environment does not hold dev's URL.
 - **The deploy proves it has the eval Helix.** `deploy-targets.mjs` pins the eval Helix host by its SHA-256, not by name, because the address contains the IP of a server that also runs production and the repo is public. `helixUrlRefusal` accepts only an https URL on port 443 with no credentials, path, query or fragment whose host hashes to the pin. Refusals name the failed rule and never print the URL.
 - **The eval AI Gateway uses authentication.** Cloudflare rejects new gateways without authentication (error 7001), and authentication cannot be turned off later. `deploy-targets.mjs` enables it only for eval. Existing staging, dev and preview gateways keep their current setting. Worker calls through the AI binding are pre-authenticated; HTTP callers need a `cf-aig-authorization` token.

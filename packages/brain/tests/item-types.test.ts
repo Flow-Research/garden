@@ -6,6 +6,7 @@ import {
   WorkspaceId,
   readBrainItemTypeFields,
 } from '../src/domain/items.ts'
+import { reservedNoteKeyViolation } from '../src/domain/keys.ts'
 
 const baseItem = {
   tenantId: WorkspaceId.make('workspace-1'),
@@ -119,5 +120,26 @@ describe('Brain item types', () => {
         assigneeAgentId: 'agent-1',
       }),
     ).toEqual({ type: 'person' })
+  })
+
+  it('allows live notes and approval snapshots under the gdrive: prefix', () => {
+    expect(
+      reservedNoteKeyViolation({
+        type: 'gdrive',
+        value: 'gdrive:file-1',
+      }),
+    ).toBeUndefined()
+    expect(
+      reservedNoteKeyViolation({
+        type: 'gdrive_approved',
+        value: 'gdrive:file-1#approved',
+      }),
+    ).toBeUndefined()
+    expect(
+      reservedNoteKeyViolation({
+        type: 'file',
+        value: 'gdrive:file-1',
+      }),
+    ).toContain('gdrive, gdrive_approved')
   })
 })

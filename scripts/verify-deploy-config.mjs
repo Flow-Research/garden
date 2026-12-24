@@ -175,6 +175,8 @@ const uniqueFields = [
   'githubRepoImportWorkflowName',
   'calendarSyncWorkflowId',
   'calendarSyncWorkflowName',
+  'connectorSyncWorkflowId',
+  'connectorSyncWorkflowName',
   'sandboxId',
   'sandboxName',
   'aiGatewayId',
