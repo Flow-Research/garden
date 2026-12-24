@@ -3,7 +3,7 @@ title: Google Drive meeting notes
 description: How attendees read Gemini notes, attendees request sharing and workspace owners and admins approve a version.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 ---
 
 ## What the feature does
@@ -26,6 +26,12 @@ Eligible owners and admins get **Meeting notes ready to share**. A later edit st
 - If someone else decides first or the notes change, reload **Inbox**. A reviewer cannot approve a newer edit from an older request.
 
 After approval, edits update the live Document. The workspace keeps the last approved version until a reviewer approves a replacement. Attendees can see both Documents. If sharing fails after approval, Garden retries publication without asking for another decision.
+
+## Review decisions from the notes
+
+After Calendar sync saves new notes, Garden checks each queued notes version in a separate durable Workflow step. It extracts settled decisions and verifies each quoted passage against the saved Document. Garden sends each decision to the readable matched owner. If that person cannot read the notes, it selects the readable member organizer, then the readable lead Calendar member. If no one can review it, Garden records the reason and creates no Inbox card. Every Decision waits for human approval.
+
+Garden saves checked findings with the notes text hash. A revision that changes only the audience reuses those findings and submits them against the current Document revision. A text edit creates a new extraction record. A finding is identified by its supporting passage, with spacing ignored, and by its place among the decisions the extraction took from that passage, so two decisions from one passage each get a card. Once a finding from a file has an approved or rejected proposal, it does not return after a repeated sync or an edit elsewhere in the notes, even when the model words the claim differently. An approval that a notes change supersedes before publishing finishes still counts as decided. The project link is set when exactly one readable project has the exact name, even if other project names contain it. Files attached to several active Meetings are skipped because the source Meeting is not clear.
 
 ## Finding and refreshing notes
 
@@ -87,15 +93,18 @@ A change to the ledger must keep these invariants:
 
 `apps/web/src/lib/server/meeting-source/notes-change.ts` exports `MeetingNotesChange` and the `meetingNotesChangeHandlers` list. The notes writer calls each handler inside the same Postgres transaction as the final ledger change. If a handler fails, the ledger change rolls back with it. Handlers write their own Postgres rows. Consumers that need content read the Brain using the canonical keys.
 
-Each change carries `workspaceId`, the live `fileKey` (`gdrive:<fileId>`), `meetingKeys` and a `change` value. Only `saved` carries `modifiedTime` and `contentHash`.
+Each change carries `workspaceId`, the live `fileKey` (`gdrive:<fileId>`), `meetingKeys` and a `change` value. Both `saved` and `revised` carry the Brain Document `revision`. Only `saved` carries the Drive version fields `modifiedTime` and `contentHash`.
 
 | Change     | When it happens                                                                                                                                                                                                                                                                  |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `saved`    | The writer records the saved Drive version after writing and linking the live Document. Its `occurredAt` holds the Drive modification time. The hash identifies the content.                                                                                                     |
+| `saved`    | The writer records the saved Drive version after writing and linking the live Document. Its `occurredAt` holds the Drive modification time. The hash identifies the content. `revision` is the Brain Document revision from that write.                                          |
+| `revised`  | Reconciliation checks the live revision without a new Drive checkpoint. This covers audience changes and cleanup after an interrupted save.                                                                                                                                      |
 | `detached` | The Meeting writer removes a dropped attachment in its final guarded transaction. Another Meeting still uses the file.                                                                                                                                                           |
 | `deleted`  | The last attachment goes away or the live Document loses its entire audience. An empty audience clears the modification time. It sends `deleted` even when no checkpoint was set, because a partial detach can leave a request for a Meeting whose reservation never saved text. |
 
-An empty placeholder or a change to access alone never starts a review. A Brain `revision` can change on an access update, so it cannot identify a saved Drive version.
+An empty placeholder or a change to access alone never starts a meeting-sharing review. A Brain revision can change on an access update. [Decision proposals](./brain-write-approval.md) depend on that revision even when the text is unchanged. Reconciliation supersedes pending reviews and unpublished approvals pinned to a missing or different revision and stops their publication jobs. Calendar takes the same file lock as the publisher before recording a narrower audience or marking an attachment as detaching. It retires decision proposals for the departing Meeting at that point. Finishing a partial detach leaves current reviews for the remaining Meetings intact.
+
+Before its final Helix read, the writer lists the proposal revisions that the checkpoint would supersede. It compares that list and the attachment ledger again under the file lock in Postgres. If either changed, the writer retries from fresh reads. This protects proposals created against a newer live revision while its checkpoint is still pending. The Helix read stays outside the Postgres transaction.
 
 ## The meeting_approval ledger
 
@@ -158,6 +167,12 @@ The AI SDK validates structured output against `meetingExtractionSchema`. Garden
 
 Garden keeps the first copy of each decision or action. Duplicate checks ignore spacing in every string field. Other differences remain distinct. Two different tasks can share the same quote.
 
+## Transactional notes changes
+
+When a new notes body is saved, the same Postgres transaction records one extraction row for its content hash. The first row for a file is eligible only when its attached Meeting started within the previous 72 hours. A file with no eligible first row never starts extraction later. Once a file has an eligible row, later text saves can add rows for new hashes. The Calendar sync Workflow processes only queued rows and rows marked for resubmission. A submitted row stays terminal until an audience-only revision retires its pending proposals and marks the current hash for resubmission. That path uses the saved findings and does not call the model again. A submission refused because the notes, their audience or their Meeting changed leaves the row for the next sync. Deleting the notes Document clears the saved findings.
+
+The Workflow uses one durable step per notes document. A provider error throws from that step so the Workflow can retry. Permanent extraction errors and proposal refusals are recorded on the row. One document failure does not stop the remaining document steps. Logs contain counts and reason codes only.
+
 [gTrex](https://github.com/orhung/gtrex) (MIT) is the reference for ignoring spacing when checking quotes. Garden uses none of its code.
 
 ## Who owns a finding
@@ -212,5 +227,6 @@ Follow the [meeting source verification path](../../../.agents/skills/verify/fea
 - The live test can fail a right answer that names the recipient in the deliverable.
 - Refresh depends on the lead’s Calendar staying connected. Calendar lead replacement requires another member’s active copy to sync.
 - Shared-drive notes are skipped because they expose no individual owner for the organizer check.
+- Garden does not extract notes whose Meeting started more than 72 hours before the file’s first saved version. It does not backfill those Meetings.
 - Calendars synced before notes storage need a one-time full resync to discover older attached notes. Before [PR #530](https://github.com/Flow-Research/garden/pull/530), Garden did not detect real Gemini notes titles at all.
-- Full Drive sync, other notes providers, embeddings, automatic extraction and review of findings are separate work.
+- Full Drive sync, other notes providers and embeddings remain separate work.

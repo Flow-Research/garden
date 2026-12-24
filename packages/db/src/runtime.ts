@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Client, Pool } from 'pg'
 import type { GardenDatabase } from './client.js'
@@ -123,4 +124,15 @@ export function createRuntimeDbPool(
       await pool.end()
     },
   }
+}
+
+/** Serializes version decisions even before the first approval row exists. */
+export async function lockNotesFile(
+  tx: Pick<Db, 'execute'>,
+  workspaceId: string,
+  fileId: string,
+) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.meeting-notes', workspaceId, fileId])}, 0))`,
+  )
 }

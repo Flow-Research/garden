@@ -61,6 +61,7 @@ import { createReadAttachmentTool } from './agent-tools/read-attachment'
 import { createReadSourceTool } from './agent-tools/read-source'
 import { createReviseWorkProductTool } from './agent-tools/revise-work-product'
 import { createUpdateIssueStatusTool } from './agent-tools/update-issue-status'
+import { toolResultChars } from './tool-result-size'
 import {
   createUpdatePlanTool,
   readIssueRunPlan,
@@ -714,6 +715,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
         tool_call_id: ctx.toolCallId,
         ok,
         duration_ms: ctx.durationMs,
+        result_chars: ctx.success ? toolResultChars(ctx.output) : undefined,
         error: ctx.success
           ? stringValue(output?.error)
           : ctx.error instanceof Error

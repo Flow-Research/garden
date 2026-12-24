@@ -56,6 +56,7 @@ import { createSandboxTools } from './sandbox-tools'
 import { createWebTools, type WebToolsSqlValue } from './agent-tools/web'
 import { createBrainTools } from './agent-tools/brain'
 import type { RunUsageSnapshot } from './run-usage'
+import { toolResultChars } from './tool-result-size'
 import type { RunWorkflowWait } from './run-workflow'
 import {
   getDecideAnalysisFinishedEventType,
@@ -728,6 +729,7 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       toolCallId: ctx.toolCallId,
       durationMs: ctx.durationMs,
       ok: ctx.success,
+      resultChars: ctx.success ? toolResultChars(ctx.output) : undefined,
       error: ctx.success
         ? undefined
         : ctx.error instanceof Error

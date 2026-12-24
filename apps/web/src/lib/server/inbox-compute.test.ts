@@ -1,3 +1,4 @@
+import { Effect } from 'effect'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { and, eq } from 'drizzle-orm'
@@ -14,6 +15,13 @@ import {
   computeInboxUnreadCount,
   reconcileInboxItems,
 } from './inbox-compute'
+
+vi.mock('./env', () => ({ appEnv: { HELIX_URL: 'http://localhost:6968' } }))
+
+const mockSource = vi.hoisted(() => vi.fn())
+vi.mock('./brain-publish/decision-source', () => ({
+  readProposalSource: mockSource,
+}))
 
 const mockGetDb = vi.hoisted(() => vi.fn())
 
@@ -114,6 +122,7 @@ describe('inbox recipient scoping (integration)', () => {
       claimHash: 'hash-1',
       claim: 'Refund replies lead with the decision.',
       kind: 'rule',
+      assignedReviewerId: ownerUserId,
       confidence: 0.6,
       scope: { kind: 'org' },
       status: 'pending',
@@ -404,6 +413,78 @@ describe('inbox recipient scoping (integration)', () => {
     expect(await cards()).toEqual(first)
   })
 
+  it('scopes before limiting and keeps decision cards private without source access', async (test) => {
+    const id = randomUUID()
+    const key = `brain_proposal:${id}`
+    const reviewer = { workspaceId, userId: ownerUserId }
+    const decision = {
+      workspaceId,
+      runId: 'test-review',
+      claim: 'Private decision',
+      kind: 'decision',
+      proposalType: 'decision' as const,
+      scope: { kind: 'org' as const },
+      confidence: 1,
+      supportingPassage: 'Confidential notes',
+      sourceMeetingItemId: 'meeting',
+      sourceDocumentKey: 'gdrive:file',
+      sourceDocumentRevision: 'v1',
+    }
+    await testDb.db.insert(schema.brainWriteProposal).values([
+      {
+        ...decision,
+        id,
+        claimHash: id,
+        operationKey: id,
+        assignedReviewerId: ownerUserId,
+      },
+      ...Array.from({ length: 100 }, () => ({
+        ...decision,
+        assignedReviewerId: otherUserId,
+        createdAt: new Date(Date.now() + 1000),
+        claimHash: randomUUID(),
+        operationKey: randomUUID(),
+      })),
+    ])
+    test.onTestFinished(async () => {
+      await testDb.db
+        .delete(schema.brainWriteProposal)
+        .where(eq(schema.brainWriteProposal.runId, 'test-review'))
+      await testDb.db
+        .delete(schema.inboxItem)
+        .where(eq(schema.inboxItem.itemKey, key))
+    })
+    mockSource.mockReturnValue(
+      Effect.succeed({
+        meeting: { id: 'meeting', label: 'Planning' },
+        scope: { kind: 'members', userIds: [ownerUserId] },
+      }),
+    )
+    const cards = await reconcileInboxItems(reviewer)
+    const card = cards.find((item) => item.id === key)
+    expect(card).toMatchObject({
+      title: 'Review a decision from a meeting',
+      body: null,
+    })
+    expect(JSON.stringify(card)).not.toContain(decision.claim)
+    expect(JSON.stringify(card)).not.toContain(decision.supportingPassage)
+    expect(JSON.stringify(card)).not.toContain('Planning')
+    const [stored] = await testDb.db
+      .select()
+      .from(schema.inboxItem)
+      .where(eq(schema.inboxItem.itemKey, key))
+    expect(stored?.body).toBeNull()
+    expect(JSON.stringify(stored)).not.toContain(decision.claim)
+    expect(JSON.stringify(stored)).not.toContain(decision.supportingPassage)
+    expect(JSON.stringify(stored)).not.toContain('Planning')
+    const before = await computeInboxUnreadCount(reviewer)
+    mockSource.mockReturnValue(Effect.fail(new Error('revoked')))
+    expect(
+      (await computeInboxItems(reviewer)).some((item) => item.id === key),
+    ).toBe(true)
+    expect(await computeInboxUnreadCount(reviewer)).toBe(before)
+  })
+
   it('shows the proposal to the run owner', async () => {
     const items = await reconcileInboxItems({
       workspaceId,
@@ -498,5 +579,359 @@ describe('inbox recipient scoping (integration)', () => {
         (row) => row.itemKey.startsWith('connector_needed:') && !row.archived,
       ),
     ).toHaveLength(1)
+  })
+
+  const decisionWorkspace = async () => {
+    const workspaceId = randomUUID()
+    await testDb.db.insert(schema.organization).values({
+      id: workspaceId,
+      name: 'Decision inbox',
+      slug: `decision-inbox-${workspaceId}`,
+    })
+    await testDb.db.insert(schema.member).values({
+      id: randomUUID(),
+      organizationId: workspaceId,
+      userId: ownerUserId,
+      role: 'owner',
+    })
+    return { workspaceId, userId: ownerUserId }
+  }
+
+  const liveDecisionSource = () =>
+    Effect.succeed({
+      meeting: { id: 'meeting', label: 'Planning' },
+      scope: { kind: 'org' as const },
+    })
+
+  it('keeps decision cards private and shows publish state', async () => {
+    const { workspaceId } = await decisionWorkspace()
+    const userId = randomUUID()
+    await testDb.db
+      .insert(schema.user)
+      .values({ id: userId, email: `${userId}@example.com` })
+    await testDb.db.insert(schema.member).values({
+      id: randomUUID(),
+      organizationId: workspaceId,
+      userId,
+      role: 'member',
+    })
+    const id = randomUUID()
+    const decidedAt = new Date('2026-12-21T13:30:00Z')
+    await testDb.db.insert(schema.brainWriteProposal).values({
+      id,
+      workspaceId,
+      runId: 'run',
+      claimHash: id,
+      operationKey: id,
+      claim: 'PRIVATE DECISION CLAIM',
+      kind: 'decision',
+      proposalType: 'decision',
+      scope: { kind: 'org' },
+      confidence: 1,
+      assignedReviewerId: userId,
+      sourceMeetingItemId: 'meeting',
+      sourceDocumentKey: 'gdrive:file',
+      sourceDocumentRevision: 'r1',
+      supportingPassage: 'PRIVATE SUPPORTING PASSAGE',
+      status: 'approved',
+      approvedVersion: 0,
+      publishStatus: 'pending',
+      decidedBy: userId,
+      decidedAt,
+    })
+    mockSource.mockReturnValue(liveDecisionSource())
+    for (const publishStatus of ['pending', 'failed'] as const) {
+      if (publishStatus === 'failed') {
+        await testDb.db
+          .update(schema.user)
+          .set({ name: '   ' })
+          .where(eq(schema.user.id, userId))
+        await testDb.db
+          .update(schema.brainWriteProposal)
+          .set({ publishStatus })
+          .where(eq(schema.brainWriteProposal.id, id))
+      }
+      const cards = await reconcileInboxItems({ workspaceId, userId })
+      const card = cards.find((item) => item.id === `brain_proposal:${id}`)
+      expect(card).toMatchObject({
+        title: 'Review a decision from a meeting',
+        body: null,
+        details: { proposal_type: 'decision', publish_status: publishStatus },
+      })
+      const [stored] = await testDb.db
+        .select()
+        .from(schema.inboxItem)
+        .where(eq(schema.inboxItem.itemKey, `brain_proposal:${id}`))
+      expect(JSON.stringify({ card, stored })).not.toContain(
+        'PRIVATE DECISION CLAIM',
+      )
+      expect(JSON.stringify({ card, stored })).not.toContain(
+        'PRIVATE SUPPORTING PASSAGE',
+      )
+      expect(JSON.stringify({ card, stored })).not.toContain('Planning')
+      expect(JSON.stringify({ card, stored })).not.toContain('decided_by_label')
+    }
+  })
+
+  it('blocks single and bulk archive of active decisions until publication succeeds', async () => {
+    const { workspaceId, userId } = await decisionWorkspace()
+    const id = randomUUID()
+    const key = `brain_proposal:${id}`
+    const reviewer = { workspaceId, userId }
+    await testDb.db.insert(schema.brainWriteProposal).values({
+      workspaceId,
+      id,
+      runId: 'run',
+      claimHash: id,
+      operationKey: id,
+      claim: 'Approve the launch',
+      kind: 'decision',
+      proposalType: 'decision',
+      scope: { kind: 'org' },
+      confidence: 1,
+      supportingPassage: 'Ship on Friday.',
+      sourceMeetingItemId: 'meeting',
+      sourceDocumentKey: 'gdrive:file',
+      sourceDocumentRevision: 'r1',
+      assignedReviewerId: userId,
+      status: 'pending',
+    })
+    const insertConnector = async () => {
+      const connectorKey = `connector_needed:${randomUUID()}:slack`
+      await testDb.db.insert(schema.inboxItem).values({
+        id: randomUUID(),
+        workspaceId,
+        recipientType: 'member',
+        recipientId: userId,
+        itemKey: connectorKey,
+        type: 'connector_needed',
+        severity: 'action_required',
+        title: 'Connect Slack',
+        activityAt: new Date(),
+      })
+      return connectorKey
+    }
+    await insertConnector()
+    mockSource.mockReset()
+    mockSource.mockReturnValue(liveDecisionSource())
+    await reconcileInboxItems(reviewer)
+
+    expect(await archiveInboxThread({ ...reviewer, itemKey: key })).toBe(
+      'decision_required',
+    )
+    expect(await archiveAllVisible(reviewer)).toBe(1)
+    expect(
+      (await computeInboxItems(reviewer)).some((item) => item.id === key),
+    ).toBe(true)
+
+    const decidedAt = new Date('2026-12-21T13:30:00Z')
+    for (const publishStatus of ['pending', 'failed'] as const) {
+      await testDb.db
+        .update(schema.brainWriteProposal)
+        .set({
+          status: 'approved',
+          publishStatus,
+          decidedBy: userId,
+          decidedAt,
+        })
+        .where(eq(schema.brainWriteProposal.id, id))
+      await reconcileInboxItems(reviewer)
+      expect(await archiveInboxThread({ ...reviewer, itemKey: key })).toBe(
+        'decision_required',
+      )
+      await insertConnector()
+      expect(await archiveAllVisible(reviewer)).toBe(1)
+      expect(
+        (await computeInboxItems(reviewer)).find((item) => item.id === key)
+          ?.details,
+      ).toMatchObject({ publish_status: publishStatus })
+    }
+
+    // A stale client cannot leave an active decision archived.
+    await testDb.db
+      .update(schema.inboxItem)
+      .set({ archived: true })
+      .where(
+        and(
+          eq(schema.inboxItem.workspaceId, workspaceId),
+          eq(schema.inboxItem.recipientId, userId),
+          eq(schema.inboxItem.itemKey, key),
+        ),
+      )
+    expect(
+      (await computeInboxItems(reviewer)).some((item) => item.id === key),
+    ).toBe(false)
+    expect(
+      (await reconcileInboxItems(reviewer)).some((item) => item.id === key),
+    ).toBe(true)
+
+    await testDb.db
+      .update(schema.brainWriteProposal)
+      .set({ status: 'approved', publishStatus: 'published' })
+      .where(eq(schema.brainWriteProposal.id, id))
+    expect(await archiveInboxThread({ ...reviewer, itemKey: key })).toBe(
+      'updated',
+    )
+    const [card] = await testDb.db
+      .select()
+      .from(schema.inboxItem)
+      .where(
+        and(
+          eq(schema.inboxItem.workspaceId, workspaceId),
+          eq(schema.inboxItem.recipientId, userId),
+          eq(schema.inboxItem.itemKey, key),
+        ),
+      )
+    expect(card?.archived).toBe(true)
+  })
+
+  it('creates missing cards and keeps existing cards beyond the 100 newest proposals', async () => {
+    const { workspaceId, userId } = await decisionWorkspace()
+    const missingId = randomUUID()
+    const knowledgeId = randomUUID()
+    const oldestId = randomUUID()
+    const makeDecision = (id: string, createdAt: Date) => ({
+      workspaceId,
+      id,
+      runId: 'run',
+      claimHash: id,
+      operationKey: id,
+      claim: `Decision ${id}`,
+      kind: 'decision',
+      proposalType: 'decision' as const,
+      scope: { kind: 'org' as const },
+      confidence: 1,
+      supportingPassage: 'Ship on Friday.',
+      sourceMeetingItemId: 'meeting',
+      sourceDocumentKey: 'gdrive:file',
+      sourceDocumentRevision: 'r1',
+      assignedReviewerId: userId,
+      status: 'pending' as const,
+      createdAt,
+    })
+    const oldestKey = `brain_proposal:${oldestId}`
+    await testDb.db.insert(schema.brainWriteProposal).values([
+      {
+        ...makeDecision(knowledgeId, new Date('2026-01-02T00:00:00.000Z')),
+        kind: 'fact',
+        proposalType: 'knowledge' as const,
+      },
+      makeDecision(missingId, new Date('2026-01-02T00:00:00.000Z')),
+      {
+        ...makeDecision(oldestId, new Date('2026-01-01T00:00:00.000Z')),
+        status: 'approved' as const,
+        publishStatus: 'failed' as const,
+      },
+      ...Array.from({ length: 100 }, () =>
+        makeDecision(randomUUID(), new Date('2026-06-01T00:00:00.000Z')),
+      ),
+    ])
+    await testDb.db.insert(schema.inboxItem).values({
+      id: randomUUID(),
+      workspaceId,
+      recipientType: 'member',
+      recipientId: userId,
+      itemKey: oldestKey,
+      type: 'brain_proposal',
+      severity: 'action_required',
+      title: 'Review decision',
+      details: { proposal_type: 'decision', proposal_id: oldestId },
+      activityAt: new Date('2026-01-01T00:00:00.000Z'),
+      read: false,
+      archived: false,
+    })
+    mockSource.mockReset()
+    mockSource.mockReturnValue(liveDecisionSource())
+
+    await reconcileInboxItems({ workspaceId, userId })
+    const [card] = await testDb.db
+      .select()
+      .from(schema.inboxItem)
+      .where(
+        and(
+          eq(schema.inboxItem.workspaceId, workspaceId),
+          eq(schema.inboxItem.recipientId, userId),
+          eq(schema.inboxItem.itemKey, oldestKey),
+        ),
+      )
+    expect(card).toMatchObject({ read: false, archived: false })
+    const items = await computeInboxItems({ workspaceId, userId, limit: 200 })
+    expect(items.map((item) => item.id)).toEqual(
+      expect.arrayContaining([
+        oldestKey,
+        `brain_proposal:${missingId}`,
+        `brain_proposal:${knowledgeId}`,
+      ]),
+    )
+  })
+
+  it('keeps decision cards in the visible list even when source access is unavailable', async () => {
+    const { workspaceId, userId } = await decisionWorkspace()
+    const base = Date.now()
+    const decisions = Array.from({ length: 100 }, (_, index) => {
+      const id = randomUUID()
+      return {
+        id,
+        proposal: {
+          workspaceId,
+          id,
+          runId: 'run',
+          claimHash: id,
+          operationKey: id,
+          claim: `Decision ${index}`,
+          kind: 'decision',
+          proposalType: 'decision' as const,
+          scope: { kind: 'org' as const },
+          confidence: 1,
+          supportingPassage: 'Ship on Friday.',
+          sourceMeetingItemId: 'meeting',
+          sourceDocumentKey: 'gdrive:file',
+          sourceDocumentRevision: 'r1',
+          assignedReviewerId: userId,
+          status: 'pending' as const,
+          createdAt: new Date(base + index * 1000),
+        },
+        card: {
+          id: randomUUID(),
+          workspaceId,
+          recipientType: 'member',
+          recipientId: userId,
+          itemKey: `brain_proposal:${id}`,
+          type: 'brain_proposal',
+          severity: 'action_required',
+          title: 'Review decision',
+          details: { proposal_type: 'decision', proposal_id: id },
+          activityAt: new Date(base + 100_000 + index * 1000),
+        },
+      }
+    })
+    await testDb.db
+      .insert(schema.brainWriteProposal)
+      .values(decisions.map((decision) => decision.proposal))
+    await testDb.db
+      .insert(schema.inboxItem)
+      .values(decisions.map((decision) => decision.card))
+    const connectorKey = `connector_needed:${randomUUID()}:slack`
+    await testDb.db.insert(schema.inboxItem).values({
+      id: randomUUID(),
+      workspaceId,
+      recipientType: 'member',
+      recipientId: userId,
+      itemKey: connectorKey,
+      type: 'connector_needed',
+      severity: 'action_required',
+      title: 'Connect Slack',
+      activityAt: new Date(base - 1000),
+    })
+    mockSource.mockReset()
+    mockSource.mockReturnValue(Effect.fail(new Error('revoked')))
+
+    const items = await computeInboxItems({ workspaceId, userId, limit: 200 })
+    expect(items.map((item) => item.id)).toEqual(
+      expect.arrayContaining([
+        connectorKey,
+        ...decisions.map(({ proposal }) => `brain_proposal:${proposal.id}`),
+      ]),
+    )
   })
 })

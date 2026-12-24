@@ -236,6 +236,7 @@ export type AutomationTraceEvent = {
   toolName?: string
   toolCallId?: string
   durationMs?: number
+  resultChars?: number
   ok?: boolean
   finishReason?: string
   error?: string

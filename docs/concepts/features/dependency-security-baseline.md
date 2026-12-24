@@ -60,7 +60,8 @@ A timeout cannot stop this synchronous parse, and a size limit alone does not he
 Regression tests run five crafted inputs through each DOCX path and require each import to finish within one second.
 The unpatched parser takes 5 to 25 seconds on each input.
 The parser transport test loads Mammoth's own xmldom and checks each patched path directly.
-It checks the first diagnostic, the two unclosed constructs, and the scaling of `normalize()`.
+It checks the first diagnostic, the two unclosed constructs, and the number of child index writes during `normalize()`.
+For 2,000 and 16,000 text runs, the patched parser writes each surviving child index once.
 
 The HTTP fixtures bind only to loopback addresses and use synthetic header values.
 TLS encrypts a network connection.

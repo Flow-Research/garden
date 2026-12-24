@@ -3,7 +3,7 @@ title: Eval environment
 description: The isolated eval deploy target that Garden's evals run against, and the checks that keep it apart from dev and staging.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-22
 ---
 
 Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Flow-Research/garden/blob/dev/docs/specs/eval-copy.md). Decision: [Isolated eval deploy target](../../decisions/2026-12-eval-deploy-target.md).
@@ -13,6 +13,8 @@ Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Fl
 Garden's evals give Garden real tasks through its public APIs and score the results. They run against `garden-eval`, a fourth deploy target with its own Worker, Cloudflare resources, Neon branch and Helix stack. A maintainer deploys the current `dev` commit to it from the **Evals** GitHub Actions workflow.
 
 The deploy target and the reset command are available. The reset checks all store identities, wipes the eval stores, and seeds a fresh workspace, agent and owner membership. The seeded agent receives `DEFAULT_AGENT_PERMISSIONS`, matching agents created by the app, and the reset verifies that value. The nightly workflow calls this command before each trial.
+
+Eval has no Brain drain cron. An owner or admin can call the eval workspace’s Brain sync drain route to process one batch of approved decisions after syncing that workspace. Reset removes publication jobs before their proposals. The reset test verifies that both row counts reach zero.
 
 Reset refusals report the failed check and a classified cause. The classifier does not include raw Helix errors because their messages and details can include the Helix URL. The database check retries connection failures up to two times. The Helix marker read retries network failures and HTTP 429 or 5xx responses up to two times. Each retry waits 500 ms. Authentication failures and other safety refusals stop without a retry.
 

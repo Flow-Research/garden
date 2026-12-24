@@ -9,7 +9,7 @@ const candidate = (
 ): WriteCandidate => ({
   claimHash: 'hash-1',
   claim: 'We chose D1 over Postgres for cost.',
-  kind: 'decision',
+  kind: 'fact',
   confidence: 0.9,
   sensitive: false,
   scope: 'org',
@@ -31,6 +31,28 @@ describe('decideWriteBack', () => {
     expect(decision).toMatchObject({
       action: 'link',
       existingItemId: 'item-9',
+    })
+  })
+
+  it('always sends decisions to review, even when confident and duplicated', () => {
+    const [decision] = decideWriteBack(
+      [candidate({ kind: 'decision', duplicateOf: 'item-9' })],
+      { directWriteConfidence: 0.75 },
+    )
+    expect(decision).toMatchObject({
+      action: 'review',
+      reason: 'decision',
+    })
+  })
+
+  it('sends unknown kinds to review', () => {
+    const [decision] = decideWriteBack(
+      [candidate({ kind: 'custom_kind', confidence: 1 })],
+      { directWriteConfidence: 0.75 },
+    )
+    expect(decision).toMatchObject({
+      action: 'review',
+      reason: 'unknown_kind',
     })
   })
 

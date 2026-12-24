@@ -3,7 +3,7 @@ title: Automations are their own product surface with their own run ledger
 description: How automations are modeled, how a trigger becomes a durable run, which concurrency policies work, and the rules that keep automations apart from issues.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-23
 ---
 
 An automation is a standing instruction for an agent: a prompt, an assignee agent, and one or more triggers. Each time a trigger fires, Garden records an `automation_run` and runs the agent through the same durable engine that issue runs use. The UI calls automations Workflows and shows them at `/workflows`.
@@ -41,7 +41,7 @@ Both paths reach the same engine:
 
 The [run engine](../architecture/run-engine.md) page explains resume, cancel, and the shared status model.
 
-Each run saves a timeline in `result_json.observability.trace`. It records turn starts, tool starts and finishes, step summaries, usage snapshots, and terminal status. Entries hold no tool input, tool output or model text because workspace members can read `result_json`, and it outlives a revoked Brain grant. A failed tool saves only the error type; the message is in the Worker logs. The automation page shows the timeline when debug mode is on.
+Each run saves a timeline in `result_json.observability.trace`. It records turn starts, tool starts and finishes, step summaries, usage snapshots, and terminal status. A successful tool finish also saves `resultChars`, the length of its result as JSON. Entries hold no tool input, tool output or model text because workspace members can read `result_json`, and it outlives a revoked Brain grant. A failed tool saves only the error type; the message is in the Worker logs. The automation page shows the timeline when debug mode is on.
 
 ![Automation run](../../diagrams/automation-run.drawio.svg)
 
