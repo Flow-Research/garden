@@ -22,7 +22,7 @@ const flattenAll = (key: string, nameKey: string): ItemFields => ({
     const values = item[key]
     return Array.isArray(values)
       ? values.map((value) => nameOf(value, nameKey))
-      : []
+      : undefined
   },
 })
 
@@ -134,7 +134,6 @@ export const githubListFields: Readonly<Record<string, ItemFields>> = {
         ? item.text_matches.map((match) => nameOf(match, 'fragment'))
         : undefined,
   },
-  // A folder comes back as a list. A single file has no list and stays complete.
   get_file_contents: keep('name', 'path', 'type', 'size', 'sha'),
 }
 
@@ -172,7 +171,11 @@ export function shortenGitHubListResult(
   result: unknown,
 ): unknown {
   const fields = githubListFields[toolName]
-  return fields ? shortenLists(fields, result) : result
+  if (!fields) return result
+  // Only a folder is a bare array. A hosted file is `{ content: [...] }`, whose
+  // parts hold the file text.
+  if (toolName === 'get_file_contents' && !Array.isArray(result)) return result
+  return shortenLists(fields, result)
 }
 
 /** Does the same for a hosted result, which carries its JSON inside MCP text parts. */

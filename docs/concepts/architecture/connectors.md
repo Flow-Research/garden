@@ -60,11 +60,7 @@ The [meeting source](../features/meeting-source.md) also uses Executor from a Wo
 
 GitHub tools in a run come from the workspace GitHub App installation. They do not come from the member who triggered the run, and they do not come from the agent owner's personal GitHub account.
 
-GitHub list and search tools return short items on both the native REST and
-hosted MCP routes. The shared field table is in
-`packages/connectors/src/github/list-results.ts`. It keeps page metadata and
-omits bodies and descriptions. Tools that read one item, such as `issue_read`,
-return it in full.
+GitHub list and search tools return short items on both the native REST and hosted MCP routes. The shared field table is in `packages/connectors/src/github/list-results.ts`. It keeps page metadata and leaves out bodies and descriptions. Tools that read one item, such as `issue_read`, return it in full. The hosted `list_issue_types` and `list_issue_fields` also return their definitions in full, because no tool reads a single one.
 
 The runtime identity for an issue run names the agent owner as `userId`. `IssueRunSubAgent.resolveMcpIdentity` in `packages/agent-runtime/src/issue-run-sub-agent.ts` reads `schema.agent.ownerUserId` for the run's agent. The triggering member is never part of that identity. When Abiola comments on or assigns an issue, the run still acts as the agent and its owner.
 

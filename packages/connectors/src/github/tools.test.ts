@@ -170,6 +170,8 @@ describe('GitHub App tool surface', () => {
         number: 18,
         title: 'Found PR',
         user: { login: 'octocat' },
+        labels: [],
+        assignees: [{ login: 'hubot' }],
         pull_request: { merged_at: '2026-01-01T00:00:00Z' },
         body: 'large body',
       },
@@ -179,7 +181,7 @@ describe('GitHub App tool surface', () => {
         merged_at: '2026-01-01T00:00:00Z',
         user: 'octocat',
         labels: [],
-        assignees: [],
+        assignees: ['hubot'],
       },
     ],
     [
@@ -202,7 +204,13 @@ describe('GitHub App tool surface', () => {
     ],
     [
       'search_issues',
-      { number: 20, title: 'Issue PR', pull_request: { url: 'x' } },
+      {
+        number: 20,
+        title: 'Issue PR',
+        labels: [],
+        assignees: [],
+        pull_request: { url: 'x' },
+      },
       {
         number: 20,
         title: 'Issue PR',

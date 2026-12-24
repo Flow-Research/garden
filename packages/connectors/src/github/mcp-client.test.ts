@@ -128,8 +128,6 @@ describe('GitHub hosted MCP short list results', () => {
         number: 5,
         title: 'Found PR',
         user: 'octocat',
-        labels: [],
-        assignees: [],
         merged_at: 'today',
       },
     ],
@@ -373,6 +371,25 @@ describe('GitHub hosted MCP short list results', () => {
       content: [{ type: 'text', text: JSON.stringify(short) }],
       structuredContent: { method: 'list_workflow_jobs', ...short },
     })
+  })
+
+  it('keeps the text of a single file in the structured copy', async () => {
+    // GitHub sends a folder as a bare array and a file as `{ content: [...] }`.
+    const content = [
+      { type: 'text', text: 'successfully downloaded text file' },
+      { type: 'resource', resource: { uri: 'repo://a/b.ts', text: 'source' } },
+    ]
+    const file = { content, structuredContent: { content } }
+    expect(await callHosted('get_file_contents', file)).toEqual(file)
+  })
+
+  it('does not report labels as empty when the agent did not request them', async () => {
+    const items = [{ number: 3, title: 'Only two fields' }]
+    expect(
+      await callHosted('list_pull_requests', {
+        content: [{ type: 'text', text: JSON.stringify(items) }],
+      }),
+    ).toEqual({ content: [{ type: 'text', text: JSON.stringify(items) }] })
   })
 
   it('keeps hosted errors, non-JSON text, and a single file unchanged', async () => {
