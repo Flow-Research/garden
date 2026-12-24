@@ -96,8 +96,8 @@ type PageResult =
 
 const syncFailed = 'Calendar sync failed after Workflow retries.'
 const reconnectRequired = 'Google Calendar needs reconnecting.'
-// Each missing event needs its own Google read, so a step handles fewer of
-// them than the 250 events in a listed page.
+// Each missing event needs its own Google read on top of its write, so a step
+// handles no more of them than a listed page holds (`calendarPageSize`).
 const missingEventsPerStep = 50
 
 type NotesMember = { id: string; name: string; email: string }
@@ -170,6 +170,20 @@ function notesPageKeys(
 function startsBeforeWindow(event: GoogleCalendarEvent, windowStart: Date) {
   const start = event.start?.dateTime ?? event.start?.date
   return start !== undefined && Date.parse(start) < windowStart.getTime()
+}
+
+/**
+ * Google expands repeating events years ahead, and writing each one costs
+ * Brain and database subrequests. Listing still reads every page so the sync
+ * token stays complete; only writes stop at this horizon. When an event
+ * changes later, such as Gemini attaching notes after it happens, Google sends
+ * it again and it is written then.
+ */
+const writeHorizonMs = 30 * 86_400_000
+
+function startsAfterHorizon(event: GoogleCalendarEvent, now: number) {
+  const start = event.start?.dateTime ?? event.start?.date
+  return start !== undefined && Date.parse(start) > now + writeHorizonMs
 }
 
 /** Reconciles one member's Calendar into Brain using a durable step for each page. */
@@ -933,12 +947,18 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     events: readonly GoogleCalendarEvent[],
   ): Promise<'processed' | 'superseded'> {
     if (!(await calendarCursorMatches(db, owner, cursor))) return 'superseded'
+    const now = Date.now()
     const early = events.filter((event) =>
       startsBeforeWindow(event, cursor.windowStart),
     )
+    const late = events.filter((event) => startsAfterHorizon(event, now))
+    // Far-future events are never rewritten, even when an earlier run linked
+    // them. Cancelling a linked one costs one write, so it still happens.
+    const lateCancelled = late.filter((event) => event.status === 'cancelled')
+    const checked = [...early, ...lateCancelled]
     const link = schema.calendarEventLink
     const linked =
-      early.length === 0
+      checked.length === 0
         ? []
         : await db
             .select({ id: link.googleEventId })
@@ -950,13 +970,21 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                 eq(link.calendarKey, cursor.calendarKey),
                 inArray(
                   link.googleEventId,
-                  early.map(({ id }) => id),
+                  checked.map(({ id }) => id),
                 ),
               ),
             )
     // The window limits imports. Known Meetings still need their changes applied.
-    const skipped = new Set(early.map(({ id }) => id))
+    const skipped = new Set(checked.map(({ id }) => id))
     for (const { id } of linked) skipped.delete(id)
+    // Beyond the horizon only a cancellation of a linked event is written.
+    const beyondHorizon = new Set(
+      late
+        .filter(
+          (event) => event.status !== 'cancelled' || skipped.has(event.id),
+        )
+        .map(({ id }) => id),
+    )
     const membersByEmail = new Map(
       members.map((member) => [member.email.toLowerCase(), member]),
     )
@@ -967,6 +995,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       Effect.gen(function* () {
         const brain = yield* Brain
         for (const event of events) {
+          if (beyondHorizon.has(event.id)) continue
           if (event.status !== 'cancelled' && skipped.has(event.id)) continue
           const plan = planMeeting(event, owner.userId, membersByEmail)
           const nearMissMetrics = calendarNotesAttachmentNearMissMetrics(event)

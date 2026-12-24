@@ -111,7 +111,7 @@ describe('Google Calendar reader', () => {
     expect(executor.execute).toHaveBeenCalledExactlyOnceWith(list.address, {
       calendarId,
       singleEvents: true,
-      maxResults: 250,
+      maxResults: 50,
       timeMin: windowStart,
     })
   })
@@ -157,7 +157,7 @@ describe('Google Calendar reader', () => {
     expect(executor.execute).toHaveBeenCalledExactlyOnceWith(list.address, {
       calendarId,
       singleEvents: true,
-      maxResults: 250,
+      maxResults: 50,
       pageToken: 'second',
       syncToken: 'old',
     })
