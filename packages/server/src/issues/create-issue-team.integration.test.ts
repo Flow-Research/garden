@@ -406,9 +406,10 @@ describe('createIssue Team rules (integration)', () => {
       const result = await createTask({
         workspaceId: s.workspaceId,
         createdBy: s.memberId,
-      })
-      await testDb.pool.query(
-        'alter table organization rename column issue_prefix_hidden to issue_prefix',
+      }).finally(() =>
+        testDb.pool.query(
+          'alter table organization rename column issue_prefix_hidden to issue_prefix',
+        ),
       )
 
       expect(result.isErr() && result.error.code).toBe('db_error')
