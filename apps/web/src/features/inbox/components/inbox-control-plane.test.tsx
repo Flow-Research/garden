@@ -248,6 +248,42 @@ describe('decision review card', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
+  it('shows Retry on the open card when publishing fails after approval', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const approved = {
+      approvedBy: 'Ada Williams',
+      approvedAt: '2026-12-21T13:30:00.000Z',
+    }
+    mocks.getDecision
+      .mockResolvedValueOnce(decision())
+      .mockResolvedValueOnce(
+        decision({ publishStatus: 'pending', ...approved }),
+      )
+      .mockResolvedValue(decision({ publishStatus: 'failed', ...approved }))
+    mocks.resolve.mockResolvedValue({
+      ok: true,
+      status: 'approved_pending_publish',
+    })
+
+    renderDecision()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByText('Saving decision…')).toBeTruthy()
+
+    await vi.advanceTimersByTimeAsync(15_000)
+
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(
+      screen.getByText(
+        "Couldn't save decision. Retry with the same approved version.",
+      ),
+    ).toBeTruthy()
+    const calls = mocks.getDecision.mock.calls.length
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(mocks.getDecision.mock.calls.length).toBe(calls)
+    vi.useRealTimers()
+  })
+
   it('shows the publish failure and retries the same approved version', async () => {
     mocks.getDecision.mockResolvedValue(
       decision({

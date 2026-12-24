@@ -56,6 +56,10 @@ export function decisionProposalOptions(item: InboxItem, proposalId: string) {
       proposalId,
     ],
     queryFn: ({ signal }) => api.getDecisionProposal(proposalId, signal),
+    // The publisher settles an approval in the background; an open card
+    // follows it until it is published or failed.
+    refetchInterval: (query) =>
+      query.state.data?.publishStatus === 'pending' ? INBOX_REFRESH_MS : false,
     staleTime: INBOX_REFRESH_MS,
     gcTime: INBOX_REFRESH_MS,
     retry: false,
