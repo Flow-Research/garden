@@ -60,14 +60,19 @@ Older planning documents used `ask_always`, `ask_on_risky`, and `never_ask`. Tho
 
 What changes when a tool's exposure changes:
 
-| Change                             | Grants                                                       | Open requests                 | Capability row |
+| Change                             | Tool grants (`permission_grant`)                             | Open requests                 | Capability row |
 | ---------------------------------- | ------------------------------------------------------------ | ----------------------------- | -------------- |
 | Risk class rises                   | Grants looser than the new default are reset to that default | Approved reusable ones expire | Kept           |
 | Risk class drops                   | Kept                                                         | Kept                          | Kept           |
 | Tool disappears from the connector | Revoked for this workspace's agents                          | Pending ones expire           | Kept           |
+| Discovery returns no tools         | Kept                                                         | Kept                          | Kept           |
 | Connection or integration removed  | Revoked for this workspace's agents                          | Pending ones expire           | Kept           |
 
-A reusable approval is honoured only while its `expiresAt` is in the future, and a pending request whose `expiresAt` has passed can no longer be approved. Capabilities are a global catalogue, so a risk rise resets every workspace's grants for the affected tools; removal and tool-disappearance cleanup only touch agents in the workspace that owns the connection.
+An empty discovery result is treated as a failed discovery, not as every tool disappearing. Sync logs `capability_sync.empty_prune_refused` and changes nothing.
+
+Sync never deletes `connection_grant` rows, so an agent's connection-level trust survives a removed connection and applies again after a reconnect. When a tool's risk rises, sync adds a stricter tool grant for each agent whose connection grant is looser, because a tool grant wins over a connection grant. Removing a personal account revokes tool grants only for agents owned by that member.
+
+An approval without an `expiresAt` can be reused inside the 60-second reuse window. One with an `expiresAt` stops being reusable when that time passes, even inside the window. A pending request whose `expiresAt` has passed can no longer be approved. Capabilities are a global catalogue, so a risk rise resets every workspace's grants for the affected tools; removal and tool-disappearance cleanup only touch agents in the workspace that owns the connection.
 
 ## The runtime turns trust levels into approvals
 
@@ -75,10 +80,10 @@ A reusable approval is honoured only while its `expiresAt` is in the future, and
 
 Executor tool calls are resolved to their connector first and checked the same way. The preflight check fails closed:
 
-- **Unregistered Executor slugs** require approval — no tool runs without a Garden connector mapping. Their shared catalog row is generic; the exact connector and tool names stay in the scoped permission request.
+- **Unregistered Executor slugs** require approval, whatever grants exist. An approved call runs without a Garden connector mapping. Their shared catalog row is generic; the exact connector and tool names stay in the scoped permission request.
 - **Missing capability rows** at call time require approval — a tool added after sync or from an unregistered source cannot run silently.
 - **Unparsed code references** (bracket/destructured/mixed calls the regex parser misses) require approval — the parser is not the enforcement boundary.
-- **Mixed calls** resume only after every approval for their outer tool-call ID is settled; one decision cannot release another pending capability action.
+- **Mixed calls** resume only after every approval for their outer tool-call ID is settled; one decision cannot release another pending capability action. One denial or one expired request settles the whole call as not approved. A chat card that groups identical calls records a decision for each call.
 - **Executor admin tools** (`policies.create`, `policies.update`, `policies.remove`) carry SDK `annotations.requiresApproval` and are gated through the same pause/resume mechanism.
 
 The model cannot self-approve an Executor tool pause. `ExecutorMcpSession.forwardModelResumeToOwner` returns `execution_forbidden`, and the model-facing `resume` tool never accepts an `action` or `content`. Chat message consent does not count. Garden does not yet serve the browser approval page that would record a human decision, so an Executor-level pause fails closed with `user_approval_unavailable` and the paused action does not run. The host declines consecutive pauses through the resume lifecycle; if a fourth pause remains, it is handed to the host's configured pause-cleanup lifecycle instead of being orphaned. Garden's own approval cards above are unaffected.

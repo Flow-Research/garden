@@ -158,6 +158,8 @@ export function resolveToolApproval(args: {
   permissionRequestId?: string
 }): Promise<{
   toolCallIds?: unknown[]
+  deniedToolCallIds?: unknown[]
+  pendingToolCallIds?: unknown[]
   settledToolCalls?: unknown[]
   expiredToolCallIds?: unknown[]
 }> {

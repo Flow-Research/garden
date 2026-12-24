@@ -112,20 +112,8 @@ describe('useToolApprovals', () => {
     expect(continueAfterGardenApproval).toHaveBeenCalledTimes(1)
   })
 
-  it('answers a concurrently settled call with the stored decision', async () => {
-    // Another approver denied call-2 while this click approved the group.
-    mocks.resolveToolApproval.mockResolvedValue({
-      toolCallIds: ['call-1'],
-      deniedToolCallIds: [],
-      pendingToolCallIds: [],
-      settledToolCalls: [{ approved: false, toolCallId: 'call-2' }],
-      expiredToolCallIds: [],
-    })
+  function renderGroupedApprovals() {
     const addToolApprovalResponse = vi.fn()
-    const grouped = {
-      approvalIds: ['approval-1', 'approval-2'],
-      toolCallIds: ['call-1', 'call-2'],
-    } as ApprovalGroup
     const { result } = renderHook(
       () =>
         useToolApprovals({
@@ -136,19 +124,86 @@ describe('useToolApprovals', () => {
         }),
       { wrapper },
     )
+    return { addToolApprovalResponse, result }
+  }
+
+  const GROUPED = {
+    approvalIds: ['approval-1', 'approval-2'],
+    toolCallIds: ['call-1', 'call-2'],
+  } as ApprovalGroup
+  const EMPTY_OUTCOME = {
+    toolCallIds: [],
+    deniedToolCallIds: [],
+    pendingToolCallIds: [],
+    settledToolCalls: [],
+    expiredToolCallIds: [],
+  }
+
+  it('records a decision for every call in a group', async () => {
+    mocks.resolveToolApproval.mockImplementation(
+      async ({ toolCallId }: { toolCallId: string }) => ({
+        ...EMPTY_OUTCOME,
+        toolCallIds: [toolCallId],
+      }),
+    )
+    const { addToolApprovalResponse, result } = renderGroupedApprovals()
 
     await act(async () => {
-      await result.current.handleResolveToolApproval(grouped, true)
+      await result.current.handleResolveToolApproval(GROUPED, true)
     })
 
-    expect(addToolApprovalResponse).toHaveBeenCalledWith({
-      id: 'approval-1',
-      approved: true,
+    expect(
+      mocks.resolveToolApproval.mock.calls.map(([args]) => args.toolCallId),
+    ).toEqual(['call-1', 'call-2'])
+    expect(addToolApprovalResponse.mock.calls).toEqual([
+      [{ id: 'approval-1', approved: true }],
+      [{ id: 'approval-2', approved: true }],
+    ])
+    expect(result.current.resolvedApprovalIds).toEqual(GROUPED.approvalIds)
+  })
+
+  it('answers a concurrently settled call with the stored decision', async () => {
+    // Another approver denied call-2 while this click approved the group.
+    mocks.resolveToolApproval.mockImplementation(
+      async ({ toolCallId }: { toolCallId: string }) =>
+        toolCallId === 'call-1'
+          ? { ...EMPTY_OUTCOME, toolCallIds: ['call-1'] }
+          : {
+              ...EMPTY_OUTCOME,
+              settledToolCalls: [{ approved: false, toolCallId: 'call-2' }],
+            },
+    )
+    const { addToolApprovalResponse, result } = renderGroupedApprovals()
+
+    await act(async () => {
+      await result.current.handleResolveToolApproval(GROUPED, true)
     })
-    expect(addToolApprovalResponse).toHaveBeenCalledWith({
-      id: 'approval-2',
-      approved: false,
+
+    expect(addToolApprovalResponse.mock.calls).toEqual([
+      [{ id: 'approval-1', approved: true }],
+      [{ id: 'approval-2', approved: false }],
+    ])
+  })
+
+  it('keeps the card for a grouped call that failed to record', async () => {
+    mocks.resolveToolApproval.mockImplementation(
+      async ({ toolCallId }: { toolCallId: string }) => {
+        if (toolCallId === 'call-2') throw new Error('Network down')
+        return { ...EMPTY_OUTCOME, toolCallIds: [toolCallId] }
+      },
+    )
+    const { addToolApprovalResponse, result } = renderGroupedApprovals()
+
+    await act(async () => {
+      await result.current.handleResolveToolApproval(GROUPED, true)
     })
+
+    expect(addToolApprovalResponse.mock.calls).toEqual([
+      [{ id: 'approval-1', approved: true }],
+    ])
+    expect(result.current.resolvedApprovalIds).toEqual(['approval-1'])
+    expect(result.current.resolvingToolCallIds).toEqual([])
+    expect(result.current.approvalError).toBe('Network down')
   })
 
   it('does not answer a call while another capability approval is pending', async () => {
