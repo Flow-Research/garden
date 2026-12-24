@@ -1,4 +1,8 @@
+import { lockNotesFile } from '@garden/db/runtime'
+export { lockNotesFile } from '@garden/db/runtime'
 import {
+  brainPublishJob,
+  brainWriteProposal,
   meetingApproval as approval,
   meetingNotes,
   calendarMeeting,
@@ -9,6 +13,7 @@ import {
   desc,
   eq,
   exists,
+  inArray,
   isNotNull,
   isNull,
   ne,
@@ -32,22 +37,16 @@ export type MeetingNotesChange = {
   fileKey: `gdrive:${string}`
   meetingKeys: readonly string[]
 } & (
-  | ({ change: 'saved' } & NotesVersion)
+  | ({
+      change: 'saved'
+      /** Brain revision written by this save. */
+      revision: string
+    } & NotesVersion)
+  | { change: 'revised'; revision: string }
   | { change: 'detached' | 'deleted'; modifiedTime?: never }
 )
 
 type Handler = (tx: Transaction, event: MeetingNotesChange) => Promise<void>
-
-/** Serializes version decisions even before the first approval row exists. */
-export async function lockNotesFile(
-  tx: Transaction,
-  workspaceId: string,
-  fileId: string,
-) {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.meeting-notes', workspaceId, fileId])}, 0))`,
-  )
-}
 
 /**
  * Locks several files in code-unit order. Two transactions that take the same
@@ -147,6 +146,56 @@ const publishedParents = (
       ),
     )
 
+/** Calendar may have committed a restriction before Helix reflects it. */
+export async function currentDecisionAudience(
+  db: Db,
+  workspaceId: string,
+  fileId: string,
+  meetingKey: string,
+  audience: readonly string[] | 'snapshot',
+) {
+  if (audience === 'snapshot') {
+    const [parent] = await publishedParents(
+      db,
+      workspaceId,
+      meetingKey,
+      fileId,
+    ).limit(1)
+    return parent !== undefined
+  }
+  const parents = await db
+    .select({
+      key: meetingNotes.meetingKey,
+      attendees: calendarMeeting.attendeeUserIds,
+      pending: calendarMeeting.pendingUserIds,
+    })
+    .from(meetingNotes)
+    .leftJoin(
+      calendarMeeting,
+      and(
+        eq(calendarMeeting.workspaceId, meetingNotes.workspaceId),
+        eq(calendarMeeting.meetingKey, meetingNotes.meetingKey),
+      ),
+    )
+    .where(
+      and(
+        eq(meetingNotes.workspaceId, workspaceId),
+        eq(meetingNotes.fileId, fileId),
+        eq(meetingNotes.detaching, false),
+      ),
+    )
+  return (
+    parents.some((parent) => parent.key === meetingKey) &&
+    parents.every(({ attendees, pending }) =>
+      audience.every(
+        (id) =>
+          (attendees ?? pending)?.includes(id) &&
+          (pending === null || pending.includes(id)),
+      ),
+    )
+  )
+}
+
 /** Only a published decision on a current attachment widens a Meeting. */
 export const publishedAttachment = (db: Db, workspaceId: string, key: string) =>
   exists(publishedParents(db, workspaceId, key)).mapWith(Boolean)
@@ -227,9 +276,104 @@ const latestReview = (tx: Transaction, workspaceId: string, fileId: string) =>
     .orderBy(desc(approval.modifiedTime), desc(approval.seq))
     .limit(1)
 
+const supersededProposals = (
+  workspaceId: string,
+  fileKey: string,
+  revision: string | undefined,
+) =>
+  and(
+    eq(brainWriteProposal.workspaceId, workspaceId),
+    eq(brainWriteProposal.sourceDocumentKey, fileKey),
+    or(
+      eq(brainWriteProposal.status, 'pending'),
+      and(
+        eq(brainWriteProposal.status, 'approved'),
+        inArray(brainWriteProposal.publishStatus, ['pending', 'failed']),
+      ),
+    ),
+    revision !== undefined
+      ? or(
+          isNull(brainWriteProposal.sourceDocumentRevision),
+          ne(brainWriteProposal.sourceDocumentRevision, revision),
+        )
+      : undefined,
+  )
+
+/** Lists the source revisions that a checkpoint would retire, in stable order. */
+export const conflictingProposalRevisions = (
+  db: Db,
+  workspaceId: string,
+  fileKey: string,
+  revision: string,
+) =>
+  db
+    .selectDistinct({ revision: brainWriteProposal.sourceDocumentRevision })
+    .from(brainWriteProposal)
+    .where(supersededProposals(workspaceId, fileKey, revision))
+    .orderBy(brainWriteProposal.sourceDocumentRevision)
+
+/** Retires reviews and unfinished publications under the source file lock. */
+export async function retireDecisionProposals(
+  tx: Transaction,
+  workspaceId: string,
+  fileKey: string,
+  revision: string | undefined,
+  meetingId?: string,
+) {
+  const retired = await tx
+    .update(brainWriteProposal)
+    .set({
+      status: 'superseded',
+      publishStatus: sql`case when ${brainWriteProposal.status} = 'approved'
+        then 'failed' else ${brainWriteProposal.publishStatus} end`,
+    })
+    .where(
+      and(
+        supersededProposals(workspaceId, fileKey, revision),
+        meetingId
+          ? eq(brainWriteProposal.sourceMeetingItemId, meetingId)
+          : undefined,
+      ),
+    )
+    .returning({ id: brainWriteProposal.id })
+  if (retired.length > 0)
+    await tx
+      .update(brainPublishJob)
+      .set({
+        // An attempted job can still need read-only confirmation from Brain.
+        status: sql`case when ${brainPublishJob.attempts} > 0 then 'pending' else 'failed' end`,
+        nextAttemptAt: sql`now()`,
+        lastError: 'Decision or source unavailable',
+        leaseToken: null,
+        leaseUntil: null,
+      })
+      .where(
+        and(
+          eq(brainPublishJob.workspaceId, workspaceId),
+          inArray(
+            brainPublishJob.proposalId,
+            retired.map((row) => row.id),
+          ),
+          eq(brainPublishJob.status, 'pending'),
+        ),
+      )
+}
+
 const reviewChange: Handler = async (tx, event) => {
   const { workspaceId, meetingKeys } = event
   const fileId = event.fileKey.slice('gdrive:'.length)
+  // The initial detach already retired this parent under the file lock.
+  // Other parents can have new approvals for the reconciled revision.
+  if (event.change === 'detached') return
+  await retireDecisionProposals(
+    tx,
+    workspaceId,
+    event.fileKey,
+    'revision' in event ? event.revision : undefined,
+  )
+  // An access rewrite changes the Brain revision without introducing a
+  // Drive version for the meeting-sharing review.
+  if (event.change === 'revised') return
   if (event.change !== 'saved') {
     // `leavePendingReview` already moved the request off a detached Meeting.
     // A later import can recreate the Document with other text at the same

@@ -254,6 +254,79 @@ describe('createBrainTools', () => {
     })
   })
 
+  it('pages long neighborhood bodies with bodyOffset metadata', async () => {
+    const body = `${'a'.repeat(4_000)}tail`
+    const brain: BrainToolOperations = {
+      read: () => Effect.die('unused read'),
+      ensureIndexes: () => Effect.void,
+      search: () => Effect.succeed([]),
+      addText: () => Effect.die('unused addText'),
+      updateItemMetadata: () => Effect.die('unused updateItemMetadata'),
+      observeMention: () => Effect.die('unused observeMention'),
+      linkItems: () => Effect.die('unused linkItems'),
+      neighborhood: () =>
+        Effect.succeed({
+          items: [
+            {
+              id: ItemId.make('7'),
+              tenantId: WorkspaceId.make('workspace-1'),
+              kind: Kind.make('note'),
+              label: 'Long meeting notes',
+              indexed: true,
+              origin: {
+                actor: { _tag: 'Human', userId: 'user-1' },
+                at: DateTime.makeUnsafe(new Date('2026-01-01T00:00:00Z')),
+              },
+              body,
+            },
+          ],
+          edges: [],
+        }),
+    }
+    const tools = createBrainTools({
+      env: {},
+      ai: { run: async () => ({ data: [] }) },
+      files: { get: async () => null },
+      getContext: () => ({
+        workspaceId: 'workspace-1',
+        agentId: 'agent-1',
+        runId: 'run-1',
+        userId: 'user-1',
+      }),
+      brain,
+    })
+
+    const first = (await execute(tools.brain_neighborhood, {
+      itemId: '7',
+    })) as {
+      ok: boolean
+      items: Array<Record<string, unknown>>
+    }
+    expect(first).toMatchObject({ ok: true })
+    expect(first.items[0]).toMatchObject({
+      id: ItemId.make('7'),
+      body: body.slice(0, 4_000),
+      bodyOffset: 0,
+      bodyLength: body.length,
+      nextBodyOffset: 4_000,
+    })
+
+    const second = (await execute(tools.brain_neighborhood, {
+      itemId: '7',
+      bodyOffset: 4_000,
+    })) as {
+      ok: boolean
+      items: Array<Record<string, unknown>>
+    }
+    expect(second).toMatchObject({ ok: true })
+    expect(second.items[0]).toMatchObject({
+      body: 'tail',
+      bodyOffset: 4_000,
+      bodyLength: body.length,
+    })
+    expect(second.items[0]).not.toHaveProperty('nextBodyOffset')
+  })
+
   it('round-trips an agent-invented free-text kind through add_to_brain', async () => {
     let receivedKind: Kind | undefined
     const brain: BrainToolOperations = {

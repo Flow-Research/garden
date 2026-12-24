@@ -27,6 +27,7 @@ import { mcpRuntimeConfig } from './mcp-runtime-config'
 import { RunSubAgentBase } from './run-sub-agent-base'
 import { RuntimeMcpController } from './runtime-mcp-controller'
 
+vi.mock('cloudflare:workers', () => ({ WorkflowEntrypoint: class {} }))
 vi.mock('@cloudflare/think', () => ({
   Think: class {},
   defaultContextOverflowClassifier: () => false,

@@ -3,7 +3,7 @@ title: The run engine pairs Think submissions with Cloudflare Workflows
 description: How Garden turns an issue_run or automation_run row into a durable, resumable, cancellable Think agent loop, and which work does not belong there.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-23
 ---
 
 Garden runs two product surfaces, issues and automations, through one durable executor. The engine turns an `issue_run` or `automation_run` row into a Think agent loop that survives Durable Object eviction, waits for people, and stops when cancelled.
@@ -13,7 +13,7 @@ Garden runs two product surfaces, issues and automations, through one durable ex
 The engine has three parts:
 
 - **Think** (`@cloudflare/think`) is the agent loop. It owns messages, tool calls, streaming, and a durable submission ledger: `submitMessages()`, `inspectSubmission()`, `onSubmissionStatus()`, and `cancelSubmission()`.
-- **`RunWorkflow`** in `packages/agent-runtime/src/run-workflow.ts` extends `AgentWorkflow` from `agents/workflows`. There is one Workflow instance per run, and the instance id is the run id.
+- **`RunWorkflow`** in `packages/agent-runtime/src/run-workflow.ts` is the Workflow that Cloudflare starts. It runs `RunTurnsWorkflow`, which extends `AgentWorkflow` from `agents/workflows` and holds the turn loop. There is one Workflow instance per run, and the instance id is the run id.
 - **`AgentDO`** in `packages/agent-runtime/src/agent-do.ts` is the parent Durable Object. It hosts one Think facet per run (`IssueRunSubAgent` or `AutomationRunSubAgent`) and exposes the RPC methods the Workflow calls.
 
 The Workflow owns durability: retries, durable waits, resume, cancel, and terminal bookkeeping. The facet owns live state: tools, MCP connections, and streaming. Neither owns both. That split is the main design choice, and every rule on this page protects it.
@@ -39,9 +39,16 @@ A run moves through these steps:
 
 9. **Hit the cap.** After 200 turns with no end, the Workflow reports `max_turns_exceeded`.
 
+10. **Close a crash.** `RunWorkflow` wraps the turn loop, `RunTurnsWorkflow`. When a step uses up its retries, or the SDK cannot reach the agent before the loop starts, the Workflow of an automation run marks the row `failed` through `failAutomationRun` in a last step, `run-failed`. That step writes to Postgres and does not call `AgentDO`, which may be what crashed. The Workflow then throws the original error, so the instance ends as errored. Issue runs do not have this step yet ([known gaps](../../reference/known-gaps.md)).
+
 ## Failure data stays typed at each boundary
 
 Issue-run callers pass a `RunFailure` to `forceCloseFailed` and `failRunTurn`. The issue ledger stores the cause code in `issue_run.error` and the public failure in the event payload as `{ failure: PublicRunFailure }`. Raw runtime text stays in server logs. `toIssueRun` parses legacy row values and returns `failure: PublicRunFailure | null`; old unknown text becomes `unknown` copy. A `mark_blocked` resolution returns its agent-authored `blocked_reason` separately and does not create a failure.
+
+Tool-finished timeline entries can record result size. Automation traces use
+`resultChars`; issue event payloads use `result_chars`. Each value is the
+serialized result's character count. The timeline stores no result content.
+When JSON serialization fails, the size field is omitted.
 
 ## Token budget
 

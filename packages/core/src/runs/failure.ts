@@ -5,6 +5,7 @@ import type { ConnectorError } from '../connectors/errors'
 /** Closed list of user-visible issue run failure causes. */
 export const RUN_FAILURE_CAUSES = [
   'subrequest_limit',
+  'memory_limit',
   'output_cap_reached',
   'run_token_budget_exceeded',
   'model_unavailable',
@@ -107,6 +108,12 @@ export class RunFailureParseError extends TaggedError('RunFailureParseError')<{
 
 /** Defines the approved cause copy and action for each failure. */
 export const RUN_FAILURE_DEFINITIONS = {
+  memory_limit: {
+    category: 'platform_limit',
+    retryable: true,
+    title: 'The run used too much memory and was stopped.',
+    nextStep: 'Try again. If it keeps happening, tell your workspace admin.',
+  },
   subrequest_limit: {
     category: 'platform_limit',
     retryable: true,
