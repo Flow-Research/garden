@@ -374,21 +374,31 @@ const reviewChange: Handler = async (tx, event) => {
     event.fileKey,
     'revision' in event ? event.revision : undefined,
   )
-  if (event.change === 'revised') {
-    const [current] = await latestReview(tx, workspaceId, fileId)
-    if (current)
-      await tx
-        .update(meetingExtraction)
-        .set({ state: 'resubmit', failureReason: null, updatedAt: new Date() })
-        .where(
-          and(
-            eq(meetingExtraction.workspaceId, workspaceId),
-            eq(meetingExtraction.fileId, fileId),
-            eq(meetingExtraction.contentHash, current.contentHash),
-            eq(meetingExtraction.state, 'submitted'),
-          ),
-        )
-  }
+  // Retiring pending cards reschedules saved findings for the same text:
+  // an audience-only revision, a new Drive version with identical text, or
+  // an edit back to earlier text. A new hash gets its own row below.
+  const contentHash =
+    event.change === 'saved'
+      ? event.contentHash
+      : event.change === 'revised'
+        ? (await latestReview(tx, workspaceId, fileId))[0]?.contentHash
+        : undefined
+  if (contentHash)
+    await tx
+      .update(meetingExtraction)
+      .set({
+        state: sql`case when ${meetingExtraction.state} = 'queued' then 'queued' else 'resubmit' end`,
+        failureReason: null,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(meetingExtraction.workspaceId, workspaceId),
+          eq(meetingExtraction.fileId, fileId),
+          eq(meetingExtraction.contentHash, contentHash),
+          inArray(meetingExtraction.state, ['queued', 'resubmit', 'submitted']),
+        ),
+      )
   // An access rewrite changes the Brain revision without introducing a
   // Drive version for the meeting-sharing review.
   if (event.change === 'revised') return

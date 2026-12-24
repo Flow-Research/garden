@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 import {
   submitMeetingProposal,
@@ -45,11 +45,31 @@ export async function processMeetingExtraction(input: {
     .where(eq(meetingExtraction.id, input.row.id))
     .limit(1)
   const row = latestRow ?? input.row
-  const skipDocument = async (reason: string) => {
-    await db
+  // A notes change can reschedule this row while the step runs. Each write
+  // applies only if nothing else touched the row since our last write, so a
+  // reschedule is never overwritten. Postgres keeps microseconds; Date keeps ms.
+  let fence = row.updatedAt
+  const write = async (
+    values: Partial<
+      Pick<Row, 'state' | 'findings' | 'attempts' | 'failureReason'>
+    >,
+  ) => {
+    const updatedAt = new Date()
+    const written = await db
       .update(meetingExtraction)
-      .set({ state: 'submitted', failureReason: reason, updatedAt: new Date() })
-      .where(eq(meetingExtraction.id, row.id))
+      .set({ ...values, updatedAt })
+      .where(
+        and(
+          eq(meetingExtraction.id, row.id),
+          sql`date_trunc('milliseconds', ${meetingExtraction.updatedAt}) = ${fence}`,
+        ),
+      )
+      .returning({ id: meetingExtraction.id })
+    if (written.length > 0) fence = updatedAt
+    return written.length > 0
+  }
+  const skipDocument = async (reason: string) => {
+    await write({ state: 'submitted', failureReason: reason })
     return { skipped: reason }
   }
   const attachments = await db
@@ -81,19 +101,18 @@ export async function processMeetingExtraction(input: {
     const generated = await extractMeetingNotes(notesBody, env)
     if (generated.isErr()) {
       const transient = generated.error.reason === 'provider_error'
-      await db
-        .update(meetingExtraction)
-        .set({
-          state: transient ? 'queued' : 'failed',
-          attempts: row.attempts + 1,
-          failureReason: generated.error.reason,
-          updatedAt: new Date(),
-        })
-        .where(eq(meetingExtraction.id, row.id))
+      await write({
+        state: transient ? 'queued' : 'failed',
+        attempts: row.attempts + 1,
+        failureReason: generated.error.reason,
+      })
       if (transient) throw generated.error
       return { failed: generated.error.reason }
     }
     findings = generated.value
+    // Findings belong to this text hash whatever else changed, so this write
+    // is unfenced. 'resubmit' is always correct once findings exist.
+    const savedAt = new Date()
     await db
       .update(meetingExtraction)
       .set({
@@ -101,9 +120,10 @@ export async function processMeetingExtraction(input: {
         findings,
         attempts: row.attempts + 1,
         failureReason: null,
-        updatedAt: new Date(),
+        updatedAt: savedAt,
       })
       .where(eq(meetingExtraction.id, row.id))
+    fence = savedAt
   }
 
   const resolved = await resolveMeetingExtraction({
@@ -158,7 +178,14 @@ export async function processMeetingExtraction(input: {
         eq(brainWriteProposal.workspaceId, workspaceId),
         eq(brainWriteProposal.sourceDocumentKey, `gdrive:${row.fileId}`),
         eq(brainWriteProposal.proposalType, 'decision'),
-        inArray(brainWriteProposal.status, ['approved', 'rejected']),
+        or(
+          inArray(brainWriteProposal.status, ['approved', 'rejected']),
+          // A notes edit supersedes an approval whose publication is unfinished.
+          and(
+            eq(brainWriteProposal.status, 'superseded'),
+            isNotNull(brainWriteProposal.decidedAt),
+          ),
+        ),
       ),
     )
 
@@ -271,28 +298,23 @@ export async function processMeetingExtraction(input: {
     })
     if (result.isErr()) {
       if (result.error.reason === 'unavailable') throw result.error
-      await db
-        .update(meetingExtraction)
-        .set({
-          state: 'refused',
-          failureReason: result.error.reason,
-          updatedAt: new Date(),
-        })
-        .where(eq(meetingExtraction.id, row.id))
+      // Text changes are caught above by the content hash. A revision that
+      // moved mid-step is retried; an unchanged revision is a real refusal.
+      if (result.error.reason === 'stale') {
+        const current = await Effect.runPromise(
+          readNotesDocument(brain, workspace, row.fileId),
+        )
+        if (current?.revision !== doc.revision) throw result.error
+      }
+      await write({ state: 'refused', failureReason: result.error.reason })
       return { failed: result.error.reason, submitted }
     }
     if (result.value.status === 'created') submitted += 1
     else skip('duplicate')
   }
 
-  await db
-    .update(meetingExtraction)
-    .set({
-      state: 'submitted',
-      failureReason: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(meetingExtraction.id, row.id))
+  if (!(await write({ state: 'submitted', failureReason: null })))
+    skip('changed_during_processing')
   logger.info('meeting_extraction.processed', {
     workspaceId,
     fileId: row.fileId,

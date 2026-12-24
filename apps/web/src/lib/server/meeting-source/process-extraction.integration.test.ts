@@ -10,6 +10,7 @@ import { HelixError } from '@garden/brain/errors'
 import { Kind, WorkspaceId } from '@garden/brain/domain'
 import { Brain } from '@garden/brain/services/brain'
 import { membersScope } from '@garden/brain/domain/scope'
+import type { BrainShape } from '@garden/brain/services/brain'
 import { and, eq } from 'drizzle-orm'
 import { DateTime, Effect, Layer } from 'effect'
 import {
@@ -649,6 +650,162 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(model).toHaveBeenCalledTimes(1)
     })
 
+    const firstRow = async (workspaceId: string) => {
+      const [row] = await database.db
+        .select()
+        .from(meetingExtraction)
+        .where(eq(meetingExtraction.workspaceId, workspaceId))
+        .orderBy(meetingExtraction.createdAt)
+      if (!row) throw new Error('Missing extraction row')
+      return row
+    }
+    // Runs `during` once, when processing reads the owner's Person item,
+    // which happens after findings are saved and before submission.
+    const brainWithHook = (
+      brain: BrainShape,
+      during: () => Promise<unknown>,
+    ): BrainShape => {
+      let fired = false
+      return {
+        ...brain,
+        readNoteByCanonicalKey: (args) =>
+          args.type === 'person' && !fired
+            ? Effect.flatMap(
+                Effect.promise(() => {
+                  fired = true
+                  return during()
+                }),
+                () => brain.readNoteByCanonicalKey(args),
+              )
+            : brain.readNoteByCanonicalKey(args),
+      }
+    }
+
+    it('reschedules saved findings when the notes return to earlier text', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await f.save({
+        text: 'Ada decided to keep notes private.',
+        modifiedTime: firstModifiedTime,
+      })
+      const first = await firstRow(f.workspaceId)
+      await processMeetingExtraction({
+        db: database.db,
+        brain: f.brain,
+        env: testEnv,
+        workspaceId: f.workspaceId,
+        row: first,
+      })
+      await f.save({
+        text: 'Ada decided to keep notes private. Draft line.',
+        modifiedTime: '2026-12-02T15:00:00Z',
+      })
+      await f.save({
+        text: 'Ada decided to keep notes private.',
+        modifiedTime: '2026-12-02T16:00:00Z',
+      })
+      const [back] = await database.db
+        .select()
+        .from(meetingExtraction)
+        .where(eq(meetingExtraction.id, first.id))
+      if (!back) throw new Error('Missing extraction row')
+      expect(back.state).toBe('resubmit')
+      await expect(
+        processMeetingExtraction({
+          db: database.db,
+          brain: f.brain,
+          env: testEnv,
+          workspaceId: f.workspaceId,
+          row: back,
+        }),
+      ).resolves.toMatchObject({ submitted: 1 })
+      expect(model).toHaveBeenCalledTimes(1)
+      const pending = await database.db
+        .select()
+        .from(brainWriteProposal)
+        .where(
+          and(
+            eq(brainWriteProposal.workspaceId, f.workspaceId),
+            eq(brainWriteProposal.status, 'pending'),
+          ),
+        )
+      expect(pending).toHaveLength(1)
+    })
+
+    it('keeps a row scheduled when a notes change reschedules it mid-step', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await f.save({
+        text: 'Ada decided to keep notes private.',
+        modifiedTime: firstModifiedTime,
+      })
+      const row = await firstRow(f.workspaceId)
+      const outcome = await processMeetingExtraction({
+        db: database.db,
+        brain: brainWithHook(f.brain, () =>
+          database.db
+            .update(meetingExtraction)
+            .set({ state: 'resubmit', updatedAt: new Date(Date.now() + 1000) })
+            .where(eq(meetingExtraction.id, row.id)),
+        ),
+        env: testEnv,
+        workspaceId: f.workspaceId,
+        row,
+      })
+      expect(outcome).toMatchObject({
+        skippedByReason: { changed_during_processing: 1 },
+      })
+      const [after] = await database.db
+        .select()
+        .from(meetingExtraction)
+        .where(eq(meetingExtraction.id, row.id))
+      expect(after?.state).toBe('resubmit')
+    })
+
+    it('retries when the Document revision moves during submission', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await f.save({
+        text: 'Ada decided to keep notes private.',
+        modifiedTime: firstModifiedTime,
+      })
+      const row = await firstRow(f.workspaceId)
+      const revise = async () => {
+        const current = await f.document()
+        if (!current?.canonical) throw new Error('Missing notes Document')
+        const at = await Effect.runPromise(DateTime.now)
+        await Effect.runPromise(
+          f.brain.addItem(
+            {
+              tenantId: WorkspaceId.make(f.workspaceId),
+              kind: Kind.make('note'),
+              type: 'document',
+              label: current.label,
+              body: current.body,
+              canonical: current.canonical,
+              scope: membersScope([f.ada.id]),
+              origin: { actor: { _tag: 'Human', userId: f.ada.id }, at },
+            },
+            { ifRevision: current.revision ?? null },
+          ),
+        )
+      }
+      await expect(
+        processMeetingExtraction({
+          db: database.db,
+          brain: brainWithHook(f.brain, revise),
+          env: testEnv,
+          workspaceId: f.workspaceId,
+          row,
+        }),
+      ).rejects.toMatchObject({ reason: 'stale' })
+      const [after] = await database.db
+        .select()
+        .from(meetingExtraction)
+        .where(eq(meetingExtraction.id, row.id))
+      expect(after?.state).toBe('resubmit')
+    })
+
     it.each([
       ['approved', 'Keep notes private'],
       ['rejected', 'Keep notes private'],
@@ -676,7 +833,14 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         })
         await database.db
           .update(brainWriteProposal)
-          .set({ status })
+          // Match what a reviewer's decision writes: approval leaves
+          // publication pending, so the notes edit below supersedes it.
+          .set({
+            status,
+            publishStatus: status === 'approved' ? 'pending' : 'not_required',
+            decidedBy: f.ada.id,
+            decidedAt: new Date(),
+          })
           .where(eq(brainWriteProposal.workspaceId, f.workspaceId))
         await f.save({
           text: 'Ada decided to keep notes private. The team recorded the choice.',
@@ -720,7 +884,9 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           .from(brainWriteProposal)
           .where(eq(brainWriteProposal.workspaceId, f.workspaceId))
         expect(proposals).toHaveLength(1)
-        expect(proposals[0]?.status).toBe(status)
+        expect(proposals[0]?.status).toBe(
+          status === 'approved' ? 'superseded' : status,
+        )
       },
     )
   },
