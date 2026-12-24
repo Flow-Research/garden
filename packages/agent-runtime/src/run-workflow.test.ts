@@ -13,9 +13,14 @@ import {
 } from './decide-analysis-types'
 
 const mockFailAutomationRun = vi.hoisted(() => vi.fn())
+const mockFailIssueRun = vi.hoisted(() => vi.fn())
 
 vi.mock('@garden/server/automations/run-service', () => ({
   failAutomationRun: mockFailAutomationRun,
+}))
+
+vi.mock('@garden/server/issues/run-service', () => ({
+  failIssueRun: mockFailIssueRun,
 }))
 
 vi.mock('cloudflare:workers', () => ({ WorkflowEntrypoint: class {} }))
@@ -643,6 +648,7 @@ describe('RunWorkflow crash close', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     mockFailAutomationRun.mockReset()
+    mockFailIssueRun.mockReset()
   })
 
   it('closes an automation run with memory_limit and rethrows the same error', async () => {
@@ -695,11 +701,16 @@ describe('RunWorkflow crash close', () => {
     expect(mockFailAutomationRun).toHaveBeenCalledTimes(1)
   })
 
-  it('rethrows an issue error and does not close an automation run', async () => {
+  it('closes a crashed issue run inside a step and rethrows the same error', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const { workflow, step } = crashingWorkflow()
     const error = new Error('issue submit failed')
     workflow.env.agent.executeRunTurn.mockRejectedValue(error)
+    const closedInStep: string[] = []
+    mockFailIssueRun.mockImplementation(async () => {
+      closedInStep.push(String(step.do.mock.calls.at(-1)?.[0]))
+      return Result.ok({ closed: true })
+    })
 
     await expect(
       workflow.run(
@@ -709,6 +720,15 @@ describe('RunWorkflow crash close', () => {
         step,
       ),
     ).rejects.toBe(error)
+    expect(mockFailIssueRun).toHaveBeenCalledTimes(1)
+    expect(mockFailIssueRun).toHaveBeenCalledWith(
+      workflow.env,
+      expect.objectContaining({
+        runId: 'issue-run-1',
+        failure: expect.objectContaining({ cause: 'unknown' }),
+      }),
+    )
+    expect(closedInStep).toEqual(['run-failed'])
     expect(mockFailAutomationRun).not.toHaveBeenCalled()
   })
 })
