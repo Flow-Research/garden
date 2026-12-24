@@ -167,11 +167,8 @@ export async function processMeetingExtraction(input: {
       canViewScope(doc.scope, viewer)
     )
   }
-  const existing = await db
-    .select({
-      runId: brainWriteProposal.runId,
-      supportingPassage: brainWriteProposal.supportingPassage,
-    })
+  const decided = await db
+    .select({ operationKey: brainWriteProposal.operationKey })
     .from(brainWriteProposal)
     .where(
       and(
@@ -189,6 +186,11 @@ export async function processMeetingExtraction(input: {
       ),
     )
 
+  const extractionId = await claimDigest(
+    JSON.stringify(['meeting-extraction-document', workspaceId, row.fileId]),
+  )
+  const runId = `meeting-extraction:${extractionId}`
+  const passageUses = new Map<string, number>()
   let submitted = 0
   const skippedByReason: Record<string, number> = {}
   const skip = (reason: string) => {
@@ -216,19 +218,16 @@ export async function processMeetingExtraction(input: {
 
     const claim = normalize(decision.outcome)
     const passage = normalize(decision.evidence)
-    // Keyed by passage alone: the model may reword the claim for the same evidence.
+    // Keyed by passage and its place among this extraction's decisions from
+    // that passage, not by claim: the model may reword the claim next time.
+    const use = passageUses.get(passage) ?? 0
+    passageUses.set(passage, use + 1)
     const proposalKey = await claimDigest(
-      JSON.stringify(['meeting-decision', row.fileId, passage]),
+      JSON.stringify(['meeting-decision', row.fileId, passage, use]),
     )
-    const extractionId = await claimDigest(
-      JSON.stringify(['meeting-extraction-document', workspaceId, row.fileId]),
-    )
-    const runId = `meeting-extraction:${extractionId}`
     if (
-      existing.some(
-        (item) =>
-          item.runId === runId &&
-          normalize(item.supportingPassage ?? '') === passage,
+      decided.some((item) =>
+        item.operationKey.startsWith(`${runId}:${proposalKey}:`),
       )
     ) {
       skip('duplicate')
@@ -259,17 +258,19 @@ export async function processMeetingExtraction(input: {
             tenantId: workspace,
             query: decision.project,
             labelType: 'project',
-            k: 2,
+            // Label search matches substrings, so read every readable match
+            // and keep the exact names.
+            k: Number.POSITIVE_INFINITY,
             viewer: { userId: reviewerId, teamIds: new Set<string>() },
           }),
         )
       : []
-    const project =
-      projects.length === 1 &&
-      normalize(projects[0]?.item.label ?? '').toLowerCase() ===
-        normalize(decision.project ?? '').toLowerCase()
-        ? projects[0]
-        : null
+    const exact = projects.filter(
+      (hit) =>
+        normalize(hit.item.label).toLowerCase() ===
+        normalize(decision.project ?? '').toLowerCase(),
+    )
+    const project = exact.length === 1 ? exact[0] : null
     const result = await submitMeetingProposal({
       db,
       brain,
@@ -298,13 +299,11 @@ export async function processMeetingExtraction(input: {
     })
     if (result.isErr()) {
       if (result.error.reason === 'unavailable') throw result.error
-      // Text changes are caught above by the content hash. A revision that
-      // moved mid-step is retried; an unchanged revision is a real refusal.
+      // The notes, their audience or their Meeting changed. The next sync
+      // checks the row again; a text change then skips it by content hash.
       if (result.error.reason === 'stale') {
-        const current = await Effect.runPromise(
-          readNotesDocument(brain, workspace, row.fileId),
-        )
-        if (current?.revision !== doc.revision) throw result.error
+        await write({ state: 'resubmit', failureReason: result.error.reason })
+        return { failed: result.error.reason, submitted }
       }
       await write({ state: 'refused', failureReason: result.error.reason })
       return { failed: result.error.reason, submitted }

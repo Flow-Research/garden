@@ -536,8 +536,21 @@ async function requestReview(
 }
 
 const recordExtraction = async (tx: Transaction, event: MeetingNotesChange) => {
-  if (event.change !== 'saved') return
   const fileId = event.fileKey.slice('gdrive:'.length)
+  // Findings quote the notes, so they go when the Document goes.
+  if (event.change === 'deleted') {
+    await tx
+      .update(meetingExtraction)
+      .set({ findings: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(meetingExtraction.workspaceId, event.workspaceId),
+          eq(meetingExtraction.fileId, fileId),
+        ),
+      )
+    return
+  }
+  if (event.change !== 'saved') return
   const [earlier] = await tx
     .select({ id: meetingExtraction.id })
     .from(meetingExtraction)

@@ -11,7 +11,7 @@ import { Kind, WorkspaceId } from '@garden/brain/domain'
 import { Brain } from '@garden/brain/services/brain'
 import { membersScope } from '@garden/brain/domain/scope'
 import type { BrainShape } from '@garden/brain/services/brain'
-import { and, eq } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 import { DateTime, Effect, Layer } from 'effect'
 import {
   afterAll,
@@ -22,7 +22,12 @@ import {
   it,
   vi,
 } from 'vitest'
-import { setup, firstModifiedTime } from '@/test/meeting-notes'
+import {
+  setup,
+  editedModifiedTime,
+  firstModifiedTime,
+} from '@/test/meeting-notes'
+import * as proposalModule from '@garden/agent-runtime/src/meeting-proposal'
 import type { AgentModelEnv } from '@garden/agent-runtime/src/model'
 import * as extractor from './extract-meeting-notes'
 import { processMeetingExtraction } from './process-extraction'
@@ -33,6 +38,7 @@ import { drainBrainPublishJobs } from '../brain-publish/drain'
 
 const model = vi.spyOn(extractor, 'extractMeetingNotes')
 const testEnv = { AI: {} as Ai } satisfies AgentModelEnv & { AI: Ai }
+const notesText = 'Ada decided to keep notes private.'
 const findings = meetingExtractionSchema.parse({
   decisions: [
     {
@@ -59,6 +65,70 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         .update(meetingNotes)
         .set({ occurredAt: new Date() })
         .where(eq(meetingNotes.workspaceId, f.workspaceId))
+    }
+    type Fixture = Awaited<ReturnType<typeof setup>>
+    const extractionRow = async (f: Fixture) => {
+      const [row] = await database.db
+        .select()
+        .from(meetingExtraction)
+        .where(eq(meetingExtraction.workspaceId, f.workspaceId))
+        .orderBy(desc(meetingExtraction.updatedAt))
+        .limit(1)
+      if (!row) throw new Error('Missing extraction row')
+      return row
+    }
+    const processRow = (
+      f: Fixture,
+      row: typeof meetingExtraction.$inferSelect,
+    ) =>
+      processMeetingExtraction({
+        db: database.db,
+        brain: f.brain,
+        env: testEnv,
+        workspaceId: f.workspaceId,
+        row,
+      })
+    const proposalsOf = (f: Fixture) =>
+      database.db
+        .select()
+        .from(brainWriteProposal)
+        .where(
+          and(
+            eq(brainWriteProposal.workspaceId, f.workspaceId),
+            eq(brainWriteProposal.proposalType, 'decision'),
+          ),
+        )
+        .orderBy(brainWriteProposal.createdAt)
+    /** Narrows the notes audience the way an access rewrite does. */
+    const reviseAudience = async (f: Fixture) => {
+      const current = await f.document()
+      if (!current?.canonical) throw new Error('Missing notes Document')
+      const at = await Effect.runPromise(DateTime.now)
+      const updated = await Effect.runPromise(
+        f.brain.addItem(
+          {
+            tenantId: WorkspaceId.make(f.workspaceId),
+            kind: Kind.make('note'),
+            type: 'document',
+            label: current.label,
+            body: current.body,
+            canonical: current.canonical,
+            scope: membersScope([f.ada.id]),
+            origin: { actor: { _tag: 'Human', userId: f.ada.id }, at },
+          },
+          { ifRevision: current.revision ?? null },
+        ),
+      )
+      if (!updated.revision) throw new Error('Missing revised Document version')
+      await database.db.transaction((tx) =>
+        notifyNotesChange(tx, {
+          workspaceId: f.workspaceId,
+          fileKey: `gdrive:${f.fileId}`,
+          meetingKeys: [f.key],
+          change: 'revised',
+          revision: updated.revision!,
+        }),
+      )
     }
     beforeAll(async () => {
       database = await startTestDb()
@@ -762,7 +832,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(after?.state).toBe('resubmit')
     })
 
-    it('retries when the Document revision moves during submission', async () => {
+    it('leaves the row for the next sync when the Document revision moves during submission', async () => {
       const f = await setup(database.db)
       await writeRecent(f, f.ada.id)
       await f.save({
@@ -798,7 +868,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           workspaceId: f.workspaceId,
           row,
         }),
-      ).rejects.toMatchObject({ reason: 'stale' })
+      ).resolves.toMatchObject({ failed: 'stale' })
       const [after] = await database.db
         .select()
         .from(meetingExtraction)
@@ -831,17 +901,18 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           workspaceId: f.workspaceId,
           row: first,
         })
-        await database.db
-          .update(brainWriteProposal)
-          // Match what a reviewer's decision writes: approval leaves
-          // publication pending, so the notes edit below supersedes it.
-          .set({
-            status,
-            publishStatus: status === 'approved' ? 'pending' : 'not_required',
-            decidedBy: f.ada.id,
-            decidedAt: new Date(),
-          })
-          .where(eq(brainWriteProposal.workspaceId, f.workspaceId))
+        // Approval leaves publishing unfinished, so the edit supersedes it.
+        const [card] = await proposalsOf(f)
+        if (!card) throw new Error('Missing first proposal')
+        const review = await resolveMeetingReview({
+          db: database.db,
+          row: { ...card, proposalType: 'decision' },
+          layer: Layer.succeed(Brain, Brain.of(f.brain)),
+          userId: f.ada.id,
+          action: status === 'approved' ? 'approve' : 'reject',
+          reviewVersion: card.reviewVersion,
+        })
+        expect(review.isOk()).toBe(true)
         await f.save({
           text: 'Ada decided to keep notes private. The team recorded the choice.',
           modifiedTime: '2026-12-02T15:00:00Z',
@@ -889,5 +960,183 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         )
       },
     )
+
+    it('restores pending cards when the same text is saved again at a new Drive time', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await f.save({ text: notesText, modifiedTime: firstModifiedTime })
+      await processRow(f, await extractionRow(f))
+      await f.save({ text: notesText, modifiedTime: editedModifiedTime })
+      const row = await extractionRow(f)
+      expect(row.state).toBe('resubmit')
+      await expect(processRow(f, row)).resolves.toMatchObject({ submitted: 1 })
+      const statuses = (await proposalsOf(f)).map((item) => item.status).sort()
+      expect(statuses).toEqual(['pending', 'superseded'])
+      expect(model).toHaveBeenCalledTimes(1)
+    })
+
+    it('restores pending cards after an A to B to A edit', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await f.save({ text: notesText, modifiedTime: firstModifiedTime })
+      const first = await extractionRow(f)
+      await processRow(f, first)
+      await f.save({
+        text: 'Ada decided to keep notes public.',
+        modifiedTime: editedModifiedTime,
+      })
+      await f.save({ text: notesText, modifiedTime: '2026-12-03T15:00:00Z' })
+      const [again] = await database.db
+        .select()
+        .from(meetingExtraction)
+        .where(eq(meetingExtraction.id, first.id))
+      if (!again) throw new Error('Missing first extraction row')
+      expect(again.state).toBe('resubmit')
+      await expect(processRow(f, again)).resolves.toMatchObject({
+        submitted: 1,
+      })
+      expect(
+        (await proposalsOf(f)).filter((p) => p.status === 'pending'),
+      ).toHaveLength(1)
+      expect(model).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves a stale submission for the next sync instead of refusing it', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await f.save({ text: notesText, modifiedTime: firstModifiedTime })
+      const row = await extractionRow(f)
+      vi.spyOn(proposalModule, 'submitMeetingProposal').mockResolvedValueOnce(
+        Result.err({ reason: 'stale' } as never),
+      )
+      await processRow(f, row)
+      const [saved] = await database.db
+        .select()
+        .from(meetingExtraction)
+        .where(eq(meetingExtraction.id, row.id))
+      expect(saved?.state).toBe('resubmit')
+      await expect(processRow(f, saved!)).resolves.toMatchObject({
+        submitted: 1,
+      })
+    })
+
+    it('does not mark the run submitted when an audience change retires its cards mid-run', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await f.save({ text: notesText, modifiedTime: firstModifiedTime })
+      const row = await extractionRow(f)
+      const submit = proposalModule.submitMeetingProposal
+      vi.spyOn(proposalModule, 'submitMeetingProposal').mockImplementationOnce(
+        async (input) => {
+          const result = await submit(input)
+          await reviseAudience(f)
+          return result
+        },
+      )
+      await processRow(f, row)
+      const [saved] = await database.db
+        .select()
+        .from(meetingExtraction)
+        .where(eq(meetingExtraction.id, row.id))
+      expect((await proposalsOf(f)).map((p) => p.status)).toEqual([
+        'superseded',
+      ])
+      expect(saved?.state).toBe('resubmit')
+    })
+
+    it('gives two decisions from one passage a card each', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await f.save({ text: notesText, modifiedTime: firstModifiedTime })
+      model.mockResolvedValue(
+        Result.ok(
+          meetingExtractionSchema.parse({
+            decisions: [
+              {
+                ownerWording: 'Ada',
+                evidence: notesText,
+                outcome: 'Keep notes private',
+                project: null,
+              },
+              {
+                ownerWording: 'Ada',
+                evidence: notesText,
+                outcome: 'Store notes in Drive',
+                project: null,
+              },
+            ],
+            actionItems: [],
+          }),
+        ),
+      )
+      await expect(
+        processRow(f, await extractionRow(f)),
+      ).resolves.toMatchObject({ submitted: 2 })
+      expect((await proposalsOf(f)).map((p) => p.claim).sort()).toEqual([
+        'Keep notes private',
+        'Store notes in Drive',
+      ])
+    })
+
+    it('links the one readable project with the exact name when other names contain it', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await f.save({ text: notesText, modifiedTime: firstModifiedTime })
+      const base = {
+        tenantId: WorkspaceId.make(f.workspaceId),
+        kind: Kind.make('note'),
+        scope: { kind: 'org' as const },
+        origin: {
+          actor: { _tag: 'Human' as const, userId: f.ada.id },
+          at: await Effect.runPromise(DateTime.now),
+        },
+      }
+      const atlas = await Effect.runPromise(
+        f.brain.addItem({ ...base, type: 'project', label: 'Atlas' }),
+      )
+      for (const label of ['Atlas Migration', 'Apollo Atlas'])
+        await Effect.runPromise(
+          f.brain.addItem({ ...base, type: 'project', label }),
+        )
+      model.mockResolvedValue(
+        Result.ok(
+          meetingExtractionSchema.parse({
+            decisions: [
+              {
+                ownerWording: 'Ada',
+                evidence: notesText,
+                outcome: 'Keep notes private',
+                project: 'atlas',
+              },
+            ],
+            actionItems: [],
+          }),
+        ),
+      )
+      await processRow(f, await extractionRow(f))
+      const [card] = await proposalsOf(f)
+      expect(card?.links).toMatchObject({ aboutProjectItemId: atlas.id })
+    })
+
+    it('clears saved findings when the notes Document is deleted', async () => {
+      const f = await setup(database.db)
+      await writeRecent(f, f.ada.id)
+      await f.save({ text: notesText, modifiedTime: firstModifiedTime })
+      const row = await extractionRow(f)
+      await processRow(f, row)
+      await database.db.transaction((tx) =>
+        notifyNotesChange(tx, {
+          workspaceId: f.workspaceId,
+          fileKey: `gdrive:${f.fileId}`,
+          meetingKeys: [f.key],
+          change: 'deleted',
+        }),
+      )
+      const [saved] = await database.db
+        .select()
+        .from(meetingExtraction)
+        .where(eq(meetingExtraction.id, row.id))
+      expect(saved?.findings).toBeNull()
+    })
   },
 )
