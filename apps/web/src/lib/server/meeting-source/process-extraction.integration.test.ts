@@ -1200,7 +1200,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         const [earlier] = await proposalsOf(f)
         await decide(f, earlier, status)
 
-        const reformatted = 'JULIAN will send the policy by Friday'
+        const reformatted = 'julian will send the Policy by Friday'
         await expect(
           extract(f, reformatted, editedModifiedTime, [
             reformatted,
