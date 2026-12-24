@@ -177,6 +177,11 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     date: '2026-04-18',
     flags: ['nodejs_compat'],
   },
+  // A Workflow instance shares one subrequest budget, 10,000 by default.
+  // A member's first Calendar sync writes hundreds of Meetings, each with
+  // several Brain and database calls. 10 million is Cloudflare's maximum.
+  // https://developers.cloudflare.com/workflows/reference/limits/
+  limits: { subrequests: 10_000_000 },
   observability: {
     enabled: true,
     headSamplingRate: 1,

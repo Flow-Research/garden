@@ -3,6 +3,8 @@
   "name": "garden-staging",
   "compatibility_date": "2026-04-18",
   "compatibility_flags": ["nodejs_compat"],
+  // Keep in step with `limits` in alchemy.run.ts.
+  "limits": { "subrequests": 10000000 },
   "main": "src/server.ts",
   "observability": {
     "enabled": true,
