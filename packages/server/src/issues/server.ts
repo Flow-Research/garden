@@ -1028,7 +1028,7 @@ export async function authorizeTeamIssueCreate(
 }
 
 type SaveIssueResult = ResultValue<
-  { kind: 'created' | 'existing'; issue: typeof schema.issue.$inferSelect },
+  typeof schema.issue.$inferSelect,
   IssueServiceError
 >
 
@@ -1080,7 +1080,7 @@ export async function createIssue(
           if (existing) {
             return existing.workspaceId === parsed.data.workspaceId &&
               existing.createdBy === parsed.data.createdBy
-              ? Result.ok({ kind: 'existing', issue: existing })
+              ? Result.ok(existing)
               : Result.err(issueIdConflictError())
           }
         }
@@ -1141,46 +1141,36 @@ export async function createIssue(
           uploaderId: parsed.data.createdBy,
         })
 
-        return Result.ok({ kind: 'created', issue })
+        // Saved with the issue: a retry returns the existing issue without
+        // writing, so it could not add participants that were missed here.
+        const assigneeType = assigneeToSubscriberType(issue.assigneeType)
+        const initialSubscribers: SubscriberEntry[] = [
+          {
+            userType: 'member',
+            userId: parsed.data.createdBy,
+            reason: 'creator',
+          },
+        ]
+        if (assigneeType && issue.assigneeId) {
+          initialSubscribers.push({
+            userType: assigneeType,
+            userId: issue.assigneeId,
+            reason: 'assignee',
+          })
+        }
+        await addIssueSubscribers(tx, {
+          workspaceId: parsed.data.workspaceId,
+          issueId: issue.id,
+          entries: initialSubscribers,
+        })
+
+        return Result.ok(issue)
       }),
     catch: (cause) => serviceDbError('create issue', cause),
   })
   const saved = Result.flatten(transactionResult)
   if (saved.isErr()) return Result.err(saved.error)
-  const issue = toIssue(saved.value.issue, { issuePrefix: prefixResult.value })
-  if (saved.value.kind === 'existing') return Result.ok(issue)
-
-  // Durably record the issue's initial participants so the creator (and any
-  // up-front assignee, including an agent) show up in the participants panel
-  // and receive activity. Idempotent + best-effort: a failure here must not
-  // fail issue creation, which already committed above.
-  const createdIssue = saved.value.issue
-  const initialSubscribers: SubscriberEntry[] = [
-    { userType: 'member', userId: parsed.data.createdBy, reason: 'creator' },
-  ]
-  const createdAssigneeType = assigneeToSubscriberType(
-    createdIssue.assigneeType,
-  )
-  if (createdAssigneeType && createdIssue.assigneeId) {
-    initialSubscribers.push({
-      userType: createdAssigneeType,
-      userId: createdIssue.assigneeId,
-      reason: 'assignee',
-    })
-  }
-  const subscribeResult = await Result.tryPromise({
-    try: () =>
-      addIssueSubscribers(db, {
-        workspaceId: parsed.data.workspaceId,
-        issueId: createdIssue.id,
-        entries: initialSubscribers,
-      }),
-    catch: (cause) => serviceDbError('add issue subscribers', cause),
-  })
-  if (subscribeResult.isErr())
-    logger.error('addIssueSubscribers failed', subscribeResult.error.message)
-
-  return Result.ok(issue)
+  return Result.ok(toIssue(saved.value, { issuePrefix: prefixResult.value }))
 }
 
 /**

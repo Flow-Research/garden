@@ -39,12 +39,9 @@ An issue keeps one status for the work. Each agent attempt is an `issue_run`, an
 
 A retry returns the issue as it is now, including later edits. It does not attach sources or attachments again or add subscribers again. It also skips the Team checks, because the work already succeeded, so a creator who has since left the Team still gets the issue back. Calls that run at the same time create one issue: the workspace lock that allocates issue numbers orders them, and the primary key settles calls from different workspaces.
 
-The issue prefix is read before the insert, so a failed read leaves no issue behind.
+The issue prefix is read before the insert, so a failed read leaves no issue behind. The issue, its source, its attachments and its first subscribers (the creator and the assignee) are saved in one transaction, so a failure leaves none of them and a retry starts clean.
 
-Two limits remain:
-
-- Subscribers are written after the issue is saved, on a best-effort basis. A crash right after saving can leave them missing, and a retry does not add them.
-- If an issue is deleted before a retry, the retry creates it again.
+One limit remains: if an issue is deleted before a retry, the retry creates it again.
 
 ## A run flows from the service to a Think facet through a Workflow
 

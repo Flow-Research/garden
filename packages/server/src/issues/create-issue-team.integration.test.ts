@@ -416,6 +416,42 @@ describe('createIssue Team rules (integration)', () => {
       expect(await tasksIn(s.workspaceId)).toEqual([])
     })
 
+    it('leaves no Task behind when its subscribers cannot be saved', async () => {
+      const s = await seedScenario()
+      const input = {
+        id: randomUUID(),
+        workspaceId: s.workspaceId,
+        createdBy: s.memberId,
+        assigneeType: 'user' as const,
+        assigneeId: s.otherMemberId,
+      }
+      await testDb.pool.query(
+        'alter table issue_subscriber rename to issue_subscriber_hidden',
+      )
+      const failed = await createTask(input).finally(() =>
+        testDb.pool.query(
+          'alter table issue_subscriber_hidden rename to issue_subscriber',
+        ),
+      )
+
+      expect(failed.isErr() && failed.error.code).toBe('db_error')
+      expect(await tasksIn(s.workspaceId)).toEqual([])
+
+      ;(await createTask(input)).unwrap()
+      const subscribers = await testDb.db
+        .select({
+          userId: schema.issueSubscriber.userId,
+          reason: schema.issueSubscriber.reason,
+        })
+        .from(schema.issueSubscriber)
+        .where(eq(schema.issueSubscriber.issueId, input.id))
+        .orderBy(asc(schema.issueSubscriber.reason))
+      expect(subscribers).toEqual([
+        { userId: s.otherMemberId, reason: 'assignee' },
+        { userId: s.memberId, reason: 'creator' },
+      ])
+    })
+
     it('creates separate, consecutively numbered Tasks without an id', async () => {
       const s = await seedScenario()
       const input = { workspaceId: s.workspaceId, createdBy: s.memberId }

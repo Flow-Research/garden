@@ -57,11 +57,12 @@ export function assigneeToSubscriberType(
 }
 
 /**
- * Durably add participants to an issue. Best-effort and idempotent — duplicate
- * (issue, participant) pairs are ignored, preserving the earliest reason.
+ * Durably add participants to an issue. Idempotent — duplicate (issue,
+ * participant) pairs are ignored, preserving the earliest reason. Accepts a
+ * transaction, so a caller can save participants together with the issue.
  */
 export async function addIssueSubscribers(
-  db: GardenDb,
+  db: Pick<GardenDb, 'insert'>,
   args: {
     workspaceId: string
     issueId: string
