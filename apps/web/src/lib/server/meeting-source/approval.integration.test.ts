@@ -23,6 +23,7 @@ import {
   brainWriteProposal,
   calendarMeeting,
   meetingApproval,
+  meetingNotes,
   member,
 } from '@garden/db/schema'
 import * as runtime from '@garden/db/runtime'
@@ -101,6 +102,10 @@ async function ready(db: TestDb['db']) {
     Effect.runPromise(publishMeetingApproval({ ...fixture, brain: writer }, id))
   return { ...fixture, requests, snapshot, claim, publish, submitter }
 }
+
+// These tests drive publication themselves; the route's drain has no env here.
+const ignoreDrain = (promise: Promise<unknown>) =>
+  void promise.catch(() => undefined)
 
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
   'Meeting publication',
@@ -193,6 +198,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             request,
             db: async () => f.db,
             auth: { getSession: async () => ({ user }) },
+            waitUntil: ignoreDrain,
           } as AppRequestContext
           return resolveBrainProposal({
             request,
@@ -551,6 +557,77 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       )
     })
 
+    it('types changed notes and Helix outages, and refuses a second attachment under the file lock', async () => {
+      const f = await ready(database.db)
+      const doc = await f.document()
+      const meeting = await f.meeting()
+      if (!doc?.revision || !doc.canonical || !meeting)
+        throw new Error('Missing source')
+      const proposal = {
+        proposalType: 'decision' as const,
+        kind: 'decision' as const,
+        claim: 'Keep the notes private',
+        sourceMeetingItemId: meeting.id,
+        sourceDocumentKey: doc.canonical.value,
+        sourceDocumentRevision: doc.revision,
+        supportingPassage: 'Decisions',
+        links: { decidedByItemId: null, aboutProjectItemId: null },
+      }
+      const producer = {
+        type: 'extraction' as const,
+        extractionId: randomUUID(),
+        proposalKey: 'private-notes',
+        reviewerId: f.ada.id,
+      }
+      const stale = await submitMeetingProposal({
+        db: f.db,
+        brain: f.brain,
+        workspaceId: f.workspaceId,
+        confidence: 1,
+        proposal: { ...proposal, sourceDocumentRevision: 'changed-revision' },
+        producer,
+      })
+      expect(stale.isErr()).toBe(true)
+      if (stale.isErr()) expect(stale.error.reason).toBe('stale')
+
+      const readDocument = vi
+        .spyOn(f.brain, 'readNoteByCanonicalKey')
+        .mockReturnValue(Effect.fail(new HelixError({ message: 'offline' })))
+      const unavailable = await submitMeetingProposal({
+        db: f.db,
+        brain: f.brain,
+        workspaceId: f.workspaceId,
+        confidence: 1,
+        proposal,
+        producer: { ...producer, extractionId: randomUUID() },
+      })
+      expect(unavailable.isErr()).toBe(true)
+      if (unavailable.isErr())
+        expect(unavailable.error.reason).toBe('unavailable')
+      readDocument.mockRestore()
+
+      const [attachment] = await f.db
+        .select()
+        .from(meetingNotes)
+        .where(eq(meetingNotes.fileId, f.fileId))
+        .limit(1)
+      if (!attachment) throw new Error('Missing attachment')
+      await f.db.insert(meetingNotes).values({
+        ...attachment,
+        meetingKey: `${attachment.meetingKey}-second`,
+      })
+      const multiple = await submitMeetingProposal({
+        db: f.db,
+        brain: f.brain,
+        workspaceId: f.workspaceId,
+        confidence: 1,
+        proposal,
+        producer: { ...producer, extractionId: randomUUID() },
+      })
+      expect(multiple.isErr()).toBe(true)
+      if (multiple.isErr()) expect(multiple.error.reason).toBe('stale')
+    })
+
     it('submits live meeting proposals without a run owner and never assigns a replay', async () => {
       const f = await ready(database.db)
       const meeting = await f.meeting()
@@ -653,6 +730,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           request,
           db: async () => f.db,
           auth: { getSession: async () => ({ user }) },
+          waitUntil: ignoreDrain,
         } as AppRequestContext
         return resolveBrainProposal({ request, context, params: { id } })
       }
@@ -877,6 +955,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         request,
         db: async () => f.db,
         auth: { getSession: async () => ({ user: f.third }) },
+        waitUntil: ignoreDrain,
       } as AppRequestContext
       expect(
         (
@@ -959,6 +1038,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             request,
             db: async () => f.db,
             auth: { getSession: async () => ({ user }) },
+            waitUntil: ignoreDrain,
           } as AppRequestContext,
           params: { id },
           request,

@@ -6,6 +6,7 @@ import { Kind, WorkspaceId } from '@garden/brain/domain'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { resolveMeetingReview } from '@/lib/server/brain-publish/review'
+import { runBrainPublishDrain } from '@/lib/server/brain-publish/run'
 import { archiveInboxItemsByKey } from '@garden/db/inbox'
 import { requireAppRequestContext } from '@/lib/server/context'
 import type { AppRequestContext } from '@/lib/server/context'
@@ -124,6 +125,10 @@ export const resolveBrainProposal = async ({
       action,
       reviewVersion: bodyResult.value.reviewVersion,
     })
+    if (action === 'approve' && result.isOk())
+      appContext.waitUntil(
+        runBrainPublishDrain(appContext.env, workspaceContext.workspaceId),
+      )
     return result.match({
       ok: (value) => json({ ok: true, ...value }),
       err: (error) => json({ error: error.message }, error.status),

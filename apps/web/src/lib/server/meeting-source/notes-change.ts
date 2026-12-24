@@ -5,6 +5,7 @@ import {
   brainWriteProposal,
   meetingApproval as approval,
   meetingNotes,
+  meetingExtraction,
   calendarMeeting,
   member,
 } from '@garden/db/schema'
@@ -13,9 +14,11 @@ import {
   desc,
   eq,
   exists,
+  gte,
   inArray,
   isNotNull,
   isNull,
+  lte,
   ne,
   notExists,
   or,
@@ -371,6 +374,31 @@ const reviewChange: Handler = async (tx, event) => {
     event.fileKey,
     'revision' in event ? event.revision : undefined,
   )
+  // Retiring pending cards reschedules saved findings for the same text:
+  // an audience-only revision, a new Drive version with identical text, or
+  // an edit back to earlier text. A new hash gets its own row below.
+  const contentHash =
+    event.change === 'saved'
+      ? event.contentHash
+      : event.change === 'revised'
+        ? (await latestReview(tx, workspaceId, fileId))[0]?.contentHash
+        : undefined
+  if (contentHash)
+    await tx
+      .update(meetingExtraction)
+      .set({
+        state: sql`case when ${meetingExtraction.state} = 'queued' then 'queued' else 'resubmit' end`,
+        failureReason: null,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(meetingExtraction.workspaceId, workspaceId),
+          eq(meetingExtraction.fileId, fileId),
+          eq(meetingExtraction.contentHash, contentHash),
+          inArray(meetingExtraction.state, ['queued', 'resubmit', 'submitted']),
+        ),
+      )
   // An access rewrite changes the Brain revision without introducing a
   // Drive version for the meeting-sharing review.
   if (event.change === 'revised') return
@@ -507,8 +535,64 @@ async function requestReview(
   })
 }
 
+const recordExtraction = async (tx: Transaction, event: MeetingNotesChange) => {
+  const fileId = event.fileKey.slice('gdrive:'.length)
+  // Findings quote the notes, so they go when the Document goes.
+  if (event.change === 'deleted') {
+    await tx
+      .update(meetingExtraction)
+      .set({ findings: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(meetingExtraction.workspaceId, event.workspaceId),
+          eq(meetingExtraction.fileId, fileId),
+        ),
+      )
+    return
+  }
+  if (event.change !== 'saved') return
+  const [earlier] = await tx
+    .select({ id: meetingExtraction.id })
+    .from(meetingExtraction)
+    .where(
+      and(
+        eq(meetingExtraction.workspaceId, event.workspaceId),
+        eq(meetingExtraction.fileId, fileId),
+      ),
+    )
+    .limit(1)
+  if (!earlier) {
+    const cutoff = new Date(Date.now() - 72 * 60 * 60 * 1000)
+    const [recent] = await tx
+      .select({ meetingKey: meetingNotes.meetingKey })
+      .from(meetingNotes)
+      .where(
+        and(
+          eq(meetingNotes.workspaceId, event.workspaceId),
+          eq(meetingNotes.fileId, fileId),
+          eq(meetingNotes.detaching, false),
+          gte(meetingNotes.occurredAt, cutoff),
+          lte(meetingNotes.occurredAt, new Date()),
+        ),
+      )
+      .limit(1)
+    if (!recent) return
+  }
+  await tx
+    .insert(meetingExtraction)
+    .values({
+      workspaceId: event.workspaceId,
+      fileId,
+      contentHash: event.contentHash,
+    })
+    .onConflictDoNothing()
+}
+
 /** Register transaction-local consumers here. Handlers may write only their own ledger. */
-export const meetingNotesChangeHandlers: readonly Handler[] = [reviewChange]
+export const meetingNotesChangeHandlers: readonly Handler[] = [
+  reviewChange,
+  recordExtraction,
+]
 
 /** Deliver before committing the source checkpoint, while holding the file lock. */
 export async function notifyNotesChange(
