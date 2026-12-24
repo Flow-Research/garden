@@ -146,6 +146,9 @@ export const brainWriteProposal = pgTable(
       table.workspaceId,
       table.claimHash,
     ),
+    index('brain_write_proposal_similar_to_idx')
+      .on(table.similarToProposalId)
+      .where(sql`${table.similarToProposalId} is not null`),
     check(
       'brain_write_proposal_status_check',
       sql`${table.status} in ('pending', 'approved', 'rejected', 'superseded')`,
