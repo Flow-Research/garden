@@ -14,9 +14,11 @@ import {
   desc,
   eq,
   exists,
+  gte,
   inArray,
   isNotNull,
   isNull,
+  lte,
   ne,
   notExists,
   or,
@@ -372,6 +374,21 @@ const reviewChange: Handler = async (tx, event) => {
     event.fileKey,
     'revision' in event ? event.revision : undefined,
   )
+  if (event.change === 'revised') {
+    const [current] = await latestReview(tx, workspaceId, fileId)
+    if (current)
+      await tx
+        .update(meetingExtraction)
+        .set({ state: 'resubmit', failureReason: null, updatedAt: new Date() })
+        .where(
+          and(
+            eq(meetingExtraction.workspaceId, workspaceId),
+            eq(meetingExtraction.fileId, fileId),
+            eq(meetingExtraction.contentHash, current.contentHash),
+            eq(meetingExtraction.state, 'submitted'),
+          ),
+        )
+  }
   // An access rewrite changes the Brain revision without introducing a
   // Drive version for the meeting-sharing review.
   if (event.change === 'revised') return
@@ -510,11 +527,39 @@ async function requestReview(
 
 const recordExtraction = async (tx: Transaction, event: MeetingNotesChange) => {
   if (event.change !== 'saved') return
+  const fileId = event.fileKey.slice('gdrive:'.length)
+  const [earlier] = await tx
+    .select({ id: meetingExtraction.id })
+    .from(meetingExtraction)
+    .where(
+      and(
+        eq(meetingExtraction.workspaceId, event.workspaceId),
+        eq(meetingExtraction.fileId, fileId),
+      ),
+    )
+    .limit(1)
+  if (!earlier) {
+    const cutoff = new Date(Date.now() - 72 * 60 * 60 * 1000)
+    const [recent] = await tx
+      .select({ meetingKey: meetingNotes.meetingKey })
+      .from(meetingNotes)
+      .where(
+        and(
+          eq(meetingNotes.workspaceId, event.workspaceId),
+          eq(meetingNotes.fileId, fileId),
+          eq(meetingNotes.detaching, false),
+          gte(meetingNotes.occurredAt, cutoff),
+          lte(meetingNotes.occurredAt, new Date()),
+        ),
+      )
+      .limit(1)
+    if (!recent) return
+  }
   await tx
     .insert(meetingExtraction)
     .values({
       workspaceId: event.workspaceId,
-      fileId: event.fileKey.slice('gdrive:'.length),
+      fileId,
       contentHash: event.contentHash,
     })
     .onConflictDoNothing()

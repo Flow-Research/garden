@@ -413,7 +413,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                     eq(schema.meetingExtraction.workspaceId, owner.workspaceId),
                     inArray(schema.meetingExtraction.state, [
                       'queued',
-                      'completed',
+                      'resubmit',
                     ]),
                   ),
                 )
@@ -451,17 +451,19 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                     logger.warn('meeting_extraction.failed', {
                       ...owner,
                       extractionId: row.id,
-                      reason: processed.failed,
+                      failed: processed.failed,
                       findings: 0,
                       submitted: processed.submitted ?? 0,
+                      skippedByReason: {},
                     })
-                  else if ('skipped' in processed)
+                  else if ('skipped' in processed && processed.skipped)
                     logger.info('meeting_extraction.skipped', {
                       ...owner,
                       extractionId: row.id,
                       reason: processed.skipped,
                       findings: 0,
                       submitted: 0,
+                      skippedByReason: { [processed.skipped]: 1 },
                     })
                 },
                 'notes',
@@ -473,7 +475,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             logger.warn('meeting_extraction.failed', {
               ...owner,
               extractionId: row.id,
-              reason:
+              failed:
                 cause instanceof Error &&
                 'reason' in cause &&
                 typeof cause.reason === 'string'
@@ -481,6 +483,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                   : 'workflow_error',
               findings: 0,
               submitted: 0,
+              skippedByReason: {},
               ...failureFields(cause),
             })
           })

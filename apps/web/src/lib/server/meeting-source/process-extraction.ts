@@ -38,7 +38,20 @@ export async function processMeetingExtraction(input: {
   workspaceId: string
   row: Row
 }) {
-  const { db, brain, env, workspaceId, row } = input
+  const { db, brain, env, workspaceId } = input
+  const [latestRow] = await db
+    .select()
+    .from(meetingExtraction)
+    .where(eq(meetingExtraction.id, input.row.id))
+    .limit(1)
+  const row = latestRow ?? input.row
+  const skipDocument = async (reason: string) => {
+    await db
+      .update(meetingExtraction)
+      .set({ state: 'submitted', failureReason: reason, updatedAt: new Date() })
+      .where(eq(meetingExtraction.id, row.id))
+    return { skipped: reason }
+  }
   const attachments = await db
     .select()
     .from(meetingNotes)
@@ -51,48 +64,40 @@ export async function processMeetingExtraction(input: {
     )
   const [attachment] = attachments
   if (attachments.length !== 1 || !attachment)
-    return { skipped: 'ambiguous_or_detached' as const }
+    return skipDocument('ambiguous_or_detached')
 
   const workspace = WorkspaceId.make(workspaceId)
   const doc = await Effect.runPromise(
     readNotesDocument(brain, workspace, row.fileId),
   )
-  if (!doc?.revision || !doc.occurredAt || !doc.body?.trim())
-    return { skipped: 'empty_or_missing' as const }
+  if (!doc?.revision || !doc.occurredAt) return skipDocument('empty_or_missing')
   if (notesContentHash(doc) !== row.contentHash)
-    return { skipped: 'stale_version' as const }
-  const meeting = await Effect.runPromise(
-    brain.readNoteByCanonicalKey({
-      tenantId: workspace,
-      key: attachment.meetingKey,
-      type: 'meeting',
-      canonicalType: 'gcal',
-    }),
-  )
-  if (!meeting) return { skipped: 'meeting_missing' as const }
-  if (meeting.summary === 'Cancelled') return { skipped: 'cancelled' as const }
-
+    return skipDocument('stale_version')
+  const notesBody = doc.body ?? ''
   const savedFindings = meetingExtractionSchema.safeParse(row.findings)
   let findings = savedFindings.success ? savedFindings.data : null
-  if (row.state !== 'completed' || !findings) {
-    const generated = await extractMeetingNotes(doc.body, env)
+  if (row.state === 'queued' || !findings) {
+    if (!notesBody.trim()) return skipDocument('empty_or_missing')
+    const generated = await extractMeetingNotes(notesBody, env)
     if (generated.isErr()) {
+      const transient = generated.error.reason === 'provider_error'
       await db
         .update(meetingExtraction)
         .set({
-          state: 'failed',
+          state: transient ? 'queued' : 'failed',
           attempts: row.attempts + 1,
           failureReason: generated.error.reason,
           updatedAt: new Date(),
         })
         .where(eq(meetingExtraction.id, row.id))
+      if (transient) throw generated.error
       return { failed: generated.error.reason }
     }
     findings = generated.value
     await db
       .update(meetingExtraction)
       .set({
-        state: 'completed',
+        state: 'resubmit',
         findings,
         attempts: row.attempts + 1,
         failureReason: null,
@@ -115,7 +120,16 @@ export async function processMeetingExtraction(input: {
   })
   if (resolved.isErr()) throw resolved.error
   if (resolved.value.kind !== 'validated')
-    return { skipped: resolved.value.reason }
+    return skipDocument(resolved.value.reason)
+  const meeting = await Effect.runPromise(
+    brain.readNoteByCanonicalKey({
+      tenantId: workspace,
+      key: attachment.meetingKey,
+      type: 'meeting',
+      canonicalType: 'gcal',
+    }),
+  )
+  if (!meeting) return skipDocument('meeting_missing')
 
   const workspaceMembers = await db
     .select({ id: user.id, name: user.name })
@@ -127,7 +141,7 @@ export async function processMeetingExtraction(input: {
   const canRead = (id: string) => {
     const viewer = { userId: id, teamIds: new Set<string>() }
     return (
-      meeting.scope !== undefined &&
+      meeting?.scope !== undefined &&
       doc.scope !== undefined &&
       canViewScope(meeting.scope, viewer) &&
       canViewScope(doc.scope, viewer)
@@ -149,7 +163,10 @@ export async function processMeetingExtraction(input: {
     )
 
   let submitted = 0
-  let skippedNoReviewer = 0
+  const skippedByReason: Record<string, number> = {}
+  const skip = (reason: string) => {
+    skippedByReason[reason] = (skippedByReason[reason] ?? 0) + 1
+  }
   for (const decision of resolved.value.decisions) {
     const ownerId =
       decision.owner.kind === 'resolved' && decision.sourceAccess === 'allowed'
@@ -166,28 +183,17 @@ export async function processMeetingExtraction(input: {
         ? attachment.leadUserId
         : null)
     if (!reviewerId) {
-      skippedNoReviewer += 1
+      skip('no_eligible_reviewer')
       continue
     }
 
     const claim = normalize(decision.outcome)
     const passage = normalize(decision.evidence)
     const proposalKey = await claimDigest(
-      JSON.stringify([
-        'meeting-decision',
-        attachment.meetingKey,
-        row.fileId,
-        claim,
-        passage,
-      ]),
+      JSON.stringify(['meeting-decision', row.fileId, claim, passage]),
     )
     const extractionId = await claimDigest(
-      JSON.stringify([
-        'meeting-extraction-document',
-        workspaceId,
-        attachment.meetingKey,
-        row.fileId,
-      ]),
+      JSON.stringify(['meeting-extraction-document', workspaceId, row.fileId]),
     )
     const runId = `meeting-extraction:${extractionId}`
     if (
@@ -196,8 +202,10 @@ export async function processMeetingExtraction(input: {
           item.runId === runId &&
           item.operationKey.startsWith(`${runId}:${proposalKey}:`),
       )
-    )
+    ) {
+      skip('duplicate')
       continue
+    }
 
     const person = ownerId
       ? await Effect.runPromise(
@@ -273,13 +281,14 @@ export async function processMeetingExtraction(input: {
       return { failed: result.error.reason, submitted }
     }
     if (result.value.status === 'created') submitted += 1
+    else skip('duplicate')
   }
 
   await db
     .update(meetingExtraction)
     .set({
-      state: 'completed',
-      failureReason: skippedNoReviewer > 0 ? 'no_eligible_reviewer' : null,
+      state: 'submitted',
+      failureReason: null,
       updatedAt: new Date(),
     })
     .where(eq(meetingExtraction.id, row.id))
@@ -288,12 +297,12 @@ export async function processMeetingExtraction(input: {
     fileId: row.fileId,
     findings: resolved.value.decisions.length,
     submitted,
-    skipped: resolved.value.decisions.length - submitted,
-    skippedNoReviewer,
+    skippedByReason,
+    failed: null,
   })
   return {
     findings: resolved.value.decisions.length,
     submitted,
-    skippedNoReviewer,
+    skippedByReason,
   }
 }

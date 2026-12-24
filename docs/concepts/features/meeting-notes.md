@@ -167,6 +167,12 @@ The AI SDK validates structured output against `meetingExtractionSchema`. Garden
 
 Garden keeps the first copy of each decision or action. Duplicate checks ignore spacing in every string field. Other differences remain distinct. Two different tasks can share the same quote.
 
+## Transactional notes changes
+
+When a new notes body is saved, the same Postgres transaction records one extraction row for its content hash. The first row for a file is eligible only when its attached Meeting started within the previous 72 hours. A file with no eligible first row never starts extraction later. Once a file has an eligible row, later text saves can add rows for new hashes. The Calendar sync Workflow processes only queued rows and rows marked for resubmission. A submitted row stays terminal until an audience-only revision retires its pending proposals and marks the current hash for resubmission. That path uses the saved findings and does not call the model again.
+
+The Workflow uses one durable step per notes document. A provider error throws from that step so the Workflow can retry. Permanent extraction errors and proposal refusals are recorded on the row. One document failure does not stop the remaining document steps. Logs contain counts and reason codes only.
+
 [gTrex](https://github.com/orhung/gtrex) (MIT) is the reference for ignoring spacing when checking quotes. Garden uses none of its code.
 
 ## Who owns a finding
@@ -221,5 +227,6 @@ Follow the [meeting source verification path](../../../.agents/skills/verify/fea
 - The live test can fail a right answer that names the recipient in the deliverable.
 - Refresh depends on the lead’s Calendar staying connected. Calendar lead replacement requires another member’s active copy to sync.
 - Shared-drive notes are skipped because they expose no individual owner for the organizer check.
+- Garden does not extract notes whose Meeting started more than 72 hours before the file’s first saved version. It does not backfill those Meetings.
 - Calendars synced before notes storage need a one-time full resync to discover older attached notes. Before [PR #530](https://github.com/Flow-Research/garden/pull/530), Garden did not detect real Gemini notes titles at all.
 - Full Drive sync, other notes providers and embeddings remain separate work.

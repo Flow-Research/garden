@@ -224,7 +224,7 @@ export const meetingExtraction = pgTable(
     fileId: text('file_id').notNull(),
     contentHash: text('content_hash').notNull(),
     state: text('state', {
-      enum: ['queued', 'running', 'completed', 'failed', 'refused'],
+      enum: ['queued', 'resubmit', 'submitted', 'failed', 'refused'],
     })
       .notNull()
       .default('queued'),
