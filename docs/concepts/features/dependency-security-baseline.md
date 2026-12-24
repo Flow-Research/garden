@@ -3,7 +3,7 @@ title: Dependency security baseline
 description: Patched dependency families, callback preservation, and required compatibility evidence.
 status: proposal
 owner: "@Umoren"
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-22
 ---
 
 ## Scope
@@ -25,12 +25,18 @@ Local checks use Node `22.22.2`.
 | `@fastify/busboy` | `3.2.7`          |
 | `@xmldom/xmldom`  | `0.8.15`         |
 | `body-parser`     | `2.4.0`          |
+| `cron-parser`     | `5.10.1`         |
 | `fast-uri`        | `3.1.9`          |
 | `js-yaml`         | `4.3.2`          |
+| `mammoth`         | `1.12.3`         |
+| `parse5`          | `8.1.1`          |
 | `qs`              | `6.16.2`         |
 | `smol-toml`       | `1.9.1`          |
 | `undici` major 7  | `7.30.1`         |
 | `undici` major 8  | `8.12.2`         |
+
+The web app and automation runtime share `cron-parser` for schedule validation and execution.
+Document projection and both HTML utilities (`hast-util-from-html` and `hast-util-raw`) resolve the same version of `parse5`.
 
 `body-parser@2.4.0` declares `qs@^6.16.1` and Express declares `qs@^6.14.0`.
 One override gives both owners `qs@6.16.2`.
