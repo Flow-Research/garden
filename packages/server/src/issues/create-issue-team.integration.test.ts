@@ -198,6 +198,25 @@ describe('createIssue Team rules (integration)', () => {
       expect(await tasksIn(s.workspaceId)).toHaveLength(1)
     })
 
+    it.each([
+      { name: 'a Task outside a Team', inTeam: false },
+      { name: 'a Team Task', inTeam: true },
+    ])('returns $name again when its ids are in uppercase', async (variant) => {
+      const s = await seedScenario()
+      const input = {
+        id: randomUUID().toUpperCase(),
+        workspaceId: s.workspaceId.toUpperCase(),
+        createdBy: s.memberId.toUpperCase(),
+        teamId: variant.inTeam ? s.teamId.toUpperCase() : null,
+        assigneeType: 'user' as const,
+        assigneeId: s.memberId,
+      }
+      const first = (await createTask(input)).unwrap()
+
+      expect((await createTask(input)).unwrap()).toEqual(first)
+      expect(await tasksIn(s.workspaceId)).toHaveLength(1)
+    })
+
     it('creates one Task when calls with one id run at the same time', async () => {
       const s = await seedScenario()
       const input = {

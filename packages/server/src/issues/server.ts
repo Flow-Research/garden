@@ -68,23 +68,27 @@ const sourceInputSchema = z
   })
   .strict()
 
+// Postgres returns UUIDs in lowercase, and `createIssue` compares its input with
+// stored IDs and builds a lock key from one, so every ID must use that spelling.
+const canonicalUuidSchema = uuidSchema.toLowerCase()
+
 const createIssueInputSchema = z
   .object({
     databaseUrl: z.string().trim().min(1),
     // Makes creation safe to retry. Only trusted server code may set it: never
     // map it from an API body, agent tool arguments, or other client input.
-    id: uuidSchema.optional(),
-    workspaceId: issueInsertSchema.shape.workspaceId,
+    id: canonicalUuidSchema.optional(),
+    workspaceId: canonicalUuidSchema,
     title: issueInsertSchema.shape.title,
     description: z.string().optional().nullable(),
     status: issueStatusSchema.optional(),
     priority: issuePrioritySchema.optional(),
-    createdBy: issueInsertSchema.shape.createdBy,
+    createdBy: canonicalUuidSchema,
     assigneeType: z.enum(['user', 'agent']).optional().nullable(),
-    assigneeId: issueInsertSchema.shape.assigneeId.optional().nullable(),
-    teamId: issueInsertSchema.shape.teamId.optional().nullable(),
-    parentId: issueInsertSchema.shape.parentId.optional().nullable(),
-    projectId: issueInsertSchema.shape.projectId.optional().nullable(),
+    assigneeId: canonicalUuidSchema.optional().nullable(),
+    teamId: canonicalUuidSchema.optional().nullable(),
+    parentId: canonicalUuidSchema.optional().nullable(),
+    projectId: canonicalUuidSchema.optional().nullable(),
     dueDate: z.date().optional().nullable(),
     source: sourceInputSchema.optional(),
     attachmentIds: z.array(z.string().uuid()).optional(),
