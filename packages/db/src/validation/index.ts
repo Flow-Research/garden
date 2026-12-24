@@ -15,6 +15,7 @@ import {
   issueAttachment,
   issueComment,
   member,
+  meetingExtraction,
   organization,
   project,
   skill,
@@ -27,6 +28,8 @@ import {
   issuePriorityValues,
   issueStatusValues,
 } from '../schema/issue-values.js'
+import { meetingExtractionSchema } from './meeting-extraction.js'
+export { meetingExtractionSchema } from './meeting-extraction.js'
 
 export {
   issueCommentAuthorTypeValues,
@@ -393,3 +396,10 @@ export * from './brain-write-proposal.js'
 
 export const calendarSyncStateSelectSchema =
   createSelectSchema(calendarSyncState)
+
+export const meetingExtractionSelectSchema = createSelectSchema(
+  meetingExtraction,
+  {
+    findings: () => meetingExtractionSchema.nullable(),
+  },
+)

@@ -7,6 +7,7 @@ import {
   calendarMeeting,
   calendarSyncState,
   meetingNotes,
+  meetingExtraction,
   member,
   user,
 } from '@garden/db/schema'
@@ -34,6 +35,7 @@ import { meetingExtractionSchema } from './extraction'
 import { meetingExamples } from './extraction.fixtures'
 import { readNotesDocument, saveMeetingNotes } from './notes'
 import { resolveMeetingExtraction } from './resolution'
+import { notifyNotesChange } from './notes-change'
 
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
   'Meeting notes persistence',
@@ -74,6 +76,39 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         label: driveName,
         body: 'Imported note text',
       })
+    })
+
+    it('records extraction once per saved content hash, but not for audience-only changes', async () => {
+      const { ada, write, save, fileId, workspaceId, db } = await setup(
+        testDb.db,
+      )
+      await write(ada.id)
+      await save({ text: 'Decision: keep the notes private.' })
+      const rows = () =>
+        db
+          .select()
+          .from(meetingExtraction)
+          .where(eq(meetingExtraction.workspaceId, workspaceId))
+      await expect(rows()).resolves.toHaveLength(1)
+      await save()
+      await expect(rows()).resolves.toHaveLength(1)
+      await save({
+        text: 'Decision: keep the notes private. Revised.',
+        modifiedTime: editedModifiedTime,
+      })
+      await expect(rows()).resolves.toHaveLength(2)
+      const [latest] = await rows()
+      if (!latest) throw new Error('Missing extraction record')
+      await db.transaction(async (tx) => {
+        await notifyNotesChange(tx, {
+          workspaceId,
+          fileKey: `gdrive:${fileId}`,
+          meetingKeys: [],
+          change: 'revised',
+          revision: 'audience-only-revision',
+        })
+      })
+      await expect(rows()).resolves.toHaveLength(2)
     })
 
     it('saves the canonical Document, exact audience and HAS_NOTES link; reruns and edits reuse it', async () => {

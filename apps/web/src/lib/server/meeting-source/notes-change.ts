@@ -5,6 +5,7 @@ import {
   brainWriteProposal,
   meetingApproval as approval,
   meetingNotes,
+  meetingExtraction,
   calendarMeeting,
   member,
 } from '@garden/db/schema'
@@ -507,8 +508,23 @@ async function requestReview(
   })
 }
 
+const recordExtraction = async (tx: Transaction, event: MeetingNotesChange) => {
+  if (event.change !== 'saved') return
+  await tx
+    .insert(meetingExtraction)
+    .values({
+      workspaceId: event.workspaceId,
+      fileId: event.fileKey.slice('gdrive:'.length),
+      contentHash: event.contentHash,
+    })
+    .onConflictDoNothing()
+}
+
 /** Register transaction-local consumers here. Handlers may write only their own ledger. */
-export const meetingNotesChangeHandlers: readonly Handler[] = [reviewChange]
+export const meetingNotesChangeHandlers: readonly Handler[] = [
+  reviewChange,
+  recordExtraction,
+]
 
 /** Deliver before committing the source checkpoint, while holding the file lock. */
 export async function notifyNotesChange(
