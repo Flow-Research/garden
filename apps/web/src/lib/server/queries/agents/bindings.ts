@@ -7,7 +7,7 @@ export async function bindExistingCapabilitiesToAgent(input: {
   agentId: string
   grantedBy: string
 }) {
-  // FOR SHARE pairs with the FOR UPDATE lock taken by capability sync while it
+  // FOR SHARE pairs with the row lock taken by capability sync while it
   // resets grants and upserts risk. The caller must already be in a
   // transaction (agent creation is), so this holds until the grants are
   // inserted: either the sync sees this agent's rows, or this read waits for

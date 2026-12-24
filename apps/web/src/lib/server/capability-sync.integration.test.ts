@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import { and, eq } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import * as schema from '@garden/db/schema'
@@ -46,7 +46,7 @@ async function seedWorkspace(ownerUserId: string, name: string) {
   return { workspaceId, agentId }
 }
 
-it('resets grants and reusable approvals for every workspace when risk rises', async () => {
+it('resets grants and expires open requests for every workspace when risk rises', async () => {
   const userId = randomUUID()
   await testDb.db
     .insert(schema.user)
@@ -79,6 +79,13 @@ it('resets grants and reusable approvals for every workspace when risk rises', a
       resolvedAt: new Date(),
       argsJson: {},
     })
+    await testDb.db.insert(schema.permissionRequest).values({
+      id: randomUUID(),
+      agentId,
+      capabilityId,
+      status: 'pending',
+      argsJson: {},
+    })
   }
 
   await Effect.runPromise(
@@ -99,21 +106,21 @@ it('resets grants and reusable approvals for every workspace when risk rises', a
     ]),
   )
 
-  const approvals = await testDb.db
+  const requests = await testDb.db
     .select({
-      agentId: schema.permissionRequest.agentId,
       expiresAt: schema.permissionRequest.expiresAt,
+      status: schema.permissionRequest.status,
     })
     .from(schema.permissionRequest)
-    .where(
-      and(
-        eq(schema.permissionRequest.capabilityId, capabilityId),
-        eq(schema.permissionRequest.status, 'approved'),
-      ),
-    )
-  expect(approvals).toHaveLength(2)
-  for (const approval of approvals) {
-    expect(approval.expiresAt).not.toBeNull()
+    .where(eq(schema.permissionRequest.capabilityId, capabilityId))
+  expect(requests.map((request) => request.status).sort()).toEqual([
+    'approved',
+    'approved',
+    'pending',
+    'pending',
+  ])
+  for (const request of requests) {
+    expect(request.expiresAt).not.toBeNull()
   }
 })
 

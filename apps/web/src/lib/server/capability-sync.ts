@@ -56,14 +56,12 @@ const sha256Hex = Effect.fn('CapabilitySync.sha256')(function* (value: string) {
 const seedDefaultPermissionGrants = Effect.fn(
   'CapabilitySync.seedDefaultPermissionGrants',
 )(function* (args: {
-  capabilities: Array<{
-    id: string
-    riskClass: string | null
-  }>
+  capabilityIds: string[]
   userId: string
   workspaceId: string
 }) {
-  if (args.capabilities.length === 0) return
+  const { capabilityIds } = args
+  if (capabilityIds.length === 0) return
 
   const db = yield* Effect.tryPromise({
     try: async () => getDb(appEnv),
@@ -92,7 +90,6 @@ const seedDefaultPermissionGrants = Effect.fn(
   const agentIds = agents.map((agent) => agent.id)
   if (agentIds.length === 0) return
 
-  const capabilityIds = args.capabilities.map((capability) => capability.id)
   const existingGrants = yield* Effect.tryPromise({
     try: async () =>
       db
@@ -121,33 +118,52 @@ const seedDefaultPermissionGrants = Effect.fn(
     existingGrants.map((grant) => `${grant.agentId}:${grant.capabilityId}`),
   )
   const missingGrants = agentIds.flatMap((agentId) =>
-    args.capabilities.flatMap((capability) => {
-      const key = `${agentId}:${capability.id}`
-      if (existingGrantKeys.has(key)) return []
-
-      return [
-        {
-          id: crypto.randomUUID(),
-          agentId,
-          capabilityId: capability.id,
-          trustLevel: defaultTrustLevelForRisk(capability.riskClass),
-          grantedBy: args.userId,
-          grantedAt: new Date(),
-          expiresAt: null,
-        } satisfies typeof schema.permissionGrant.$inferInsert,
-      ]
-    }),
+    capabilityIds.flatMap((capabilityId) =>
+      existingGrantKeys.has(`${agentId}:${capabilityId}`)
+        ? []
+        : [{ agentId, capabilityId }],
+    ),
   )
 
   if (missingGrants.length === 0) return
 
   yield* Effect.tryPromise({
-    try: async () => {
-      await db
-        .insert(schema.permissionGrant)
-        .values(missingGrants)
-        .onConflictDoNothing()
-    },
+    try: async () =>
+      db.transaction(async (tx) => {
+        // Read the risk under FOR SHARE, as bindings.ts does. Another sync that
+        // raises it either waits and resets these grants, or commits first and
+        // this read sees the new risk.
+        const capabilities = await tx
+          .select({
+            id: schema.capability.id,
+            riskClass: schema.capability.riskClass,
+          })
+          .from(schema.capability)
+          .where(inArray(schema.capability.id, capabilityIds))
+          .orderBy(schema.capability.id)
+          .for('share')
+        const riskById = new Map(
+          capabilities.map((capability) => [
+            capability.id,
+            capability.riskClass,
+          ]),
+        )
+        await tx
+          .insert(schema.permissionGrant)
+          .values(
+            missingGrants.map((grant) => ({
+              id: crypto.randomUUID(),
+              ...grant,
+              trustLevel: defaultTrustLevelForRisk(
+                riskById.get(grant.capabilityId),
+              ),
+              grantedBy: args.userId,
+              grantedAt: new Date(),
+              expiresAt: null,
+            })),
+          )
+          .onConflictDoNothing()
+      }),
     catch: (cause) =>
       new CapabilitySyncError({
         code: 'database_failed',
@@ -314,8 +330,10 @@ type CapabilityDb = Db | CapabilityTransaction
 /**
  * A risk increase invalidates looser grants and reusable approvals, so a tool
  * that became destructive cannot keep running under its old read/write trust
- * (#600). Capabilities are global, so every agent's grant is checked: another
- * workspace may have seeded its grant before this sync raised the risk.
+ * (#600). Pending requests expire too: they name the approver that the old risk
+ * called for, and Team policy can require a different one for the new risk.
+ * Capabilities are global, so every agent's grant is checked: another workspace
+ * may have seeded its grant before this sync raised the risk.
  *
  * Runs on the caller's transaction after the connector's capability rows are
  * locked. Agents that trusted the tool only through a looser connection grant
@@ -422,7 +440,7 @@ const resetGrantsForRiskIncrease = async (args: {
     .where(
       and(
         inArray(schema.permissionRequest.capabilityId, capabilityIds),
-        eq(schema.permissionRequest.status, 'approved'),
+        inArray(schema.permissionRequest.status, ['approved', 'pending']),
       ),
     )
 }
@@ -608,7 +626,6 @@ const persistCapabilityRows = Effect.fn('CapabilitySync.persist')(
             .select({
               id: schema.capability.id,
               name: schema.capability.name,
-              riskClass: schema.capability.riskClass,
             })
             .from(schema.capability)
             .where(eq(schema.capability.connectorType, connectorId)),
@@ -629,8 +646,8 @@ const persistCapabilityRows = Effect.fn('CapabilitySync.persist')(
     const previousCapabilities = yield* Effect.tryPromise({
       try: async () =>
         db.transaction(async (tx) => {
-          // Two first-time syncs for one connector lock no existing rows with
-          // FOR UPDATE; the advisory lock serializes them so they cannot
+          // Two first-time syncs for one connector have no existing rows to
+          // lock; the advisory lock serializes them so they cannot
           // deadlock on the unique index inserting the same new rows.
           await tx.execute(
             sql`select pg_advisory_xact_lock(hashtextextended(${`garden.capability-sync:${connectorId}`}, 0))`,
@@ -645,7 +662,10 @@ const persistCapabilityRows = Effect.fn('CapabilitySync.persist')(
             .from(schema.capability)
             .where(eq(schema.capability.connectorType, connectorId))
             .orderBy(schema.capability.id)
-            .for('update')
+            // Still blocks FOR SHARE. Plain FOR UPDATE would also block the
+            // foreign-key check of an approval's audit row, and deadlock with
+            // the approval over the request that the reset below expires.
+            .for('no key update')
           const newRiskByName = new Map(
             capabilityRows.map((capability) => [
               capability.name,
@@ -728,12 +748,9 @@ const persistCapabilityRows = Effect.fn('CapabilitySync.persist')(
     yield* revokeStaleCapabilityAccess(staleCapabilityIds, workspaceId)
 
     yield* seedDefaultPermissionGrants({
-      capabilities: liveCapabilities
-        .filter((capability) => !staleCapabilityIds.includes(capability.id))
-        .map((capability) => ({
-          id: capability.id,
-          riskClass: capability.riskClass,
-        })),
+      capabilityIds: liveCapabilities
+        .map((capability) => capability.id)
+        .filter((id) => !staleCapabilityIds.includes(id)),
       userId,
       workspaceId,
     })
