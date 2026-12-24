@@ -428,7 +428,9 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
         <p className="text-sm text-muted-foreground">
           {similarOutcome === 'rejected'
             ? 'Similar to a decision that was declined earlier.'
-            : 'Similar to a decision that was already approved. Approving this saves another one.'}
+            : similarOutcome === 'published'
+              ? 'Similar to a decision that was already approved. Approving this saves another one.'
+              : "Similar to a decision that was approved but hasn't been saved."}
         </p>
       )}
       {proposalType === 'decision' && (

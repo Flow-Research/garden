@@ -100,13 +100,15 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
 
     it.each([
-      ['rejected', 'rejected'],
-      ['approved', 'approved'],
+      ['rejected', 'not_required', 'rejected'],
+      ['approved', 'published', 'published'],
+      ['approved', 'pending', 'approved'],
+      ['approved', 'failed', 'approved'],
       // A notes edit supersedes an approval that had not finished publishing.
-      ['superseded', 'approved'],
+      ['superseded', 'pending', 'approved'],
     ] as const)(
-      'returns only the outcome of a similar %s decision',
-      async (status, similarOutcome) => {
+      'returns only the outcome of a similar %s decision with publish status %s',
+      async (status, publishStatus, similarOutcome) => {
         const { source, proposal, request } = await fixture()
         const [earlier] = await testDb.db
           .insert(brainWriteProposal)
@@ -123,6 +125,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             assignedReviewerId: other.userId,
             supportingPassage: 'Private earlier passage',
             status,
+            publishStatus,
             decidedBy: other.userId,
             decidedAt: new Date(),
           })

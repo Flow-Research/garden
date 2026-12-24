@@ -16,8 +16,11 @@ export const decisionProposalReviewSchema = z.strictObject({
   }),
   reviewVersion: z.number().int().nonnegative(),
   publishStatus: z.enum(['not_required', 'pending', 'failed', 'published']),
-  /** Outcome of a similar earlier finding. Its text and reviewer stay private. */
-  similarOutcome: z.enum(['approved', 'rejected']).nullable(),
+  /**
+   * Outcome of a similar earlier finding. Its text and reviewer stay private.
+   * `published` was saved in Brain; `approved` has not been.
+   */
+  similarOutcome: z.enum(['approved', 'published', 'rejected']).nullable(),
   approvedBy: z.string().nullable(),
   approvedAt: z.iso.datetime().nullable(),
 })

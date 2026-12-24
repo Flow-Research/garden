@@ -120,7 +120,10 @@ export async function getDecisionProposal({
         const [similar] = similarTo
           ? yield* Effect.promise(() =>
               db
-                .select({ status: schema.brainWriteProposal.status })
+                .select({
+                  status: schema.brainWriteProposal.status,
+                  publishStatus: schema.brainWriteProposal.publishStatus,
+                })
                 .from(schema.brainWriteProposal)
                 .where(
                   and(
@@ -153,7 +156,9 @@ export async function getDecisionProposal({
             similarOutcome: similar
               ? similar.status === 'rejected'
                 ? 'rejected'
-                : 'approved'
+                : similar.publishStatus === 'published'
+                  ? 'published'
+                  : 'approved'
               : null,
             approvedBy:
               row.status === 'approved' && row.decidedBy === userId

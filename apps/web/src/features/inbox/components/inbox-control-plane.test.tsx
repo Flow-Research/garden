@@ -150,6 +150,10 @@ describe('decision review card', () => {
     ['rejected', 'Similar to a decision that was declined earlier.'],
     [
       'approved',
+      "Similar to a decision that was approved but hasn't been saved.",
+    ],
+    [
+      'published',
       'Similar to a decision that was already approved. Approving this saves another one.',
     ],
   ])('labels a decision similar to one already %s', async (outcome, label) => {
