@@ -109,10 +109,6 @@ jobs:
           GARDEN_EVAL_DEADLINE_MS: '240000'
           GARDEN_EVAL_POLL_INTERVAL_MS: '1000'
           EVAL_RESET_DEADLINE_MS: '225000'
-          # Promptfoo writes its report when it ends, so it must end before
-          # timeout-minutes stops the job. 50 minutes leaves 10 for the setup and
-          # deploy (about 3 on 21 and 22 Dec 2026), sign-out and upload.
-          EVAL_SUITE_DEADLINE_MS: '3000000'
           EVAL_SIGN_IN_DEADLINE_MS: '15000'
           EVAL_SIGN_OUT_DEADLINE_MS: '15000'
         run: pnpm eval:nightly

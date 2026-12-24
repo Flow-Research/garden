@@ -5,8 +5,10 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Result } from 'better-result'
 import {
+  checkNightlyBudget,
   nightlyBudgetSchema,
   nightlyEnvironmentSchema,
+  readNightlyPlan,
   STEP_MARGIN_MS,
 } from '../src/promptfoo/nightly-config.ts'
 import { renderNightlySummary } from '../src/promptfoo/nightly-summary.ts'
@@ -16,7 +18,6 @@ function runPromptfoo(
   runDir: string,
   cookie: string,
   timeoutMs: number,
-  suiteTimeoutMs: number,
   runKey: string,
 ) {
   const env: NodeJS.ProcessEnv = {
@@ -29,7 +30,6 @@ function runPromptfoo(
     PROMPTFOO_DISABLE_REMOTE_GENERATION: '1',
     PROMPTFOO_DISABLE_UPDATE: '1',
     PROMPTFOO_EVAL_TIMEOUT_MS: String(timeoutMs),
-    PROMPTFOO_MAX_EVAL_TIME_MS: String(suiteTimeoutMs),
   }
   delete env.GARDEN_EVAL_PASSWORD
   return new Promise<number>((result) => {
@@ -82,6 +82,20 @@ async function main() {
     )
     return 2
   }
+  const fits = (
+    await readNightlyPlan({
+      workflowPath: fileURLToPath(
+        new URL('../../../.github/workflows/evals.yml', import.meta.url),
+      ),
+      promptfooConfigPath: fileURLToPath(
+        new URL('../promptfooconfig.yaml', import.meta.url),
+      ),
+    })
+  ).andThen((plan) => checkNightlyBudget(plan, budget.data))
+  if (fits.isErr()) {
+    process.stderr.write(fits.error + '\n')
+    return 2
+  }
   const runDir = fileURLToPath(
     new URL('../../../.artifacts/evals/' + randomUUID() + '/', import.meta.url),
   )
@@ -115,7 +129,6 @@ async function main() {
       runDir,
       login.value,
       budget.data.GARDEN_EVAL_DEADLINE_MS + STEP_MARGIN_MS,
-      env.data.EVAL_SUITE_DEADLINE_MS,
       runKey,
     ),
   )

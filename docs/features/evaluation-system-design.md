@@ -634,9 +634,10 @@ the reset. A task that does not set it gets the suite's limit,
 limit must name its source, such as measured trials, a platform limit, an
 observed provider cadence, or an accepted product service-level objective.
 
-`EVAL_SUITE_DEADLINE_MS` limits the whole run. When it passes, Promptfoo ends
-the current trial, reports the remaining trials as errors, and still writes the
-report.
+No limit covers the whole run. Before it signs in, the nightly runner checks
+that every trial at its full Promptfoo step cap fits inside the job's
+`timeout-minutes` after the measured setup, so Promptfoo always ends on its own
+and writes its report.
 
 The runner does not yet enforce limits for:
 

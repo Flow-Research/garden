@@ -64,9 +64,9 @@ The uploaded brief task runs three times because the model words its answer diff
 | --- | --- | --- |
 | One trial | 240 s, `GARDEN_EVAL_DEADLINE_MS` | The most that any task can have. Three graded issue status trials took 42 to 56 s, too few to set a shorter limit. |
 | One uploaded brief trial | 90 s, `deadlineMs` in the task | Three times the slowest of 10 trials from 16 to 22 Dec 2026, which took 17 to 30 s. |
-| The whole suite | 50 min, `EVAL_SUITE_DEADLINE_MS` | Promptfoo writes its report when it ends, so it must end before GitHub stops the job at 60 min. |
+| The whole job | 60 min, `timeout-minutes` in `evals.yml` | Promptfoo writes its report only when it ends. Before it signs in, the runner checks that every trial at its full step cap, plus sign-in and sign-out, fits in the job after the longest measured setup, 187 s. |
 
-When the suite limit passes, the table counts the remaining trials under **No result**. Promptfoo then exits without waiting for a long cleanup, so the last issue run can still be live for a short time. No later trial runs in that job.
+No limit stops Promptfoo in the middle of a trial, so each trial finishes its own cancel and records the result. If the budget check fails, the runner stops before sign-in with a message naming the worst case and the time the job allows.
 
 The uploaded brief grader first checks that the answer contains the expected owner and date, in an accepted date format, and no other written date. If that check passes, Jev grades whether both facts are plain, correct, and current. The grader requires model version `jev-1.13.0`. A score of `0.7` or higher passes. A score of `0.1` or lower fails. A score between those values makes the trial invalid with `grader_unsure`. Jev errors, invalid responses, or another model version make the trial invalid with `grader_unavailable`. Reports keep each Jev score and model version in the check details.
 
