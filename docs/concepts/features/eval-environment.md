@@ -68,6 +68,8 @@ The uploaded brief task runs three times because the model words its answer diff
 
 No limit stops Promptfoo in the middle of a trial, so each trial finishes its own cancel and records the result. If the budget check fails, the runner stops before sign-in with a message naming the worst case and the time the job allows.
 
+When a chat trial reaches its limit, the runner sends Garden a cancel and waits one poll interval for Garden to end the turn. If Garden does not end it, the cancel is unconfirmed and every later trial in that run is marked invalid, because earlier work may still be active.
+
 The uploaded brief grader first checks that the answer contains the expected owner and date, in an accepted date format, and no other written date. If that check passes, Jev grades whether both facts are plain, correct, and current. The grader requires model version `jev-1.13.0`. A score of `0.7` or higher passes. A score of `0.1` or lower fails. A score between those values makes the trial invalid with `grader_unsure`. Jev errors, invalid responses, or another model version make the trial invalid with `grader_unavailable`. Reports keep each Jev score and model version in the check details.
 
 ## Reset a trial

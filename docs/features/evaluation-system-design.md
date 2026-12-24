@@ -235,8 +235,9 @@ budget. A live run at the deadline is invalid. The runner requests cancellation
 through the public API and keeps the run ID for follow-up. The invalid report
 names the run's last status at the deadline and, when Garden does not confirm
 that the run stopped, its last status after the cancel request. The cancellation
-request for an issue uses one poll interval. If the chat turn does not end
-cleanly, the report identifies the thread for follow-up.
+request for an issue uses one poll interval. After a chat cancel, the runner
+waits one poll interval for Garden to end the turn. If it does not, the report
+identifies the thread for follow-up.
 
 The first evidence adapter stores the run ID, issue ID, workspace ID, status,
 timestamps, and safe usage fields. Garden returns events and work products
