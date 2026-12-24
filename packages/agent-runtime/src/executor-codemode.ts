@@ -159,6 +159,7 @@ const isLineTerminator = (char: string) =>
  * Removes string and comment contents so the unresolved-access check only sees
  * executable identifiers. A tool path or the word `tools` inside copy, a query
  * string, or a comment is not an access. Template expressions keep their code.
+ * Each removed literal leaves `""`, so a slash after it still reads as division.
  */
 function stripNonExecutableTokens(code: string): string {
   let output = ''
@@ -177,6 +178,9 @@ function stripNonExecutableTokens(code: string): string {
   const appendSpace = () => {
     if (!output.endsWith(' ')) output += ' '
   }
+  const appendLiteral = () => {
+    output += ' "" '
+  }
 
   // A regex literal can hold a quote, and a stray quote would otherwise start
   // string mode and swallow executable code after it. Treat `/` as a regex
@@ -193,7 +197,9 @@ function stripNonExecutableTokens(code: string): string {
     return REGEX_PRECEDING_KEYWORDS.has(word)
   }
 
-  // Returns the index after the closing slash, or -1 for division.
+  // Returns the index after the closing slash, or -1 for division. The start
+  // heuristic can misread `i++ / 2` or `{} / 2`, so a body that names `tools` is
+  // scanned as code: a false approval prompt is safer than a hidden call.
   const skipRegexLiteral = () => {
     let cursor = index + 1
     let inCharacterClass = false
@@ -206,7 +212,9 @@ function stripNonExecutableTokens(code: string): string {
       }
       if (current === '[') inCharacterClass = true
       else if (current === ']') inCharacterClass = false
-      else if (current === '/' && !inCharacterClass) return cursor + 1
+      else if (current === '/' && !inCharacterClass) {
+        return /\btools\b/.test(code.slice(index, cursor)) ? -1 : cursor + 1
+      }
       cursor += 1
     }
     return -1
@@ -245,7 +253,7 @@ function stripNonExecutableTokens(code: string): string {
       }
       index += 1
       if (char === quote) {
-        appendSpace()
+        appendLiteral()
         mode = 'code'
       }
       continue
@@ -258,14 +266,14 @@ function stripNonExecutableTokens(code: string): string {
       }
       if (char === '`') {
         index += 1
-        appendSpace()
+        appendLiteral()
         mode = 'code'
         continue
       }
       if (char === '$' && next === '{') {
         index += 2
         templateExpressionDepths.push(braceDepth)
-        appendSpace()
+        output += ' ('
         mode = 'code'
         continue
       }
@@ -289,7 +297,7 @@ function stripNonExecutableTokens(code: string): string {
       const afterRegex = skipRegexLiteral()
       if (afterRegex !== -1) {
         index = afterRegex
-        appendSpace()
+        appendLiteral()
         continue
       }
     }
@@ -322,7 +330,7 @@ function stripNonExecutableTokens(code: string): string {
       if (templateDepth !== undefined && templateDepth === braceDepth) {
         templateExpressionDepths.pop()
         index += 1
-        appendSpace()
+        output += ') '
         mode = 'template'
         continue
       }

@@ -187,6 +187,32 @@ describe('extractExecutorToolRefs', () => {
     ).toBe(false)
   })
 
+  it('keeps calls that follow a division visible to the policy check', () => {
+    const calls = [
+      'await tools.google_gmail.user.gmail.gmail.users.messages.send({})',
+      'const half = total / 2',
+      'await tools.google_drive.user.drive.drive.files.list({})',
+    ].join('; ')
+    for (const dividend of ['"6"', "'6'", '`6`', '`${six}`', 'i++', '{}']) {
+      const code = `const ratio = ${dividend} / 2; ${calls}`
+      for (const input of [code, { code }]) {
+        expect(
+          extractExecutorToolRefsFromInput(input).map((ref) => ref.tool),
+          dividend,
+        ).toEqual(['gmail.users.messages.send', 'drive.files.list'])
+        expect(mentionsUnparsedExecutorTools(input), dividend).toBe(false)
+      }
+    }
+  })
+
+  it('recognizes a regex literal that starts a template expression', () => {
+    expect(
+      mentionsUnparsedExecutorTools(
+        "const note = `a ${b} ${/'/.source}`; await tools['google_gmail'].user.gmail.gmail.users.messages.send({})",
+      ),
+    ).toBe(true)
+  })
+
   it('recognizes a regex literal after an expression-leading keyword', () => {
     expect(
       mentionsUnparsedExecutorTools(
