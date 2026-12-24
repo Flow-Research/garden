@@ -5,6 +5,7 @@ import {
   claimDigest,
 } from '@garden/agent-runtime/src/meeting-proposal'
 import { WorkspaceId } from '@garden/brain/domain'
+import { lockNotesFile } from '@garden/db/runtime'
 import { canViewScope } from '@garden/brain/domain/scope'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { personSourceKey } from '@garden/brain/services/person'
@@ -53,9 +54,10 @@ export async function processMeetingExtraction(input: {
     values: Partial<
       Pick<Row, 'state' | 'findings' | 'attempts' | 'failureReason'>
     >,
+    executor: Pick<Db, 'update'> = db,
   ) => {
     const updatedAt = new Date()
-    const written = await db
+    const written = await executor
       .update(meetingExtraction)
       .set({ ...values, updatedAt })
       .where(
@@ -312,8 +314,20 @@ export async function processMeetingExtraction(input: {
     else skip('duplicate')
   }
 
-  if (!(await write({ state: 'submitted', failureReason: null })))
-    skip('changed_during_processing')
+  // A notes change takes the same lock before it retires cards, so the
+  // revision read here is the one it committed. On a mismatch the row stays
+  // scheduled for the next sync.
+  const completed = await db.transaction(async (tx) => {
+    await lockNotesFile(tx, workspaceId, row.fileId)
+    const latest = await Effect.runPromise(
+      readNotesDocument(brain, workspace, row.fileId),
+    )
+    return (
+      latest?.revision === doc.revision &&
+      (await write({ state: 'submitted', failureReason: null }, tx))
+    )
+  })
+  if (!completed) skip('changed_during_processing')
   logger.info('meeting_extraction.processed', {
     workspaceId,
     fileId: row.fileId,
