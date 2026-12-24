@@ -40,10 +40,12 @@ Garden compares each finding with reviewed findings that extraction took from th
 | Case | Result |
 | --- | --- |
 | Same passage and position | No card |
-| Passage differs only in letter case, spacing, quote or dash style, or one trailing `.`, `,`, `;` or `:` | No card |
+| Passage differs only in word capitalization, spacing, quote or dash style, or one trailing `.`, `,`, `;` or `:` | No card |
 | The earlier passage is gone from the notes and the new one is similar | A card linked to the earlier finding |
 | The earlier passage is still in the notes, and one quote contains the other | A card linked to the earlier finding |
 | Anything else | A normal card |
+
+Each reviewed finding hides at most one new finding, and exact matches go first. Capitalization means a capital first letter. A case change inside a word, in an all-capitals word, or right after a number counts as a different passage, because “10 Mbps” and “10 MBps”, or “5 mg” and “5 Mg”, are different amounts.
 
 A similar passage always gets a card, because “We will share notes” and “We will not share notes” are nearly the same words with opposite meanings.
 
@@ -239,6 +241,7 @@ Follow the [meeting source verification path](../../../.agents/skills/verify/fea
 ## Gaps and follow-up
 
 - A rewritten passage gets a card with no label, for example “Ada decided to keep notes private” changed to “Ada decided that the notes stay private”. So does one changed word in a sentence of four words or fewer. Languages written without spaces between words rarely match.
+- A harmless case change such as “GitHub” to “Github”, or “5 PM” to “5 pm”, brings a decision back with a label.
 - A separate decision that replaces a deleted one and differs by one word is labelled as similar, for example “send the invoice” instead of “send the policy”.
 - When a passage with several decisions is reworded, each of its new cards links to the reviewed one.
 - Findings from one passage are told apart by position. If the model returns them in another order, a reviewed one can stand in for the other. The same can happen if two quotes differed only in formatting and that formatting then changes.

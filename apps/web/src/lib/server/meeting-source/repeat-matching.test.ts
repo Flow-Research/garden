@@ -72,6 +72,22 @@ describe('formatting', () => {
       'We will share the meeting notes.',
       'We will share the meeting notes...',
     ],
+    [
+      'the case inside a unit',
+      'Limit transfers to 10 Mbps.',
+      'Limit transfers to 10 MBps.',
+    ],
+    ['a unit prefix', 'Use 1 mW per sensor.', 'Use 1 MW per sensor.'],
+    [
+      'the first letter of a unit',
+      'Add 5 mg to each sample.',
+      'Add 5 Mg to each sample.',
+    ],
+    [
+      'an acronym',
+      'Send the draft to us first.',
+      'Send the draft to US first.',
+    ],
   ])('never skips a change to %s', async (_, before, after) => {
     await expect(matchAll([after], [reviewed(before)])).resolves.toEqual([
       similar,
@@ -196,6 +212,15 @@ describe('a passage still in the notes', () => {
     ).resolves.toEqual([fresh])
   })
 
+  it('recognises the passage when its trailing punctuation changed', async () => {
+    const plain = 'Julian will send the policy by Friday'
+    const other = 'Julian will send the invoice by Friday.'
+    for (const notes of [`${plain}\n${other}`, `${other} ${plain}; thanks.`])
+      await expect(
+        matchAll([plain, other], [reviewed(policy)], notes),
+      ).resolves.toEqual([duplicate, fresh])
+  })
+
   it.each([
     ['longer', 'send the policy by Friday', policy],
     ['shorter', policy, 'send the policy by Friday'],
@@ -231,6 +256,30 @@ describe('several findings', () => {
     await expect(
       matchAll([plain, policy], [reviewed(policy)], policy),
     ).resolves.toEqual([fresh, duplicate])
+  })
+
+  it('uses every reviewed finding once across formatting variants', async () => {
+    const plain = 'Julian will send the policy by Friday'
+    const both = [reviewed(policy), reviewed(policy, { position: 1 })]
+    await expect(matchAll([plain, policy], both)).resolves.toEqual([
+      duplicate,
+      duplicate,
+    ])
+    await expect(matchAll([plain, policy, plain], both)).resolves.toEqual([
+      duplicate,
+      duplicate,
+      fresh,
+    ])
+    await expect(
+      matchAll([plain, plain], [reviewed(policy), reviewed(`${plain};`)]),
+    ).resolves.toEqual([duplicate, duplicate])
+  })
+
+  it('does not let two reviews of one finding hide another', async () => {
+    const plain = 'Julian will send the policy by Friday'
+    await expect(
+      matchAll([policy, plain], [reviewed(policy), reviewed(policy)]),
+    ).resolves.toEqual([duplicate, fresh])
   })
 
   it('links the closest earlier finding, then the latest decision', async () => {

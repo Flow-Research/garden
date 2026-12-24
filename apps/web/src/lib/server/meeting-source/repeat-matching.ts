@@ -20,12 +20,19 @@ export type FindingMatch =
 export const collapseSpacing = (value: string) =>
   value.trim().replace(/\s+/gu, ' ')
 
+/**
+ * A word whose only capital is its first letter. Case carries meaning in words
+ * with other capitals (`MBps`, `mW`, `US`) and right after a number (`5 Mg`).
+ */
+const capitalizedWord =
+  /(?<![\p{L}\p{M}]|\p{N}[\s-]?)\p{Lu}[\p{Ll}\p{M}]*(?![\p{L}\p{M}])/gu
+
 const plainStyle = (value: string) =>
   collapseSpacing(value)
-    .toLowerCase()
     .replace(/[‘’‚‛]/gu, "'")
     .replace(/[“”„‟]/gu, '"')
     .replace(/[‐‑‒–—―−]/gu, '-')
+    .replace(capitalizedWord, (word) => word.toLowerCase())
 
 /** Keeps `?`, `!` and an ellipsis, which can change what a passage says. */
 const ignoringFormat = (value: string) =>
@@ -43,7 +50,7 @@ const contains = (text: string, part: string) =>
   ).test(text)
 
 const words = (value: string) =>
-  plainStyle(value).match(/[\p{L}\p{M}\p{N}]+(?:[.,]\p{N}+)*/gu) ?? []
+  value.toLowerCase().match(/[\p{L}\p{M}\p{N}]+(?:[.,]\p{N}+)*/gu) ?? []
 
 /** Dice coefficient over words, counting repeats: 0 shares none, 1 shares all. */
 export function wordOverlap(left: string, right: string) {
@@ -90,18 +97,15 @@ export async function matchFindings<Finding extends { passage: string }>({
   proposalKeyOf: (passage: string, position: number) => Promise<string>
 }): Promise<{ finding: Finding; proposalKey: string; match: FindingMatch }[]> {
   const exactPosition = positionCounter()
-  const formatPosition = positionCounter()
   const identified = await Promise.all(
     findings
       .map((finding) => {
         const passage = collapseSpacing(finding.passage)
-        const plain = ignoringFormat(finding.passage)
         return {
           finding,
           passage,
-          plain,
+          plain: ignoringFormat(passage),
           position: exactPosition(passage),
-          plainPosition: formatPosition(plain),
         }
       })
       .map(async (item) => ({
@@ -109,34 +113,60 @@ export async function matchFindings<Finding extends { passage: string }>({
         proposalKey: await proposalKeyOf(item.passage, item.position),
       })),
   )
-  const hasKey = (item: ReviewedFinding, proposalKey: string) =>
-    item.operationKey.startsWith(`${runId}:${proposalKey}:`)
+  const isReviewed = (proposalKey: string) =>
+    reviewed.some((item) =>
+      item.operationKey.startsWith(`${runId}:${proposalKey}:`),
+    )
 
   const notesText = plainStyle(notes)
-  const earlier = reviewed.map((item) => ({
-    item,
-    plain: ignoringFormat(item.supportingPassage),
-    inNotes: contains(notesText, plainStyle(item.supportingPassage)),
-    // An earlier finding that is still here cannot also stand for another one.
-    returned: identified.some(({ proposalKey }) => hasKey(item, proposalKey)),
-  }))
+  const earlier = reviewed.map((item) => {
+    const plain = ignoringFormat(item.supportingPassage)
+    return { item, plain, inNotes: contains(notesText, plain) }
+  })
 
-  const match = async (
-    current: (typeof identified)[number],
-  ): Promise<FindingMatch> => {
-    if (reviewed.some((item) => hasKey(item, current.proposalKey)))
-      return { kind: 'duplicate' }
-    let closest: { item: ReviewedFinding; overlap: number } | undefined
-    for (const { item, plain, inNotes, returned } of earlier) {
-      if (plain === current.plain) {
-        // One passage can hold several findings, so its position must match too.
-        const key = await proposalKeyOf(
-          collapseSpacing(item.supportingPassage),
-          current.plainPosition,
+  // Exact matches claim their reviewed finding first. What is left on each side
+  // of a passage pairs up by position, whatever the formatting.
+  const repeated = new Set(
+    identified.filter(({ proposalKey }) => isReviewed(proposalKey)),
+  )
+  const claimedKeys = new Set(
+    [...repeated].map(({ proposalKey }) => proposalKey),
+  )
+  for (const plain of new Set(identified.map((current) => current.plain))) {
+    const group = identified.filter((current) => current.plain === plain)
+    const unclaimed = group.filter((current) => !repeated.has(current))
+    const passages = new Set(
+      earlier
+        .filter((other) => other.plain === plain)
+        .map(({ item }) => collapseSpacing(item.supportingPassage)),
+    )
+    const openPositions = await Promise.all(
+      [...passages].map(async (passage) => {
+        const keys = await Promise.all(
+          group.map((_, position) => proposalKeyOf(passage, position)),
         )
-        if (!returned && hasKey(item, key)) return { kind: 'duplicate' }
-        continue
-      }
+        // Claimed findings no longer hold a place, so later ones move up.
+        return keys
+          .filter((key) => !claimedKeys.has(key))
+          .flatMap((key, position) => (isReviewed(key) ? [position] : []))
+      }),
+    )
+    let next = 0
+    for (const position of openPositions.flat().sort((a, b) => a - b)) {
+      // Differently formatted passages can share a position; take the next one.
+      const at = Math.max(position, next)
+      const current = unclaimed[at]
+      if (current) repeated.add(current)
+      next = at + 1
+    }
+  }
+
+  const match = (current: (typeof identified)[number]): FindingMatch => {
+    if (repeated.has(current)) return { kind: 'duplicate' }
+    let closest: { item: ReviewedFinding; overlap: number } | undefined
+    for (const { item, plain, inNotes } of earlier) {
+      // Another finding from the same passage, not a reworded one.
+      if (plain === current.plain) continue
       const overlap = wordOverlap(item.supportingPassage, current.passage)
       const similar = inNotes
         ? contains(plain, current.plain) || contains(current.plain, plain)
@@ -156,11 +186,9 @@ export async function matchFindings<Finding extends { passage: string }>({
       ? { kind: 'similar', proposalId: closest.item.id }
       : { kind: 'new' }
   }
-  return Promise.all(
-    identified.map(async (current) => ({
-      finding: current.finding,
-      proposalKey: current.proposalKey,
-      match: await match(current),
-    })),
-  )
+  return identified.map((current) => ({
+    finding: current.finding,
+    proposalKey: current.proposalKey,
+    match: match(current),
+  }))
 }
