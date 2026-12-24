@@ -221,8 +221,8 @@ describe('createIssue Team rules (integration)', () => {
       const first = (await createTask(input)).unwrap()
       const second = (await createTask(input)).unwrap()
 
-      expect(first.id).toBe(input.id)
-      expect(second).toEqual(first)
+      expect(first).toMatchObject({ kind: 'created', issue: { id: input.id } })
+      expect(second).toEqual({ kind: 'existing', issue: first.issue })
       expect(await tasksIn(s.workspaceId)).toHaveLength(1)
     })
 
@@ -241,7 +241,10 @@ describe('createIssue Team rules (integration)', () => {
       }
       const first = (await createTask(input)).unwrap()
 
-      expect((await createTask(input)).unwrap()).toEqual(first)
+      expect((await createTask(input)).unwrap()).toEqual({
+        kind: 'existing',
+        issue: first.issue,
+      })
       expect(await tasksIn(s.workspaceId)).toHaveLength(1)
     })
 
@@ -257,9 +260,13 @@ describe('createIssue Team rules (integration)', () => {
         Array.from({ length: 5 }, () => createTask(input)),
       )
 
-      expect(results.map((result) => result.unwrap().id)).toEqual(
+      const outcomes = results.map((result) => result.unwrap())
+      expect(outcomes.map((outcome) => outcome.issue.id)).toEqual(
         Array(5).fill(input.id),
       )
+      expect(
+        outcomes.filter((outcome) => outcome.kind === 'created'),
+      ).toHaveLength(1)
       expect(await tasksIn(s.workspaceId)).toHaveLength(1)
     })
 
@@ -277,10 +284,13 @@ describe('createIssue Team rules (integration)', () => {
       }
       const first = (await createTask(input)).unwrap()
 
-      expect(first.source_summary?.display_ref).toContain(
+      expect(first.issue.source_summary?.display_ref).toContain(
         input.source.externalId,
       )
-      expect((await createTask(input)).unwrap()).toEqual(first)
+      expect((await createTask(input)).unwrap()).toEqual({
+        kind: 'existing',
+        issue: first.issue,
+      })
     })
 
     it('keeps edits made before the retry', async () => {
@@ -299,7 +309,10 @@ describe('createIssue Team rules (integration)', () => {
 
       const retried = (await createTask(input)).unwrap()
 
-      expect(retried).toMatchObject({ title: 'Edited title', status: 'done' })
+      expect(retried).toMatchObject({
+        kind: 'existing',
+        issue: { title: 'Edited title', status: 'done' },
+      })
       expect(await tasksIn(s.workspaceId)).toEqual(edited)
     })
 
@@ -384,7 +397,10 @@ describe('createIssue Team rules (integration)', () => {
           ),
         )
 
-      expect((await createTask(input)).unwrap()).toEqual(first)
+      expect((await createTask(input)).unwrap()).toEqual({
+        kind: 'existing',
+        issue: first.issue,
+      })
     })
 
     it('refuses an unused id from someone outside the Team', async () => {
@@ -506,8 +522,9 @@ describe('createIssue Team rules (integration)', () => {
       const first = (await createTask(input)).unwrap()
       const second = (await createTask(input)).unwrap()
 
-      expect(second.id).not.toBe(first.id)
-      expect([first.number, second.number]).toEqual([1, 2])
+      expect([first.kind, second.kind]).toEqual(['created', 'created'])
+      expect(second.issue.id).not.toBe(first.issue.id)
+      expect([first.issue.number, second.issue.number]).toEqual([1, 2])
     })
   })
 })

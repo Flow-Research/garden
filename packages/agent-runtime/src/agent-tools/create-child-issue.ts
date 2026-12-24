@@ -97,7 +97,7 @@ export function createCreateChildIssueTool(context: IssueRunToolContext) {
         )
       }
 
-      const childIssue = issueResult.value
+      const { issue: childIssue } = issueResult.value
       let childRun:
         | { kind: 'not_started' }
         | { kind: 'started'; run_id: string }

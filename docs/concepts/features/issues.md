@@ -34,10 +34,12 @@ An issue keeps one status for the work. Each agent attempt is an `issue_run`, an
 | --- | --- |
 | No `id` | A new issue with a random ID on every call |
 | `id` not used yet | A new issue with that ID, after the usual [Team checks](teams.md) |
-| `id` used by the same workspace and creator | The existing issue, unchanged |
+| `id` used by the same workspace and creator | The existing issue, unchanged, with `kind: 'existing'` |
 | `id` used by another workspace or creator | `issue_id_conflict`, with no detail about that issue |
 
-A retry returns the issue as it is now, including later edits. It does not attach sources or attachments again or add subscribers again. It also skips the Team checks, because the work already succeeded, so a creator who has since left the Team still gets the issue back. Calls that run at the same time create one issue: the workspace lock that allocates issue numbers orders them, and the primary key settles calls from different workspaces.
+`createIssue` returns the issue with a `kind`: `created` when this call made it, `existing` when an earlier call did. A job uses it to avoid announcing the same issue twice. `existing` does not mean the job's later steps ran, because the job may have stopped right after the issue was saved.
+
+A retry returns the issue as it is now, including later edits. It does not attach sources or attachments again or add subscribers again. It also skips the Team checks, because the work already succeeded, so a creator who has since left the Team still gets the issue back. A job must therefore check access itself before it shows a retried issue to anyone. Calls that run at the same time create one issue: the workspace lock that allocates issue numbers orders them, and the primary key settles calls from different workspaces.
 
 The issue prefix is read before the insert, so a failed read leaves no issue behind. The issue, its source, its attachments and its first subscribers (the creator and the assignee) are saved in one transaction, so a failure leaves none of them and a retry starts clean.
 

@@ -1026,8 +1026,18 @@ export async function authorizeTeamIssueCreate(
   })
 }
 
+/**
+ * What `createIssue` did. `existing` means an earlier call with the same `id`
+ * made the issue. It does not mean that the caller's next steps ran, or that
+ * the creator can still see the issue: check access before showing it.
+ */
+export type CreateIssueOutcome<TIssue = Issue> = {
+  kind: 'created' | 'existing'
+  issue: TIssue
+}
+
 type SaveIssueResult = ResultValue<
-  typeof schema.issue.$inferSelect,
+  CreateIssueOutcome<typeof schema.issue.$inferSelect>,
   IssueServiceError
 >
 
@@ -1037,13 +1047,13 @@ type SaveIssueResult = ResultValue<
  * Team rules.
  *
  * A caller that may retry passes a stable `id`. If that workspace and creator
- * already created the issue, it is returned as it is now, without repeating
- * the Team check or any write. An `id` held by another workspace or creator
- * returns `issue_id_conflict`.
+ * already created the issue, it is returned as `existing`, as it is now,
+ * without repeating the Team check or any write. An `id` held by another
+ * workspace or creator returns `issue_id_conflict`.
  */
 export async function createIssue(
   input: CreateIssueInput,
-): Promise<ResultValue<Issue, IssueServiceError>> {
+): Promise<ResultValue<CreateIssueOutcome, IssueServiceError>> {
   const parsed = createIssueInputSchema.safeParse(input)
   if (!parsed.success) {
     return Result.err(
@@ -1099,7 +1109,7 @@ export async function createIssue(
           if (existing) {
             return existing.workspaceId === parsed.data.workspaceId &&
               existing.createdBy === parsed.data.createdBy
-              ? Result.ok(existing)
+              ? Result.ok({ kind: 'existing', issue: existing })
               : Result.err(issueIdConflictError())
           }
           const teamResult = await authorizeTeam(tx)
@@ -1174,20 +1184,24 @@ export async function createIssue(
           entries: initialSubscribers,
         })
 
-        if (!parsed.data.source) return Result.ok(inserted)
+        if (!parsed.data.source)
+          return Result.ok({ kind: 'created', issue: inserted })
         // Attaching the source also set the issue's source summary and
         // `updatedAt`, so the inserted row is out of date.
         const [withSource] = await tx
           .select()
           .from(schema.issue)
           .where(eq(schema.issue.id, inserted.id))
-        return Result.ok(withSource ?? inserted)
+        return Result.ok({ kind: 'created', issue: withSource ?? inserted })
       }),
     catch: (cause) => serviceDbError('create issue', cause),
   })
   const saved = Result.flatten(transactionResult)
   if (saved.isErr()) return Result.err(saved.error)
-  return Result.ok(toIssue(saved.value, { issuePrefix: prefixResult.value }))
+  return Result.ok({
+    kind: saved.value.kind,
+    issue: toIssue(saved.value.issue, { issuePrefix: prefixResult.value }),
+  })
 }
 
 /**

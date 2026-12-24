@@ -222,7 +222,7 @@ export const Route = createFileRoute('/api/issues')({
             return badRequest('Project not found in this workspace')
           return teamCreateErrorResponse(issueResult.error)
         }
-        const issue = issueResult.value
+        const { issue } = issueResult.value
         appContext.waitUntil(
           publishWorkspaceEvent(appContext.env, workspaceId, {
             type: 'issue:created',

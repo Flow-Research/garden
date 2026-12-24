@@ -1134,7 +1134,7 @@ export async function createIssueFromChat(
   if (issueResult.isErr())
     return issueToolErr(`create_issue: ${issueResult.error.message}`)
 
-  const issue = issueResult.value
+  const { issue } = issueResult.value
   const linkResult = await Result.tryPromise<void, string>({
     try: async () => {
       await db
