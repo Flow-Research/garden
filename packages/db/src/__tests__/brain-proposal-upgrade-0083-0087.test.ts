@@ -3,8 +3,8 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { expect, it } from 'vitest'
 import { MIGRATIONS_DIR, startTestDb } from '../testing/container.js'
 
-it('upgrades existing brain proposals through migrations 0082 to 0086', async (test) => {
-  const testDb = await startTestDb({ migrationsUpTo: 81 })
+it('upgrades existing brain proposals through migrations 0083 to 0087', async (test) => {
+  const testDb = await startTestDb({ migrationsUpTo: 82 })
   test.onTestFinished(() => testDb.cleanup())
 
   const workspaceId = randomUUID()

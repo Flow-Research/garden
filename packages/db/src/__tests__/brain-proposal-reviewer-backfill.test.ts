@@ -31,9 +31,9 @@ describe('brain proposal reviewer backfill', () => {
   }
 
   beforeAll(async () => {
-    // Seed after 0084 so the rows represent proposals created before
+    // Seed after 0085 so the rows represent proposals created before
     // assigned_reviewer_id existed.
-    testDb = await startTestDb({ migrationsUpTo: 84 })
+    testDb = await startTestDb({ migrationsUpTo: 85 })
     await testDb.pool.query(
       `INSERT INTO "user" (id, email) VALUES
         ($1, $2), ($3, $4), ($5, $6), ($7, $8), ($9, $10)`,
@@ -179,7 +179,7 @@ describe('brain proposal reviewer backfill', () => {
 })
 
 it('supersedes only pending legacy decisions while retaining their history', async (test) => {
-  const db = await startTestDb({ migrationsUpTo: 81 })
+  const db = await startTestDb({ migrationsUpTo: 82 })
   test.onTestFinished(() => db.cleanup())
   const workspaceId = randomUUID()
   const reviewerId = randomUUID()

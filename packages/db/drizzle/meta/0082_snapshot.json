@@ -1,5 +1,5 @@
 {
-  "id": "35bae67e-1e9d-401b-9378-7cd37b6695b2",
+  "id": "aa94f1e5-19b6-469e-b364-c79f14b452c9",
   "prevId": "c8e5ac60-2c72-4ebc-8cad-784ad9e78f9e",
   "version": "7",
   "dialect": "postgresql",
@@ -3395,13 +3395,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "proposal_type": {
-          "name": "proposal_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'knowledge'"
-        },
         "confidence": {
           "name": "confidence",
           "type": "double precision",
@@ -3419,50 +3412,6 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": false
-        },
-        "source_meeting_item_id": {
-          "name": "source_meeting_item_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "supporting_passage": {
-          "name": "supporting_passage",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "links": {
-          "name": "links",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "assigned_reviewer_id": {
-          "name": "assigned_reviewer_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "review_version": {
-          "name": "review_version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "approved_version": {
-          "name": "approved_version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "publish_status": {
-          "name": "publish_status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'not_required'"
         },
         "status": {
           "name": "status",
@@ -3570,19 +3519,6 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "brain_write_proposal_assigned_reviewer_id_user_id_fk": {
-          "name": "brain_write_proposal_assigned_reviewer_id_user_id_fk",
-          "tableFrom": "brain_write_proposal",
-          "tableTo": "user",
-          "columnsFrom": [
-            "assigned_reviewer_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
         "brain_write_proposal_decided_by_user_id_fk": {
           "name": "brain_write_proposal_decided_by_user_id_fk",
           "tableFrom": "brain_write_proposal",
@@ -3608,18 +3544,6 @@
         "brain_write_proposal_confidence_check": {
           "name": "brain_write_proposal_confidence_check",
           "value": "\"brain_write_proposal\".\"confidence\" >= 0 and \"brain_write_proposal\".\"confidence\" <= 1"
-        },
-        "brain_write_proposal_type_check": {
-          "name": "brain_write_proposal_type_check",
-          "value": "\"brain_write_proposal\".\"proposal_type\" in ('knowledge', 'decision')"
-        },
-        "brain_write_proposal_publish_status_check": {
-          "name": "brain_write_proposal_publish_status_check",
-          "value": "\"brain_write_proposal\".\"publish_status\" in ('not_required', 'pending', 'published', 'failed')"
-        },
-        "brain_write_proposal_review_version_check": {
-          "name": "brain_write_proposal_review_version_check",
-          "value": "\"brain_write_proposal\".\"review_version\" >= 0 and (\"brain_write_proposal\".\"approved_version\" is null or \"brain_write_proposal\".\"approved_version\" >= 0)"
         }
       },
       "isRLSEnabled": false
@@ -9641,194 +9565,6 @@
         "brain_sync_outbox_kind_check": {
           "name": "brain_sync_outbox_kind_check",
           "value": "\"brain_sync_outbox\".\"kind\" in ('person', 'team', 'task', 'project')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.brain_publish_job": {
-      "name": "brain_publish_job",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "proposal_id": {
-          "name": "proposal_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "operation_key": {
-          "name": "operation_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "approved_version": {
-          "name": "approved_version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'pending'"
-        },
-        "attempts": {
-          "name": "attempts",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "next_attempt_at": {
-          "name": "next_attempt_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "lease_until": {
-          "name": "lease_until",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "lease_token": {
-          "name": "lease_token",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_error": {
-          "name": "last_error",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "completed_at": {
-          "name": "completed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "brain_publish_job_proposal_unique": {
-          "name": "brain_publish_job_proposal_unique",
-          "columns": [
-            {
-              "expression": "proposal_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "brain_publish_job_operation_unique": {
-          "name": "brain_publish_job_operation_unique",
-          "columns": [
-            {
-              "expression": "workspace_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "operation_key",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "brain_publish_job_due_idx": {
-          "name": "brain_publish_job_due_idx",
-          "columns": [
-            {
-              "expression": "next_attempt_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "brain_publish_job_workspace_id_organization_id_fk": {
-          "name": "brain_publish_job_workspace_id_organization_id_fk",
-          "tableFrom": "brain_publish_job",
-          "tableTo": "organization",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "brain_publish_job_proposal_id_brain_write_proposal_id_fk": {
-          "name": "brain_publish_job_proposal_id_brain_write_proposal_id_fk",
-          "tableFrom": "brain_publish_job",
-          "tableTo": "brain_write_proposal",
-          "columnsFrom": [
-            "proposal_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "brain_publish_job_status_check": {
-          "name": "brain_publish_job_status_check",
-          "value": "\"brain_publish_job\".\"status\" in ('pending', 'published', 'failed')"
-        },
-        "brain_publish_job_version_check": {
-          "name": "brain_publish_job_version_check",
-          "value": "\"brain_publish_job\".\"approved_version\" >= 0"
-        },
-        "brain_publish_job_attempts_check": {
-          "name": "brain_publish_job_attempts_check",
-          "value": "\"brain_publish_job\".\"attempts\" >= 0"
         }
       },
       "isRLSEnabled": false

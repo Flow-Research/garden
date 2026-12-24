@@ -1,6 +1,6 @@
 {
-  "id": "60e22844-f0c2-40e3-9155-4e31766714ea",
-  "prevId": "35bae67e-1e9d-401b-9378-7cd37b6695b2",
+  "id": "35bae67e-1e9d-401b-9378-7cd37b6695b2",
+  "prevId": "aa94f1e5-19b6-469e-b364-c79f14b452c9",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3422,18 +3422,6 @@
         },
         "source_meeting_item_id": {
           "name": "source_meeting_item_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "source_document_key": {
-          "name": "source_document_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "source_document_revision": {
-          "name": "source_document_revision",
           "type": "text",
           "primaryKey": false,
           "notNull": false

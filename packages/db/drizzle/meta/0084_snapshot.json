@@ -1,6 +1,6 @@
 {
-  "id": "b664fe6c-7a03-44f3-a7c4-612f26b077c7",
-  "prevId": "60e22844-f0c2-40e3-9155-4e31766714ea",
+  "id": "60e22844-f0c2-40e3-9155-4e31766714ea",
+  "prevId": "35bae67e-1e9d-401b-9378-7cd37b6695b2",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3615,7 +3615,7 @@
       "checkConstraints": {
         "brain_write_proposal_status_check": {
           "name": "brain_write_proposal_status_check",
-          "value": "\"brain_write_proposal\".\"status\" in ('pending', 'approved', 'rejected', 'superseded')"
+          "value": "\"brain_write_proposal\".\"status\" in ('pending', 'approved', 'rejected')"
         },
         "brain_write_proposal_confidence_check": {
           "name": "brain_write_proposal_confidence_check",

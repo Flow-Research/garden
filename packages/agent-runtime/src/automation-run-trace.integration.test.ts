@@ -197,6 +197,33 @@ describe('automation run trace persistence', () => {
     expect(JSON.stringify(resultJson)).not.toContain(marker)
   })
 
+  it('saves result size without saving tool result content', async () => {
+    const run = await createRun()
+    const marker = 'PRIVATE_TOOL_RESULT'
+    await run.finishTool({
+      toolName: 'github.search_issues',
+      toolCallId: 'call-size',
+      stepNumber: 1,
+      durationMs: 5,
+      input: { query: 'public input' },
+      success: true,
+      output: { content: marker },
+    })
+    const { resultJson } = await readRun(run.id)
+    expect(resultJson).toMatchObject({
+      observability: {
+        trace: [
+          {
+            kind: 'tool_finished',
+            ok: true,
+            resultChars: JSON.stringify({ content: marker }).length,
+          },
+        ],
+      },
+    })
+    expect(JSON.stringify(resultJson)).not.toContain(marker)
+  })
+
   it('does not update a terminal run', async () => {
     const run = await createRun({ original: true })
     await testDb.db
