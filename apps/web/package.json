@@ -115,7 +115,7 @@
     "class-variance-authority": "catalog:",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
-    "cron-parser": "^5.5.0",
+    "cron-parser": "^5.10.1",
     "date-fns": "^4.1.0",
     "driver.js": "^1.14.0",
     "drizzle-orm": "catalog:",
