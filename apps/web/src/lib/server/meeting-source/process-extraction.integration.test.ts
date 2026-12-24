@@ -352,6 +352,42 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ).rejects.toBeInstanceOf(HelixError)
     })
 
+    it('throws only a typed unavailable submission so the Workflow step can retry', async () => {
+      const f = await setup(database.db)
+      await f.write(f.ada.id)
+      await f.save({
+        text: 'Ada decided to keep notes private.',
+        modifiedTime: firstModifiedTime,
+      })
+      const [row] = await database.db
+        .select()
+        .from(meetingExtraction)
+        .where(eq(meetingExtraction.workspaceId, f.workspaceId))
+      if (!row) throw new Error('Missing extraction row')
+      const neighborhood = f.brain.neighborhood.bind(f.brain)
+      let neighborhoodReads = 0
+      vi.spyOn(f.brain, 'neighborhood').mockImplementation((input) => {
+        neighborhoodReads += 1
+        return neighborhoodReads === 2
+          ? Effect.fail(new HelixError({ message: 'offline' }))
+          : neighborhood(input)
+      })
+      await expect(
+        processMeetingExtraction({
+          db: database.db,
+          brain: f.brain,
+          env: testEnv,
+          workspaceId: f.workspaceId,
+          row,
+        }),
+      ).rejects.toMatchObject({ reason: 'unavailable' })
+      const [saved] = await database.db
+        .select()
+        .from(meetingExtraction)
+        .where(eq(meetingExtraction.id, row.id))
+      expect(saved).toMatchObject({ state: 'completed', findings })
+    })
+
     it('resubmits saved findings after an audience-only revision without another model call', async () => {
       const f = await setup(database.db)
       await f.write(f.ada.id)

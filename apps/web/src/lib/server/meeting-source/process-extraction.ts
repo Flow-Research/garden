@@ -149,6 +149,7 @@ export async function processMeetingExtraction(input: {
     )
 
   let submitted = 0
+  let skippedNoReviewer = 0
   for (const decision of resolved.value.decisions) {
     const ownerId =
       decision.owner.kind === 'resolved' && decision.sourceAccess === 'allowed'
@@ -165,15 +166,8 @@ export async function processMeetingExtraction(input: {
         ? attachment.leadUserId
         : null)
     if (!reviewerId) {
-      await db
-        .update(meetingExtraction)
-        .set({
-          state: 'refused',
-          failureReason: 'no_eligible_reviewer',
-          updatedAt: new Date(),
-        })
-        .where(eq(meetingExtraction.id, row.id))
-      return { skipped: 'no_eligible_reviewer' as const }
+      skippedNoReviewer += 1
+      continue
     }
 
     const claim = normalize(decision.outcome)
@@ -283,7 +277,11 @@ export async function processMeetingExtraction(input: {
 
   await db
     .update(meetingExtraction)
-    .set({ state: 'completed', failureReason: null, updatedAt: new Date() })
+    .set({
+      state: 'completed',
+      failureReason: skippedNoReviewer > 0 ? 'no_eligible_reviewer' : null,
+      updatedAt: new Date(),
+    })
     .where(eq(meetingExtraction.id, row.id))
   logger.info('meeting_extraction.processed', {
     workspaceId,
@@ -291,6 +289,11 @@ export async function processMeetingExtraction(input: {
     findings: resolved.value.decisions.length,
     submitted,
     skipped: resolved.value.decisions.length - submitted,
+    skippedNoReviewer,
   })
-  return { findings: resolved.value.decisions.length, submitted }
+  return {
+    findings: resolved.value.decisions.length,
+    submitted,
+    skippedNoReviewer,
+  }
 }
