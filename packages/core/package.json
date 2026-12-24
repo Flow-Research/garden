@@ -28,6 +28,7 @@
     "./issues/config": "./src/issues/config/index.ts",
     "./issues/config/status": "./src/issues/config/status.ts",
     "./executor/catalog": "./src/executor/catalog.ts",
+    "./events": "./src/events/index.ts",
     "./skills": "./src/skills/index.ts",
     "./skills/*": "./src/skills/*.ts",
     "./format": "./src/format.ts",

@@ -33,6 +33,8 @@ This page lists where each part of Garden lives in the code. For why the parts f
 | `GitHubRepoImportWorkflow` | Imports a linked repository's open GitHub issues onto a Team board | `apps/web/src/github-repo-import-workflow.ts` |
 | `AutomationTriggerDO` | Schedule alarms and trigger concurrency | `packages/agent-runtime/src/automation-trigger-do.ts` |
 | `WorkspaceRealtimeDO` | Workspace WebSocket hub | `packages/agent-runtime/src/workspace-realtime-do.ts` |
+| `BrainSyncTicker` | Drains the Brain sync outbox | `apps/web/src/lib/server/brain-sync/ticker.ts` |
+| `WorkspaceEventTicker` | Drains workspace event deliveries | `apps/web/src/lib/server/workspace-events/ticker.ts` |
 | `ExecutorMcpSession`, `ExecutorMcpExecutionOwnerDirectory` | Executor MCP sessions hosted in the Garden Worker | `apps/web/src/lib/server/executor-engine/mcp.ts`, exported from `apps/web/src/server.ts` |
 | `Sandbox` | Cloudflare Sandbox container | `packages/agent-runtime/src/sandbox-tools.ts` |
 
@@ -44,7 +46,7 @@ This page lists where each part of Garden lives in the code. For why the parts f
 
 | Kind | Bindings |
 | --- | --- |
-| Durable Objects | `AgentDO`, `Sandbox`, `AUTOMATION_TRIGGER`, `EXECUTOR_MCP_SESSION`, `EXECUTOR_MCP_EXECUTION_OWNER`, `WORKSPACE_REALTIME` |
+| Durable Objects | `AgentDO`, `Sandbox`, `AUTOMATION_TRIGGER`, `EXECUTOR_MCP_SESSION`, `EXECUTOR_MCP_EXECUTION_OWNER`, `WORKSPACE_REALTIME`, `BRAIN_SYNC_TICKER`, `WORKSPACE_EVENT_TICKER` |
 | Workflows | `RUN_WORKFLOW`, `DECIDE_ANALYSIS_WORKFLOW`, `GITHUB_REPO_IMPORT_WORKFLOW` |
 | R2 | `FILES`, `BRAIN_FILES`, `EXECUTOR_BLOBS` |
 | D1 | `EXECUTOR_DB` |
@@ -76,6 +78,7 @@ The Drizzle schemas live in `packages/db/src/schema/`:
 | Decide | `decide-analysis.ts` | `decide_analysis_run` |
 | Capabilities and permissions | `capabilities.ts` | `capability`, `permission_grant`, `connection_grant`, and `permission_request` |
 | Audit | `audit.ts` | `invocation_log`, `tool_call_audit`, `activity_event`, and `connector_callback_event` |
+| Workspace events | `workspace-events.ts` | `workspace_event`, `workspace_event_consumer`, `workspace_event_delivery`, and `workspace_event_occurrence` |
 | Documents | `documents.ts` | `document` and `document_version` |
 | Skills | `skills.ts` | Skills and agent assignments |
 | Teams | `teams.ts` | Teams and members |

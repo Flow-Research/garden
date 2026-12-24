@@ -6,9 +6,11 @@ import { Brain, type BrainShape } from '@garden/brain/services/brain'
 import {
   calendarMeeting,
   calendarSyncState,
+  meetingApproval,
   meetingNotes,
   member,
   user,
+  workspaceEvent,
 } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq, sql } from 'drizzle-orm'
@@ -33,6 +35,7 @@ import { expireMeetingAccess } from './expire-access'
 import { meetingExtractionSchema } from './extraction'
 import { meetingExamples } from './extraction.fixtures'
 import { readNotesDocument, saveMeetingNotes } from './notes'
+import * as changes from './notes-change'
 import { resolveMeetingExtraction } from './resolution'
 
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
@@ -45,6 +48,17 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     afterAll(async () => {
       await testDb?.cleanup()
     })
+
+    const eventsFor = (workspaceId: string) =>
+      testDb.db
+        .select()
+        .from(workspaceEvent)
+        .where(eq(workspaceEvent.workspaceId, workspaceId))
+        .orderBy(workspaceEvent.seq)
+    const readyEventsFor = async (workspaceId: string) =>
+      (await eventsFor(workspaceId)).filter(
+        (event) => event.type === 'meeting.notes.ready.v1',
+      )
 
     it('tracks a Calendar attachment and saves the matching Drive notes', async () => {
       const { ada, event, write, save, row, document, fileId } = await setup(
@@ -1681,6 +1695,263 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect([...calls]).toEqual(expect.arrayContaining(['read', 'write']))
     })
 
+    it('does not emit ready again for an already linked file on an unchanged sync', async () => {
+      const { ada, write, save, workspaceId } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      expect(await readyEventsFor(workspaceId)).toHaveLength(1)
+      await testDb.db
+        .delete(workspaceEvent)
+        .where(eq(workspaceEvent.workspaceId, workspaceId))
+      await testDb.db.execute(sql`
+        delete from public.workspace_event_occurrence
+        where workspace_id = ${workspaceId}
+      `)
+
+      await write(ada.id)
+
+      expect(await readyEventsFor(workspaceId)).toEqual([])
+    })
+
+    it('does not emit ready during a sync while the saved checkpoint is missing', async () => {
+      const { ada, write, save, workspaceId, key, fileId } = await setup(
+        testDb.db,
+      )
+      await write(ada.id)
+      await save()
+      await testDb.db
+        .update(meetingNotes)
+        .set({ modifiedTime: null })
+        .where(eq(meetingNotes.workspaceId, workspaceId))
+      await testDb.db
+        .delete(meetingApproval)
+        .where(eq(meetingApproval.workspaceId, workspaceId))
+      await testDb.db
+        .delete(workspaceEvent)
+        .where(eq(workspaceEvent.workspaceId, workspaceId))
+      await testDb.db.execute(sql`
+        delete from public.workspace_event_occurrence
+        where workspace_id = ${workspaceId}
+      `)
+
+      await write(ada.id)
+      expect(await readyEventsFor(workspaceId)).toEqual([])
+
+      await save({
+        text: 'Retry after the checkpoint rollback',
+        modifiedTime: editedModifiedTime,
+      })
+      const ready = await readyEventsFor(workspaceId)
+      expect(ready).toHaveLength(1)
+      expect(ready[0]?.payload).toMatchObject({
+        meeting_key: key,
+        file_id: fileId,
+      })
+    })
+
+    it('emits ready only for linked meetings when a reserved meeting is missing from Brain', async () => {
+      const {
+        brain,
+        ada,
+        key,
+        event,
+        write,
+        save,
+        workspaceId,
+        rows,
+        meeting,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      const secondUid = randomUUID()
+      const secondKey = `gcal:${secondUid}`
+      const secondEvent = event(ada.id, { iCalUID: secondUid })
+      const failing: BrainShape = {
+        ...brain,
+        addItem: (item, options) =>
+          item.type === 'meeting'
+            ? Effect.fail(
+                new HelixError({
+                  message: 'Injected Meeting write failure',
+                  status: 503,
+                }),
+              )
+            : brain.addItem(item, options),
+      }
+      await expect(write(ada.id, secondEvent, failing)).rejects.toThrow()
+      expect(
+        (await rows()).some(
+          (row: { meetingKey: string }) => row.meetingKey === secondKey,
+        ),
+      ).toBe(true)
+
+      await save({
+        text: 'First meeting notes',
+        modifiedTime: editedModifiedTime,
+      })
+      const first = await meeting()
+      const afterSave = await readyEventsFor(workspaceId)
+      expect(afterSave).toHaveLength(1)
+      expect(afterSave[0]?.payload).toMatchObject({
+        meeting_key: key,
+        meeting_item_id: first?.id,
+      })
+
+      await write(ada.id, secondEvent)
+      const second = await meeting(secondKey)
+      const events = await readyEventsFor(workspaceId)
+      expect(events).toHaveLength(2)
+      expect(events[1]?.payload).toMatchObject({
+        meeting_key: secondKey,
+        meeting_item_id: second?.id,
+      })
+      expect(JSON.stringify(events)).not.toContain('"meeting_item_id":null')
+    })
+
+    it('emits a link repair after a conflict that follows link creation', async () => {
+      const {
+        brain,
+        workspaceId,
+        ada,
+        event,
+        key,
+        fileId,
+        write,
+        save,
+        meeting,
+        document,
+        noteLinks,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const first = await meeting()
+      const saved = await document()
+      if (!first || !saved) throw new Error('Missing notes endpoints')
+      await Effect.runPromise(
+        brain.unlinkItems({
+          tenantId: workspaceId,
+          from: first.id,
+          to: saved.id,
+          edge: 'HAS_NOTES',
+        }),
+      )
+      await expect(noteLinks()).resolves.toEqual([])
+      let mutated = false
+      const writer: BrainShape = {
+        ...brain,
+        linkItems: (...args) =>
+          Effect.gen(function* () {
+            const result = yield* brain.linkItems(...args)
+            if (!mutated && args[0].edge === 'HAS_NOTES') {
+              mutated = true
+              const current = yield* readNotesDocument(
+                brain,
+                workspaceId,
+                fileId,
+              )
+              if (current)
+                yield* brain.addItem(
+                  { ...current },
+                  { ifRevision: current.revision ?? '' },
+                )
+            }
+            return result
+          }),
+      }
+      const before = (await readyEventsFor(workspaceId)).length
+
+      await write(ada.id, event(ada.id), writer)
+
+      expect(mutated).toBe(true)
+      const ready = await readyEventsFor(workspaceId)
+      expect(ready).toHaveLength(before + 1)
+      expect(ready.at(-1)?.payload).toMatchObject({
+        meeting_key: key,
+        file_id: fileId,
+        meeting_item_id: first.id,
+      })
+    })
+
+    it('records each shared meeting’s own lead on ready events after a save', async () => {
+      const { ada, tunde, event, write, save, workspaceId, key, row } =
+        await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const secondUid = randomUUID()
+      const secondKey = `gcal:${secondUid}`
+      const secondEvent = event(tunde.id, {
+        iCalUID: secondUid,
+        organizer: { email: tunde.email, self: true },
+        attendees: [ada, tunde].map(({ id, email }) => ({
+          email,
+          self: id === tunde.id,
+          responseStatus: 'accepted',
+        })),
+      })
+      await write(tunde.id, secondEvent)
+      expect((await row(secondKey)).leadUserId).toBe(tunde.id)
+      const before = (await readyEventsFor(workspaceId)).length
+
+      await save({
+        meetingKey: key,
+        memberId: ada.id,
+        text: 'Both leads share this file',
+        modifiedTime: editedModifiedTime,
+      })
+
+      const ready = (await readyEventsFor(workspaceId)).slice(before)
+      expect(ready).toHaveLength(2)
+      expect(ready.map((event) => event.payload)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            meeting_key: key,
+            lead_user_id: ada.id,
+          }),
+          expect.objectContaining({
+            meeting_key: secondKey,
+            lead_user_id: tunde.id,
+          }),
+        ]),
+      )
+    })
+
+    it('does not emit a deletion event when deleting an unsaved placeholder', async () => {
+      const { brain, workspaceId, ada, tunde, write, save, document, decline } =
+        await setup(testDb.db)
+      await write(ada.id)
+      let interleaved = false
+      const writer: BrainShape = {
+        ...brain,
+        addItem: (...args) =>
+          Effect.gen(function* () {
+            if (
+              !interleaved &&
+              args[0].type === 'document' &&
+              args[0].body === ''
+            ) {
+              interleaved = true
+              const placeholder = yield* brain.addItem(...args)
+              yield* Effect.promise(() => write(tunde.id, decline(tunde.id)))
+              return placeholder
+            }
+            return yield* brain.addItem(...args)
+          }),
+      }
+
+      await save({
+        memberId: tunde.id,
+        text: 'Fetched private text',
+        modifiedTime: editedModifiedTime,
+        writer,
+      })
+
+      expect(interleaved).toBe(true)
+      await expect(document()).resolves.toBeNull()
+      const deleted = (await eventsFor(workspaceId)).filter(
+        (event) => event.type === 'meeting.notes.deleted.v1',
+      )
+      expect(deleted).toEqual([])
+    })
+
     describe('extraction source', () => {
       const example = meetingExamples[0]
 
@@ -2156,6 +2427,155 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         ])
           expect(output).not.toContain(text)
       })
+    })
+
+    it('emits a saved document deletion after a failed reset transaction', async () => {
+      const {
+        ada,
+        third,
+        tunde,
+        event,
+        write,
+        save,
+        document,
+        workspaceId,
+        fileId,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const saved = await document()
+      if (!saved) throw new Error('Missing saved document')
+      const secondEvent = event(third.id, {
+        iCalUID: randomUUID(),
+        organizer: { email: third.email, self: true },
+        attendees: [{ email: tunde.email, responseStatus: 'declined' }],
+      })
+      const originalNotify = changes.notifyNotesChange
+      let failed = false
+      const notify = vi.spyOn(changes, 'notifyNotesChange')
+      notify.mockImplementation(async (tx, change) => {
+        if (!failed && change.change === 'deleted') {
+          failed = true
+          throw new Error('Injected reset failure')
+        }
+        await originalNotify(tx, change)
+      })
+      onTestFinished(() => notify.mockRestore())
+
+      await expect(write(third.id, secondEvent)).rejects.toThrow()
+
+      expect(failed).toBe(true)
+      await expect(document()).resolves.toBeNull()
+      const deletedEvents = async () =>
+        (await eventsFor(workspaceId)).filter(
+          (event) => event.type === 'meeting.notes.deleted.v1',
+        )
+      expect(await deletedEvents()).toEqual([])
+      const markers = async () => {
+        const result = await testDb.db.execute<{
+          pending: number
+          completed: number
+        }>(sql`
+          select
+            count(*) filter (where value = 1)::int as pending,
+            count(*) filter (where value = 2)::int as completed
+          from public.workspace_event_occurrence
+          where workspace_id = ${workspaceId}
+            and key like ${`delete-pending:${fileId}:%`}
+        `)
+        return result.rows[0] ?? { pending: 0, completed: 0 }
+      }
+      expect(await markers()).toEqual({ pending: 1, completed: 0 })
+
+      await write(third.id, secondEvent)
+
+      expect(await deletedEvents()).toHaveLength(1)
+      expect(await markers()).toEqual({ pending: 0, completed: 1 })
+
+      await testDb.db.execute(sql`
+        insert into public.workspace_event_occurrence (workspace_id, key, value)
+        values (
+          ${workspaceId},
+          ${`delete-pending:${fileId}:${saved.id}`},
+          1
+        )
+        on conflict (workspace_id, key) do nothing
+      `)
+      expect(await markers()).toEqual({ pending: 0, completed: 1 })
+
+      await write(third.id, secondEvent)
+
+      expect(await deletedEvents()).toHaveLength(1)
+    })
+
+    it('emits one pending repair when two unchanged reconciliations capture it', async () => {
+      const {
+        brain,
+        ada,
+        event,
+        write,
+        save,
+        meeting,
+        document,
+        workspaceId,
+        key,
+        fileId,
+      } = await setup(testDb.db)
+      await write(ada.id)
+      await save()
+      const first = await meeting()
+      const saved = await document()
+      if (!first || !saved) throw new Error('Missing notes endpoints')
+      await Effect.runPromise(
+        brain.unlinkItems({
+          tenantId: workspaceId,
+          from: first.id,
+          to: saved.id,
+          edge: 'HAS_NOTES',
+        }),
+      )
+      await testDb.db.execute(sql`
+        insert into public.workspace_event_occurrence (workspace_id, key, value)
+        values (
+          ${workspaceId},
+          ${`repair-pending:${key}:${fileId}`},
+          1
+        )
+        on conflict (workspace_id, key) do nothing
+      `)
+      let linked = 0
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const writer: BrainShape = {
+        ...brain,
+        linkItems: (...args) =>
+          Effect.gen(function* () {
+            if (args[0].edge === 'HAS_NOTES') {
+              linked += 1
+              if (linked === 2) release()
+              yield* Effect.promise(() => gate)
+            }
+            return yield* brain.linkItems(...args)
+          }),
+      }
+      const before = (await readyEventsFor(workspaceId)).length
+
+      await Promise.all([
+        write(ada.id, event(ada.id), writer),
+        write(ada.id, event(ada.id), writer),
+      ])
+
+      expect(linked).toBeGreaterThanOrEqual(2)
+      expect(await readyEventsFor(workspaceId)).toHaveLength(before + 1)
+      const pending = await testDb.db.execute<{ count: number }>(sql`
+        select count(*)::int as count
+        from public.workspace_event_occurrence
+        where workspace_id = ${workspaceId}
+          and key = ${`repair-pending:${key}:${fileId}`}
+      `)
+      expect(pending.rows[0]?.count ?? 0).toBe(0)
     })
   },
 )

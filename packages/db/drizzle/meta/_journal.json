@@ -575,6 +575,20 @@
       "when": 1797496983644,
       "tag": "0081_meeting_approval",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797863765493,
+      "tag": "0082_lumpy_ezekiel",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797865223360,
+      "tag": "0083_deep_vargas",
+      "breakpoints": true
     }
   ]
 }

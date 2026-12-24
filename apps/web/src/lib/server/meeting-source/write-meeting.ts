@@ -825,7 +825,17 @@ export const updateMeeting = Effect.fn('BrainMeeting.update')(function* <
       ])
       for (const fileId of reviews) {
         const version = versions.get(fileId)
-        if (version) await reviewNewAttachment(tx, workspaceId, fileId, version)
+        if (version)
+          await reviewNewAttachment(
+            tx,
+            workspaceId,
+            fileId,
+            version,
+            key,
+            item
+              ? { meetingItemId: item.id, leadUserId: notes?.leadUserId }
+              : undefined,
+          )
       }
       if (notes !== undefined && notes.fileIds.length > 0) {
         const { fileIds, ...lead } = notes

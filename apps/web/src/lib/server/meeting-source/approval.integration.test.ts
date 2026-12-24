@@ -104,7 +104,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await f.write(f.ada.id, f.decline(f.ada.id))
       await f.save()
       expect(delivery).toHaveBeenCalledTimes(2)
-      expect(delivery.mock.calls[1]?.[1]).toEqual({
+      expect(delivery.mock.calls[1]?.[1]).toMatchObject({
         workspaceId: f.workspaceId,
         meetingKeys: [f.key],
         fileKey: `gdrive:${f.fileId}`,

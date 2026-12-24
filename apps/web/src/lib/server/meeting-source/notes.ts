@@ -155,6 +155,65 @@ const readLedger = (db: Db, workspaceId: string, fileId: string) =>
 const conflict = () =>
   new WriteConflict({ message: 'Meeting notes changed during reconciliation.' })
 
+const repairPendingKey = (meetingKey: string, fileId: string) =>
+  `repair-pending:${meetingKey}:${fileId}`
+
+const deletePendingKey = (fileId: string, documentId: string) =>
+  `delete-pending:${fileId}:${documentId}`
+
+/** A non-placeholder Brain deletion is recorded until its event commits. */
+async function markDeletePending(
+  db: Db,
+  workspaceId: string,
+  fileId: string,
+  documentId: string,
+) {
+  await db.execute(sql`
+    insert into public.workspace_event_occurrence (workspace_id, key, value)
+    values (
+      ${workspaceId},
+      ${deletePendingKey(fileId, documentId)},
+      1
+    )
+    on conflict (workspace_id, key) do nothing
+  `)
+}
+
+/** A link repair that hit a conflict stays queued until a later attempt confirms it. */
+async function readPendingRepairs(
+  db: Db,
+  workspaceId: string,
+  fileId: string,
+): Promise<Set<string>> {
+  const prefix = 'repair-pending:'
+  const suffix = `:${fileId}`
+  const result = await db.execute<{ key: string }>(sql`
+    select key
+    from public.workspace_event_occurrence
+    where workspace_id = ${workspaceId}
+      and key like ${`repair-pending:%:${fileId}`}
+  `)
+  return new Set(
+    result.rows
+      .map((row) => row.key)
+      .filter((key) => key.startsWith(prefix) && key.endsWith(suffix))
+      .map((key) => key.slice(prefix.length, -suffix.length)),
+  )
+}
+
+async function markRepairPending(
+  db: Db,
+  workspaceId: string,
+  fileId: string,
+  meetingKey: string,
+) {
+  await db.execute(sql`
+    insert into public.workspace_event_occurrence (workspace_id, key, value)
+    values (${workspaceId}, ${repairPendingKey(meetingKey, fileId)}, 1)
+    on conflict (workspace_id, key) do nothing
+  `)
+}
+
 /** Reuses the Meeting conflict policy for independently retried notes writes. */
 const retryNotesConflicts = <A, E extends { readonly _tag: string }>(
   effect: Effect.Effect<A, E>,
@@ -280,6 +339,10 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     attached.some((row) => row.modifiedTime !== null)
   if (userIds.length === 0 || recreating) {
     if (userIds.length === 0 && document !== null) {
+      if (!isPlaceholder(document))
+        yield* notesQuery(() =>
+          markDeletePending(db, workspaceId, fileId, document.id),
+        )
       yield* brain.deleteMeetingNotes({
         tenantId: workspaceId,
         itemId: document.id,
@@ -298,7 +361,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             JSON.stringify(ledger)
           )
             return 'conflict' as const
-          await tx
+          const cleared = await tx
             .update(meetingNotes)
             .set({ modifiedTime: null })
             .where(
@@ -308,13 +371,28 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
                 isNotNull(meetingNotes.modifiedTime),
               ),
             )
+            .returning({ key: meetingNotes.meetingKey })
           // A request can outlive every checkpoint: a partial detach moves it
-          // to a Meeting whose reservation never saved text.
+          // to a Meeting whose reservation never saved text. Review cleanup
+          // still runs, but a placeholder had no saved version, so deleting
+          // it does not append a deleted workspace event.
+          const pendingDelete = await tx.execute<{ present: boolean }>(sql`
+            select exists (
+              select 1
+              from public.workspace_event_occurrence
+              where workspace_id = ${workspaceId}
+                and key like ${`delete-pending:${fileId}:%`}
+                and value = 1
+            ) as present
+          `)
+          const hasWorkspaceDeletion =
+            pendingDelete.rows[0]?.present === true || cleared.length > 0
           await notifyNotesChange(tx, {
             workspaceId,
             fileKey: key,
             change: 'deleted',
             meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
+            notifyWorkspaceEvent: hasWorkspaceDeletion,
           })
           return 'reset' as const
         }),
@@ -427,9 +505,14 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       { ifRevision: document.revision ?? '' },
     )
   }
+  const pendingRepairs =
+    text === undefined
+      ? yield* notesQuery(() => readPendingRepairs(db, workspaceId, fileId))
+      : new Set<string>()
+  const restored: { meetingKey: string; meetingItemId: string }[] = []
   for (const meeting of sharing ? meetings : []) {
-    if (meeting !== null)
-      yield* linking(
+    if (meeting !== null) {
+      const link = yield* linking(
         brain.linkItems({
           tenantId: workspaceId,
           from: meeting.id,
@@ -440,6 +523,27 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
         meeting,
         saved.id,
       )
+      const meetingKey = meeting.canonical?.value
+      if (
+        text === undefined &&
+        meetingKey !== undefined &&
+        link.created &&
+        saved.occurredAt !== undefined
+      )
+        yield* notesQuery(() =>
+          markRepairPending(db, workspaceId, fileId, meetingKey),
+        )
+      if (
+        text === undefined &&
+        meetingKey !== undefined &&
+        (link.created || pendingRepairs.has(meetingKey))
+      ) {
+        restored.push({
+          meetingKey,
+          meetingItemId: meeting.id,
+        })
+      }
+    }
   }
   const latestLedger = yield* readLedger(db, workspaceId, fileId)
   const latestRows = latestLedger.map(({ row }) => row)
@@ -478,6 +582,68 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
     )
   ) {
     return yield* Effect.fail(conflict())
+  }
+  if (text === undefined && restored.length > 0 && saved.occurredAt) {
+    const modifiedTime = DateTime.formatIso(saved.occurredAt)
+    const hash = contentHash(saved)
+    yield* notesQuery(() =>
+      db.transaction(async (tx) => {
+        await lockNotesFile(tx, workspaceId, fileId)
+        // A detach can commit between the fence above and this lock. Only
+        // active attachments at the locked ledger may receive a repair event.
+        const lockedLedger = await ledgerQuery(tx, workspaceId, fileId)
+        const attachedByKey = new Map(
+          lockedLedger
+            .filter(({ row }) => !row.detaching)
+            .map(({ row }) => [row.meetingKey, row]),
+        )
+        const pendingRepairRows = await tx.execute<{ key: string }>(sql`
+          select key
+          from public.workspace_event_occurrence
+          where workspace_id = ${workspaceId}
+            and key in (${sql.join(
+              restored.map(
+                (meeting) =>
+                  sql`${repairPendingKey(meeting.meetingKey, fileId)}`,
+              ),
+              sql`, `,
+            )})
+        `)
+        const pendingRepairKeys = new Set(
+          pendingRepairRows.rows.map((row) => row.key),
+        )
+        for (const meeting of restored) {
+          const pendingKey = repairPendingKey(meeting.meetingKey, fileId)
+          if (!pendingRepairKeys.has(pendingKey)) continue
+          const current = attachedByKey.get(meeting.meetingKey)
+          if (!current) {
+            await tx.execute(sql`
+              delete from public.workspace_event_occurrence
+              where workspace_id = ${workspaceId}
+                and key = ${repairPendingKey(meeting.meetingKey, fileId)}
+            `)
+            continue
+          }
+          await notifyNotesChange(tx, {
+            workspaceId,
+            fileKey: key,
+            meetingKeys: [meeting.meetingKey],
+            readyMeetingKeys: [meeting.meetingKey],
+            change: 'saved',
+            source: 'reconcile',
+            modifiedTime,
+            contentHash: hash,
+            notesItemId: saved.id,
+            meetingItemIds: {
+              [meeting.meetingKey]: meeting.meetingItemId,
+            },
+            leadUserIds: {
+              [meeting.meetingKey]: current.leadUserId,
+            },
+          })
+        }
+      }),
+    )
   }
   if (text !== undefined) {
     const occurredAt = saved.occurredAt
@@ -519,6 +685,15 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             ),
           )
           .returning({ key: meetingNotes.meetingKey })
+        const meetingItemIds: Record<string, string> = {}
+        const leadUserIds: Record<string, string> = {}
+        attached.forEach((row, index) => {
+          const item = meetings[index]
+          if (item !== null && item !== undefined) {
+            meetingItemIds[row.meetingKey] = item.id
+            leadUserIds[row.meetingKey] = row.leadUserId
+          }
+        })
         if (checkpoint && version)
           await notifyNotesChange(tx, {
             workspaceId,
@@ -526,6 +701,10 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
             change: 'saved',
             ...version,
             meetingKeys: await attachedMeetingKeys(tx, workspaceId, fileId),
+            readyMeetingKeys: Object.keys(meetingItemIds),
+            notesItemId: saved.id,
+            meetingItemIds,
+            leadUserIds,
           })
         return 'saved' as const
       }),

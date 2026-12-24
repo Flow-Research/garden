@@ -219,6 +219,9 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     BRAIN_SYNC_TICKER: Cloudflare.DurableObject('BRAIN_SYNC_TICKER', {
       className: 'BrainSyncTicker',
     }),
+    WORKSPACE_EVENT_TICKER: Cloudflare.DurableObject('WORKSPACE_EVENT_TICKER', {
+      className: 'WorkspaceEventTicker',
+    }),
     EXECUTOR_SECRET_KEY: Config.redacted('EXECUTOR_SECRET_KEY'),
     BRAIN_FILES: brainFiles,
     FILES: files,

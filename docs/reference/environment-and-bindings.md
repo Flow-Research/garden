@@ -20,8 +20,10 @@ To regenerate the lists on this page, read the `durable_objects`, `workflows`, `
 | `EXECUTOR_MCP_SESSION`         | `ExecutorMcpSession`                 | Executor MCP session per connector session.                | `apps/web/src/lib/server/executor-engine/mcp.ts`                               |
 | `EXECUTOR_MCP_EXECUTION_OWNER` | `ExecutorMcpExecutionOwnerDirectory` | Maps Executor executions to their owning session.          | `apps/web/src/lib/server/executor-engine/mcp.ts`                               |
 | `WORKSPACE_REALTIME`           | `WorkspaceRealtimeDO`                | Workspace realtime hub.                                    | `apps/web/src/lib/server/realtime.ts`                                          |
+| `BRAIN_SYNC_TICKER`            | `BrainSyncTicker`                    | Drains the Brain sync outbox every few seconds on staging and dev. | `apps/web/src/lib/server/brain-sync/ticker.ts`                                  |
+| `WORKSPACE_EVENT_TICKER`       | `WorkspaceEventTicker`               | Drains workspace event deliveries every few seconds on staging and dev. | `apps/web/src/lib/server/workspace-events/ticker.ts`                            |
 
-Durable Object migrations run from tag `v1` to `v11` in `apps/web/wrangler.jsonc`. Tag `v11` adds `WorkspaceRealtimeDO`.
+Durable Object migrations run from tag `v1` to `v13` in `apps/web/wrangler.jsonc`. Tag `v11` adds `WorkspaceRealtimeDO`, tag `v12` adds `BrainSyncTicker`, and tag `v13` adds `WorkspaceEventTicker`.
 
 ## Workflows
 

@@ -48,6 +48,15 @@ import {
   ensureBrainSyncTicker,
   logBrainSyncTickerFailure,
 } from '@/lib/server/brain-sync/ticker'
+import {
+  ensureWorkspaceEventTicker,
+  logWorkspaceEventTickerFailure,
+  WorkspaceEventTicker,
+} from '@/lib/server/workspace-events/ticker'
+import {
+  logWorkspaceEventDrainFailure,
+  runWorkspaceEventDrain,
+} from '@/lib/server/workspace-events/run'
 import { brainSyncCrons } from '../../../deploy-targets.mjs'
 import {
   createGardenLogger,
@@ -78,6 +87,7 @@ export { AutomationRunSubAgent }
 export { AutomationTriggerDO }
 export { BrainAuditSubAgent }
 export { BrainSyncTicker }
+export { WorkspaceEventTicker }
 export { BrainWriteBackSubAgent }
 export { ChatSubAgent }
 export { IssueRunSubAgent }
@@ -402,9 +412,18 @@ const scheduledJobs: Record<
         // Arm first, so a slow drain never delays restoring the ticker.
         const armed = await ensureBrainSyncTicker(env)
         if (armed.isErr()) logBrainSyncTickerFailure(armed.error)
-        const result = await runBrainSyncDrain(env)
+        const eventsArmed = await ensureWorkspaceEventTicker(env)
+        if (eventsArmed.isErr())
+          logWorkspaceEventTickerFailure(eventsArmed.error)
+        const [result, eventsResult] = await Promise.all([
+          runBrainSyncDrain(env),
+          runWorkspaceEventDrain(env),
+        ])
         if (result.isErr()) {
           logBrainSyncDrainFailure(result.error)
+        }
+        if (eventsResult.isErr()) {
+          logWorkspaceEventDrainFailure(eventsResult.error)
         }
       },
     ]),
