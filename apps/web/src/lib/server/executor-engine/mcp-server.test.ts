@@ -181,7 +181,6 @@ describe('Garden Executor MCP tool surface', () => {
           name: 'resume',
           arguments: { executionId: 'exec_2' },
         })
-        expect(resumed.isError).toBe(true)
         expect(resumed.structuredContent).toMatchObject({
           status: 'user_approval_unavailable',
           executionId: 'exec_2',
@@ -206,7 +205,7 @@ describe('Garden Executor MCP tool surface', () => {
         resumeResponses.push({ action: response.action })
         return Effect.succeed({
           status: 'completed',
-          result: { result: { executionId } },
+          result: { result: { executionId, note: 'posted twice' } },
         })
       },
     }
@@ -217,11 +216,18 @@ describe('Garden Executor MCP tool surface', () => {
           name: 'execute',
           arguments: { code: 'send' },
         })
-        expect(execution.isError).toBe(true)
+        // The script went on after the decline, so the model gets its result.
+        expect(execution.isError).toBeFalsy()
         expect(execution.structuredContent).toMatchObject({
           status: 'user_approval_unavailable',
           executionId: 'exec_paused',
+          declinedTools: [
+            'tools.google_gmail.user.gmail.gmail.users.messages.send',
+          ],
         })
+        const text = JSON.stringify(execution.content)
+        expect(text).toContain('its other calls may have run')
+        expect(text).toContain('posted twice')
       },
       { browserApprovalAvailable: false },
     )

@@ -103,7 +103,10 @@ documented compatibility changes:
     `browserApprovalAvailable` false, `execute`, `execute-action`, and `resume`
     decline the paused execution through the resume lifecycle before returning
     `user_approval_unavailable`. The pause no longer waits for the approval
-    lease to time out, and the declined action never runs.
+    lease to time out, and the declined action never runs. The result names the
+    declined tools and carries what the script returned after the decline,
+    because its other calls may have run. It is an error only when the script
+    failed or returned nothing.
 
 15. The same file accepts `provideExecuteContext`, which wraps one `execute`
     call with host context read from its MCP request `_meta`. The engine is
