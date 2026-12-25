@@ -3,7 +3,7 @@ title: Automations are their own product surface with their own run ledger
 description: How automations are modeled, how a trigger becomes a durable run, which concurrency policies work, and the rules that keep automations apart from issues.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-25
 ---
 
 An automation is a standing instruction for an agent: a prompt, an assignee agent, and one or more triggers. Each time a trigger fires, Garden records an `automation_run` and runs the agent through the same durable engine that issue runs use. The UI calls automations Workflows and shows them at `/workflows`.
@@ -50,6 +50,10 @@ Every trigger, scheduled or manual, becomes one `automation_run` row and one `Ru
 ## A crashed run ends as failed
 
 A run's Workflow can fail, for example when the Agent Durable Object runs out of memory on every try, or cannot be reached at all. `RunWorkflow` then marks the run `failed` directly in Postgres, without calling that Durable Object, and throws the original error again so the Workflow instance shows as errored. The run shows why it stopped, and the next **Run now** is not skipped. A run that had already ended is left as it is.
+
+## A cancelled run does not start another turn
+
+A turn checks that its run is live when it loads, then marks it `running`. That write changes only a `queued` or `running` run. If the run was cancelled in between, for example by a `replace` policy, the turn stops before the model is called.
 
 ## Only `skip` and `replace` concurrency work today
 

@@ -1353,7 +1353,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
 
   protected async markRunStarted(
     loaded: LoadedTurnContext,
-  ): Promise<ResultValue<void, RunSubAgentError>> {
+  ): Promise<ResultValue<boolean, RunSubAgentError>> {
     const now = new Date()
     const result = await Result.tryPromise({
       try: async () =>
@@ -1372,7 +1372,19 @@ export class IssueRunSubAgent extends RunSubAgentBase<
               ),
             )
             .returning({ id: schema.issueRun.id })
-          if (!startedRun) return false
+          if (!startedRun) {
+            const [liveRun] = await tx
+              .select({ id: schema.issueRun.id })
+              .from(schema.issueRun)
+              .where(
+                and(
+                  eq(schema.issueRun.id, loaded.run.id),
+                  inArray(schema.issueRun.status, LIVE_RUN_STATUSES),
+                ),
+              )
+              .limit(1)
+            return liveRun ? ('already_live' as const) : ('not_live' as const)
+          }
 
           await tx
             .update(schema.issue)
@@ -1385,12 +1397,13 @@ export class IssueRunSubAgent extends RunSubAgentBase<
               updatedAt: now,
             })
             .where(eq(schema.issue.id, loaded.runState.issueId))
-          return true
+          return 'started' as const
         }),
       catch: (cause) => this.dbError('mark issue run started', cause),
     })
     if (result.isErr()) return Result.err(result.error)
-    if (!result.value) return Result.ok()
+    if (result.value !== 'started')
+      return Result.ok(result.value === 'already_live')
 
     const db = getIssueRunDb(this.env.HYPERDRIVE.connectionString)
     const eventResult = await appendIssueRunEvent({
@@ -1419,23 +1432,31 @@ export class IssueRunSubAgent extends RunSubAgentBase<
         started_at: (loaded.run.startedAt ?? now).toISOString(),
       },
     )
-    return Result.ok()
+    return Result.ok(true)
   }
 
   protected async markRunResumed(
     loaded: LoadedTurnContext,
-  ): Promise<ResultValue<void, RunSubAgentError>> {
+  ): Promise<ResultValue<boolean, RunSubAgentError>> {
     const now = new Date()
     const result = await Result.tryPromise({
       try: async () => {
-        await this.getDb()
+        const [resumedRun] = await this.getDb()
           .update(schema.issueRun)
           .set({ status: 'running', updatedAt: now })
-          .where(eq(schema.issueRun.id, loaded.run.id))
+          .where(
+            and(
+              eq(schema.issueRun.id, loaded.run.id),
+              inArray(schema.issueRun.status, LIVE_RUN_STATUSES),
+            ),
+          )
+          .returning({ id: schema.issueRun.id })
+        return Boolean(resumedRun)
       },
       catch: (cause) => this.dbError('mark issue run resumed', cause),
     })
     if (result.isErr()) return Result.err(result.error)
+    if (!result.value) return Result.ok(false)
 
     const db = getIssueRunDb(this.env.HYPERDRIVE.connectionString)
     const eventResult = await appendIssueRunEvent({
@@ -1456,7 +1477,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       )
     }
 
-    return Result.ok()
+    return Result.ok(true)
   }
 
   private async enforceResolutionGuard(
