@@ -158,6 +158,7 @@ import { Route as ApiWorkspacesIdMembersRouteImport } from './routes/api/workspa
 import { Route as ApiWorkspacesIdTeamSettingsRouteImport } from './routes/api/workspaces/$id/team-settings'
 import { Route as AuthenticatedAppSettingsUserManagementIndexRouteImport } from './routes/_authenticated/_app/settings/user-management/index'
 import { Route as AuthenticatedAppSettingsUserManagementMembersRouteImport } from './routes/_authenticated/_app/settings/user-management/members'
+import { Route as ApiAutomationsIdRunsRunIdRouteImport } from './routes/api/automations/$id/runs/$runId'
 import { Route as ApiAutomationsIdTriggersTriggerIdRouteImport } from './routes/api/automations/$id/triggers/$triggerId'
 import { Route as ApiBrainFilesIdContentRouteImport } from './routes/api/brain/files/$id/content'
 import { Route as ApiBrainFilesIdDocxRouteImport } from './routes/api/brain/files/$id/docx'
@@ -181,6 +182,7 @@ import { Route as ApiWorkspacesIdInvitationsInvitationIdRouteImport } from './ro
 import { Route as ApiWorkspacesIdMembersMemberIdRouteImport } from './routes/api/workspaces/$id/members/$memberId'
 import { Route as AuthenticatedAppSettingsUserManagementTeamsIndexRouteImport } from './routes/_authenticated/_app/settings/user-management/teams/index'
 import { Route as AuthenticatedAppSettingsUserManagementTeamsTeamIdRouteImport } from './routes/_authenticated/_app/settings/user-management/teams/$teamId'
+import { Route as AuthenticatedAppWorkflowsIdRunsRunIdRouteImport } from './routes/_authenticated/_app/workflows.$id_.runs.$runId'
 import { Route as ApiConnectionsConnectorIdToolsNameGrantRouteImport } from './routes/api/connections/$connectorId/tools/$name/grant'
 import { Route as ApiTeamsTeamIdRepositoriesRepositoryIdRetryRouteImport } from './routes/api/teams/$teamId/repositories/$repositoryId/retry'
 
@@ -970,6 +972,12 @@ const AuthenticatedAppSettingsUserManagementMembersRoute =
     path: '/user-management/members',
     getParentRoute: () => AuthenticatedAppSettingsRoute,
   } as any)
+const ApiAutomationsIdRunsRunIdRoute =
+  ApiAutomationsIdRunsRunIdRouteImport.update({
+    id: '/$runId',
+    path: '/$runId',
+    getParentRoute: () => ApiAutomationsIdRunsRoute,
+  } as any)
 const ApiAutomationsIdTriggersTriggerIdRoute =
   ApiAutomationsIdTriggersTriggerIdRouteImport.update({
     id: '/$triggerId',
@@ -1102,6 +1110,12 @@ const AuthenticatedAppSettingsUserManagementTeamsTeamIdRoute =
     path: '/user-management/teams/$teamId',
     getParentRoute: () => AuthenticatedAppSettingsRoute,
   } as any)
+const AuthenticatedAppWorkflowsIdRunsRunIdRoute =
+  AuthenticatedAppWorkflowsIdRunsRunIdRouteImport.update({
+    id: '/$id_/runs/$runId',
+    path: '/$id/runs/$runId',
+    getParentRoute: () => AuthenticatedAppWorkflowsRoute,
+  } as any)
 const ApiConnectionsConnectorIdToolsNameGrantRoute =
   ApiConnectionsConnectorIdToolsNameGrantRouteImport.update({
     id: '/tools/$name/grant',
@@ -1209,7 +1223,7 @@ export interface FileRoutesByFullPath {
   '/api/agents/$id/activity': typeof ApiAgentsIdActivityRoute
   '/api/agents/$id/archive': typeof ApiAgentsIdArchiveRoute
   '/api/agents/$id/restore': typeof ApiAgentsIdRestoreRoute
-  '/api/automations/$id/runs': typeof ApiAutomationsIdRunsRoute
+  '/api/automations/$id/runs': typeof ApiAutomationsIdRunsRouteWithChildren
   '/api/automations/$id/trigger': typeof ApiAutomationsIdTriggerRoute
   '/api/automations/$id/triggers': typeof ApiAutomationsIdTriggersRouteWithChildren
   '/api/brain/files/$id': typeof ApiBrainFilesIdRouteWithChildren
@@ -1262,6 +1276,7 @@ export interface FileRoutesByFullPath {
   '/teams/': typeof AuthenticatedAppTeamsIndexRoute
   '/workflows/': typeof AuthenticatedAppWorkflowsIndexRoute
   '/settings/user-management/members': typeof AuthenticatedAppSettingsUserManagementMembersRoute
+  '/api/automations/$id/runs/$runId': typeof ApiAutomationsIdRunsRunIdRoute
   '/api/automations/$id/triggers/$triggerId': typeof ApiAutomationsIdTriggersTriggerIdRoute
   '/api/brain/files/$id/content': typeof ApiBrainFilesIdContentRoute
   '/api/brain/files/$id/docx': typeof ApiBrainFilesIdDocxRoute
@@ -1285,6 +1300,7 @@ export interface FileRoutesByFullPath {
   '/api/workspaces/$id/members/$memberId': typeof ApiWorkspacesIdMembersMemberIdRoute
   '/settings/user-management/': typeof AuthenticatedAppSettingsUserManagementIndexRoute
   '/settings/user-management/teams/$teamId': typeof AuthenticatedAppSettingsUserManagementTeamsTeamIdRoute
+  '/workflows/$id/runs/$runId': typeof AuthenticatedAppWorkflowsIdRunsRunIdRoute
   '/api/connections/$connectorId/tools/$name/grant': typeof ApiConnectionsConnectorIdToolsNameGrantRoute
   '/api/teams/$teamId/repositories/$repositoryId/retry': typeof ApiTeamsTeamIdRepositoriesRepositoryIdRetryRoute
   '/settings/user-management/teams/': typeof AuthenticatedAppSettingsUserManagementTeamsIndexRoute
@@ -1377,7 +1393,7 @@ export interface FileRoutesByTo {
   '/api/agents/$id/activity': typeof ApiAgentsIdActivityRoute
   '/api/agents/$id/archive': typeof ApiAgentsIdArchiveRoute
   '/api/agents/$id/restore': typeof ApiAgentsIdRestoreRoute
-  '/api/automations/$id/runs': typeof ApiAutomationsIdRunsRoute
+  '/api/automations/$id/runs': typeof ApiAutomationsIdRunsRouteWithChildren
   '/api/automations/$id/trigger': typeof ApiAutomationsIdTriggerRoute
   '/api/automations/$id/triggers': typeof ApiAutomationsIdTriggersRouteWithChildren
   '/api/brain/files/$id': typeof ApiBrainFilesIdRouteWithChildren
@@ -1430,6 +1446,7 @@ export interface FileRoutesByTo {
   '/teams': typeof AuthenticatedAppTeamsIndexRoute
   '/workflows': typeof AuthenticatedAppWorkflowsIndexRoute
   '/settings/user-management/members': typeof AuthenticatedAppSettingsUserManagementMembersRoute
+  '/api/automations/$id/runs/$runId': typeof ApiAutomationsIdRunsRunIdRoute
   '/api/automations/$id/triggers/$triggerId': typeof ApiAutomationsIdTriggersTriggerIdRoute
   '/api/brain/files/$id/content': typeof ApiBrainFilesIdContentRoute
   '/api/brain/files/$id/docx': typeof ApiBrainFilesIdDocxRoute
@@ -1453,6 +1470,7 @@ export interface FileRoutesByTo {
   '/api/workspaces/$id/members/$memberId': typeof ApiWorkspacesIdMembersMemberIdRoute
   '/settings/user-management': typeof AuthenticatedAppSettingsUserManagementIndexRoute
   '/settings/user-management/teams/$teamId': typeof AuthenticatedAppSettingsUserManagementTeamsTeamIdRoute
+  '/workflows/$id/runs/$runId': typeof AuthenticatedAppWorkflowsIdRunsRunIdRoute
   '/api/connections/$connectorId/tools/$name/grant': typeof ApiConnectionsConnectorIdToolsNameGrantRoute
   '/api/teams/$teamId/repositories/$repositoryId/retry': typeof ApiTeamsTeamIdRepositoriesRepositoryIdRetryRoute
   '/settings/user-management/teams': typeof AuthenticatedAppSettingsUserManagementTeamsIndexRoute
@@ -1554,7 +1572,7 @@ export interface FileRoutesById {
   '/api/agents/$id/activity': typeof ApiAgentsIdActivityRoute
   '/api/agents/$id/archive': typeof ApiAgentsIdArchiveRoute
   '/api/agents/$id/restore': typeof ApiAgentsIdRestoreRoute
-  '/api/automations/$id/runs': typeof ApiAutomationsIdRunsRoute
+  '/api/automations/$id/runs': typeof ApiAutomationsIdRunsRouteWithChildren
   '/api/automations/$id/trigger': typeof ApiAutomationsIdTriggerRoute
   '/api/automations/$id/triggers': typeof ApiAutomationsIdTriggersRouteWithChildren
   '/api/brain/files/$id': typeof ApiBrainFilesIdRouteWithChildren
@@ -1607,6 +1625,7 @@ export interface FileRoutesById {
   '/_authenticated/_app/teams/': typeof AuthenticatedAppTeamsIndexRoute
   '/_authenticated/_app/workflows/': typeof AuthenticatedAppWorkflowsIndexRoute
   '/_authenticated/_app/settings/user-management/members': typeof AuthenticatedAppSettingsUserManagementMembersRoute
+  '/api/automations/$id/runs/$runId': typeof ApiAutomationsIdRunsRunIdRoute
   '/api/automations/$id/triggers/$triggerId': typeof ApiAutomationsIdTriggersTriggerIdRoute
   '/api/brain/files/$id/content': typeof ApiBrainFilesIdContentRoute
   '/api/brain/files/$id/docx': typeof ApiBrainFilesIdDocxRoute
@@ -1630,6 +1649,7 @@ export interface FileRoutesById {
   '/api/workspaces/$id/members/$memberId': typeof ApiWorkspacesIdMembersMemberIdRoute
   '/_authenticated/_app/settings/user-management/': typeof AuthenticatedAppSettingsUserManagementIndexRoute
   '/_authenticated/_app/settings/user-management/teams/$teamId': typeof AuthenticatedAppSettingsUserManagementTeamsTeamIdRoute
+  '/_authenticated/_app/workflows/$id_/runs/$runId': typeof AuthenticatedAppWorkflowsIdRunsRunIdRoute
   '/api/connections/$connectorId/tools/$name/grant': typeof ApiConnectionsConnectorIdToolsNameGrantRoute
   '/api/teams/$teamId/repositories/$repositoryId/retry': typeof ApiTeamsTeamIdRepositoriesRepositoryIdRetryRoute
   '/_authenticated/_app/settings/user-management/teams/': typeof AuthenticatedAppSettingsUserManagementTeamsIndexRoute
@@ -1783,6 +1803,7 @@ export interface FileRouteTypes {
     | '/teams/'
     | '/workflows/'
     | '/settings/user-management/members'
+    | '/api/automations/$id/runs/$runId'
     | '/api/automations/$id/triggers/$triggerId'
     | '/api/brain/files/$id/content'
     | '/api/brain/files/$id/docx'
@@ -1806,6 +1827,7 @@ export interface FileRouteTypes {
     | '/api/workspaces/$id/members/$memberId'
     | '/settings/user-management/'
     | '/settings/user-management/teams/$teamId'
+    | '/workflows/$id/runs/$runId'
     | '/api/connections/$connectorId/tools/$name/grant'
     | '/api/teams/$teamId/repositories/$repositoryId/retry'
     | '/settings/user-management/teams/'
@@ -1951,6 +1973,7 @@ export interface FileRouteTypes {
     | '/teams'
     | '/workflows'
     | '/settings/user-management/members'
+    | '/api/automations/$id/runs/$runId'
     | '/api/automations/$id/triggers/$triggerId'
     | '/api/brain/files/$id/content'
     | '/api/brain/files/$id/docx'
@@ -1974,6 +1997,7 @@ export interface FileRouteTypes {
     | '/api/workspaces/$id/members/$memberId'
     | '/settings/user-management'
     | '/settings/user-management/teams/$teamId'
+    | '/workflows/$id/runs/$runId'
     | '/api/connections/$connectorId/tools/$name/grant'
     | '/api/teams/$teamId/repositories/$repositoryId/retry'
     | '/settings/user-management/teams'
@@ -2127,6 +2151,7 @@ export interface FileRouteTypes {
     | '/_authenticated/_app/teams/'
     | '/_authenticated/_app/workflows/'
     | '/_authenticated/_app/settings/user-management/members'
+    | '/api/automations/$id/runs/$runId'
     | '/api/automations/$id/triggers/$triggerId'
     | '/api/brain/files/$id/content'
     | '/api/brain/files/$id/docx'
@@ -2150,6 +2175,7 @@ export interface FileRouteTypes {
     | '/api/workspaces/$id/members/$memberId'
     | '/_authenticated/_app/settings/user-management/'
     | '/_authenticated/_app/settings/user-management/teams/$teamId'
+    | '/_authenticated/_app/workflows/$id_/runs/$runId'
     | '/api/connections/$connectorId/tools/$name/grant'
     | '/api/teams/$teamId/repositories/$repositoryId/retry'
     | '/_authenticated/_app/settings/user-management/teams/'
@@ -3265,6 +3291,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppSettingsUserManagementMembersRouteImport
       parentRoute: typeof AuthenticatedAppSettingsRoute
     }
+    '/api/automations/$id/runs/$runId': {
+      id: '/api/automations/$id/runs/$runId'
+      path: '/$runId'
+      fullPath: '/api/automations/$id/runs/$runId'
+      preLoaderRoute: typeof ApiAutomationsIdRunsRunIdRouteImport
+      parentRoute: typeof ApiAutomationsIdRunsRoute
+    }
     '/api/automations/$id/triggers/$triggerId': {
       id: '/api/automations/$id/triggers/$triggerId'
       path: '/$triggerId'
@@ -3426,6 +3459,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppSettingsUserManagementTeamsTeamIdRouteImport
       parentRoute: typeof AuthenticatedAppSettingsRoute
     }
+    '/_authenticated/_app/workflows/$id_/runs/$runId': {
+      id: '/_authenticated/_app/workflows/$id_/runs/$runId'
+      path: '/$id/runs/$runId'
+      fullPath: '/workflows/$id/runs/$runId'
+      preLoaderRoute: typeof AuthenticatedAppWorkflowsIdRunsRunIdRouteImport
+      parentRoute: typeof AuthenticatedAppWorkflowsRoute
+    }
     '/api/connections/$connectorId/tools/$name/grant': {
       id: '/api/connections/$connectorId/tools/$name/grant'
       path: '/tools/$name/grant'
@@ -3542,12 +3582,15 @@ const AuthenticatedAppTeamsRouteWithChildren =
 interface AuthenticatedAppWorkflowsRouteChildren {
   AuthenticatedAppWorkflowsIdRoute: typeof AuthenticatedAppWorkflowsIdRoute
   AuthenticatedAppWorkflowsIndexRoute: typeof AuthenticatedAppWorkflowsIndexRoute
+  AuthenticatedAppWorkflowsIdRunsRunIdRoute: typeof AuthenticatedAppWorkflowsIdRunsRunIdRoute
 }
 
 const AuthenticatedAppWorkflowsRouteChildren: AuthenticatedAppWorkflowsRouteChildren =
   {
     AuthenticatedAppWorkflowsIdRoute: AuthenticatedAppWorkflowsIdRoute,
     AuthenticatedAppWorkflowsIndexRoute: AuthenticatedAppWorkflowsIndexRoute,
+    AuthenticatedAppWorkflowsIdRunsRunIdRoute:
+      AuthenticatedAppWorkflowsIdRunsRunIdRoute,
   }
 
 const AuthenticatedAppWorkflowsRouteWithChildren =
@@ -3652,6 +3695,17 @@ const ApiAgentsRouteWithChildren = ApiAgentsRoute._addFileChildren(
   ApiAgentsRouteChildren,
 )
 
+interface ApiAutomationsIdRunsRouteChildren {
+  ApiAutomationsIdRunsRunIdRoute: typeof ApiAutomationsIdRunsRunIdRoute
+}
+
+const ApiAutomationsIdRunsRouteChildren: ApiAutomationsIdRunsRouteChildren = {
+  ApiAutomationsIdRunsRunIdRoute: ApiAutomationsIdRunsRunIdRoute,
+}
+
+const ApiAutomationsIdRunsRouteWithChildren =
+  ApiAutomationsIdRunsRoute._addFileChildren(ApiAutomationsIdRunsRouteChildren)
+
 interface ApiAutomationsIdTriggersRouteChildren {
   ApiAutomationsIdTriggersTriggerIdRoute: typeof ApiAutomationsIdTriggersTriggerIdRoute
 }
@@ -3668,13 +3722,13 @@ const ApiAutomationsIdTriggersRouteWithChildren =
   )
 
 interface ApiAutomationsIdRouteChildren {
-  ApiAutomationsIdRunsRoute: typeof ApiAutomationsIdRunsRoute
+  ApiAutomationsIdRunsRoute: typeof ApiAutomationsIdRunsRouteWithChildren
   ApiAutomationsIdTriggerRoute: typeof ApiAutomationsIdTriggerRoute
   ApiAutomationsIdTriggersRoute: typeof ApiAutomationsIdTriggersRouteWithChildren
 }
 
 const ApiAutomationsIdRouteChildren: ApiAutomationsIdRouteChildren = {
-  ApiAutomationsIdRunsRoute: ApiAutomationsIdRunsRoute,
+  ApiAutomationsIdRunsRoute: ApiAutomationsIdRunsRouteWithChildren,
   ApiAutomationsIdTriggerRoute: ApiAutomationsIdTriggerRoute,
   ApiAutomationsIdTriggersRoute: ApiAutomationsIdTriggersRouteWithChildren,
 }

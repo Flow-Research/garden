@@ -70,6 +70,10 @@ The workflow page has the on/off switch, **Edit** and **Run now** at the top. Be
 
 The page has no "What it can do" panel. A run's tool gate combines the agent's permissions (`evaluateToolPermission`), the tools that live connectors and Executor sources expose at run time, the GitHub closure controls in the execution config, and approval rules that #624 is still settling. The page cannot reproduce that from saved data without risking a panel that disagrees with the run.
 
+## Each run has its own page
+
+`/workflows/<id>/runs/<runId>` shows one run. `GET /api/automations/$id/runs/$runId` applies the same workspace access check as the workflow, so someone who cannot open the workflow cannot open its runs, and it returns 404 for a run of another workflow. `buildRunSteps` in `apps/web/src/lib/server/automation-run-detail.ts` groups the saved trace into model steps, with each tool's connector, outcome and error type, and each step's share of the run's tokens. It reads only what the trace already holds, so the page shows no tool input or output. Cost is not stored, so the page does not show it.
+
 ## Only `skip` and `replace` concurrency work today
 
 `AutomationTriggerDO` applies the automation's concurrency policy before it starts the next scheduled run, and `dispatchAutomation` applies it before a manual or API run. `skip` is the safe default: a new run is skipped while one is active. `replace` is also accepted. The schema allows `queue`, but `parseConcurrencyPolicy` rejects it with the `unsupported_policy` error "Automation queue concurrency policy is not implemented." Do not expose `queue` in the product until the runtime implements it end to end.

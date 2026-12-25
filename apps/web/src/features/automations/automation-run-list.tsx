@@ -7,6 +7,7 @@ import type {
 } from '@/lib/api'
 import { Skeleton } from '@garden/ui/components/ui/skeleton'
 import { cn } from '@garden/ui/lib/utils'
+import { isPlainLeftClick } from '@/features/navigation/is-plain-left-click'
 import { DecideAnalysisStatusCard } from '../chat/components/chat-decide-analysis'
 import { RUN_STATUS_LABEL } from './automation-list-format'
 import {
@@ -62,9 +63,11 @@ function runMeta(run: AutomationRun) {
 function RunRow({
   run,
   debugMode,
+  onOpenRun,
 }: {
   run: AutomationRun
   debugMode: boolean
+  onOpenRun?: (runId: string) => void
 }) {
   const reason = runReason(run)
   const output = stringValue(run.result_json?.output)
@@ -104,6 +107,17 @@ function RunRow({
           <AutomationTraceTimeline trace={trace} />
         ) : null}
       </div>
+      <a
+        href={`/workflows/${encodeURIComponent(run.automation_id)}/runs/${encodeURIComponent(run.id)}`}
+        className="shrink-0 self-start text-sm font-medium text-text-success-tertiary hover:underline"
+        onClick={(event) => {
+          if (!onOpenRun || !isPlainLeftClick(event)) return
+          event.preventDefault()
+          onOpenRun(run.id)
+        }}
+      >
+        Open run<span className="sr-only"> from {runMeta(run)}</span> →
+      </a>
     </li>
   )
 }
@@ -113,10 +127,12 @@ export function AutomationRunList({
   runs,
   loading,
   debugMode,
+  onOpenRun,
 }: {
   runs: AutomationRun[]
   loading: boolean
   debugMode: boolean
+  onOpenRun?: (runId: string) => void
 }) {
   return (
     <section
@@ -142,7 +158,12 @@ export function AutomationRunList({
       ) : (
         <ul className="divide-y">
           {runs.map((run) => (
-            <RunRow key={run.id} run={run} debugMode={debugMode} />
+            <RunRow
+              key={run.id}
+              run={run}
+              debugMode={debugMode}
+              onOpenRun={onOpenRun}
+            />
           ))}
         </ul>
       )}
