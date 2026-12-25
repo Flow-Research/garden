@@ -116,9 +116,12 @@ describe('AutomationsPage', () => {
 
     const failing = (await screen.findByText('Status report')).closest('a')!
     expect(within(failing).getByText('Last run failed')).toBeInTheDocument()
-    expect(within(failing).getByText('Write the status doc')).toBeInTheDocument()
-    expect(within(failing).getByText(/Runs as Reporter · Next run/))
-      .toBeInTheDocument()
+    expect(
+      within(failing).getByText('Write the status doc'),
+    ).toBeInTheDocument()
+    expect(
+      within(failing).getByText(/Runs as Reporter · Next run/),
+    ).toBeInTheDocument()
     const squares = within(failing).getByRole('list', {
       name: 'Last 7 runs, oldest first',
     })
@@ -144,7 +147,9 @@ describe('AutomationsPage', () => {
 
     const paused = screen.getByText('Old digest').closest('a')!
     expect(within(paused).getByText('Off')).toBeInTheDocument()
-    expect(within(paused).getByText('Runs as Reporter · Off')).toBeInTheDocument()
+    expect(
+      within(paused).getByText('Runs as Reporter · Off'),
+    ).toBeInTheDocument()
   })
 
   it('counts and filters failing and quiet workflows', async () => {
