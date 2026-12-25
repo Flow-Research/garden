@@ -1259,7 +1259,7 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
 
   protected async markRunStarted(
     loaded: LoadedAutomationRunContext,
-  ): Promise<ResultValue<void, RunSubAgentError>> {
+  ): Promise<ResultValue<boolean, RunSubAgentError>> {
     const now = new Date()
     const result = await Result.tryPromise({
       try: async () => {
@@ -1277,12 +1277,26 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
             ),
           )
           .returning({ id: schema.automationRun.id })
-        return Boolean(startedRun)
+        if (startedRun) return 'started' as const
+        const [liveRun] = await this.getDb()
+          .select({ id: schema.automationRun.id })
+          .from(schema.automationRun)
+          .where(
+            and(
+              eq(schema.automationRun.id, loaded.run.id),
+              inArray(
+                schema.automationRun.status,
+                ACTIVE_AUTOMATION_RUN_STATUSES,
+              ),
+            ),
+          )
+          .limit(1)
+        return liveRun ? ('already_live' as const) : ('not_live' as const)
       },
       catch: (cause) => this.dbError('mark automation run started', cause),
     })
     if (result.isErr()) return Result.err(result.error)
-    if (result.value) {
+    if (result.value === 'started') {
       this.captureRunProduct(
         loaded,
         GARDEN_ANALYTICS_EVENTS.automationRunStarted,
@@ -1292,16 +1306,16 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         },
       )
     }
-    return Result.ok()
+    return Result.ok(result.value !== 'not_live')
   }
 
   protected async markRunResumed(
     loaded: LoadedAutomationRunContext,
-  ): Promise<ResultValue<void, RunSubAgentError>> {
+  ): Promise<ResultValue<boolean, RunSubAgentError>> {
     const now = new Date()
     const result = await Result.tryPromise({
       try: async () => {
-        await this.getDb()
+        const [resumedRun] = await this.getDb()
           .update(schema.automationRun)
           .set({ status: 'running', updatedAt: now })
           .where(
@@ -1313,11 +1327,13 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
               ),
             ),
           )
+          .returning({ id: schema.automationRun.id })
+        return Boolean(resumedRun)
       },
       catch: (cause) => this.dbError('mark automation run resumed', cause),
     })
     if (result.isErr()) return Result.err(result.error)
-    return Result.ok()
+    return Result.ok(result.value)
   }
 
   /**
