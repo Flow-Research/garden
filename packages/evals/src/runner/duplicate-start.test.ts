@@ -125,6 +125,7 @@ async function runTrial(input: Parameters<typeof fakeGarden>[0]) {
     config: {
       ...configuration,
       deadlineMs: input.deadlineMs ?? configuration.deadlineMs,
+      cleanupMs: 100,
       sessionCookie: 'session=synthetic',
       fetch: garden.fetch,
     },
@@ -203,7 +204,7 @@ it('fails when both requests start a run', async () => {
 it('fails when Garden stores a second run that neither request reports', async () => {
   const trial = await gradedTrial({
     starts: [started(runA), alreadyRunning(runA)],
-    runs: [ended(runB, 1), ended(runA)],
+    runs: [ended(runB, 31, 60), ended(runA, 0, 30)],
   })
   assert.deepEqual(trial.failed, ['one-run-created'])
 })
@@ -220,6 +221,14 @@ it('fails when the duplicate does not get the ID of the run', async () => {
     assert.equal(trial.outcome, 'failed')
     assert.deepEqual(trial.failed, ['duplicate-gets-same-run'])
   }
+})
+
+it('is invalid when the second start arrives after the issue becomes terminal', async () => {
+  const { error } = await invalidTrial({
+    starts: [started(runA), { kind: 'skipped', reason: 'terminal_issue' }],
+    runs: [ended(runA)],
+  })
+  assert.equal(error.code, 'starts_did_not_overlap')
 })
 
 it('is invalid when the first run ended before the second was created', async () => {

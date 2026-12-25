@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { Result } from 'better-result'
 import { parse } from 'yaml'
+import { DUPLICATE_START_CLEANUP_MS } from '../runner/duplicate-start.ts'
 import { z } from 'zod'
 import { evalConfigurationSchema, evalTargetUrlSchema } from '../index.ts'
 
@@ -12,7 +13,7 @@ export const millisecondsSchema = z
 
 export const RESET_TERM_GRACE_MS = 10_000
 export const RESET_EXIT_WAIT_MS = 5_000
-export const STEP_MARGIN_MS = 300_000
+export const STEP_MARGIN_MS = 310_000
 
 export const nightlyBudgetSchema = z
   .object({
@@ -32,7 +33,7 @@ export const nightlyBudgetSchema = z
         RESET_EXIT_WAIT_MS +
         v.EVAL_SIGN_IN_DEADLINE_MS +
         v.EVAL_SIGN_OUT_DEADLINE_MS +
-        v.GARDEN_EVAL_POLL_INTERVAL_MS <=
+        Math.max(v.GARDEN_EVAL_POLL_INTERVAL_MS, DUPLICATE_START_CLEANUP_MS) <=
         STEP_MARGIN_MS,
     'Reset, cleanup and authentication must fit in the eval step margin.',
   )

@@ -22,9 +22,13 @@ export function gradeDuplicateStart(input: {
   evidence: DuplicateStartEvidence
 }): Result<DuplicateStartTrialReport, GardenEvalError> {
   const { starts, runs, issueId } = input.evidence
-  const ordered = runs.toSorted(
-    (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
+  const started = starts.find((start) => start.kind === 'started')
+  const startedIds = new Set(
+    starts.flatMap((start) => (start.kind === 'started' ? [start.runId] : [])),
   )
+  const ordered = runs
+    .filter((run) => startedIds.size === 2 && startedIds.has(run.id))
+    .toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
   const sequential = ordered.some((run, index) => {
     const next = ordered[index + 1]
     return (
@@ -33,20 +37,24 @@ export function gradeDuplicateStart(input: {
       Date.parse(run.finishedAt) <= Date.parse(next.createdAt)
     )
   })
-  if (sequential) {
+  const finishedBeforeSecondStart =
+    started !== undefined &&
+    starts.some(
+      (start) => start.kind === 'skipped' && start.reason === 'terminal_issue',
+    )
+  if (sequential || finishedBeforeSecondStart) {
     return Result.err(
       new GardenEvalError({
         stage: 'garden_execution',
         code: 'starts_did_not_overlap',
         message:
-          'The first run ended before the second was created, so the start requests did not overlap.',
+          'The first run ended before the second request could start a run.',
         invalidReason: 'garden_execution_failed',
         issueId,
       }),
     )
   }
 
-  const started = starts.find((start) => start.kind === 'started')
   const duplicate = starts.find((start) => start.kind === 'already_running')
   const evidenceReferences = runs.map((run) => `issue-run:${run.id}`)
   const checks = [

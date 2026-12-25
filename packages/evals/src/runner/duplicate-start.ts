@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Result } from 'better-result'
 import {
@@ -7,6 +8,7 @@ import {
   type TaskDefinition,
   type TrialIdentity,
 } from '../index.ts'
+import { duplicateStartTask } from '../examples/duplicate-start-task.ts'
 import { gradeDuplicateStart } from '../graders/duplicate-start.ts'
 import { GardenEvalError } from './errors.ts'
 import { createGardenApiClient, type GardenIssueRun } from './garden-api.ts'
@@ -20,6 +22,9 @@ export type DuplicateStartTaskResult = {
   report: DuplicateStartTrialReport
   cleanupUnconfirmed: boolean
 }
+
+// Give each of two live runs the same stop budget used for one issue run.
+export const DUPLICATE_START_CLEANUP_MS = 2 * 20_000
 
 type RunListTarget = {
   api: ReturnType<typeof createGardenApiClient>
@@ -114,12 +119,25 @@ async function stopRuns(input: RunListTarget): Promise<boolean> {
 export async function runDuplicateStartTask(input: {
   task: TaskDefinition
   identity: TrialIdentity
-  config: IssueRunRunnerConfig
+  config: IssueRunRunnerConfig & { cleanupMs?: number }
 }): Promise<Result<DuplicateStartTaskResult, GardenEvalError>> {
-  const { sessionCookie, fetch: fetchOverride, signal, ...rest } = input.config
+  const {
+    sessionCookie,
+    fetch: fetchOverride,
+    signal,
+    cleanupMs = DUPLICATE_START_CLEANUP_MS,
+    ...rest
+  } = input.config
   const parsed = evalConfigurationSchema.safeParse(rest)
   if (
     !parsed.success ||
+    !evalConfigurationSchema.shape.deadlineMs.safeParse(cleanupMs).success ||
+    input.task.taskId !== duplicateStartTask.taskId ||
+    input.task.version !== duplicateStartTask.version ||
+    !isDeepStrictEqual(
+      input.task.successCriteria,
+      duplicateStartTask.successCriteria,
+    ) ||
     !sessionCookie ||
     /[\r\n]/.test(sessionCookie) ||
     input.identity.taskId !== input.task.taskId ||
@@ -141,7 +159,7 @@ export async function runDuplicateStartTask(input: {
   const clientConfig = {
     baseUrl: configuration.baseUrl,
     sessionCookie,
-    fetch: fetchOverride,
+    fetch: fetchOverride?.bind(input.config),
   }
   const api = createGardenApiClient({ ...clientConfig, signal })
 
@@ -199,10 +217,10 @@ export async function runDuplicateStartTask(input: {
         : await stopRuns({
             ...target,
             api: createGardenApiClient(clientConfig),
-            deadlineAt: Date.now() + configuration.pollIntervalMs,
+            deadlineAt: Date.now() + cleanupMs,
             pollIntervalMs: Math.max(
               1,
-              Math.floor(configuration.pollIntervalMs / 4),
+              Math.min(configuration.pollIntervalMs, Math.floor(cleanupMs / 4)),
             ),
           })
     // A request with an unknown result can still create a run after the list
