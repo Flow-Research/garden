@@ -43,7 +43,7 @@ A retry returns the issue as it is now, including later edits. It does not attac
 
 The issue prefix is read before the insert, so a failed read leaves no issue behind. The issue, its source, its attachments and its first subscribers (the creator and the assignee) are saved in one transaction, so a failure leaves none of them and a retry starts clean.
 
-One limit remains: if an issue is deleted before a retry, the retry creates it again.
+One limit remains: if an issue is deleted before a retry, the retry is treated as a new create. It makes the issue again if the usual checks still pass, so a creator who has since lost Team access is refused.
 
 ## A run flows from the service to a Think facet through a Workflow
 
