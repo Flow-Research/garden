@@ -121,6 +121,7 @@ import {
   chatTurnActiveTools,
   stopAfterDecideAnalysisStarts,
 } from './decide-analysis-chat'
+import { CHAT_MAX_STEPS, chatFinalStep } from './chat-step-limit'
 import { createChatSubAgentTools } from './chat-sub-agent-tools'
 import { gardenToolDenialMessage } from './tool-denial-reason'
 import {
@@ -1647,6 +1648,7 @@ export class ChatToolDeniedError extends TaggedError('ChatToolDeniedError')<{
 }>() {}
 
 export class ChatSubAgent extends Think<AgentRuntimeEnv> {
+  override maxSteps = CHAT_MAX_STEPS
   /**
    * Handles chat websocket disconnects without promoting normal deploy/client
    * socket churn to error logs. Runtime errors without a connection still log at
@@ -2433,18 +2435,25 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
 
   /**
    * Only Decide loses every tool for the step after a failure it cannot fix: a
-   * second call there would start another paid run. Other routes keep their
+   * second call there would start another paid run. Every turn loses its tools
+   * on its last allowed step, so it ends with an answer. Other routes keep their
    * tools and `beforeToolCall` answers a retry with the reason. The AI SDK type
    * is used here because Think's `StepConfig` cannot express `activeTools`.
    */
   override async beforeStep(
-    _ctx: PrepareStepContext,
+    ctx: PrepareStepContext,
   ): Promise<PrepareStepResult<ToolSet> | void> {
-    if (!this.integrationFailureStopsToolUse()) return undefined
-    if (this.currentIntegrationRoute?.routes[0]?.slug !== 'decide') {
-      return undefined
+    if (
+      this.integrationFailureStopsToolUse() &&
+      this.currentIntegrationRoute?.routes[0]?.slug === 'decide'
+    ) {
+      return { activeTools: [] }
     }
-    return { activeTools: [] }
+    return chatFinalStep({
+      stepNumber: ctx.stepNumber,
+      maxSteps: this.maxSteps,
+      messages: ctx.messages,
+    })
   }
 
   override async beforeToolCall(ctx: ToolCallContext) {
