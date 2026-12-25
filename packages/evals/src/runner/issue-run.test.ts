@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
+import type { IssueRunStatus } from '../index.ts'
 import { issueRunTaskExample } from '../examples/issue-run-task.ts'
-import { createTrialIdentity, runIssueRunTask } from './issue-run.ts'
+import {
+  createTrialIdentity,
+  runIssueRunTask,
+  type IssueRunRunnerConfig,
+} from './issue-run.ts'
 
 const workspaceId = '00000000-0000-4000-8000-000000000001'
 const agentId = '00000000-0000-4000-8000-000000000002'
@@ -59,6 +64,7 @@ it('checks terminal status after a failed cancel lookup and polls again if still
           run: {
             id: runId,
             issue_id: issueId,
+            agent_id: agentId,
             workspace_id: workspaceId,
             status: reads === 2 ? 'running' : 'succeeded',
             usage: null,
@@ -88,11 +94,14 @@ it('checks terminal status after a failed cancel lookup and polls again if still
 
 /**
  * Builds a fake Garden API whose run reports `runStatus` until the cancel
- * request, then `afterCancel` when that is set.
+ * request, then `afterCancel` when that is set. `agentIdAfterCancel` makes
+ * reads after the cancel return a run from another agent.
  */
 function stuckRunFetch(input: {
-  runStatus: 'waiting_for_approval' | 'running'
+  runStatus: IssueRunStatus
   afterCancel?: 'cancelled'
+  agentId?: string
+  agentIdAfterCancel?: string
 }): typeof fetch {
   const date = '2026-01-01T00:00:00.000Z'
   let cancelled = false
@@ -129,11 +138,16 @@ function stuckRunFetch(input: {
       run: {
         id: runId,
         issue_id: issueId,
+        agent_id:
+          (cancelled ? input.agentIdAfterCancel : undefined) ??
+          input.agentId ??
+          agentId,
         workspace_id: workspaceId,
         status,
         usage: null,
         started_at: date,
-        finished_at: status === 'cancelled' ? date : null,
+        finished_at:
+          status === 'cancelled' || status === 'succeeded' ? date : null,
         created_at: date,
         updated_at: date,
       },
@@ -143,7 +157,10 @@ function stuckRunFetch(input: {
   }
 }
 
-function runStuckTask(fetchOverride: typeof fetch) {
+function runStuckTask(
+  fetchOverride: typeof fetch,
+  overrides: Partial<IssueRunRunnerConfig> = {},
+) {
   return runIssueRunTask({
     task: issueRunTaskExample,
     identity: createTrialIdentity({
@@ -158,9 +175,24 @@ function runStuckTask(fetchOverride: typeof fetch) {
       pollIntervalMs: 100,
       sessionCookie: 'session=synthetic',
       fetch: fetchOverride,
+      ...overrides,
     },
   })
 }
+
+/** Holds a request open until its deadline signal aborts it. */
+function untilAborted(signal: AbortSignal | null | undefined) {
+  return new Promise<never>((_, reject) => {
+    // AbortSignal.timeout does not keep Node running; the held timer does.
+    const hold = setTimeout(() => {}, 10_000)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(hold)
+      reject(signal.reason)
+    })
+  })
+}
+
+const otherAgentId = '00000000-0000-4000-8000-000000000009'
 
 it('names the last run status when the deadline passes and cancel stops the run', async () => {
   const result = await runStuckTask(
@@ -217,4 +249,74 @@ it('keeps the last verified status when a later poll is still in flight at the d
   assert.equal(result.error.runStatus, 'waiting_for_approval')
   assert.equal(result.error.cleanupUnconfirmed, true)
   assert.match(result.error.message, /last status was waiting_for_approval\./)
+})
+
+it('refuses a run that another agent executed', async () => {
+  const result = await runStuckTask(
+    stuckRunFetch({ runStatus: 'succeeded', agentId: otherAgentId }),
+  )
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'identity_mismatch')
+})
+
+it('does not treat a transport timeout as the end of the trial', async () => {
+  const respond = stuckRunFetch({
+    runStatus: 'running',
+    afterCancel: 'cancelled',
+  })
+  let reads = 0
+  const result = await runStuckTask(
+    async (url, init) => {
+      if (new URL(String(url)).pathname === '/api/runs/' + runId) {
+        reads += 1
+        if (reads === 2)
+          throw new DOMException('The transport timed out.', 'TimeoutError')
+      }
+      return respond(url, init)
+    },
+    { deadlineMs: 10_000 },
+  )
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'network_error')
+  assert.notEqual(result.error.cleanupUnconfirmed, true)
+})
+
+it('treats a reply cut off by the deadline as the deadline', async () => {
+  const respond = stuckRunFetch({
+    runStatus: 'waiting_for_approval',
+    afterCancel: 'cancelled',
+  })
+  let reads = 0
+  const result = await runStuckTask(async (url, init) => {
+    if (new URL(String(url)).pathname !== '/api/runs/' + runId)
+      return respond(url, init)
+    reads += 1
+    if (reads !== 2) return respond(url, init)
+    // The headers arrive, then the body stops halfway until the deadline.
+    return new Response(
+      new ReadableStream({
+        start: (controller) => {
+          controller.enqueue(new TextEncoder().encode('{"run":'))
+          untilAborted(init?.signal).catch((reason) => controller.error(reason))
+        },
+      }),
+    )
+  })
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'deadline_reached')
+  assert.equal(result.error.runStatus, 'waiting_for_approval')
+  assert.notEqual(result.error.cleanupUnconfirmed, true)
+})
+
+it('reports an identity mismatch seen while stopping the run', async () => {
+  const result = await runStuckTask(
+    stuckRunFetch({ runStatus: 'running', agentIdAfterCancel: otherAgentId }),
+  )
+
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'identity_mismatch')
+  assert.equal(result.error.cleanupUnconfirmed, true)
 })
