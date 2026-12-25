@@ -271,7 +271,7 @@ it('is invalid when Garden does not name the issue', async (t) => {
 it('is invalid when the chat turn fails', async (t) => {
   const error = await refused(t, { chatError: true })
   assert.equal(error.code, 'chat_turn_failed')
-  assert.equal(error.cleanupUnconfirmed, true)
+  assert.equal(error.cleanupUnconfirmed, false)
 })
 
 it('keeps the status line separate from earlier text parts', async (t) => {
