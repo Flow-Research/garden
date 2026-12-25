@@ -105,6 +105,10 @@ export const automationRunSchema = z.object({
   usage_json: jsonObject.nullable().optional(),
   /** Decide analyses this run started, oldest first; each renders a card. */
   decide_analysis_run_ids: z.array(z.string()),
+  /** Tokens the run spent, from its saved usage; null before any step. */
+  total_tokens: z.number().nullable(),
+  /** Model steps the run took, from its saved usage. */
+  step_count: z.number().nullable(),
 })
 
 /** One square in the list's run strip. */
@@ -143,6 +147,8 @@ export const automationDetailResponseSchema = z.object({
   automation: automationSchema,
   triggers: z.array(automationTriggerSchema),
   runs: z.array(automationRunSchema),
+  /** Most tokens one run may spend before Garden stops it. */
+  run_token_budget: z.number(),
 })
 
 export const createAutomationResponseSchema = z.object({
