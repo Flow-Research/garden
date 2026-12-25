@@ -117,10 +117,12 @@ async function loadChildPlacement(args: {
 }
 
 /**
- * Ends the turn once a child issue exists. A refused child leaves the run
- * unresolved, so the model must get to read the error and choose another step.
+ * Ends the turn unless the child was refused. A refusal saves nothing and
+ * leaves the run unresolved, so the model must get to read the reason and
+ * choose another step. After a database failure the child may already be
+ * saved, so the turn ends: a retry could create it twice.
  */
-export function childIssueCreated({
+export function childIssueMayExist({
   steps,
 }: {
   steps: { toolResults: { toolName: string; output: unknown }[] }[]
@@ -130,12 +132,19 @@ export function childIssueCreated({
       .at(-1)
       ?.toolResults.some(
         ({ toolName, output }) =>
-          toolName === 'create_child_issue' &&
-          typeof output === 'object' &&
-          output !== null &&
-          'ok' in output &&
-          output.ok === true,
+          toolName === 'create_child_issue' && !isRefusal(output),
       ) ?? false
+  )
+}
+
+function isRefusal(output: unknown) {
+  return (
+    typeof output === 'object' &&
+    output !== null &&
+    'ok' in output &&
+    output.ok === false &&
+    'code' in output &&
+    output.code !== 'database_failed'
   )
 }
 

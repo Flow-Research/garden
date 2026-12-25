@@ -41,7 +41,7 @@ import issueInteractionSkillMarkdown from './skills/issue-interaction/SKILL.md?r
 import { createAskQuestionTool } from './agent-tools/ask-question'
 import { createAttachSourceBindingTool } from './agent-tools/attach-source-binding'
 import {
-  childIssueCreated,
+  childIssueMayExist,
   createCreateChildIssueTool,
 } from './agent-tools/create-child-issue'
 import { createCreateWorkProductTool } from './agent-tools/create-work-product'
@@ -126,7 +126,7 @@ const ISSUE_RUN_TERMINAL_TOOL_STOP_CONDITIONS = [
   hasToolCall('create_work_product'),
   hasToolCall('revise_work_product'),
   hasToolCall('mark_blocked'),
-  childIssueCreated,
+  childIssueMayExist,
 ]
 
 let cachedIssueInteractionSkillMarkdown: string | null = null

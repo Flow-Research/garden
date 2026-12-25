@@ -16,7 +16,7 @@ import { startTestDb, type TestDb } from '@garden/db/testing'
 import type * as runService from '@garden/server/issues/run-service'
 import { listIssues } from '@garden/server/issues/server'
 import {
-  childIssueCreated,
+  childIssueMayExist,
   createCreateChildIssueTool,
 } from './create-child-issue'
 import type { IssueRunToolContext } from './issue-run-tool-context'
@@ -214,7 +214,7 @@ describe('create_child_issue (integration)', () => {
 
   /** Whether the agent's turn ends after a step with this tool output. */
   function endsTurn(output: unknown) {
-    return childIssueCreated({
+    return childIssueMayExist({
       steps: [{ toolResults: [{ toolName: 'create_child_issue', output }] }],
     })
   }
@@ -243,6 +243,22 @@ describe('create_child_issue (integration)', () => {
 
     expect(endsTurn(await created.createChild())).toBe(true)
     expect(endsTurn(await refused.createChild())).toBe(false)
+  })
+
+  it('ends the turn when a step after saving the child fails', async () => {
+    const run = await seedRun({ owner: 'memberId', onTeam: true })
+    await testDb.pool.query(
+      'alter table issue_run_event rename to issue_run_event_hidden',
+    )
+    const output = await Promise.resolve(run.createChild()).finally(() =>
+      testDb.pool.query(
+        'alter table issue_run_event_hidden rename to issue_run_event',
+      ),
+    )
+
+    expect(output).toMatchObject({ ok: false, code: 'database_failed' })
+    expect(await run.children()).toHaveLength(1)
+    expect(endsTurn(output)).toBe(true)
   })
 
   it('creates a workspace child when the parent has no Team', async () => {
