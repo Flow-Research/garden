@@ -1,15 +1,12 @@
-import { and, eq } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { getAgentByName } from 'agents'
 import { Result } from 'better-result'
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { schema } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
-import {
-  badRequest,
-  notFound,
-  requireWorkspaceAccess,
-} from '@/lib/server/control-plane'
+import { badRequest, notFound } from '@/lib/server/control-plane'
+import { requireIssueAccess } from '@/lib/server/issue-access'
 import { disposeRpcResult } from '@garden/app-state/platform/rpc'
 
 const AGENT_ROUTING_RETRY = { maxAttempts: 3 }
@@ -56,7 +53,6 @@ export const Route = createFileRoute('/api/dev/issue-run-plan')({
         const [run] = await db
           .select({
             id: schema.issueRun.id,
-            workspaceId: schema.issueRun.workspaceId,
             issueId: schema.issueRun.issueId,
             hostName: schema.issueRun.hostName,
           })
@@ -64,22 +60,9 @@ export const Route = createFileRoute('/api/dev/issue-run-plan')({
           .where(eq(schema.issueRun.id, runId))
           .limit(1)
         if (!run) return notFound('Issue run not found')
-        if (!run.issueId) return badRequest('Issue run has no issue')
 
-        const access = await requireWorkspaceAccess(appContext, run.workspaceId)
+        const access = await requireIssueAccess(appContext, run.issueId)
         if (access instanceof Response) return access
-
-        const issueAccess = await db
-          .select({ id: schema.issue.id })
-          .from(schema.issue)
-          .where(
-            and(
-              eq(schema.issue.id, run.issueId),
-              eq(schema.issue.workspaceId, run.workspaceId),
-            ),
-          )
-          .limit(1)
-        if (!issueAccess[0]) return notFound('Issue not found')
 
         const planResult = await Result.tryPromise({
           try: async () => {
@@ -87,7 +70,7 @@ export const Route = createFileRoute('/api/dev/issue-run-plan')({
             return disposeRpcResult(
               await stub.getRunPlan({
                 runId: run.id,
-                issueId: run.issueId as string,
+                issueId: run.issueId,
               }),
             )
           },
