@@ -146,4 +146,13 @@ describe('Team policy tool gate', () => {
       }).allowed,
     ).toBe(false)
   })
+
+  it('blocks Executor system tools when a Team blocks destructive actions', () => {
+    const code = 'await tools.executor.coreTools.connections.remove({})'
+    const policy = teamPolicy({ blocked_risk_classes: ['destructive'] })
+    expect(evaluateExecutorCallTeamPolicy(policy, { code }).allowed).toBe(false)
+    expect(evaluateExecutorCallTeamPolicy(teamPolicy({}), { code })).toEqual({
+      allowed: true,
+    })
+  })
 })

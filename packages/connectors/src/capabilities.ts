@@ -84,7 +84,7 @@ export type ExecutorToolRef = {
   tool: string
 }
 
-export const EXECUTOR_TOOL_REF_PATTERN =
+const EXECUTOR_TOOL_REF_PATTERN =
   /tools\.([A-Za-z0-9_-]+)\.(org|user)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_.$-]+?)\s*\(/g
 
 export const EXECUTOR_DESCRIBE_TOOL_PATTERN =
@@ -157,6 +157,25 @@ function collectExecutorToolRefs(
 /** Direct tool calls only; discovery paths must not trigger execution approval. */
 export function extractExecutorToolRefs(code: unknown): ExecutorToolRef[] {
   return collectExecutorToolRefs(code, false)
+}
+
+const EXECUTOR_SYSTEM_TOOL_PATTERN =
+  /(?<![\w$.])tools\.(executor(?!\.(?:org|user)\.)(?:\.[A-Za-z_$][\w$]*)+)\s*\(/g
+
+/** Read-only and handled by Executor itself, without a connected account. */
+const EXECUTOR_LIST_INTEGRATIONS = 'executor.integrations.list'
+
+/**
+ * Paths of Executor's own tools that code calls, such as
+ * `executor.coreTools.connections.create`. They manage connections and
+ * policies, and have no owner or connection segment.
+ */
+export function extractExecutorSystemTools(code: string): string[] {
+  const paths = [...code.matchAll(EXECUTOR_SYSTEM_TOOL_PATTERN)].flatMap(
+    (match) =>
+      match[1] && match[1] !== EXECUTOR_LIST_INTEGRATIONS ? [match[1]] : [],
+  )
+  return [...new Set(paths)]
 }
 
 /** Direct and discovery refs for failure copy only. */

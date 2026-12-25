@@ -41,6 +41,7 @@ import { makeDecideAnalysisStarter } from './decide-analysis-starter'
 import { makeR2BlobStore } from './r2'
 import { makeExecutorPlugins, type GardenExecutorPlugins } from './plugins'
 import { boundExecutionEngine } from './output-bound'
+import { guardExecutorDispatch, provideCallAuthority } from './call-authority'
 import { EXECUTOR_MCP_RPC_TIMEOUT_MS } from './mcp-timeout-config'
 
 type ExecutorMcpEnv = Env & {
@@ -128,11 +129,10 @@ const buildGardenExecutionStack = (
       httpClientLayer: makeHostedHttpClientLayer(hostedHttpOptions),
       fetch: hostedFetch,
       // Accept-all for direct executor.execute() calls (Drive/Gmail/Calendar
-      // readers). The MCP flow uses executeWithPause, which overrides the
-      // handler with its own pause/resume mechanism, so admin tools and
-      // approval gates inside code execution still go through pause/resume.
-      // Model resume is blocked in the vendored MCP host (PATCHES.md #12) and
-      // by forwardModelResumeToOwner; only a browser approval can approve.
+      // readers). Agent code never gets this handler: the engine below runs it
+      // through guardExecutorDispatch, which refuses any tool Garden did not
+      // clear for the call. Model resume is blocked in the vendored MCP host
+      // (PATCHES.md #12) and by forwardModelResumeToOwner.
       onElicitation: 'accept-all',
       ...(webBaseUrl === undefined
         ? {}
@@ -150,7 +150,7 @@ const buildGardenExecutionStack = (
 
     const engine = boundExecutionEngine(
       createExecutionEngine({
-        executor,
+        executor: guardExecutorDispatch(executor),
         codeExecutor: makeDynamicWorkerExecutor({ loader: env.LOADER }),
       }),
     )
@@ -214,10 +214,11 @@ export class ExecutorMcpSession extends McpAgentSessionDOBase<
           artifactsEnabled: false,
           restoredAppsEnabled: false,
           browserApprovalStore: this.browserApprovalStore,
-          // Garden has no `/resume/:executionId` page or decision handler yet,
-          // so a pause cannot collect a human decision. The host declines the
-          // pause and returns `user_approval_unavailable` instead of waiting
-          // out the lease for a decision nobody can send.
+          provideExecuteContext: provideCallAuthority,
+          // Garden has no `/resume/:executionId` page or decision handler yet.
+          // A tool that asks for more input while it runs therefore cannot get
+          // an answer: the host declines it and returns
+          // `user_approval_unavailable` instead of waiting out the lease.
           browserApprovalAvailable: false,
           pausedExecutionHooks: this.pausedExecutionHooks,
           pausedExecutionLeaseMs: PAUSED_APPROVAL_TIMEOUT_MS,

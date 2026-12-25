@@ -42,7 +42,10 @@ import {
   CodeBlockTitle,
 } from '@/components/ai-elements/code-block'
 import type { ChatUiMessage } from '../chat-runtime-provider'
-import { extractExecutorToolRefs } from '@garden/connectors/capabilities'
+import {
+  extractExecutorSystemTools,
+  extractExecutorToolRefs,
+} from '@garden/connectors/capabilities'
 import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
 import {
   canonicalJsonString,
@@ -234,6 +237,8 @@ export function extractApprovalDescription(input: unknown): string | null {
       const rest = refs.length > 1 ? ` (+${refs.length - 1} more)` : ''
       return `${label} · ${first.tool}${rest}`
     }
+    const [systemTool] = extractExecutorSystemTools(record.code)
+    if (systemTool) return `Executor · ${systemTool}`
   }
   return null
 }

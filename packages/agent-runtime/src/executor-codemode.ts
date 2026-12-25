@@ -1,11 +1,12 @@
 import { Result } from 'better-result'
 import {
-  EXECUTOR_TOOL_REF_PATTERN,
+  extractExecutorSystemTools,
   extractExecutorToolRefs,
   extractExecutorToolRefsForCopy,
   type ExecutorToolRef,
 } from '@garden/connectors/capabilities'
 import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
+import type { ExecutorCallAuthority } from './executor-call-authority'
 
 export { extractExecutorToolRefs, type ExecutorToolRef }
 
@@ -163,8 +164,8 @@ const isLineTerminator = (char: string) =>
   char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029'
 
 /**
- * Removes string and comment contents so the unresolved-access check only sees
- * executable identifiers. A tool path or the word `tools` inside copy, a query
+ * Removes string and comment contents so tool extraction only sees executable
+ * identifiers. A tool path or the word `tools` inside copy, a query
  * string, or a comment is not an access. Template expressions keep their code.
  * Each removed literal leaves `""`, so a slash after it still reads as division.
  */
@@ -368,23 +369,28 @@ function stripNonExecutableTokens(code: string): string {
   return output
 }
 
-export function mentionsUnparsedExecutorTools(input: unknown): boolean {
-  const code =
-    typeof input === 'string'
-      ? input
-      : input && typeof input === 'object'
-        ? (inputCode(input) ?? serializedInput(input))
-        : ''
-  if (code.length === 0) return false
-  // Strip every call the parser classified; any remaining `tools` identifier
-  // is an access it could not classify (bracket, alias, mixed, or discovery),
-  // so the call must fail closed rather than trust the parsed subset.
-  const executableCode = stripNonExecutableTokens(code)
-  let remainder = executableCode
-  for (const match of executableCode.matchAll(EXECUTOR_TOOL_REF_PATTERN)) {
-    remainder = remainder.replace(match[0], '')
+/** Executor's own tools that the code calls by their literal path. */
+export function extractExecutorSystemToolsFromInput(input: unknown): string[] {
+  const code = typeof input === 'string' ? input : inputCode(input)
+  return code === null
+    ? []
+    : extractExecutorSystemTools(stripNonExecutableTokens(code))
+}
+
+/**
+ * The authority to send with an `execute` call that passed its approval check.
+ * It reads the code exactly as that check did, so a tool the check did not see
+ * is a tool Executor will not run.
+ */
+export function executorCallAuthority(input: unknown): ExecutorCallAuthority {
+  return {
+    paths: [
+      ...extractExecutorToolRefsFromInput(input).map((ref) =>
+        [ref.executorSlug, ref.owner, ref.connection, ref.tool].join('.'),
+      ),
+      ...extractExecutorSystemToolsFromInput(input),
+    ],
   }
-  return /\btools\b/.test(remainder)
 }
 
 /** Returns an object value for safe inspection of an Executor response. */

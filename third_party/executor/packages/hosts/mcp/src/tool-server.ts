@@ -137,6 +137,15 @@ type SharedMcpServerConfig = {
    */
   readonly browserApprovalAvailable?: boolean;
   /**
+   * Provides host context for one `execute` call from its MCP request `_meta`,
+   * so an engine shared by a session can still authorize each call on its own.
+   * Garden patch #15.
+   */
+  readonly provideExecuteContext?: <A, EffE>(
+    effect: Effect.Effect<A, EffE>,
+    meta: Readonly<Record<string, unknown>> | undefined,
+  ) => Effect.Effect<A, EffE>;
+  /**
    * Host-owned lifecycle for paused executions. The MCP server reports pause
    * boundaries; the host decides whether that means a keepAlive lease, browser
    * wait, durable record, or no-op.
@@ -1565,7 +1574,12 @@ export const createExecutorMcpServer = <E extends Cause.YieldableError>(
           description,
           inputSchema: { code: z.string().trim().min(1) },
         },
-        ({ code }, extra) => runToolEffect(executeCode(code, extra)),
+        ({ code }, extra) => {
+          const execution = executeCode(code, extra);
+          return runToolEffect(
+            config.provideExecuteContext?.(execution, extra._meta) ?? execution,
+          );
+        },
       ),
     ).pipe(
       Effect.withSpan("mcp.host.register_tool", {

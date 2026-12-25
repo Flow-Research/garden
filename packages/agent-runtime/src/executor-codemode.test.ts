@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
   executorFailureModelOutput,
+  executorCallAuthority,
+  extractExecutorSystemToolsFromInput,
   extractExecutorToolFailure,
   extractExecutorToolRefs,
   extractExecutorToolRefsFromInput,
-  mentionsUnparsedExecutorTools,
 } from './executor-codemode'
+
+const LIST = 'google_gmail.user.gmail.gmail.users.messages.list'
+const authorizedPaths = (code: string) => executorCallAuthority({ code }).paths
 
 describe('extractExecutorToolRefs', () => {
   it('extracts dotted discovery tool names', () => {
@@ -112,79 +116,66 @@ describe('extractExecutorToolRefs', () => {
     ).toEqual([])
   })
 
-  it('flags tool mentions without parseable references', () => {
+  it('authorizes only the literal tool paths the approval check read', () => {
     expect(
-      mentionsUnparsedExecutorTools(
-        'return tools.google_gmail.search_messages(query="in:inbox")',
+      authorizedPaths(
+        `await tools.${LIST}({}); await tools.slack.org.work.slack_send_message({})`,
       ),
-    ).toBe(true)
-    expect(
-      mentionsUnparsedExecutorTools(
-        'await tools.google_gmail.user.gmail.gmail.users.messages.list({})',
-      ),
-    ).toBe(false)
-    // A describe path names a tool to inspect, not one to run, so it cannot
-    // stand in for a parsed execution.
-    expect(
-      mentionsUnparsedExecutorTools(
-        `await tools.describe.tool({ path: "google_calendar.user.calendar.calendar.events.insert" })`,
-      ),
-    ).toBe(true)
-    expect(mentionsUnparsedExecutorTools('const x = 1')).toBe(false)
-    expect(mentionsUnparsedExecutorTools(null)).toBe(false)
+    ).toEqual([LIST, 'slack.org.work.slack_send_message'])
+    expect(executorCallAuthority(null)).toEqual({ paths: [] })
   })
 
-  it('ignores tool mentions inside strings and comments', () => {
-    // Query values and copy may contain the word "tools" without an access.
-    expect(
-      mentionsUnparsedExecutorTools(
-        'await tools.google_gmail.user.gmail.gmail.users.messages.list({userId:"me",q:"tools"})',
-      ),
-    ).toBe(false)
-    expect(
-      mentionsUnparsedExecutorTools(
-        'const note = "call tools.google_gmail.user.gmail.gmail.users.messages.list({})"\nconst x = 1',
-      ),
-    ).toBe(false)
-    expect(
-      mentionsUnparsedExecutorTools(
-        "// tools.describe.tool({ path: 'x' })\nconst x = 1",
-      ),
-    ).toBe(false)
-    expect(
-      mentionsUnparsedExecutorTools('/* tools.google_gmail */ const x = 1'),
-    ).toBe(false)
-    expect(
-      mentionsUnparsedExecutorTools(
-        'const message = `run tools.google_gmail for me`\nconst x = 1',
-      ),
-    ).toBe(false)
+  it('authorizes literal calls to Executor system tools', () => {
+    const code = `await tools.executor.coreTools.connections.create({}); await tools.${LIST}({})`
+    expect(extractExecutorSystemToolsFromInput({ code })).toEqual([
+      'executor.coreTools.connections.create',
+    ])
+    expect(authorizedPaths(code)).toEqual([
+      LIST,
+      'executor.coreTools.connections.create',
+    ])
   })
 
-  it('still flags an unparsed access inside a template expression', () => {
-    expect(
-      mentionsUnparsedExecutorTools(
-        'const result = `value: ${tools["google_gmail"]["user"].gmail.gmail.users.messages.list({})}`',
-      ),
-    ).toBe(true)
+  it('needs no authority for discovery', () => {
+    for (const code of [
+      'return await tools.search({ query: "gmail" })',
+      `return await tools.describe.tool({ path: "${LIST}" })`,
+      'return await tools.executor.integrations.list({})',
+    ]) {
+      expect(authorizedPaths(code), code).toEqual([])
+    }
   })
 
-  it('does not let a regex literal hide an unparsed access', () => {
-    // The quote inside the regex would otherwise start string mode and swallow
-    // the `tools` identifier that follows it on the same line.
-    expect(
-      mentionsUnparsedExecutorTools(
-        "const quote = /'/; await tools['google_gmail'].user.gmail.gmail.users.messages.send({})",
-      ),
-    ).toBe(true)
+  it('does not authorize a tool the code hides', () => {
+    for (const hidden of [
+      'tools["slack"].user.main.slack_send_message({})',
+      'const t = tools; await t.slack.user.main.slack_send_message({})',
+      "const g = tools.slack.user.main; await g['slack_send_message']({})",
+      '`${tools["slack"].user.main.slack_send_message({})}`',
+      'to\\u006fls.slack.user.main.slack_send_message({})',
+      '__makeToolsProxy().slack.user.main.slack_send_message({})',
+      "__dispatcher.call('slack.user.main.slack_send_message', {})",
+      "function(){} / tools['slack'].user.main.slack_send_message({}) / 1",
+      'tools.search({}); await tools["slack"].user.main.slack_send_message({})',
+    ]) {
+      expect(
+        authorizedPaths(`await tools.${LIST}({}); const x = ${hidden}`),
+        hidden,
+      ).toEqual([LIST])
+    }
   })
 
-  it('does not mistake division for a regex literal', () => {
-    expect(
-      mentionsUnparsedExecutorTools(
-        'const ratio = total / count; await tools.google_gmail.user.gmail.gmail.users.messages.list({})',
-      ),
-    ).toBe(false)
+  it('ignores tool paths inside strings and comments beside a real call', () => {
+    for (const copy of [
+      'const note = "tools.slack.user.main.slack_send_message({})"',
+      'const note = `tools.slack.user.main.slack_send_message({})`',
+      '// tools.slack.user.main.slack_send_message({})\n',
+      '/* tools.slack.user.main.slack_send_message({}) */',
+    ]) {
+      expect(authorizedPaths(`${copy}; await tools.${LIST}({})`), copy).toEqual(
+        [LIST],
+      )
+    }
   })
 
   it('keeps calls that follow a division visible to the policy check', () => {
@@ -209,7 +200,6 @@ describe('extractExecutorToolRefs', () => {
           extractExecutorToolRefsFromInput(input).map((ref) => ref.tool),
           dividend,
         ).toEqual(['gmail.users.messages.send', 'drive.files.list'])
-        expect(mentionsUnparsedExecutorTools(input), dividend).toBe(false)
       }
     }
   })
@@ -233,60 +223,29 @@ describe('extractExecutorToolRefs', () => {
           extractExecutorToolRefsFromInput(input).map((ref) => ref.tool),
           start,
         ).toEqual(['gmail.users.messages.send', 'drive.files.list'])
-        expect(mentionsUnparsedExecutorTools(input), start).toBe(false)
       }
     }
   })
 
-  it('recognizes a regex literal that starts a template expression', () => {
-    expect(
-      mentionsUnparsedExecutorTools(
-        "const note = `a ${b} ${/'/.source}`; await tools['google_gmail'].user.gmail.gmail.users.messages.send({})",
-      ),
-    ).toBe(true)
-  })
-
-  it('recognizes a regex literal after an expression-leading keyword', () => {
-    expect(
-      mentionsUnparsedExecutorTools(
-        "function f(){return /'/}; const g = tools.google_gmail.user.gmail; await g['gmail.users.messages.send']({})",
-      ),
-    ).toBe(true)
-  })
-
-  it('ends a line comment at CR, U+2028, and U+2029', () => {
-    const access =
-      "const g = tools.google_gmail.user.gmail; await g['gmail.users.messages.send']({})"
-    for (const terminator of ['\r', '\u2028', '\u2029']) {
+  it('reads a call after a regex literal that holds a quote', () => {
+    for (const start of [
+      "const note = `a ${b} ${/'/.source}`;",
+      "function f(){return /'/};",
+      "const quote = /'/;",
+    ]) {
       expect(
-        mentionsUnparsedExecutorTools(`// note${terminator}${access}`),
-      ).toBe(true)
+        authorizedPaths(`${start} await tools.${LIST}({})`),
+        start,
+      ).toEqual([LIST])
     }
   })
 
-  it('flags an unparsed access even when another reference parses', () => {
-    const code = [
-      'await tools.google_gmail.user.gmail.gmail.users.messages.list({})',
-      'await tools["google_gmail"]["user"].gmail.gmail.users.messages.send({})',
-    ].join('\n')
-    expect(extractExecutorToolRefs(code)).toHaveLength(1)
-    expect(mentionsUnparsedExecutorTools(code)).toBe(true)
-  })
-
-  it('flags bracket-only access without a literal tools. substring', () => {
-    const code =
-      'await tools["google_gmail"]["user"]["gmail"].gmail.users.messages.send({})'
-    expect(code.includes('tools.')).toBe(false)
-    expect(extractExecutorToolRefs(code)).toEqual([])
-    expect(mentionsUnparsedExecutorTools(code)).toBe(true)
-  })
-
-  it('flags aliased tools access', () => {
-    expect(
-      mentionsUnparsedExecutorTools(
-        'const t = tools\nawait t.google_gmail.user.gmail.gmail.users.messages.send({})',
-      ),
-    ).toBe(true)
+  it('ends a line comment at CR, U+2028, and U+2029', () => {
+    for (const terminator of ['\r', '\u2028', '\u2029']) {
+      expect(
+        authorizedPaths(`// note's${terminator}await tools.${LIST}({})`),
+      ).toEqual([LIST])
+    }
   })
 
   it('preserves a Decide error and identifies the analysis stage', () => {

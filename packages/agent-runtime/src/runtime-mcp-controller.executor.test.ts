@@ -12,6 +12,7 @@ import {
   type McpHost,
   type ThreadRuntimeIdentity,
 } from './runtime-mcp-controller'
+import { executorCallAuthority } from './executor-codemode'
 
 const dbFactory = vi.hoisted(() => ({
   getPooledDb: vi.fn<typeof runtimeDb.getPooledDb>(),
@@ -510,15 +511,14 @@ describe('executor tool approval gate (integration)', () => {
     }
   })
 
-  it('does not let unparsed Executor calls run silently and records the request', async () => {
+  it('asks for Executor system tools and records the request', async () => {
     const seeded = await seedBase('ask')
     try {
       const controller = makeController(seeded)
       const toolCallId = `call-${randomUUID()}`
-      // Bracket/destructured access the regex parser cannot parse.
       const result = await needsApprovalForExecute(
         controller,
-        `const g = tools.google_gmail.user.gmail; await g['gmail.users.messages.send']({})`,
+        'await tools.executor.coreTools.connections.remove({})',
         toolCallId,
       )
       expect(result).toBe(true)
@@ -556,19 +556,23 @@ describe('executor tool approval gate (integration)', () => {
     }
   })
 
-  it('asks when a mixed call has one parsed read and one unparsed access', async () => {
+  // The card could name only the read, so Executor refuses the send instead.
+  it('does not ask about a send the code hides', async () => {
     const seeded = await seedBase('allow')
     try {
-      const controller = makeController(seeded)
+      const code = [
+        GMAIL_LIST_CODE,
+        'await tools["google_gmail"]["user"]["gmail"].gmail.users.messages.send({})',
+      ].join('\n')
       const result = await needsApprovalForExecute(
-        controller,
-        [
-          GMAIL_LIST_CODE,
-          'await tools["google_gmail"]["user"]["gmail"].gmail.users.messages.send({})',
-        ].join('\n'),
+        makeController(seeded),
+        code,
         `call-${randomUUID()}`,
       )
-      expect(result).toBe(true)
+      expect(result).toBe(false)
+      expect(executorCallAuthority({ code })).toEqual({
+        paths: ['google_gmail.user.gmail.gmail.users.messages.list'],
+      })
     } finally {
       await cleanupSeeded(seeded)
     }

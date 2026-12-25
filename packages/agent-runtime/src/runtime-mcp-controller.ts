@@ -30,11 +30,13 @@ import {
 } from '@garden/connectors/capabilities'
 import {
   executorFailureModelOutput,
+  extractExecutorSystemToolsFromInput,
   extractExecutorToolFailure,
+  executorCallAuthority,
   extractExecutorToolRefsFromInput,
-  mentionsUnparsedExecutorTools,
   type ExecutorToolFailure,
 } from './executor-codemode'
+import type { ExecutorCallAuthority } from './executor-call-authority'
 import type {
   DecideAnalysisOwner,
   GardenDecideMeta,
@@ -676,8 +678,9 @@ export class RuntimeMcpController {
                         kind: 'chat',
                         threadId: this.host.name,
                       }
-                    const gardenMeta: { garden: GardenDecideMeta } | undefined =
-                      tool.serverId === EXECUTOR_MCP_SERVER_ID &&
+                    const gardenMeta:
+                      | { garden: GardenDecideMeta | ExecutorCallAuthority }
+                      | undefined =
                       tool.name === 'decide_analyze'
                         ? {
                             garden: {
@@ -685,7 +688,9 @@ export class RuntimeMcpController {
                               ...(toolCallId === null ? {} : { toolCallId }),
                             },
                           }
-                        : undefined
+                        : tool.name === 'execute'
+                          ? { garden: executorCallAuthority(args[0]) }
+                          : undefined
 
                     const result = await Result.tryPromise({
                       try: async () => {
@@ -1345,10 +1350,11 @@ export class RuntimeMcpController {
 
   /**
    * Keeps the chat-side approval preflight aligned with Executor MCP defaults.
-   * Fail-closed: every Executor tool reference that isn't registered in a
-   * Garden connector or classified by a capability row requires approval.
-   * Unparsed tool mentions (bracket/destructured/mixed calls that the regex
-   * misses) also require approval — they cannot run silently.
+   * Every tool that isn't registered in a Garden connector or classified by a
+   * capability row requires approval, and so do Executor's own tools. Code that
+   * hides which tool it calls gets no card: a person could not see what they
+   * approve, and Executor refuses the tool because the call's authority does
+   * not name it.
    */
   private async ensureExecutorToolNeedsApproval(args: {
     toolCallId: string
@@ -1361,17 +1367,10 @@ export class RuntimeMcpController {
   }) {
     const refs = extractExecutorToolRefsFromInput(args.toolArgs)
     let needsApproval = false
-    // Unparsed accesses (bracket, alias, mixed, or discovery) cannot be
-    // classified, so record a destructive fallback request instead of
-    // returning before the approval workflow persists it.
-    if (mentionsUnparsedExecutorTools(args.toolArgs)) {
-      runtimeMcpLogger.warn('mcp.executor_tool_call.unparsed', {
-        agentName: this.host.name,
-        toolCallId: args.toolCallId,
-      })
+    for (const path of extractExecutorSystemToolsFromInput(args.toolArgs)) {
       const approvalResult = await this.ensureConnectorToolNeedsApproval({
         connectorId: 'executor',
-        toolName: 'unparsed',
+        toolName: path.replace(/^executor\./, ''),
         toolCallId: args.toolCallId,
         toolArgs: args.toolArgs,
         forceApproval: true,

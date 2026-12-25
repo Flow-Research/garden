@@ -55,6 +55,7 @@ import {
   createGardenContextOverflow,
 } from './think-compaction'
 import {
+  EXECUTOR_TOOL_KEY_PREFIX,
   RuntimeMcpConnectionPreparer,
   RuntimeMcpController,
   type RuntimeMcpError,
@@ -1349,7 +1350,8 @@ export abstract class RunSubAgentBase<
       runtimeToolName,
     )
     const decision =
-      permissionDecision.allowed && input !== undefined
+      permissionDecision.allowed &&
+      runtimeToolName.startsWith(EXECUTOR_TOOL_KEY_PREFIX)
         ? evaluateExecutorCallTeamPolicy(this.currentTeamPolicy, input)
         : permissionDecision
     if (decision.allowed) return Result.ok()

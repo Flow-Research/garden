@@ -12,8 +12,8 @@ import {
   type TeamPolicyToolTarget,
 } from '@garden/core/teams/agent-policy'
 import {
+  extractExecutorSystemToolsFromInput,
   extractExecutorToolRefsFromInput,
-  mentionsUnparsedExecutorTools,
 } from './executor-codemode'
 import { EXECUTOR_TOOL_KEY_PREFIX } from './runtime-mcp-controller'
 
@@ -158,7 +158,9 @@ export function evaluateExecutorCallTeamPolicy(
   input: unknown,
 ): ToolPermissionDecision {
   const refs = extractExecutorToolRefsFromInput(input)
-  if (mentionsUnparsedExecutorTools(input)) {
+  // Executor's own tools change connections and policies, and belong to no
+  // connector a Team could name.
+  if (extractExecutorSystemToolsFromInput(input).length > 0) {
     const decision = evaluateTeamToolPolicy(teamPolicy, {
       area: 'connections',
       connectorId: null,

@@ -105,6 +105,12 @@ documented compatibility changes:
     `user_approval_unavailable`. The pause no longer waits for the approval
     lease to time out, and the declined action never runs.
 
+15. The same file accepts `provideExecuteContext`, which wraps one `execute`
+    call with host context read from its MCP request `_meta`. The engine is
+    shared by a session, so this is how Garden authorizes each call separately
+    (`apps/web/src/lib/server/executor-engine/call-authority.ts`). Hosts that
+    leave it unset are unaffected.
+
 Garden aliases only the exact retained entrypoints. The generic MCP serving
 envelope and in-memory session host, its browser-approval store, and Executor's
 duplicate Cloudflare R2 adapter are not reachable from Garden's Worker and are
