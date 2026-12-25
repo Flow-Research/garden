@@ -3,7 +3,7 @@ title: Google Calendar meeting source
 description: Who can read a Google Calendar Meeting in the Brain before and after a workspace owner or admin approves sharing.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-25
 ---
 
 Related issue [#512](https://github.com/Flow-Research/garden/issues/512).
@@ -37,7 +37,7 @@ Only the organizer and attendees on the invite count. Garden excludes room resou
 7. With several Google Calendar connections, Garden syncs one calendar and stays on it. **Disconnect** removes all of them, so to sync another calendar, disconnect and then connect only that one.
 8. With Calendar connected and no personal Drive connection, the Calendar card shows **Connect Google Drive to bring in meeting notes**. The action starts the existing personal Drive connection flow. Garden waits for connection data before showing it. A Workspace Drive connection, or a personal connection on another Drive integration, does not replace a personal `google_drive` one.
 9. After a sync saves its token and returns to idle, separate Workflow steps check the lead’s attached notes for edits. Garden checks for edits about every five minutes for Meetings that started in the last four hours. If no text has been saved, five-minute checks continue for 24 hours after the start. The hourly check covers the last seven days and upcoming Meetings. The daily check covers the full sync window. A busy run defers wider checks to the next available run. See [Meeting notes](./meeting-notes.md).
-10. In **Inbox**, an eligible attendee can choose **Request workspace sharing** or **Keep private** for the new version. Owners and admins who attend every attached Meeting get a review immediately. Others need a new submission for each edit. **Approve** shares the listed Meetings and the reviewed notes with the workspace. **Reject** leaves existing access unchanged. Both actions close the request for all reviewers.
+10. In **Inbox**, an eligible attendee can choose **Request workspace sharing** or **Keep private** for the new version. Garden asks only when an attached Meeting started in the last 72 hours, or when the notes were already shared. Owners and admins who attend every attached Meeting get a review immediately. Others need a new submission for each edit. **Share with workspace** shares the listed Meetings and the reviewed notes with the workspace. **Keep private** leaves existing access unchanged. Both actions close the request for all reviewers. [Meeting notes](./meeting-notes.md#review-in-inbox) describes the card.
 
 ## Where it lives
 
