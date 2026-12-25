@@ -221,6 +221,9 @@ export const Route = createFileRoute('/api/chat/threads')({
                   eq(schema.chatThread.workspaceId, workspaceId),
                   eq(schema.chatThread.ownerUserId, session.user.id),
                   eq(schema.chatThread.primaryIssueId, primaryIssueId),
+                  // The transcript lives under this agent's Durable Object, so
+                  // a chat cannot move to another agent.
+                  eq(schema.chatThread.agentId, agentRow.id),
                 ),
               )
               .orderBy(desc(schema.chatThread.updatedAt))
@@ -230,7 +233,6 @@ export const Route = createFileRoute('/api/chat/threads')({
               const [reopenedThread] = await tx
                 .update(schema.chatThread)
                 .set({
-                  agentId: agentRow.id,
                   title,
                   archivedAt: null,
                   runtimeKind,

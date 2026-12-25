@@ -178,6 +178,28 @@ describe('issue chats of different members', () => {
     ).toBe(1)
   })
 
+  it('keeps a chat with its agent when the issue moves to another', async () => {
+    const scenario = await seed()
+    const first = await openIssueChat(scenario, scenario.memberId)
+    const nextAgentId = randomUUID()
+    await testDb.db.insert(schema.agent).values({
+      id: nextAgentId,
+      workspaceId: scenario.workspaceId,
+      ownerUserId: scenario.ownerId,
+      name: 'Next agent',
+      status: 'active',
+    })
+
+    const next = { ...scenario, activeAgentId: nextAgentId }
+    const second = await openIssueChat(next, scenario.memberId)
+
+    expect(second.id).not.toBe(first.id)
+    expect(second.agentId).toBe(nextAgentId)
+    expect(await canConnect(scenario, scenario.memberId, first.id)).toBe(true)
+    expect(await canConnect(next, scenario.memberId, second.id)).toBe(true)
+    expect((await openIssueChat(scenario, scenario.memberId)).id).toBe(first.id)
+  })
+
   it('refuses a caller-chosen chat ID', async () => {
     const scenario = await seed()
     for (const id of [scenario.issueId, randomUUID()]) {
