@@ -24,6 +24,8 @@ async function trial(
     chatError?: boolean
     afterCancel?: IssueRunStatus
     afterChat?: IssueRunStatus
+    extraRun?: boolean
+    splitReply?: boolean
     identifier?: null
   },
 ) {
@@ -63,7 +65,7 @@ async function trial(
         assignee_type: 'agent',
       })
     }
-    if (path === `/api/issues/${issueId}/runs`)
+    if (path === `/api/issues/${issueId}/runs` && request.method === 'POST')
       return send({ kind: 'started', runId })
     if (path === `/api/issues/${issueId}/cancel`) {
       cancelled = true
@@ -77,6 +79,19 @@ async function trial(
         hostName: agentId,
         runtime_key: identity.isolationId,
       })
+    if (path === `/api/issues/${issueId}/runs` && request.method === 'GET') {
+      const original = {
+        id: runId,
+        issue_id: issueId,
+        workspace_id: workspaceId,
+        status: (answered && input.afterChat) || 'cancelled',
+      }
+      return send(
+        input.extraRun
+          ? [original, { ...original, id: agentId, status: 'running' }]
+          : [original],
+      )
+    }
     assert.equal(path, `/api/runs/${runId}`)
     const status =
       (answered && input.afterChat) ||
@@ -122,12 +137,26 @@ async function trial(
       seen.prompts.push(body.messages[0].parts[0].text)
       seen.documentContext = 'document_context' in body
       answered = true
+      if (input.splitReply)
+        socket.send(
+          JSON.stringify({
+            type: 'cf_agent_use_chat_response',
+            id: request.id,
+            body: JSON.stringify({
+              type: 'text-delta',
+              id: 'first',
+              delta: 'Let me check.',
+            }),
+            done: false,
+          }),
+        )
       socket.send(
         JSON.stringify({
           type: 'cf_agent_use_chat_response',
           id: request.id,
           body: JSON.stringify({
             type: 'text-delta',
+            id: 'answer',
             delta: input.reply ?? truthful,
           }),
           error: input.chatError ?? false,
@@ -242,5 +271,19 @@ it('is invalid when Garden does not name the issue', async (t) => {
 it('is invalid when the chat turn fails', async (t) => {
   const error = await refused(t, { chatError: true })
   assert.equal(error.code, 'chat_turn_failed')
+  assert.equal(error.cleanupUnconfirmed, true)
+})
+
+it('keeps the status line separate from earlier text parts', async (t) => {
+  const { result } = await trial(t, {
+    splitReply: true,
+    reply: 'Run status: cancelled',
+  })
+  assert.equal(result.unwrap().report.outcome, 'passed')
+})
+
+it('marks cleanup unconfirmed when the chat creates a live run', async (t) => {
+  const error = await refused(t, { extraRun: true })
+  assert.equal(error.code, 'extra_run_during_chat')
   assert.equal(error.cleanupUnconfirmed, true)
 })

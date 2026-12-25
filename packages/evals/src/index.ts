@@ -389,7 +389,7 @@ const trialCheckSchema = z
         z
           .object({
             kind: z.literal('internal_ids'),
-            /** Which IDs were visible. The report never repeats the ID itself. */
+            /** Which kinds of ID were visible in the reply. */
             visible: z.array(z.string().min(1)),
           })
           .strict(),

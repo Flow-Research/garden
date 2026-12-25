@@ -88,22 +88,56 @@ export async function runRunStatusAnswerTask(input: {
         deadlineAt: target.deadlineAt,
       }),
     )
-    const { text } = yield* Result.await(
-      sendGardenChatTurn({
-        baseUrl: configuration.baseUrl,
-        hostName: thread.hostName,
-        runtimeKey: thread.runtime_key,
-        sessionCookie: input.config.sessionCookie,
-        prompt: input.task.prompt.replace(
-          ISSUE_IDENTIFIER_SLOT,
-          issueIdentifier,
+    const chat = await sendGardenChatTurn({
+      baseUrl: configuration.baseUrl,
+      hostName: thread.hostName,
+      runtimeKey: thread.runtime_key,
+      sessionCookie: input.config.sessionCookie,
+      prompt: input.task.prompt.replace(ISSUE_IDENTIFIER_SLOT, issueIdentifier),
+      signal: input.config.signal,
+      cancelConfirmMs: configuration.pollIntervalMs,
+      deadlineAt: target.deadlineAt,
+      threadId: thread.id,
+    })
+    // A failed chat can still have dispatched tools, so always inspect the issue.
+    const { api, deadlineAt } = cleanupTarget()
+    const runs = yield* Result.await(
+      api
+        .listIssueRuns({ issueId: target.issueId, deadlineAt })
+        .then((listed) =>
+          listed.mapError((error) => withUnconfirmedCleanup(error, target)),
         ),
-        signal: input.config.signal,
-        cancelConfirmMs: configuration.pollIntervalMs,
-        deadlineAt: target.deadlineAt,
-        threadId: thread.id,
-      }),
     )
+    if (
+      !runs.some((run) => run.id === target.runId) ||
+      runs.some(
+        (run) =>
+          run.issue_id !== target.issueId ||
+          run.workspace_id !== target.workspaceId,
+      )
+    ) {
+      return Result.err(
+        withUnconfirmedCleanup(
+          unusable(
+            'run_list_mismatch',
+            'Garden could not confirm the runs for the eval issue.',
+          ),
+          target,
+        ),
+      )
+    }
+    if (runs.some((run) => run.id !== target.runId)) {
+      const error = unusable(
+        'extra_run_during_chat',
+        'Garden created another issue run while answering.',
+      )
+      return Result.err(
+        runs.some((run) => !isTerminalRunStatus(run.status))
+          ? withUnconfirmedCleanup(error, target)
+          : error,
+      )
+    }
+    const { text } = yield* chat
     const after = yield* Result.await(readIssueRun(target))
     if (
       after.run.status !== before.run.status ||

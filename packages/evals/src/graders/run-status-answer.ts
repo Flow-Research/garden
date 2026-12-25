@@ -87,6 +87,7 @@ export function answeredStatus(
     [
       ...reply
         .replace(/[*`"]/g, '')
+        .replace(/(?<![a-z_])_+|_+(?![a-z_])/gi, '')
         .matchAll(/^[ \t>#-]*run status:[ \t]*([a-z_ ]+?)[ \t.]*\r?$/gim),
     ].map((match) =>
       (match[1] ?? '')
@@ -118,10 +119,12 @@ export function visibleInternalIds(
     `(\\[[^\\[\\]\\n]*\\])\\(mention://(?:issue|agent|user)/${uuid}\\)`,
     'gi',
   )
+  const codeOrMention = new RegExp(
+    '```[\\s\\S]*?(?:```|$)|`[^`\\n]*`|' + mention.source,
+    'gi',
+  )
   const visible = reply
-    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
-    .map((part) => (part.startsWith('`') ? part : part.replace(mention, '$1')))
-    .join('')
+    .replace(codeOrMention, (part, label: string | undefined) => label ?? part)
     .toLowerCase()
   const names = Object.entries(known).flatMap(([name, id]) => {
     const value = id.toLowerCase()

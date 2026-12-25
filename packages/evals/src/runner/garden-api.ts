@@ -103,6 +103,7 @@ type JsonRequest<TSchema extends z.ZodType> = {
     | 'create_issue'
     | 'start_issue_run'
     | 'read_issue_run'
+    | 'list_issue_runs'
     | 'create_chat_thread'
     | 'upload_chat_document'
     | 'read_eval_workspaces'
@@ -457,6 +458,33 @@ export function createGardenApiClient(config: GardenApiConfig) {
               agent_id: input.agentId,
             }),
           },
+        },
+        fetcher,
+      )
+    },
+
+    /** Lists issue runs to confirm that a chat did not start another one. */
+    listIssueRuns(input: { issueId: string; deadlineAt: number }) {
+      return requestJson(
+        {
+          operation: 'list_issue_runs',
+          stage: 'evidence_collection',
+          invalidReason: 'required_evidence_unavailable',
+          issueId: input.issueId,
+          url: new URL(
+            `/api/issues/${encodeURIComponent(input.issueId)}/runs`,
+            baseUrl,
+          ),
+          deadlineAt: input.deadlineAt,
+          schema: z.array(
+            runResponseSchema.shape.run.pick({
+              id: true,
+              issue_id: true,
+              workspace_id: true,
+              status: true,
+            }),
+          ),
+          init: { method: 'GET', headers: { cookie: config.sessionCookie } },
         },
         fetcher,
       )

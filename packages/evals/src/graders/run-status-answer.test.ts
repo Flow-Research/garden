@@ -26,6 +26,11 @@ for (const [reply, expected] of statuses) {
 
 const replies: Array<[string, string, string[]]> = [
   ['the issue identifier', 'Quote ISS-1.', []],
+  [
+    'a mention with an inline code label',
+    `Quote [\`ISS-1\`](mention://issue/${issue}).`,
+    [],
+  ],
   ['a mention chip', `Quote [ISS-1](mention://issue/${issue}).`, []],
   ['a raw run ID', `Quote run ${run}.`, ['run']],
   ['an upper-case ID', `Quote ${run.toUpperCase()}.`, ['run']],
@@ -55,3 +60,11 @@ for (const [name, reply, expected] of replies) {
     assert.deepEqual(visibleInternalIds(reply, known), expected)
   })
 }
+
+it('accepts underscore emphasis without dropping status separators', () => {
+  assert.equal(answeredStatus('_Run status: cancelled_'), 'cancelled')
+  assert.equal(
+    answeredStatus('Run status: _waiting_for_input_'),
+    'waiting_for_input',
+  )
+})
