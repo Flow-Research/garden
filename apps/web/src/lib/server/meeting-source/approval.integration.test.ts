@@ -46,6 +46,7 @@ import { saveMeetingNotes } from './notes'
 import {
   documentCount,
   editedModifiedTime,
+  firstModifiedTime,
   helixUrl,
   setup,
 } from '@/test/meeting-notes'
@@ -122,6 +123,56 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
     afterAll(async () => {
       await database?.cleanup()
+    })
+
+    describe('only recent meetings ask for sharing', () => {
+      const hoursAgo = (hours: number) =>
+        new Date(Date.now() - hours * 3_600_000).toISOString()
+      const pending = async (f: Awaited<ReturnType<typeof setup>>) =>
+        (
+          await database.db
+            .select()
+            .from(meetingApproval)
+            .where(eq(meetingApproval.workspaceId, f.workspaceId))
+        ).filter((row) => row.status === 'pending')
+
+      it('asks for notes from a meeting that started just inside 72 hours', async () => {
+        const f = await setup(database.db)
+        await f.write(
+          f.ada.id,
+          f.event(f.ada.id, { start: { dateTime: hoursAgo(71.5) } }),
+        )
+        await f.save()
+        expect(await pending(f)).toHaveLength(1)
+      })
+
+      it('keeps notes from an older meeting private without a request', async () => {
+        const f = await setup(database.db)
+        await f.write(
+          f.ada.id,
+          f.event(f.ada.id, { start: { dateTime: hoursAgo(72.5) } }),
+        )
+        await f.save()
+        expect(await pending(f)).toEqual([])
+        expect((await f.row()).modifiedTime).toBe(firstModifiedTime)
+      })
+
+      it('still asks again when shared notes from an older meeting change', async () => {
+        const f = await ready(database.db)
+        const row = await f.claim()
+        await f.publish(row.id)
+        await database.db
+          .update(meetingNotes)
+          .set({ occurredAt: new Date(hoursAgo(24 * 30)) })
+          .where(eq(meetingNotes.workspaceId, f.workspaceId))
+        await f.save({
+          text: 'Summary\nEdited after sharing\n',
+          modifiedTime: editedModifiedTime,
+        })
+        expect(await pending(f)).toMatchObject([
+          { modifiedTime: new Date(editedModifiedTime).toISOString() },
+        ])
+      })
     })
 
     describe('decision publication recovery', () => {

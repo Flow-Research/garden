@@ -13,6 +13,7 @@ import {
   editedModifiedTime,
   firstModifiedTime,
   helixUrl,
+  meetingStart,
   setup,
 } from '@/test/meeting-notes'
 import type { MeetingApprovalReview } from '@/lib/server/validation/meeting-approval'
@@ -360,7 +361,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             ['Notes integration meeting', 'Second meeting'].map((title) => ({
               key: expect.any(String),
               title,
-              occurredAt: '2026-12-01T14:00:00.000Z',
+              occurredAt: new Date(meetingStart).toISOString(),
             })),
           ),
         })
