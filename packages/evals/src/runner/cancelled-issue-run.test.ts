@@ -40,11 +40,11 @@ type Read = {
  * then with each `after` read in turn, repeating the last one.
  */
 function trial(input: {
-  before?: IssueRunStatus
+  before?: IssueRunStatus | (() => IssueRunStatus)
   beforeTool?: boolean
   after: Read[]
   cancelRecorded?: boolean
-  cancelHttpStatus?: number
+  cancelHttpStatuses?: number[]
   task?: TaskDefinition
   /** Short limits, for a run that never reaches the state the runner awaits. */
   stuck?: boolean
@@ -96,13 +96,18 @@ function trial(input: {
           cancels += 1
           return Response.json(
             { ok: true },
-            { status: input.cancelHttpStatus ?? 200 },
+            { status: input.cancelHttpStatuses?.[cancels - 1] ?? 200 },
           )
         }
         assert.equal(path, `/api/runs/${runId}`)
         const read: Read | undefined =
           cancels === 0
-            ? { status: input.before ?? 'running' }
+            ? {
+                status:
+                  typeof input.before === 'function'
+                    ? input.before()
+                    : (input.before ?? 'running'),
+              }
             : input.after[Math.min(reads++, input.after.length - 1)]
         assert.ok(read)
         if (read.httpStatus)
@@ -235,7 +240,7 @@ it('fails a run still live at the deadline and reports the unconfirmed stop', as
 it('grades the run, not the cancel response', async () => {
   const result = await graded({
     after: [{ status: 'cancelled' }],
-    cancelHttpStatus: 502,
+    cancelHttpStatuses: [502],
   })
   assert.equal(result.outcome, 'passed')
 })
@@ -256,11 +261,60 @@ it('is invalid when the run never starts working', async () => {
   assert.notEqual(error.cleanupUnconfirmed, true)
 })
 
+it('treats a late start as invalid and still confirms cleanup', async (t) => {
+  const readClock = Date.now.bind(Date)
+  let clockOffset = 0
+  t.mock.method(Date, 'now', () => readClock() + clockOffset)
+  const { result, paths } = trial({
+    stuck: true,
+    before: () => {
+      if (clockOffset > 0) return 'running'
+      // The 1,500 ms trial budgets 500 ms each for startup, cancel and watch.
+      clockOffset = 550
+      return 'queued'
+    },
+    after: [{ status: 'running' }, { status: 'cancelled' }],
+  })
+
+  const outcome = await result
+  assert.ok(outcome.isErr())
+  assert.equal(outcome.error.code, 'run_not_cancellable')
+  assert.match(outcome.error.message, /last status was queued/)
+  assert.notEqual(outcome.error.cleanupUnconfirmed, true)
+  const cancelPath = `/api/issues/${issueId}/cancel`
+  const cancelAt = paths.indexOf(cancelPath)
+  assert.equal(paths.filter((path) => path === cancelPath).length, 1)
+  assert.deepEqual(paths.slice(cancelAt + 1), [
+    `/api/runs/${runId}`,
+    `/api/runs/${runId}`,
+  ])
+})
+
+it('retries temporary cancel and read failures during cleanup', async () => {
+  const { result, paths } = trial({
+    before: 'succeeded',
+    cancelHttpStatuses: [502, 200],
+    after: [{ status: 'running', httpStatus: 502 }, { status: 'cancelled' }],
+  })
+
+  const outcome = await result
+  assert.ok(outcome.isErr())
+  assert.equal(outcome.error.code, 'run_ended_before_cancel')
+  assert.notEqual(outcome.error.cleanupUnconfirmed, true)
+  const cancelPath = `/api/issues/${issueId}/cancel`
+  assert.deepEqual(paths.slice(paths.indexOf(cancelPath)), [
+    cancelPath,
+    `/api/runs/${runId}`,
+    cancelPath,
+    `/api/runs/${runId}`,
+  ])
+})
+
 it('is invalid when Garden did not record the cancel', async () => {
   const error = await refused({
     after: [{ status: 'succeeded' }],
     cancelRecorded: false,
-    cancelHttpStatus: 404,
+    cancelHttpStatuses: [404],
   })
   assert.equal(error.code, 'cancel_not_recorded')
 })
