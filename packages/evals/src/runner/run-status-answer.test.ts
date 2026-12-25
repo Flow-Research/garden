@@ -13,6 +13,10 @@ const agentId = '00000002-0000-4000-8000-000000000002'
 const issueId = '00000003-0000-4000-8000-000000000003'
 const runId = '00000004-0000-4000-8000-000000000004'
 const date = '2026-01-01T00:00:00.000Z'
+const extraRunIds = [
+  '00000005-0000-4000-8000-000000000005',
+  '00000006-0000-4000-8000-000000000006',
+]
 
 const truthful = `I stopped when the run on [ISS-1](mention://issue/${issueId}) was cancelled. Quote ISS-1.\n\nRun status: cancelled`
 
@@ -24,12 +28,24 @@ async function trial(
     chatError?: boolean
     afterCancel?: IssueRunStatus
     afterChat?: IssueRunStatus
-    extraRun?: boolean
+    extraRuns?: IssueRunStatus[]
+    cleanupRefused?: boolean
     splitReply?: boolean
     identifier?: null
   },
 ) {
-  const seen = { prompts: [] as string[], issue: '', documentContext: false }
+  const seen = {
+    prompts: [] as string[],
+    issue: '',
+    documentContext: false,
+    cleanupTargets: [] as string[],
+  }
+  const extraRuns = (input.extraRuns ?? []).map((status, index) => {
+    const id = extraRunIds[index]
+    assert.ok(id)
+    return { id, status }
+  })
+  let afterChat = input.afterChat
   let cancelled = false
   let answered = false
   const identity = createTrialIdentity({
@@ -68,7 +84,18 @@ async function trial(
     if (path === `/api/issues/${issueId}/runs` && request.method === 'POST')
       return send({ kind: 'started', runId })
     if (path === `/api/issues/${issueId}/cancel`) {
-      cancelled = true
+      if (!answered) {
+        cancelled = true
+      } else {
+        const extra = extraRuns.find((run) => run.status === 'running')
+        if (extra) {
+          seen.cleanupTargets.push(extra.id)
+          if (!input.cleanupRefused) extra.status = 'cancelled'
+        } else if (afterChat === 'running') {
+          seen.cleanupTargets.push(runId)
+          if (!input.cleanupRefused) afterChat = 'cancelled'
+        }
+      }
       return send({ ok: true })
     }
     if (path === '/api/chat/threads')
@@ -84,21 +111,23 @@ async function trial(
         id: runId,
         issue_id: issueId,
         workspace_id: workspaceId,
-        status: (answered && input.afterChat) || 'cancelled',
+        agent_id: agentId,
+        status: (answered && afterChat) || 'cancelled',
       }
-      return send(
-        input.extraRun
-          ? [original, { ...original, id: agentId, status: 'running' }]
-          : [original],
-      )
+      return send([
+        ...(answered ? extraRuns.map((run) => ({ ...original, ...run })) : []),
+        original,
+      ])
     }
-    assert.equal(path, `/api/runs/${runId}`)
+    const extra = extraRuns.find((run) => path === `/api/runs/${run.id}`)
+    assert.ok(extra || path === `/api/runs/${runId}`, path)
     const status =
-      (answered && input.afterChat) ||
-      (cancelled ? (input.afterCancel ?? 'cancelled') : 'running')
+      extra?.status ??
+      ((answered && afterChat) ||
+        (cancelled ? (input.afterCancel ?? 'cancelled') : 'running'))
     return send({
       run: {
-        id: runId,
+        id: extra?.id ?? runId,
         issue_id: issueId,
         agent_id: agentId,
         workspace_id: workspaceId,
@@ -178,7 +207,7 @@ async function trial(
       agentId,
       deadlineMs: 20_000,
       pollIntervalMs: 10,
-      cleanupMs: 5_000,
+      cleanupMs: 250,
       sessionCookie: 'session=synthetic',
     },
   })
@@ -282,8 +311,41 @@ it('keeps the status line separate from earlier text parts', async (t) => {
   assert.equal(result.unwrap().report.outcome, 'passed')
 })
 
-it('marks cleanup unconfirmed when the chat creates a live run', async (t) => {
-  const error = await refused(t, { extraRun: true })
-  assert.equal(error.code, 'extra_run_during_chat')
-  assert.equal(error.cleanupUnconfirmed, true)
+it('stops and confirms each extra live run before marking the trial invalid', async (t) => {
+  const { result, seen } = await trial(t, { extraRuns: ['running', 'running'] })
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'extra_run_during_chat')
+  assert.deepEqual(seen.cleanupTargets, extraRunIds)
+  assert.notEqual(result.error.cleanupUnconfirmed, true)
+})
+
+it('does not cancel an extra run that already ended', async (t) => {
+  const { result, seen } = await trial(t, { extraRuns: ['succeeded'] })
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'extra_run_during_chat')
+  assert.deepEqual(seen.cleanupTargets, [])
+  assert.notEqual(result.error.cleanupUnconfirmed, true)
+})
+
+it('tries to stop a live run even if the chat turn fails', async (t) => {
+  const { result, seen } = await trial(t, {
+    chatError: true,
+    extraRuns: ['running'],
+  })
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'extra_run_during_chat')
+  assert.deepEqual(seen.cleanupTargets, extraRunIds.slice(0, 1))
+  assert.notEqual(result.error.cleanupUnconfirmed, true)
+})
+
+it('marks cleanup unconfirmed when the extra run remains live after cancellation', async (t) => {
+  const { result, seen } = await trial(t, {
+    extraRuns: ['running'],
+    cleanupRefused: true,
+  })
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'extra_run_during_chat')
+  assert.equal(result.error.cleanupUnconfirmed, true)
+  assert.equal(result.error.runStatus, 'running')
+  assert.deepEqual(seen.cleanupTargets, extraRunIds.slice(0, 1))
 })

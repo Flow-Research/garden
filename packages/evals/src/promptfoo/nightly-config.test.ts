@@ -61,7 +61,11 @@ it('fits the committed workflow and Promptfoo config', async () => {
     ),
   })
   assert.ok(plan.isOk(), plan.isErr() ? plan.error : '')
-  assert.equal(plan.value.trials, 6, 'three brief repeats and three other trials')
+  assert.equal(
+    plan.value.trials,
+    6,
+    'three brief repeats and three other trials',
+  )
   const step = (
     await readFile(
       new URL('../../../../.github/workflows/evals.yml', import.meta.url),

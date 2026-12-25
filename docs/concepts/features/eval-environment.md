@@ -74,7 +74,7 @@ When a chat trial reaches its limit, the runner sends Garden a cancel and waits 
 
 The uploaded brief grader first checks that the answer contains the expected owner and date, in an accepted date format, and no other written date. If that check passes, Jev grades whether both facts are plain, correct, and current. The grader requires model version `jev-1.13.0`. A score of `0.7` or higher passes. A score of `0.1` or lower fails. A score between those values makes the trial invalid with `grader_unsure`. Jev errors, invalid responses, or another model version make the trial invalid with `grader_unavailable`. Reports keep each Jev score and model version in the check details.
 
-The run status answer task cancels an issue run, asks about it in chat and compares the reply's `Run status:` line with the stored run. It uses no model grader. The grader records the kind of internal ID the user could see, such as `run`. The Promptfoo artifacts also contain the raw reply, including any ID Garden exposed. If chat starts another live run, the trial marks cleanup as unconfirmed so later resets are skipped.
+The run status answer task cancels an issue run, asks about it in chat and compares the reply's `Run status:` line with the stored run. It uses no model grader. The grader records the kind of internal ID the user could see, such as `run`. The Promptfoo artifacts also contain the raw reply, including any ID Garden exposed. If chat starts another run, the trial is invalid. The runner tries to stop any live runs on the issue within the cleanup budget and checks the run list again. If it cannot confirm cleanup, later trials skip their resets.
 
 ## Reset a trial
 

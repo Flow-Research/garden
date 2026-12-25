@@ -480,6 +480,7 @@ export function createGardenApiClient(config: GardenApiConfig) {
             runResponseSchema.shape.run.pick({
               id: true,
               issue_id: true,
+              agent_id: true,
               workspace_id: true,
               status: true,
             }),

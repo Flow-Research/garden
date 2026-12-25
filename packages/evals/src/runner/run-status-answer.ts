@@ -99,40 +99,59 @@ export async function runRunStatusAnswerTask(input: {
       deadlineAt: target.deadlineAt,
       threadId: thread.id,
     })
-    // A failed chat can still have dispatched tools, so always inspect the issue.
-    const { api, deadlineAt } = cleanupTarget()
-    const runs = yield* Result.await(
-      api
-        .listIssueRuns({ issueId: target.issueId, deadlineAt })
-        .then((listed) =>
-          listed.mapError((error) => withUnconfirmedCleanup(error, target)),
-        ),
-    )
-    if (
-      !runs.some((run) => run.id === target.runId) ||
-      runs.some(
-        (run) =>
-          run.issue_id !== target.issueId ||
-          run.workspace_id !== target.workspaceId,
-      )
-    ) {
+    // A failed chat can still have dispatched tools. Use a single cleanup
+    // deadline and a client that remains usable after the trial aborts.
+    const cleanup = cleanupTarget()
+    const listRuns = async () =>
+      (await cleanup.api.listIssueRuns(cleanup))
+        .andThen((runs) => {
+          const original = runs.find((run) => run.id === target.runId)
+          return original?.agent_id === target.agentId &&
+            runs.every(
+              (run) =>
+                run.issue_id === target.issueId &&
+                run.workspace_id === target.workspaceId,
+            )
+            ? Result.ok(runs)
+            : Result.err(
+                unusable(
+                  'run_list_mismatch',
+                  'Garden could not confirm the runs for the eval issue.',
+                ),
+              )
+        })
+        .mapError((error) => withUnconfirmedCleanup(error, target))
+
+    let runs = yield* Result.await(listRuns())
+    const hasExtraRun = runs.some((run) => run.id !== target.runId)
+    const findLiveRun = () =>
+      runs.find((run) => !isTerminalRunStatus(run.status))
+    let live = findLiveRun()
+    if (hasExtraRun || live) {
+      const error = hasExtraRun
+        ? unusable(
+            'extra_run_during_chat',
+            'Garden created another issue run while answering.',
+          )
+        : unusable(
+            'run_changed_during_chat',
+            'The run became active again while Garden answered.',
+          )
+      // Both the issue run list and the cancel route select newest runs first.
+      // Confirm that cancellation before trying the next live run.
+      while (live) {
+        const run = { ...cleanup, runId: live.id, agentId: live.agent_id }
+        const stopped = await stopIssueRun(run)
+        if (!stopped.confirmed) {
+          return Result.err(
+            withUnconfirmedCleanup(error, { ...run, ...stopped }),
+          )
+        }
+        runs = yield* Result.await(listRuns())
+        live = findLiveRun()
+      }
       return Result.err(
-        withUnconfirmedCleanup(
-          unusable(
-            'run_list_mismatch',
-            'Garden could not confirm the runs for the eval issue.',
-          ),
-          target,
-        ),
-      )
-    }
-    if (runs.some((run) => run.id !== target.runId)) {
-      const error = unusable(
-        'extra_run_during_chat',
-        'Garden created another issue run while answering.',
-      )
-      return Result.err(
-        runs.some((run) => !isTerminalRunStatus(run.status))
+        chat.isErr() && chat.error.cleanupUnconfirmed
           ? withUnconfirmedCleanup(error, target)
           : error,
       )
