@@ -195,7 +195,11 @@ export function isTransientRunRequest(error: GardenEvalError) {
   )
 }
 
-type StoppedRun = { confirmed: boolean; lastStatus?: IssueRunStatus }
+type StoppedRun = {
+  confirmed: boolean
+  lastStatus?: IssueRunStatus
+  identityError?: GardenEvalError
+}
 
 /**
  * Cancels a run the runner gave up on and waits until Garden stores a terminal
@@ -223,6 +227,8 @@ export async function stopIssueRun(
     if (observed.isOk()) {
       lastStatus = observed.value.run.status
       if (isTerminalRunStatus(lastStatus)) return { confirmed: true }
+    } else if (observed.error.code === 'identity_mismatch') {
+      return { confirmed: false, lastStatus, identityError: observed.error }
     } else if (!isTransientRunRequest(observed.error)) {
       break
     }
@@ -235,18 +241,22 @@ export async function stopIssueRun(
 /** Adds an unconfirmed stop to the error that made the runner give up. */
 export function withUnconfirmedCleanup(
   error: GardenEvalError,
-  run: { issueId: string; runId: string; lastStatus?: IssueRunStatus },
+  run: Pick<StoppedRun, 'lastStatus' | 'identityError'> & {
+    issueId: string
+    runId: string
+  },
 ) {
+  const diagnostic = run.identityError ?? error
   return new GardenEvalError({
-    stage: error.stage,
-    code: error.code,
+    stage: diagnostic.stage,
+    code: diagnostic.code,
     message:
-      error.message +
+      diagnostic.message +
       (run.lastStatus
         ? ` Garden did not confirm the issue run had stopped; its last status after cancel was ${run.lastStatus}.`
         : ' Garden did not confirm the issue run had stopped.'),
     cleanupUnconfirmed: true,
-    invalidReason: error.invalidReason,
+    invalidReason: diagnostic.invalidReason,
     issueId: run.issueId,
     runId: run.runId,
     runStatus: run.lastStatus ?? error.runStatus,
@@ -411,7 +421,7 @@ export async function runIssueRunTask(input: {
         return Result.err(
           withUnconfirmedCleanup(observedResult.error, {
             ...target,
-            lastStatus: stopped.lastStatus,
+            ...stopped,
           }),
         )
       }
