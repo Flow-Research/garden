@@ -48,7 +48,7 @@ it('refuses a plan whose worst case outlasts the job', () => {
     workflowBudget,
   )
   assert.ok(tooMany.isErr())
-  assert.match(tooMany.error, /7 trials at 540 s each/)
+  assert.match(tooMany.error, /7 trials at 550 s each/)
 })
 
 it('fits the committed workflow and Promptfoo config', async () => {

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it } from 'node:test'
+import { STEP_MARGIN_MS } from './nightly-config.ts'
 import { beforeEach } from './reset-hook.ts'
 
 it('poisons the rest of the run if an earlier provider is still active', async (t) => {
@@ -11,7 +12,7 @@ it('poisons the rest of the run if an earlier provider is still active', async (
   const env = {
     EVAL_NIGHTLY_RUN_DIRECTORY: dir,
     EVAL_NIGHTLY_RUN_KEY: 'synthetic-1',
-    PROMPTFOO_EVAL_TIMEOUT_MS: '301000',
+    PROMPTFOO_EVAL_TIMEOUT_MS: String(1_000 + STEP_MARGIN_MS),
     GARDEN_EVAL_DEADLINE_MS: '1000',
     GARDEN_EVAL_POLL_INTERVAL_MS: '100',
     EVAL_RESET_DEADLINE_MS: '250',
