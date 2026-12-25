@@ -4,6 +4,7 @@ import {
   calendarNotesAttachmentNearMissMetrics,
   planMeeting,
   removeEmails,
+  meetingPeople,
 } from './plan'
 
 const ada = { id: 'ada', name: 'Ada' }
@@ -649,5 +650,27 @@ describe('removeEmails', () => {
     expect(removeEmails(open)).toBe(open)
     const escaped = String.raw`"a\"`.repeat(250_000)
     expect(removeEmails(escaped)).toBe(escaped)
+  })
+})
+
+describe('meetingPeople', () => {
+  it('counts members, named guests and unnamed guests', () => {
+    expect(
+      meetingPeople(
+        'Roadmap\nTime: x\nAttendees: Ada, Tunde, Jane Doe (external), + 2 external guests',
+      ),
+    ).toEqual({ count: 5, names: ['Ada', 'Tunde', 'Jane Doe'] })
+  })
+
+  it('counts a one-to-one meeting', () => {
+    expect(meetingPeople('Check-in\nTime: x\nAttendees: Ada, Tobi')).toEqual({
+      count: 2,
+      names: ['Ada', 'Tobi'],
+    })
+  })
+
+  it('gives no number when the guest list is incomplete', () => {
+    expect(meetingPeople('Partner call\nTime: x')).toBeNull()
+    expect(meetingPeople(undefined)).toBeNull()
   })
 })

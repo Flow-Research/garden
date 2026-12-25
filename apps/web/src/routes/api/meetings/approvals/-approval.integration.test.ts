@@ -16,7 +16,10 @@ import {
   meetingStart,
   setup,
 } from '@/test/meeting-notes'
-import type { MeetingApprovalReview } from '@/lib/server/validation/meeting-approval'
+import type {
+  MeetingApprovalReview,
+  MeetingApprovalSummary,
+} from '@/lib/server/validation/meeting-approval'
 import { invokeRouteHandler } from '@/test/route-handler'
 import {
   authTestOrigin,
@@ -25,6 +28,10 @@ import {
 } from '../../-agent-recovery-fixture'
 import { Route as ReviewRoute } from './$id'
 import { Route as ResolveRoute } from './$id/resolve'
+import { Route as SummariesRoute } from './summaries'
+import { bindAppEnv } from '@/lib/server/env'
+import { reconcileInboxItems } from '@/lib/server/inbox-compute'
+import { previewGeminiNotes } from '@/lib/server/meeting-source/gemini-notes'
 
 type Actor = Awaited<ReturnType<typeof seedWorkspaceActor>>
 const modifiedTime = new Date(firstModifiedTime).toISOString()
@@ -175,6 +182,26 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           },
         ).finally(() => context.close())
       }
+      const titles = async (actor: Actor, bindings = env) => {
+        const request = new Request(
+          `${authTestOrigin}/api/meetings/approvals/summaries`,
+          {
+            headers: {
+              cookie: actor.cookie,
+              'X-Workspace-ID': workspaceId,
+              origin: authTestOrigin,
+            },
+          },
+        )
+        const context = createAppRequestContext(bindings, request)
+        const response = await invokeRouteHandler(SummariesRoute, 'GET', {
+          context,
+          request,
+          params: {},
+        }).finally(() => context.close())
+        expect(response.status).toBe(200)
+        return (await response.json()) as MeetingApprovalSummary[]
+      }
       const snapshots = () => documentCount(workspaceId, `${fileId}#approved`)
       const meetingKeys = syncing ? [source.key] : row.meetingKeys
       const request = { action: 'request', modifiedTime, meetingKeys }
@@ -195,6 +222,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         request,
         reject,
         syncingEvent,
+        titles,
       }
     }
 
@@ -339,6 +367,49 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(await snapshots()).toBe(0)
     })
 
+    it('names cards for the people who may review them, and nobody else', async () => {
+      const before = await fixture({ requestSharing: false })
+      expect(await before.titles(organizer)).toEqual([
+        {
+          id: before.row.id,
+          title: 'Notes integration meeting',
+          occurredAt: new Date(meetingStart).toISOString(),
+          people: 2,
+          moreMeetings: 0,
+        },
+      ])
+      expect(await before.titles(owner)).toEqual([])
+      expect(await before.titles(guest)).toEqual([])
+      // The stored card holds the meeting date, never its title.
+      bindAppEnv(env)
+      const cards = await reconcileInboxItems({
+        workspaceId: before.source.workspaceId,
+        userId: organizer.userId,
+      })
+      expect(
+        cards.find((card) => card.type === 'meeting_approval'),
+      ).toMatchObject({
+        title: 'Share meeting notes',
+        details: {
+          approval_id: before.row.id,
+          meeting_at: new Date(meetingStart).toISOString(),
+        },
+      })
+      expect(JSON.stringify(cards)).not.toContain('Notes integration meeting')
+
+      const after = await fixture()
+      for (const reviewer of [owner, admin])
+        expect(await after.titles(reviewer)).toMatchObject([
+          { id: after.row.id, title: 'Notes integration meeting', people: 2 },
+        ])
+      expect(await after.titles(guest)).toEqual([])
+    })
+
+    it('returns no titles when the Brain cannot be read', async () => {
+      const { titles } = await fixture()
+      expect(await titles(owner, { ...env, HELIX_URL: '' })).toEqual([])
+    })
+
     it('exposes Brain content only for a pending request in a workspace the reviewer administers', async () => {
       const { source, invoke, row, approve } = await fixture({
         sharedFile: true,
@@ -357,11 +428,13 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           body: live.body,
           modifiedTime,
           syncing: 0,
+          preview: previewGeminiNotes(live.body ?? ''),
           meetings: expect.arrayContaining(
             ['Notes integration meeting', 'Second meeting'].map((title) => ({
               key: expect.any(String),
               title,
               occurredAt: new Date(meetingStart).toISOString(),
+              people: expect.objectContaining({ count: expect.any(Number) }),
             })),
           ),
         })
@@ -438,7 +511,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           recipientId: userId,
           itemKey,
           type: 'meeting_approval',
-          title: 'Meeting notes ready to share',
+          title: 'Share meeting notes',
           activityAt: new Date(),
         })),
       )
