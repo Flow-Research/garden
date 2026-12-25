@@ -1,0 +1,351 @@
+import { randomUUID } from 'node:crypto'
+import { Result } from 'better-result'
+import { eq } from 'drizzle-orm'
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
+import * as schema from '@garden/db/schema'
+import type * as runtimeDb from '@garden/db/runtime'
+import { startTestDb, type TestDb } from '@garden/db/testing'
+import type * as runService from '@garden/server/issues/run-service'
+import { listIssues } from '@garden/server/issues/server'
+import {
+  childIssueCreated,
+  createCreateChildIssueTool,
+} from './create-child-issue'
+import type { IssueRunToolContext } from './issue-run-tool-context'
+
+const mocks = vi.hoisted(() => ({
+  getPooledDb: vi.fn<typeof runtimeDb.getPooledDb>(),
+  startIssueRun: vi.fn<typeof runService.startIssueRun>(),
+}))
+
+/** Reuses the suite's test DB client so no second pool outlives the container. */
+vi.mock('@garden/db/runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof runtimeDb>()),
+  getPooledDb: mocks.getPooledDb,
+}))
+
+// Starting a run needs the agent's Durable Object, which this suite has not got.
+vi.mock('@garden/server/issues/run-service', async (importOriginal) => ({
+  ...(await importOriginal<typeof runService>()),
+  startIssueRun: mocks.startIssueRun,
+}))
+
+let testDb: TestDb
+
+/**
+ * A child issue holds work taken from its parent, so it must follow the
+ * parent's Team rules. Before, the tool saved every child without a Team,
+ * which showed private Team work to the whole workspace, and it saved any
+ * agent ID the model passed as the assignee.
+ */
+describe('create_child_issue (integration)', () => {
+  beforeAll(async () => {
+    testDb = await startTestDb()
+    mocks.getPooledDb.mockImplementation(() => testDb.db)
+  }, 120_000)
+
+  beforeEach(() => {
+    mocks.startIssueRun.mockReset()
+    mocks.startIssueRun.mockResolvedValue(
+      Result.ok({ kind: 'started', runId: randomUUID() }) as Awaited<
+        ReturnType<typeof runService.startIssueRun>
+      >,
+    )
+  })
+
+  afterAll(async () => {
+    await testDb?.cleanup()
+  })
+
+  async function seedAgent(args: {
+    workspaceId: string
+    ownerUserId: string
+    status?: string
+  }) {
+    const id = randomUUID()
+    await testDb.db.insert(schema.agent).values({
+      id,
+      workspaceId: args.workspaceId,
+      ownerUserId: args.ownerUserId,
+      name: `Agent ${id}`,
+      hostName: id,
+      status: args.status ?? 'active',
+      permissions: { full_access: true },
+    })
+    return id
+  }
+
+  async function seedWorkspace() {
+    const workspaceId = randomUUID()
+    await testDb.db.insert(schema.organization).values({
+      id: workspaceId,
+      name: 'Child issue workspace',
+      slug: `child-${workspaceId}`,
+    })
+    const seedUser = async (role: string) => {
+      const userId = randomUUID()
+      await testDb.db.insert(schema.user).values({
+        id: userId,
+        name: role,
+        email: `${userId}@example.com`,
+      })
+      await testDb.db
+        .insert(schema.member)
+        .values({ organizationId: workspaceId, userId, role })
+      return userId
+    }
+    return {
+      workspaceId,
+      adminId: await seedUser('admin'),
+      memberId: await seedUser('member'),
+      outsiderId: await seedUser('member'),
+    }
+  }
+
+  /** A run of the owner's agent on a parent issue, on a Team or not. */
+  async function seedRun(args: {
+    owner: 'adminId' | 'memberId' | 'outsiderId'
+    onTeam: boolean
+  }) {
+    const people = await seedWorkspace()
+    const { workspaceId, adminId, memberId } = people
+    const teamId = randomUUID()
+    await testDb.db.insert(schema.team).values({
+      id: teamId,
+      workspaceId,
+      name: 'Private Team',
+      ownerUserId: adminId,
+      createdBy: adminId,
+    })
+    const teamAgentId = await seedAgent({ workspaceId, ownerUserId: adminId })
+    await testDb.db.insert(schema.teamMember).values(
+      [{ userId: adminId }, { userId: memberId }, { agentId: teamAgentId }].map(
+        (who) => ({
+          id: randomUUID(),
+          teamId,
+          workspaceId,
+          createdBy: adminId,
+          ...who,
+        }),
+      ),
+    )
+    const agentOwnerUserId = people[args.owner]
+    const agentId = await seedAgent({
+      workspaceId,
+      ownerUserId: agentOwnerUserId,
+    })
+    const parentId = randomUUID()
+    await testDb.db.insert(schema.issue).values({
+      id: parentId,
+      workspaceId,
+      number: 1,
+      title: 'Parent',
+      status: 'in_progress',
+      createdBy: adminId,
+      teamId: args.onTeam ? teamId : null,
+    })
+    const runId = randomUUID()
+    await testDb.db.insert(schema.issueRun).values({
+      id: runId,
+      workspaceId,
+      issueId: parentId,
+      agentId,
+      hostName: agentId,
+      status: 'running',
+      workflowInstanceId: runId,
+    })
+    const recordResolution = vi.fn<IssueRunToolContext['recordResolution']>()
+    const context: IssueRunToolContext = {
+      env: {
+        HYPERDRIVE: { connectionString: testDb.databaseUrl },
+      } as IssueRunToolContext['env'],
+      storageSql: {} as IssueRunToolContext['storageSql'],
+      getRunState: () => ({
+        runId,
+        workspaceId,
+        issueId: parentId,
+        agentId,
+        agentOwnerUserId,
+        hostName: agentId,
+      }),
+      recordResolution,
+      captureAnalytics: () => {},
+    }
+
+    return {
+      ...people,
+      teamId,
+      teamAgentId,
+      recordResolution,
+      createChild: (assigneeAgentId?: string) =>
+        createCreateChildIssueTool(context).execute!(
+          {
+            title: 'Private child',
+            description: 'Taken from the parent',
+            assignee_agent_id: assigneeAgentId,
+          },
+          { toolCallId: randomUUID(), messages: [], context: {} },
+        ),
+      children: () =>
+        testDb.db
+          .select()
+          .from(schema.issue)
+          .where(eq(schema.issue.parentId, parentId)),
+      titlesSeenBy: async (userId: string) =>
+        (
+          await listIssues({
+            databaseUrl: testDb.databaseUrl,
+            workspaceId,
+            ownerUserId: userId,
+          })
+        )
+          .unwrap()
+          .map((issue) => issue.title),
+    }
+  }
+
+  /** Whether the agent's turn ends after a step with this tool output. */
+  function endsTurn(output: unknown) {
+    return childIssueCreated({
+      steps: [{ toolResults: [{ toolName: 'create_child_issue', output }] }],
+    })
+  }
+
+  type SeededRun = Awaited<ReturnType<typeof seedRun>>
+
+  async function expectNothingCreated(run: SeededRun) {
+    expect(await run.children()).toEqual([])
+    expect(mocks.startIssueRun).not.toHaveBeenCalled()
+    expect(run.recordResolution).not.toHaveBeenCalled()
+  }
+
+  it('keeps the child on the parent Team and hidden from other members', async () => {
+    const run = await seedRun({ owner: 'memberId', onTeam: true })
+
+    expect(await run.createChild()).toMatchObject({ ok: true })
+
+    expect(await run.children()).toMatchObject([{ teamId: run.teamId }])
+    expect(await run.titlesSeenBy(run.memberId)).toContain('Private child')
+    expect(await run.titlesSeenBy(run.outsiderId)).toEqual([])
+  })
+
+  it('ends the turn for a created child but not for a refused one', async () => {
+    const created = await seedRun({ owner: 'memberId', onTeam: true })
+    const refused = await seedRun({ owner: 'outsiderId', onTeam: true })
+
+    expect(endsTurn(await created.createChild())).toBe(true)
+    expect(endsTurn(await refused.createChild())).toBe(false)
+  })
+
+  it('creates a workspace child when the parent has no Team', async () => {
+    const run = await seedRun({ owner: 'outsiderId', onTeam: false })
+
+    expect(await run.createChild()).toMatchObject({ ok: true })
+
+    expect(await run.children()).toMatchObject([{ teamId: null }])
+    expect(await run.titlesSeenBy(run.outsiderId)).toContain('Private child')
+  })
+
+  it('refuses the child when the agent owner is not on the Team', async () => {
+    const run = await seedRun({ owner: 'outsiderId', onTeam: true })
+
+    expect(await run.createChild()).toMatchObject({
+      ok: false,
+      code: 'invalid_input',
+      error: 'Team membership required',
+    })
+    await expectNothingCreated(run)
+  })
+
+  it('assigns and starts an agent on the Team', async () => {
+    const run = await seedRun({ owner: 'adminId', onTeam: true })
+
+    expect(await run.createChild(run.teamAgentId)).toMatchObject({
+      ok: true,
+      child_run: { kind: 'started' },
+    })
+    expect(await run.children()).toMatchObject([
+      {
+        teamId: run.teamId,
+        assigneeType: 'agent',
+        assigneeId: run.teamAgentId,
+      },
+    ])
+    expect(mocks.startIssueRun).toHaveBeenCalledOnce()
+  })
+
+  it('refuses an agent that is not on the Team', async () => {
+    const run = await seedRun({ owner: 'adminId', onTeam: true })
+    const agentId = await seedAgent({
+      workspaceId: run.workspaceId,
+      ownerUserId: run.adminId,
+    })
+
+    expect(await run.createChild(agentId)).toMatchObject({
+      ok: false,
+      code: 'invalid_input',
+      error: 'Assignee must be a Team member',
+    })
+    await expectNothingCreated(run)
+  })
+
+  it('applies the self-assignment rule to a normal member’s agent', async () => {
+    const run = await seedRun({ owner: 'memberId', onTeam: true })
+
+    expect(await run.createChild(run.teamAgentId)).toMatchObject({
+      ok: false,
+      code: 'invalid_input',
+      error: 'Team members can only assign issues to themselves',
+    })
+    await expectNothingCreated(run)
+  })
+
+  it.each([
+    { name: 'does not exist', seed: async () => randomUUID() },
+    {
+      name: 'is archived',
+      seed: (run: SeededRun) =>
+        seedAgent({
+          workspaceId: run.workspaceId,
+          ownerUserId: run.adminId,
+          status: 'archived',
+        }),
+    },
+    {
+      name: 'is waiting for approval',
+      seed: (run: SeededRun) =>
+        seedAgent({
+          workspaceId: run.workspaceId,
+          ownerUserId: run.adminId,
+          status: 'pending_approval',
+        }),
+    },
+    {
+      name: 'belongs to another workspace',
+      seed: async () => {
+        const other = await seedWorkspace()
+        return seedAgent({
+          workspaceId: other.workspaceId,
+          ownerUserId: other.adminId,
+        })
+      },
+    },
+  ])('refuses an assignee that $name', async ({ seed }) => {
+    const run = await seedRun({ owner: 'adminId', onTeam: false })
+
+    expect(await run.createChild(await seed(run))).toMatchObject({
+      ok: false,
+      code: 'not_found',
+      error: 'Assignee agent was not found in this workspace or is not active.',
+    })
+    await expectNothingCreated(run)
+  })
+})

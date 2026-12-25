@@ -40,7 +40,10 @@ import { failIssueRun } from '@garden/server/issues/run-service'
 import issueInteractionSkillMarkdown from './skills/issue-interaction/SKILL.md?raw'
 import { createAskQuestionTool } from './agent-tools/ask-question'
 import { createAttachSourceBindingTool } from './agent-tools/attach-source-binding'
-import { createCreateChildIssueTool } from './agent-tools/create-child-issue'
+import {
+  childIssueCreated,
+  createCreateChildIssueTool,
+} from './agent-tools/create-child-issue'
 import { createCreateWorkProductTool } from './agent-tools/create-work-product'
 import {
   IssueRunToolError,
@@ -123,7 +126,7 @@ const ISSUE_RUN_TERMINAL_TOOL_STOP_CONDITIONS = [
   hasToolCall('create_work_product'),
   hasToolCall('revise_work_product'),
   hasToolCall('mark_blocked'),
-  hasToolCall('create_child_issue'),
+  childIssueCreated,
 ]
 
 let cachedIssueInteractionSkillMarkdown: string | null = null
