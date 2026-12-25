@@ -6,6 +6,7 @@ import {
   startAutomationRun,
 } from '@garden/server/automations/run-service'
 import { runFailureCauseSchema } from '@garden/core/runs/failure'
+import { runUsageSnapshotSchema } from '@garden/agent-runtime/src/run-usage'
 import { getDb, requireReturnedRow, schema, type Db } from '@/lib/server/db'
 import type { AppEnv } from '@/lib/server/env'
 import type { z } from 'zod'
@@ -219,6 +220,7 @@ export function toAutomationRun(
   options: { debug?: boolean } = {},
 ) {
   const resultJson = objectOrNull(row.resultJson)
+  const usage = runUsageSnapshotSchema.safeParse(row.usageJson)
   const cause = runFailureCauseSchema.safeParse(row.failureReason)
   const failure = cause.success ? { cause: cause.data } : null
   const run = {
@@ -236,6 +238,8 @@ export function toAutomationRun(
     created_at: dateToIso(row.createdAt),
     result_json: resultJson,
     decide_analysis_run_ids: [...(row.decideAnalysisRunIds ?? [])],
+    total_tokens: usage.success ? usage.data.total_tokens : null,
+    step_count: usage.success ? usage.data.step_count : null,
   }
 
   if (!options.debug) return run
