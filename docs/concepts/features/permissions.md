@@ -64,9 +64,11 @@ What changes when a tool's exposure changes:
 | ---------------------------------- | ------------------------------------------------------------ | --------------------------- | -------------- |
 | Risk class rises                   | Grants looser than the new default are reset to that default | Approved and pending expire | Kept           |
 | Risk class drops                   | Kept                                                         | Kept                        | Kept           |
-| Tool disappears from the connector | Revoked for this workspace's agents                          | Pending ones expire         | Kept           |
+| Tool disappears from the connector | `auto` and `allow` revoked for this workspace's agents       | Pending ones expire         | Kept           |
 | Discovery returns no tools         | Kept                                                         | Kept                        | Kept           |
-| Connection or integration removed  | Revoked for this workspace's agents                          | Pending ones expire         | Kept           |
+| Connection or integration removed  | `auto` and `allow` revoked for this workspace's agents       | Pending ones expire         | Kept           |
+
+An `ask` grant survives every one of these changes. It is a restriction, so deleting it would loosen a `write` tool to its `allow` default when the connection returns.
 
 An empty discovery result is treated as a failed discovery, not as every tool disappearing. Sync logs `capability_sync.empty_prune_refused` and changes nothing.
 
@@ -82,11 +84,15 @@ Executor tool calls are resolved to their connector first and checked the same w
 
 - **Unregistered Executor slugs** require approval, whatever grants exist. An approved call runs without a Garden connector mapping. Their shared catalog row is generic; the exact connector and tool names stay in the scoped permission request.
 - **Missing capability rows** at call time require approval — a tool added after sync or from an unregistered source cannot run silently.
-- **Unparsed code references** (bracket/destructured/mixed calls the regex parser misses) require approval — the parser is not the enforcement boundary.
+- **Hidden tools** (a call through a bracket, an alias, or anything other than the literal path) do not run and raise no card, because the card could not name what the person approves. The agent is told to call the tool by its literal path, which Garden can check.
 - **Mixed calls** resume only after every approval for their outer tool-call ID is settled; one decision cannot release another pending capability action. One denial, one expired request, or one approval that a risk rise revoked settles the whole call as not approved. A chat card decides every request for its call, and a card that groups identical calls records a decision for each one. An Inbox card names one capability and decides only that request.
-- **Executor admin tools** (`policies.create`, `policies.update`, `policies.remove`) carry SDK `annotations.requiresApproval` and are gated through the same pause/resume mechanism.
+- **Executor's own tools**, such as `tools.executor.coreTools.connections.remove`, always require approval, and the request names the tool. Three read-only lookups do not ask, because they never reach a connected account: `tools.search`, `tools.describe.tool`, and `tools.executor.integrations.list`.
 
-The model cannot self-approve an Executor tool pause. `ExecutorMcpSession.forwardModelResumeToOwner` returns `execution_forbidden`, and the model-facing `resume` tool never accepts an `action` or `content`. Chat message consent does not count. Garden does not yet serve the browser approval page that would record a human decision, so an Executor-level pause fails closed with `user_approval_unavailable` and the paused action does not run. The host declines consecutive pauses through the resume lifecycle; if a fourth pause remains, it is handed to the host's configured pause-cleanup lifecycle instead of being orphaned. Garden's own approval cards above are unaffected.
+Reading the code decides when to ask. It is not the enforcement point, because code can reach a tool in ways that no scan of its source finds. Executor enforces the decision instead. With every `execute` call, Garden's runtime sends the literal tool paths that passed the check as trusted MCP `_meta.garden`. `guardExecutorDispatch` in `apps/web/src/lib/server/executor-engine/call-authority.ts` compares that authority with the real address of each tool the code dispatches. A tool outside it does not run, and the code gets `garden_approval_required`. A call with no authority can run only the read-only lookups.
+
+Executor also has its own approval gate for tools it marks `requiresApproval`. An authorized tool passes that gate, because Garden already decided the call, so a person is asked once. A question that a tool asks while it runs is different: nobody has answered it, so it stays an Executor pause.
+
+The model cannot self-approve an Executor pause. `ExecutorMcpSession.forwardModelResumeToOwner` returns `execution_forbidden`, and the model-facing `resume` tool never accepts an `action` or `content`. Chat message consent does not count. Garden does not yet serve the browser approval page that would record a human decision, so a pause fails closed with `user_approval_unavailable` and the tool gets no answer. The host declines consecutive pauses through the resume lifecycle; if a fourth pause remains, it is handed to the host's configured pause-cleanup lifecycle instead of being orphaned.
 
 When several people must approve one call, the chat turn waits until the last request is settled. The person who settles it may do so from the Inbox, which does not notify the chat. The owner of the chat thread chooses **Approve** again on the card, and `POST /api/chat/threads/:id/tool-approval` returns the stored decision without recording a new one. Choosing **Deny** there never runs the call.
 
