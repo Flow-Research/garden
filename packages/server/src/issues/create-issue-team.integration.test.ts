@@ -403,6 +403,43 @@ describe('createIssue Team rules (integration)', () => {
       })
     })
 
+    it.each([
+      { name: 'the same', parentCase: (id: string) => id },
+      {
+        name: 'the uppercase form of',
+        parentCase: (id: string) => id.toUpperCase(),
+      },
+    ])('refuses a parent that is $name id', async ({ parentCase }) => {
+      const s = await seedScenario()
+      const id = randomUUID()
+      const result = await createTask({
+        id,
+        workspaceId: s.workspaceId,
+        createdBy: s.memberId,
+        parentId: parentCase(id),
+      })
+
+      expect(result.isErr() && result.error).toMatchObject({
+        code: 'validation_failed',
+        message: 'An issue cannot be its own parent',
+      })
+      expect(await tasksIn(s.workspaceId)).toEqual([])
+    })
+
+    it('returns the existing Task even if the retry names it as its own parent', async () => {
+      const s = await seedScenario()
+      const input = {
+        id: randomUUID(),
+        workspaceId: s.workspaceId,
+        createdBy: s.memberId,
+      }
+      const first = (await createTask(input)).unwrap()
+
+      expect(
+        (await createTask({ ...input, parentId: input.id })).unwrap(),
+      ).toEqual({ kind: 'existing', issue: first.issue })
+    })
+
     it('refuses an unused id from someone outside the Team', async () => {
       const s = await seedScenario()
       const result = await createTask({

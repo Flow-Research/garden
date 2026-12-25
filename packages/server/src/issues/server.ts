@@ -1092,6 +1092,8 @@ export async function createIssue(
 
   const transactionResult = await Result.tryPromise({
     try: async () =>
+      // Returning `Result.err` commits; only a throw rolls back. Return errors
+      // before the first write, and throw after it.
       await db.transaction(async (tx): Promise<SaveIssueResult> => {
         const status = parsed.data.status ?? 'todo'
         const slot = await allocateIssueSlot(tx, {
@@ -1111,6 +1113,12 @@ export async function createIssue(
               existing.createdBy === parsed.data.createdBy
               ? Result.ok({ kind: 'existing', issue: existing })
               : Result.err(issueIdConflictError())
+          }
+          // The foreign key accepts a row that references itself.
+          if (parsed.data.parentId === parsed.data.id) {
+            return Result.err(
+              validationError('An issue cannot be its own parent'),
+            )
           }
           const teamResult = await authorizeTeam(tx)
           if (teamResult.isErr()) return Result.err(teamResult.error)
