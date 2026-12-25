@@ -108,7 +108,6 @@ export async function runChatTask(input: {
     )
     const thread = yield* Result.await(
       api.createChatThread({
-        threadId: identity.isolationId,
         workspaceId: configuration.workspaceId,
         agentId: configuration.agentId,
         title: `Garden eval ${input.task.definition.taskId} ${identity.trialId}`,
@@ -116,7 +115,6 @@ export async function runChatTask(input: {
       }),
     )
     if (
-      thread.id !== identity.isolationId ||
       thread.workspaceId !== configuration.workspaceId ||
       thread.agentId !== configuration.agentId
     ) {
@@ -125,7 +123,7 @@ export async function runChatTask(input: {
           stage: 'fixture_setup',
           code: 'thread_identity_mismatch',
           message:
-            'Garden returned a chat thread with a different ID, workspace, or agent.',
+            'Garden returned a chat thread with a different workspace or agent.',
           invalidReason: 'fixture_setup_failed',
           threadId: thread.id,
         }),

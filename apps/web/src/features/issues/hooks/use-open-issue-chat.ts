@@ -5,12 +5,11 @@ import type { Issue } from '@garden/core/types'
 import { api, sortSessions, type AgentChatSession } from '@/lib/api'
 import { chatThreadKeys } from '@/features/chat/queries'
 import { useSurfaceNavigation } from '@/features/navigation/use-surface-navigation'
-import { useSurfaceTabsStore } from '@garden/app-state/surface-tabs'
 
 /**
- * "Open in chat" for an agent-assigned issue. Optimistically inserts the
- * issue's chat thread into the thread list and opens it, then swaps in the
- * server's thread (or rolls back and toasts on failure).
+ * "Open in chat" for an agent-assigned issue. Opens the member's cached chat
+ * with the assigned agent at once. Otherwise the server creates the chat or
+ * reopens an archived one, and it opens when the server returns its ID.
  */
 export function useOpenIssueChat({
   issueId,
@@ -22,12 +21,12 @@ export function useOpenIssueChat({
   userId: string | undefined
 }) {
   const queryClient = useQueryClient()
-  const { openChatSession, openIssue } = useSurfaceNavigation()
+  const { openChatSession } = useSurfaceNavigation()
 
   const mutation = useMutation({
     mutationFn: async (input: {
       agentId: string
-      optimisticThreadId: string
+      userId: string
       workspaceId: string
     }) =>
       api.openChatForIssue({
@@ -35,91 +34,19 @@ export function useOpenIssueChat({
         issueId,
         issueTitle: issue?.title ?? 'Issue chat',
         agentId: input.agentId,
-        threadId: input.optimisticThreadId,
       }),
-    onMutate: async (input) => {
-      if (!issue || !userId) return null
-
-      const queryKey = chatThreadKeys.list(input.workspaceId, userId)
-      const previousSessions =
-        queryClient.getQueryData<AgentChatSession[]>(queryKey)
-
-      const now = new Date().toISOString()
-      const optimisticSession: AgentChatSession = {
-        id: input.optimisticThreadId,
-        workspaceId: input.workspaceId,
-        ownerUserId: userId,
-        title: issue.title,
-        agentId: input.agentId,
-        hostName: input.agentId,
-        primary_issue_id: issue.id,
-        runtime_kind: 'issue_run',
-        runtime_key: issue.id,
-        primaryIssue: {
-          id: issue.id,
-          identifier: issue.identifier,
-          title: issue.title,
-          status: issue.status,
-        },
-        createdAt: now,
-        updatedAt: now,
-        lastMessage: '',
-        archivedAt: null,
-        status: 'idle',
-        unread: false,
-        optimistic: true,
-      }
-
-      queryClient.setQueryData<AgentChatSession[]>(queryKey, (current = []) =>
-        sortSessions([
-          optimisticSession,
-          ...current.filter((session) => session.id !== optimisticSession.id),
-        ]),
+    onSuccess: (session, input) => {
+      queryClient.setQueryData<AgentChatSession[]>(
+        chatThreadKeys.list(input.workspaceId, input.userId),
+        (current = []) =>
+          sortSessions([
+            session,
+            ...current.filter((item) => item.id !== session.id),
+          ]),
       )
-
-      openChatSession({
-        id: optimisticSession.id,
-        title: optimisticSession.title,
-      })
-
-      return {
-        optimisticThreadId: optimisticSession.id,
-        previousSessions,
-        queryKey,
-      }
+      openChatSession({ id: session.id, title: session.title })
     },
-    onSuccess: (session, _input, context) => {
-      if (context) {
-        queryClient.setQueryData<AgentChatSession[]>(
-          context.queryKey,
-          (current = []) =>
-            sortSessions([
-              session,
-              ...current.filter(
-                (item) =>
-                  item.id !== context.optimisticThreadId &&
-                  item.id !== session.id,
-              ),
-            ]),
-        )
-      }
-
-      openChatSession({
-        id: session.id,
-        title: session.title,
-      })
-    },
-    onError: (err, _input, context) => {
-      if (context) {
-        queryClient.setQueryData(context.queryKey, context.previousSessions)
-        // The chat was opened optimistically. Leaving its tab and route in
-        // place pointed at a thread that was never created; go back to the
-        // issue instead.
-        useSurfaceTabsStore
-          .getState()
-          .closeTab('chats', context.optimisticThreadId)
-        if (issue) openIssue({ id: issue.id, title: issue.title })
-      }
+    onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Failed to open chat')
     },
   })
@@ -133,12 +60,26 @@ export function useOpenIssueChat({
 
     if (!userId) return
 
+    const cached = queryClient
+      .getQueryData<AgentChatSession[]>(
+        chatThreadKeys.list(issue.workspace_id, userId),
+      )
+      ?.find(
+        (session) =>
+          session.primary_issue_id === issue.id &&
+          session.agentId === issue.assignee_id,
+      )
+    if (cached) {
+      openChatSession({ id: cached.id, title: cached.title })
+      return
+    }
+
     mutation.mutate({
       agentId: issue.assignee_id,
-      optimisticThreadId: issue.id,
+      userId,
       workspaceId: issue.workspace_id,
     })
-  }, [issue, mutation, userId])
+  }, [issue, mutation, openChatSession, queryClient, userId])
 
   return { openChat, isPending: mutation.isPending }
 }

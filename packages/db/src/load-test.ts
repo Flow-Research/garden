@@ -711,7 +711,7 @@ async function seedSecondaryRelationships(
             md5('load:agent:' || (1 + mod(n - 1, $3::int))::text)::uuid,
             md5('load:issue:' || (1 + mod(n - 1, $4::int))::text)::uuid,
             'chat',
-            md5('load:thread-key:' || n::text)::uuid,
+            md5('load:thread:' || n::text)::uuid,
             'Load thread ' || n::text,
             'Load message',
             timestamp with time zone '2026-01-01 00:00:00+00' -

@@ -2,14 +2,11 @@ import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Issue } from '@garden/core/types'
-import { useSurfaceTabsStore } from '@garden/app-state/surface-tabs'
+import type { AgentChatSession, Issue } from '@garden/core/types'
+import { chatThreadKeys } from '@/features/chat/queries'
 import { useOpenIssueChat } from './use-open-issue-chat'
 
-const nav = vi.hoisted(() => ({
-  openChatSession: vi.fn(),
-  openIssue: vi.fn(),
-}))
+const nav = vi.hoisted(() => ({ openChatSession: vi.fn() }))
 vi.mock('@/features/navigation/use-surface-navigation', () => ({
   useSurfaceNavigation: () => nav,
 }))
@@ -18,6 +15,8 @@ vi.mock('@/lib/api', async (importActual) => ({
   ...(await importActual<Record<string, unknown>>()),
   api,
 }))
+const toast = vi.hoisted(() => ({ error: vi.fn() }))
+vi.mock('sonner', () => ({ toast }))
 
 const ISSUE = {
   id: 'issue-1',
@@ -29,42 +28,80 @@ const ISSUE = {
   assignee_id: 'agent-1',
 } as Issue
 
-describe('useOpenIssueChat', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    useSurfaceTabsStore.setState({ bySurface: {} })
+const SESSION = {
+  id: 'chat-1',
+  title: 'Fix login',
+  agentId: 'agent-1',
+  primary_issue_id: 'issue-1',
+  runtime_key: 'chat-1',
+  updatedAt: '2026-12-25T00:00:00.000Z',
+} as AgentChatSession
+
+const LIST_KEY = chatThreadKeys.list('ws-1', 'u1')
+
+function setup(cached?: AgentChatSession[]) {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false } },
   })
+  if (cached) queryClient.setQueryData(LIST_KEY, cached)
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  )
+  const { result } = renderHook(
+    () => useOpenIssueChat({ issueId: 'issue-1', issue: ISSUE, userId: 'u1' }),
+    { wrapper },
+  )
+  return { queryClient, open: () => act(() => result.current.openChat()) }
+}
 
-  it('goes back to the issue and drops the chat tab when opening fails', async () => {
-    api.openChatForIssue.mockRejectedValue(new Error('Agent unavailable'))
-    nav.openChatSession.mockImplementation((session: { id: string }) =>
-      useSurfaceTabsStore
-        .getState()
-        .upsertTab('chats', { id: session.id, title: 'Fix login' }),
-    )
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { mutations: { retry: false } } })
-        }
-      >
-        {children}
-      </QueryClientProvider>
-    )
-    const { result } = renderHook(
-      () =>
-        useOpenIssueChat({ issueId: 'issue-1', issue: ISSUE, userId: 'u1' }),
-      { wrapper },
-    )
+describe('useOpenIssueChat', () => {
+  beforeEach(() => vi.clearAllMocks())
 
-    act(() => result.current.openChat())
+  it('opens the server-created chat, then reuses it without a request', async () => {
+    api.openChatForIssue.mockResolvedValue(SESSION)
+    const { queryClient, open } = setup()
 
+    open()
     await waitFor(() =>
-      expect(nav.openIssue).toHaveBeenCalledWith({
-        id: 'issue-1',
+      expect(nav.openChatSession).toHaveBeenCalledWith({
+        id: 'chat-1',
         title: 'Fix login',
       }),
     )
-    expect(useSurfaceTabsStore.getState().bySurface.chats ?? []).toEqual([])
+    expect(api.openChatForIssue).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      issueId: 'issue-1',
+      issueTitle: 'Fix login',
+      agentId: 'agent-1',
+    })
+    expect(queryClient.getQueryData(LIST_KEY)).toEqual([SESSION])
+
+    open()
+    expect(nav.openChatSession).toHaveBeenCalledTimes(2)
+    expect(api.openChatForIssue).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks the server when the cached chat is with another agent', async () => {
+    const moved = { ...SESSION, agentId: 'agent-2' }
+    api.openChatForIssue.mockResolvedValue(SESSION)
+    const { queryClient, open } = setup([moved])
+
+    open()
+
+    await waitFor(() => expect(nav.openChatSession).toHaveBeenCalledTimes(1))
+    expect(queryClient.getQueryData(LIST_KEY)).toEqual([SESSION])
+  })
+
+  it('stays on the issue and explains when opening fails', async () => {
+    api.openChatForIssue.mockRejectedValue(new Error('Agent unavailable'))
+    const { queryClient, open } = setup([])
+
+    open()
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Agent unavailable'),
+    )
+    expect(nav.openChatSession).not.toHaveBeenCalled()
+    expect(queryClient.getQueryData(LIST_KEY)).toEqual([])
   })
 })

@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import type { WorkspaceFsLike } from '@cloudflare/shell'
-import { and, desc, eq, or } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 import type ExcelJS from 'exceljs'
 import { getPooledDb } from '@garden/db/runtime'
 import {
@@ -283,12 +283,7 @@ async function loadThreadContext(context: DocumentToolContext) {
           ownerUserId: schema.chatThread.ownerUserId,
         })
         .from(schema.chatThread)
-        .where(
-          or(
-            eq(schema.chatThread.id, context.threadId),
-            eq(schema.chatThread.runtimeKey, context.threadId),
-          ),
-        )
+        .where(eq(schema.chatThread.id, context.threadId))
         .limit(1)
       return row ?? null
     },

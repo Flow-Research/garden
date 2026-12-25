@@ -3,7 +3,7 @@ title: Decide analysis runs as a durable background job
 description: How a chat or automation request to Decide becomes a Workflow-owned run, how the status card tracks it, and how the answer returns to its owner.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-25
 ---
 
 Decide is an external analysis service that Garden reaches through Executor. When a chat agent or an automation agent asks Decide to analyze data, the analysis can take many minutes. Garden runs it as a background job that outlives the request, shows its progress in a status card, and delivers the answer to whoever started it. In chat, you can leave the thread while it runs. An automation run pauses and resumes when Decide finishes.
@@ -107,7 +107,7 @@ After the terminal commit, the Workflow calls `ChatSubAgent.deliverDecideAnalysi
 
 In the delivery turn the model has no active tools and extra system instructions. It presents Decide's findings with Decide's numbers unchanged. It names generated files without pasting their URLs, and leaves out Decide's narration, progress notes, session IDs, and run IDs. A failed run gets a short plain-language explanation, such as an exhausted Decide credit balance, and no automatic retry.
 
-The service resolves the trusted thread key against `chat_thread.id` or `chat_thread.runtime_key` inside your workspace and owner scope, and stores `chat_thread.id` on the run. Delivery looks up `runtime_key` to address the `ChatSubAgent` facet.
+The service looks up `chat_thread.id` inside your workspace and owner scope and stores it on the run. Delivery uses that thread's `ChatSubAgent` facet.
 
 ## In an automation, the run pauses and resumes
 

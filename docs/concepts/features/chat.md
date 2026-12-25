@@ -3,10 +3,18 @@ title: Chat opens one live connection per visible thread
 description: How a chat thread maps to a Think facet, how the web app connects to it, and why only the visible thread and one prewarmed thread hold sockets.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-25
 ---
 
-A chat thread is a conversation between you and one agent. Its metadata lives in the Postgres `chat_thread` table. Its messages live in a Think facet, `ChatSubAgent`, under the agent's `AgentDO`. The facet is named by `chat_thread.runtime_key`. For a thread linked to an issue, `runtime_key` equals the issue ID.
+A chat thread is a conversation between you and one agent. Its metadata lives in the Postgres `chat_thread` table. Its messages live in a Think facet, `ChatSubAgent`, under the agent's `AgentDO`. The facet is named by `chat_thread.runtime_key`, which always equals `chat_thread.id`.
+
+## Each chat is private to its owner
+
+The server creates every chat ID, because the ID also names the facet that stores the messages. `POST /api/chat/threads` refuses an ID from the caller, and database constraints refuse a key other than the chat's own ID (`chat_thread_runtime_key_is_id`) and a chat that takes its issue's ID (`chat_thread_id_is_not_issue_id`). Before it opens a facet, the Worker looks up that exact ID and checks its owner. The turn then uses the same owner's identity, Team policy, issue access and connectors.
+
+Several members can each have a chat about the same issue with the same agent. Their messages, files and tools stay separate. Opening a chat for an issue again returns your existing one, even if you archived it. The web app opens a chat it already has in its cache without waiting for the server.
+
+Migration `0089_chat_runtime_isolation` gave every older issue chat an empty facet, because the old ones could hold several members' messages. The chats and their issue links remain. Chats that used the issue ID as their own ID got a new one, so old links to them no longer open.
 
 ## The router decides which chat is visible
 

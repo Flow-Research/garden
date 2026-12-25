@@ -1,5 +1,5 @@
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
-import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import type {
   DecideAnalysisOwner,
@@ -69,10 +69,6 @@ export type DecideAnalysisInputData =
       read: DecideAnalysisSourceReader
     }
 
-/**
- * A chat owner's `threadId` is the trusted thread key from the runtime
- * (`chat_thread.id` or its `runtime_key`); the service resolves it to the row.
- */
 export type StartDecideAnalysisInput = {
   env: DecideAnalysisEnvironment
   workspaceId: string
@@ -348,18 +344,12 @@ async function readRun(db: Db, input: { runId: string; attempt?: number }) {
   return row ?? null
 }
 
-/**
- * Resolves the trusted chat thread key to a `chat_thread` row. The runtime
- * sends the ChatSubAgent facet name, which is `chat_thread.runtime_key`; for
- * an issue-linked thread that is the issue ID, not the thread ID. The old
- * lookup matched only `id`, so issue-linked chats could not start a run. An
- * exact `id` match wins, then the most recently updated `runtime_key` match.
- */
+/** Resolves a chat to its agent, within the caller's workspace and ownership. */
 async function resolveThread(
   db: Db,
-  input: { workspaceId: string; ownerUserId: string; threadKey: string },
+  input: { workspaceId: string; ownerUserId: string; threadId: string },
 ) {
-  if (!ownerIdSchema.safeParse(input.threadKey).success) return null
+  if (!ownerIdSchema.safeParse(input.threadId).success) return null
   const [thread] = await db
     .select({
       threadId: schema.chatThread.id,
@@ -370,17 +360,10 @@ async function resolveThread(
     .innerJoin(schema.agent, eq(schema.agent.id, schema.chatThread.agentId))
     .where(
       and(
-        or(
-          eq(schema.chatThread.id, input.threadKey),
-          eq(schema.chatThread.runtimeKey, input.threadKey),
-        ),
+        eq(schema.chatThread.id, input.threadId),
         eq(schema.chatThread.workspaceId, input.workspaceId),
         eq(schema.chatThread.ownerUserId, input.ownerUserId),
       ),
-    )
-    .orderBy(
-      desc(sql`${schema.chatThread.id} = ${input.threadKey}`),
-      desc(schema.chatThread.updatedAt),
     )
     .limit(1)
   return thread ?? null
@@ -439,7 +422,7 @@ async function resolveOwner(
   const thread = await resolveThread(db, {
     workspaceId: input.workspaceId,
     ownerUserId: input.ownerUserId,
-    threadKey: input.owner.threadId,
+    threadId: input.owner.threadId,
   })
   return thread
     ? {
