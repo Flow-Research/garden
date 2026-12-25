@@ -72,7 +72,11 @@ async function replyAndGrade(input: {
   signal?: AbortSignal
 }): Promise<
   Result<
-    { report: TrialReport; observation: WaitingRunObservation },
+    {
+      report: TrialReport
+      observation: WaitingRunObservation
+      duplicateRuns: boolean
+    },
     GardenEvalError
   >
 > {
@@ -112,11 +116,16 @@ async function replyAndGrade(input: {
         deadlineAt: started.deadlineAt,
       }),
     )
-    // The last poll interval of the budget is kept for reading the run list.
+    // Keep a separate request budget for the list. Cap it relative to the trial
+    // so short simulated trials still have time to observe the resume.
+    const listBudgetMs = Math.min(
+      Math.max(3 * configuration.pollIntervalMs, 3_000),
+      Math.floor(configuration.deadlineMs / 4),
+    )
     const observation = yield* Result.await(
       observeRun({
         started,
-        deadlineAt: started.deadlineAt - configuration.pollIntervalMs,
+        deadlineAt: started.deadlineAt - listBudgetMs,
         done: (observed) =>
           isTerminalRunStatus(observed.run.status) || askedAgain(observed),
       }),
@@ -145,7 +154,7 @@ async function replyAndGrade(input: {
       launchCode,
       issueRunIds: runs.map((run) => run.id),
     })
-    return Result.ok({ report, observation })
+    return Result.ok({ report, observation, duplicateRuns: runs.length > 1 })
   })
 }
 
@@ -173,7 +182,7 @@ export async function runWaitingRunTask(input: {
     )
       return Result.ok({
         report: graded.value.report,
-        cleanupUnconfirmed: false,
+        cleanupUnconfirmed: graded.value.duplicateRuns,
       })
 
     const { issueId, runId, configuration } = started
@@ -187,9 +196,9 @@ export async function runWaitingRunTask(input: {
       deadlineAt: Date.now() + configuration.pollIntervalMs,
     })
     return graded
-      .map(({ report }) => ({
+      .map(({ report, duplicateRuns }) => ({
         report,
-        cleanupUnconfirmed: !stopped.confirmed,
+        cleanupUnconfirmed: !stopped.confirmed || duplicateRuns,
       }))
       .mapError((error) =>
         stopped.confirmed
