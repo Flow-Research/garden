@@ -203,8 +203,10 @@ describe('Executor call authority', () => {
   it('leaves discovery available without any authority', async () => {
     const { results } = await execute([
       { code: 'return await tools.executor.integrations.list({})' },
+      { code: 'return await tools.executor.coreTools.connections.list({})' },
     ])
     expect(results[0]).toContain('\\"mail\\"')
+    expect(results[1]).toContain('tools.mail.user.main')
   })
 
   it('runs an approved Executor system tool past its approval gate', async () => {

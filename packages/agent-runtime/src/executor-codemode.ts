@@ -110,13 +110,9 @@ export function extractExecutorToolRefsFromInput(
   }
   if (input && typeof input === 'object') {
     const code = inputCode(input)
-    const direct =
-      code === null
-        ? []
-        : extractExecutorToolRefs(stripNonExecutableTokens(code))
-    return direct.length > 0
-      ? direct
-      : extractExecutorToolRefs(serializedInput(input))
+    return extractExecutorToolRefs(
+      code === null ? serializedInput(input) : stripNonExecutableTokens(code),
+    )
   }
   return []
 }

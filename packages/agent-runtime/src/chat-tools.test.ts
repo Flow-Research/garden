@@ -154,5 +154,10 @@ describe('Team policy tool gate', () => {
     expect(evaluateExecutorCallTeamPolicy(teamPolicy({}), { code })).toEqual({
       allowed: true,
     })
+    expect(
+      evaluateExecutorCallTeamPolicy(policy, {
+        code: 'await tools.executor.coreTools.connections.list({})',
+      }).allowed,
+    ).toBe(true)
   })
 })

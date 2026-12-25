@@ -3,6 +3,7 @@ import {
   executorCallAuthoritySchema,
   type ExecutorCallAuthority,
 } from '@garden/agent-runtime/src/executor-call-authority'
+import { EXECUTOR_DISCOVERY_TOOLS } from '@garden/connectors/capabilities'
 import {
   ElicitationResponse,
   ToolResult,
@@ -92,7 +93,10 @@ export const guardExecutorDispatch = <
     Effect.gen(function* () {
       const authority = yield* CallAuthority
       const path = toolPath(address)
-      if (!authority.paths.includes(path)) {
+      if (
+        !EXECUTOR_DISCOVERY_TOOLS.has(path) &&
+        !authority.paths.includes(path)
+      ) {
         callAuthorityLogger.warn('executor.dispatch.refused', { path })
         return ToolResult.fail({
           code: 'garden_approval_required',

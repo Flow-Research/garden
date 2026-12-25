@@ -162,18 +162,24 @@ export function extractExecutorToolRefs(code: unknown): ExecutorToolRef[] {
 const EXECUTOR_SYSTEM_TOOL_PATTERN =
   /(?<![\w$.])tools\.(executor(?!\.(?:org|user)\.)(?:\.[A-Za-z_$][\w$]*)+)\s*\(/g
 
-/** Read-only and handled by Executor itself, without a connected account. */
-const EXECUTOR_LIST_INTEGRATIONS = 'executor.integrations.list'
+/**
+ * Executor's own lookups that never reach a connected account. Executor's guide
+ * tells agents to call them before any other tool, so they need no approval.
+ */
+export const EXECUTOR_DISCOVERY_TOOLS: ReadonlySet<string> = new Set([
+  'executor.integrations.list',
+  'executor.coreTools.connections.list',
+])
 
 /**
  * Paths of Executor's own tools that code calls, such as
  * `executor.coreTools.connections.create`. They manage connections and
- * policies, and have no owner or connection segment.
+ * policies, and have no owner or connection segment. Discovery is left out.
  */
 export function extractExecutorSystemTools(code: string): string[] {
   const paths = [...code.matchAll(EXECUTOR_SYSTEM_TOOL_PATTERN)].flatMap(
     (match) =>
-      match[1] && match[1] !== EXECUTOR_LIST_INTEGRATIONS ? [match[1]] : [],
+      match[1] && !EXECUTOR_DISCOVERY_TOOLS.has(match[1]) ? [match[1]] : [],
   )
   return [...new Set(paths)]
 }

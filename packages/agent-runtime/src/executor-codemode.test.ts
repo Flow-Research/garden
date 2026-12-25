@@ -141,9 +141,16 @@ describe('extractExecutorToolRefs', () => {
       'return await tools.search({ query: "gmail" })',
       `return await tools.describe.tool({ path: "${LIST}" })`,
       'return await tools.executor.integrations.list({})',
+      'return await tools.executor.coreTools.connections.list({})',
     ]) {
       expect(authorizedPaths(code), code).toEqual([])
     }
+  })
+
+  it('reads no tool from code that only mentions one in a string', () => {
+    const code = `const note = "tools.${LIST}({})"; return note`
+    expect(extractExecutorToolRefsFromInput({ code })).toEqual([])
+    expect(authorizedPaths(code)).toEqual([])
   })
 
   it('does not authorize a tool the code hides', () => {
