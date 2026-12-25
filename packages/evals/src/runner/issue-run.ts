@@ -63,6 +63,7 @@ async function waitForIssueRun(input: {
   issueId: string
   runId: string
   workspaceId: string
+  agentId: string
   deadlineAt: number
   pollIntervalMs: number
 }): Promise<Result<GardenIssueRunResponse, GardenEvalError>> {
@@ -79,14 +80,15 @@ async function waitForIssueRun(input: {
   ): Result<GardenIssueRunResponse, GardenEvalError> =>
     observed.run.id === input.runId &&
     observed.run.issue_id === input.issueId &&
-    observed.run.workspace_id === input.workspaceId
+    observed.run.workspace_id === input.workspaceId &&
+    observed.run.agent_id === input.agentId
       ? Result.ok(observed)
       : Result.err(
           new GardenEvalError({
             stage: 'evidence_collection',
             code: 'identity_mismatch',
             message:
-              'Garden returned a run from a different issue or workspace.',
+              'Garden returned a run from a different issue, workspace or agent.',
             invalidReason: 'required_evidence_unavailable',
             issueId: input.issueId,
             runId: input.runId,
@@ -279,6 +281,7 @@ export async function runIssueRunTask(input: {
       issueId: issue.id,
       runId: start.runId,
       workspaceId: safeConfiguration.workspaceId,
+      agentId: safeConfiguration.agentId,
       deadlineAt,
       pollIntervalMs: input.config.pollIntervalMs,
     })
@@ -302,9 +305,26 @@ export async function runIssueRunTask(input: {
         issueId: issue.id,
         runId: start.runId,
         workspaceId: safeConfiguration.workspaceId,
+        agentId: safeConfiguration.agentId,
         deadlineAt: cleanupStarted + cleanupBudget,
         pollIntervalMs: Math.max(1, Math.floor(cleanupBudget / 4)),
       })
+      // A run ID that now returns another run's identity discredits the reads
+      // the trial already made, so that error replaces the trial's result.
+      if (terminal.isErr() && terminal.error.code === 'identity_mismatch') {
+        return Result.err(
+          new GardenEvalError({
+            stage: terminal.error.stage,
+            code: terminal.error.code,
+            message: terminal.error.message,
+            cleanupUnconfirmed: true,
+            invalidReason: terminal.error.invalidReason,
+            issueId: issue.id,
+            runId: start.runId,
+            runStatus: observedResult.error.runStatus,
+          }),
+        )
+      }
       if (terminal.isErr()) {
         const cleanupStatus = terminal.error.runStatus
         return Result.err(

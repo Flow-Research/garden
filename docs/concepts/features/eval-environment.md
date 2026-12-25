@@ -3,7 +3,7 @@ title: Eval environment
 description: The isolated eval deploy target that Garden's evals run against, and the checks that keep it apart from dev and staging.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-24
 ---
 
 Design: [Spec: an `eval` deploy target for Garden's evals](https://github.com/Flow-Research/garden/blob/dev/docs/specs/eval-copy.md). Decision: [Isolated eval deploy target](../../decisions/2026-12-eval-deploy-target.md).
@@ -58,7 +58,7 @@ Out of scope here, and specified in the spec:
 
 ## Run the nightly suite
 
-**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Set the manual workflow's **reset** input to false for a deploy and health check only.
+**Evals** deploys `dev` at 02:00 UTC or on demand. It signs in once, runs the issue status and uploaded brief tasks in one Promptfoo process, and resets the stores before each trial. GitHub Actions uploads JSON and HTML reports and the deployed commit timing even when a trial fails. A poisoned run skips later trials when earlier work may still be active. Each trial report carries `cleanupUnconfirmed`, which is true when Garden never confirmed that run had stopped. Set the manual workflow's **reset** input to false for a deploy and health check only.
 
 The uploaded brief task runs three times because the model words its answer differently each time. The issue status task runs once. Every trial must pass: one failed or invalid trial fails the run. The GitHub run page shows a table with each task's verdict under that rule, its passed, failed and invalid trials, the slowest graded trial, and the time limit.
 
