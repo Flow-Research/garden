@@ -180,6 +180,7 @@ async function requestJson<TSchema extends z.ZodType>(
         new GardenEvalError({
           stage: input.stage,
           code: 'http_error',
+          httpStatus: response.status,
           message: `Garden API returned HTTP ${response.status} during ${input.operation}.`,
           invalidReason: input.invalidReason,
           issueId: input.issueId,

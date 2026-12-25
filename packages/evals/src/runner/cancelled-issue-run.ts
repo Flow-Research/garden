@@ -9,7 +9,9 @@ import type { TaskDefinition, TrialIdentity } from '../index.ts'
 import { GardenEvalError } from './errors.ts'
 import type { GardenIssueRunResponse } from './garden-api.ts'
 import {
+  ISSUE_RUN_CLEANUP_MS,
   isTerminalRunStatus,
+  isTransientRunRequest,
   readIssueRun,
   startIssueRunTrial,
   stopIssueRun,
@@ -44,13 +46,29 @@ async function cancelAndObserve(
     })
 
   return Result.gen(async function* () {
-    // Garden must end the run early enough to leave time to watch it.
     const endBy = target.deadlineAt - unchangedForMs
+    const cancelBudget = Math.min(
+      ISSUE_RUN_CLEANUP_MS,
+      Math.floor((endBy - Date.now()) / 2),
+    )
+    const readyBy = endBy - cancelBudget
+    const finalReadMs = Math.max(
+      1,
+      Math.min(target.pollIntervalMs, Math.floor(cancelBudget / 4)),
+    )
     const working = yield* Result.await(
       waitForIssueRun({
         ...target,
-        deadlineAt: endBy,
-        until: (status) => status === 'running',
+        deadlineAt: readyBy,
+        until: ({ run, events }) =>
+          run.status === 'running' &&
+          events.some(
+            (event) =>
+              typeof event === 'object' &&
+              event !== null &&
+              'event_type' in event &&
+              event.event_type === 'issue_run:tool_started',
+          ),
       }).then((result) =>
         result.mapError((error) =>
           error.code === 'deadline_reached'
@@ -73,14 +91,22 @@ async function cancelAndObserve(
 
     await target.api.cancelIssueRun({
       issueId: target.issueId,
-      deadlineAt: endBy,
+      deadlineAt: Math.min(
+        endBy - finalReadMs,
+        Date.now() + Math.floor(cancelBudget / 2),
+      ),
     })
-    const waited = await waitForIssueRun({ ...target, deadlineAt: endBy })
+    const waited = await waitForIssueRun({
+      ...target,
+      deadlineAt: endBy - finalReadMs,
+    })
     // A run still live at the deadline is the failure this task looks for, so
     // read it once more for a verdict instead of reporting missing evidence.
     const settled = yield* waited.isErr() &&
     waited.error.code === 'deadline_reached'
-      ? await readIssueRun(target)
+      ? (await readIssueRun({ ...target, deadlineAt: endBy })).mapError(
+          (error) => (error.code === 'deadline_reached' ? waited.error : error),
+        )
       : waited
     if (settled.run.cancel_requested_at === null) {
       return Result.err(
@@ -106,7 +132,14 @@ async function cancelAndObserve(
     let final = settled
     while (Date.now() < watchUntil && !endedRunChanged(settled, final)) {
       await sleep(Math.min(target.pollIntervalMs, watchUntil - Date.now()))
-      final = yield* Result.await(readIssueRun(target))
+      const observed = await readIssueRun(target)
+      if (
+        observed.isErr() &&
+        Date.now() < watchUntil &&
+        isTransientRunRequest(observed.error)
+      )
+        continue
+      final = yield* observed
     }
     return Result.ok({ settled, final })
   })

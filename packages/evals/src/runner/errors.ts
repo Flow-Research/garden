@@ -29,5 +29,6 @@ export class GardenEvalError extends TaggedError('GardenEvalError')<{
   runStatus?: IssueRunStatus
   checks?: TrialCheck[]
   cleanupUnconfirmed?: boolean
+  httpStatus?: number
   cause?: unknown
 }>() {}

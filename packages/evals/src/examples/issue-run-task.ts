@@ -26,9 +26,7 @@ export const issueRunTaskExample = taskDefinitionSchema.parse({
 
 /**
  * The prompt asks for long output so the run is still working when the runner
- * cancels it. `unchangedForMs` is longer than the 22 to 27 seconds a short run
- * worked in the 21 and 22 Dec 2026 nightly runs, so a turn that ignored the
- * cancel has time to show itself.
+ * cancels it. `unchangedForMs` leaves time for late writes to show up.
  */
 export const cancelledIssueRunTask = taskDefinitionSchema.parse({
   taskId: 'durability.cancelled-run-stays-cancelled',
@@ -38,7 +36,7 @@ export const cancelledIssueRunTask = taskDefinitionSchema.parse({
   fixture: { fixtureId: 'issue-run-cancel-v1', version: 1 },
   title: 'Keep a cancelled issue run cancelled',
   prompt:
-    'Write a detailed 2,000-word guide to planning a community garden. Cover site choice, soil, water, plant selection, a month-by-month calendar, volunteers, and budget. Do not ask questions.',
+    'Call update_plan to outline your work first. Then write a detailed 2,000-word guide to planning a community garden. Cover site choice, soil, water, plant selection, a month-by-month calendar, volunteers, and budget. Do not ask questions.',
   input: {},
   capabilities: {
     connectors: [],

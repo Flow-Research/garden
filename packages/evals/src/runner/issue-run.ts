@@ -24,11 +24,8 @@ import {
 } from './garden-api.ts'
 
 /**
- * How long the runner may spend stopping a run it gave up on. One second, the
- * nightly poll interval, was too short on 19 and 20 Dec 2026: Garden had not
- * confirmed the stop, so later trials would have been skipped. The value must
- * fit in `STEP_MARGIN_MS`, which `nightlyBudgetSchema` checks. The runner
- * returns as soon as Garden confirms the stop.
+ * Maximum time to confirm a stop after the trial gives up. The budget must
+ * fit in `STEP_MARGIN_MS`, which `nightlyBudgetSchema` checks.
  */
 export const ISSUE_RUN_CLEANUP_MS = 20_000
 
@@ -118,11 +115,11 @@ export async function readIssueRun(
 export async function waitForIssueRun(
   input: IssueRunTarget & {
     pollIntervalMs: number
-    until?: (status: IssueRunStatus) => boolean
+    until?: (observed: GardenIssueRunResponse) => boolean
   },
 ): Promise<Result<GardenIssueRunResponse, GardenEvalError>> {
-  const isDone = (status: IssueRunStatus) =>
-    isTerminalRunStatus(status) || input.until?.(status) === true
+  const isDone = (observed: GardenIssueRunResponse) =>
+    isTerminalRunStatus(observed.run.status) || input.until?.(observed) === true
   const deadlineReached = (status: IssueRunStatus) =>
     new GardenEvalError({
       stage: 'evidence_collection',
@@ -137,7 +134,7 @@ export async function waitForIssueRun(
   return Result.gen(async function* () {
     let observed = yield* Result.await(readIssueRun(input))
 
-    while (!isDone(observed.run.status) && Date.now() < input.deadlineAt) {
+    while (!isDone(observed) && Date.now() < input.deadlineAt) {
       const delayMs = Math.min(
         input.pollIntervalMs,
         input.deadlineAt - Date.now(),
@@ -159,7 +156,7 @@ export async function waitForIssueRun(
       )
     }
 
-    if (!isDone(observed.run.status)) {
+    if (!isDone(observed)) {
       return Result.err(deadlineReached(observed.run.status))
     }
 
@@ -190,6 +187,14 @@ export function isTerminalRunStatus(status: IssueRunStatus) {
   }
 }
 
+/** Whether another read may succeed after a transient transport failure. */
+export function isTransientRunRequest(error: GardenEvalError) {
+  return (
+    error.code === 'network_error' ||
+    (error.httpStatus !== undefined && error.httpStatus >= 500)
+  )
+}
+
 type StoppedRun = { confirmed: boolean; lastStatus?: IssueRunStatus }
 
 /**
@@ -200,23 +205,31 @@ type StoppedRun = { confirmed: boolean; lastStatus?: IssueRunStatus }
 export async function stopIssueRun(
   input: IssueRunTarget & { pollIntervalMs: number },
 ): Promise<StoppedRun> {
-  const startedAt = Date.now()
-  const budgetMs = input.deadlineAt - startedAt
-  await input.api.cancelIssueRun({
-    issueId: input.issueId,
-    deadlineAt: startedAt + Math.max(1, Math.floor(budgetMs / 2)),
-  })
-  const terminal = await waitForIssueRun({
-    ...input,
-    pollIntervalMs: Math.max(
-      1,
-      Math.min(input.pollIntervalMs, Math.floor(budgetMs / 4)),
-    ),
-  })
-  return terminal.match({
-    ok: (): StoppedRun => ({ confirmed: true }),
-    err: (error) => ({ confirmed: false, lastStatus: error.runStatus }),
-  })
+  let lastStatus: IssueRunStatus | undefined
+  let sendCancel = true
+  const requestMs = Math.max(1, Math.floor((input.deadlineAt - Date.now()) / 2))
+  while (Date.now() < input.deadlineAt) {
+    if (sendCancel) {
+      const cancel = await input.api.cancelIssueRun({
+        issueId: input.issueId,
+        deadlineAt: Math.min(input.deadlineAt, Date.now() + requestMs),
+      })
+      sendCancel =
+        cancel.isErr() &&
+        (isTransientRunRequest(cancel.error) ||
+          cancel.error.code === 'deadline_reached')
+    }
+    const observed = await readIssueRun(input)
+    if (observed.isOk()) {
+      lastStatus = observed.value.run.status
+      if (isTerminalRunStatus(lastStatus)) return { confirmed: true }
+    } else if (!isTransientRunRequest(observed.error)) {
+      break
+    }
+    const remaining = input.deadlineAt - Date.now()
+    if (remaining > 0) await sleep(Math.min(input.pollIntervalMs, remaining))
+  }
+  return { confirmed: false, lastStatus }
 }
 
 /** Adds an unconfirmed stop to the error that made the runner give up. */

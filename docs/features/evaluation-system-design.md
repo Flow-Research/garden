@@ -433,7 +433,8 @@ It then releases the simulated connector. The run must stay `cancelled`. A late
 provider result must not replace the terminal state or create a work product.
 
 `durability.cancelled-run-stays-cancelled` covers the part that needs no connector
-simulator. The runner waits until the run is `running`, cancels it through
+simulator. The runner waits for a tool-start event on a running issue to confirm
+that the model has begun work. It reserves time for cancellation, cancels through
 `POST /api/issues/$id/cancel`, and keeps reading it for 30 seconds after it ends
 `cancelled`. The run's `cancel_requested_at` proves that Garden recorded the request.
 
@@ -444,7 +445,7 @@ simulator. The runner waits until the run is `running`, cancels it through
 | Garden recorded the cancel, but the run ends another way or is live at the deadline | `failed` |
 | The run ends, or never works, before the cancel is recorded | `invalid` |
 | The run ends `cancelled` too late to watch for 30 seconds | `invalid` |
-| The run cannot be read | `invalid` |
+| The final observation cannot be read, or a read identifies the wrong run | `invalid` |
 
 A late tool result after the cancel is not covered yet. It needs the connector simulator.
 

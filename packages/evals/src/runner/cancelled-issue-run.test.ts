@@ -41,6 +41,7 @@ type Read = {
  */
 function trial(input: {
   before?: IssueRunStatus
+  beforeTool?: boolean
   after: Read[]
   cancelRecorded?: boolean
   cancelHttpStatus?: number
@@ -124,7 +125,10 @@ function trial(input: {
             created_at: date,
             updated_at: date,
           },
-          events: [],
+          events:
+            input.beforeTool === false
+              ? []
+              : [{ event_type: 'issue_run:tool_started' }],
           work_products: (read.products ?? []).map((updatedAt, index) => ({
             id: `00000000-0000-4000-8000-00000000010${index}`,
             run_id: runId,
@@ -261,7 +265,7 @@ it('is invalid when Garden did not record the cancel', async () => {
   assert.equal(error.code, 'cancel_not_recorded')
 })
 
-it('is invalid when the run cannot be read while it is watched', async () => {
+it('is invalid when the final observation remains unavailable', async () => {
   const error = await refused({
     stuck: true,
     after: [{ status: 'cancelled' }, { status: 'cancelled', httpStatus: 502 }],
@@ -269,6 +273,30 @@ it('is invalid when the run cannot be read while it is watched', async () => {
   assert.equal(error.code, 'http_error')
   assert.equal(error.cleanupUnconfirmed, true)
   assert.ok(error.message.length <= 300)
+})
+
+it('tolerates a temporary read failure while watching a cancelled run', async () => {
+  assert.equal(
+    (
+      await graded({
+        after: [
+          { status: 'cancelled' },
+          { status: 'cancelled', httpStatus: 502 },
+          { status: 'cancelled' },
+        ],
+      })
+    ).outcome,
+    'passed',
+  )
+})
+
+it('does not grade a running issue without evidence that the model started work', async () => {
+  const error = await refused({
+    stuck: true,
+    beforeTool: false,
+    after: [{ status: 'cancelled' }],
+  })
+  assert.equal(error.code, 'run_not_cancellable')
 })
 
 it('refuses a task made for another fixture before calling Garden', async () => {
