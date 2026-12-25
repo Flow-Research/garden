@@ -5,6 +5,7 @@ import {
   automationDetailResponseSchema,
   automationEnvelopeSchema,
   automationListResponseSchema,
+  automationRunDetailResponseSchema,
   automationRunListSchema,
   automationRunSchema,
   automationSchema,
@@ -16,6 +17,7 @@ import {
   type AutomationListResponse,
   type AutomationPriority,
   type AutomationRun,
+  type AutomationRunDetailResponse,
   type AutomationStatus,
   type AutomationTrigger,
 } from './automations-contract'
@@ -29,7 +31,9 @@ export type {
   AutomationPriority,
   AutomationRecentRun,
   AutomationRun,
+  AutomationRunDetailResponse,
   AutomationRunSource,
+  AutomationRunStep,
   AutomationRunStatus,
   AutomationStatus,
   AutomationTrigger,
@@ -200,6 +204,16 @@ export async function listAutomationRuns(
   return requestAutomation(
     `/api/automations/${id}/runs${suffix}`,
     automationRunListSchema,
+  )
+}
+
+export async function getAutomationRun(
+  automationId: string,
+  runId: string,
+): Promise<AutomationRunDetailResponse> {
+  return requestAutomation(
+    `/api/automations/${automationId}/runs/${runId}`,
+    automationRunDetailResponseSchema,
   )
 }
 
