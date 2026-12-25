@@ -2,6 +2,7 @@ import type { InboxItem } from '@garden/core/types'
 import type {
   MeetingApprovalDecision,
   MeetingApprovalReview,
+  MeetingApprovalSummary,
 } from '@/lib/server/validation/meeting-approval'
 import type { DecisionProposalReview } from '@/lib/server/validation/decision-proposal'
 import { getApiTransport } from './state'
@@ -154,6 +155,16 @@ export function resolvePermissionRequest(args: {
       body: JSON.stringify({ approved: args.approved }),
     },
   )
+}
+
+/** Titles for pending meeting sharing cards, read from the Brain per request. */
+export function listMeetingApprovalSummaries(
+  signal: AbortSignal,
+): Promise<MeetingApprovalSummary[]> {
+  return getApiTransport().request('/api/meetings/approvals/summaries', {
+    cache: 'no-store',
+    signal,
+  })
 }
 
 /** Loads private review content separately from persisted Inbox metadata. */

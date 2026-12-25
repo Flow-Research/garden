@@ -2,6 +2,8 @@ import { Archive, CalendarDays } from 'lucide-react'
 import { useActorName } from '@/lib/workspace/hooks'
 import type { InboxItem } from '@garden/core/types'
 import { cn } from '@garden/ui/lib/utils'
+import type { MeetingApprovalSummary } from '@/lib/server/validation/meeting-approval'
+import { meetingCardRow } from '../../meeting-card'
 
 function formatInboxDate(dateStr: string): string {
   const date = new Date(dateStr)
@@ -20,6 +22,7 @@ function formatInboxDate(dateStr: string): string {
 export function InboxListItemV2({
   item,
   eventCount,
+  meetingSummary,
   isSelected,
   onClick,
   onPreload,
@@ -27,6 +30,8 @@ export function InboxListItemV2({
 }: {
   item: InboxItem
   eventCount: number
+  /** Present once the meeting card's title has been read from the Brain. */
+  meetingSummary?: MeetingApprovalSummary | undefined
   isSelected: boolean
   onClick: () => void
   onPreload?: () => void
@@ -76,43 +81,46 @@ export function InboxListItemV2({
           </span>
         )}
 
-        <span className="block min-w-0">
-          <span className="block truncate text-[13px] font-semibold leading-5 text-foreground">
-            {actorName}
-          </span>
+        {item.type === 'meeting_approval' ? (
+          <MeetingCardText
+            row={meetingCardRow(meetingSummary, item.details?.meeting_at)}
+            unread={!item.read}
+          />
+        ) : (
+          <span className="block min-w-0">
+            <span className="block truncate text-[13px] font-semibold leading-5 text-foreground">
+              {actorName}
+            </span>
 
-          <span className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-muted-foreground">
-              {item.title}
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-muted-foreground">
+                {item.title}
+              </span>
+              {eventCount > 1 && (
+                <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {eventCount}
+                </span>
+              )}
             </span>
-            {eventCount > 1 && (
-              <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                {eventCount}
+            {item.type === 'brain_proposal' &&
+              item.details?.proposal_type === 'decision' && (
+                <span className="mt-1 block truncate text-[11px] text-muted-foreground">
+                  {item.details.publish_status === 'pending'
+                    ? 'Saving'
+                    : item.details.publish_status === 'failed'
+                      ? "Couldn't save"
+                      : 'Waiting'}
+                </span>
+              )}
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="mt-2 flex items-center gap-1.5 text-[11px] font-medium leading-4 text-foreground">
+                <CalendarDays className="size-3.5 text-muted-foreground" />
+                <span>{formatInboxDate(item.created_at)}</span>
               </span>
-            )}
-          </span>
-          {item.type === 'brain_proposal' &&
-            item.details?.proposal_type === 'decision' && (
-              <span className="mt-1 block truncate text-[11px] text-muted-foreground">
-                {item.details.publish_status === 'pending'
-                  ? 'Saving'
-                  : item.details.publish_status === 'failed'
-                    ? "Couldn't save"
-                    : 'Waiting'}
-              </span>
-            )}
-          <span className="flex min-w-0 items-center gap-2">
-            <span className="mt-2 flex items-center gap-1.5 text-[11px] font-medium leading-4 text-foreground">
-              <CalendarDays className="size-3.5 text-muted-foreground" />
-              <span>{formatInboxDate(item.created_at)}</span>
+              {!item.read && <NewBadge />}
             </span>
-            {!item.read && (
-              <span className="ml-auto rounded-full bg-background-success-secondary px-2 py-0.5 text-[11px] font-medium leading-4 text-text-success-on-success-secondary">
-                New
-              </span>
-            )}
           </span>
-        </span>
+        )}
       </button>
 
       {item.type !== 'meeting_approval' && (
@@ -127,5 +135,42 @@ export function InboxListItemV2({
         </button>
       )}
     </div>
+  )
+}
+
+function NewBadge() {
+  return (
+    <span className="ml-auto rounded-full bg-background-success-secondary px-2 py-0.5 text-[11px] font-medium leading-4 text-text-success-on-success-secondary">
+      New
+    </span>
+  )
+}
+
+/** A meeting card names its meeting and when it happened, not when the card arrived. */
+function MeetingCardText({
+  row,
+  unread,
+}: {
+  row: ReturnType<typeof meetingCardRow>
+  unread: boolean
+}) {
+  return (
+    <span className="block min-w-0">
+      <span className="line-clamp-2 break-words text-[13px] font-semibold leading-5 text-foreground">
+        {row.title}
+      </span>
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+          <CalendarDays className="size-3.5 shrink-0" />
+          <span className="truncate">{row.meta}</span>
+        </span>
+        {unread && <NewBadge />}
+      </span>
+      {row.small && (
+        <span className="mt-1.5 inline-flex rounded bg-background-warning-secondary px-1.5 py-0.5 text-[11px] font-medium leading-4 text-text-warning-on-warning-secondary">
+          Small meeting
+        </span>
+      )}
+    </span>
   )
 }

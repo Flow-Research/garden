@@ -28,6 +28,25 @@ export function inboxListOptions(wsId: string) {
   })
 }
 
+/**
+ * Meeting card titles live only in the Brain. They refresh with the list, and
+ * a failed read leaves the cards on their generic titles.
+ */
+export function meetingApprovalSummariesOptions(
+  wsId: string,
+  enabled: boolean,
+) {
+  return queryOptions({
+    queryKey: [...inboxKeys.all(wsId), 'meeting-approval-summaries'],
+    queryFn: ({ signal }) => api.listMeetingApprovalSummaries(signal),
+    enabled,
+    staleTime: INBOX_REFRESH_MS,
+    refetchInterval: INBOX_REFRESH_MS,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+}
+
 /** Reuse one reviewer’s preloaded copy only within the Inbox refresh window. */
 export function meetingApprovalOptions(item: InboxItem, approvalId: string) {
   return queryOptions({
