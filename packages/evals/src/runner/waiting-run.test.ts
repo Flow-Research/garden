@@ -198,6 +198,11 @@ async function invalidCode(after: AfterReply, before?: IssueRunStatus) {
   })
 }
 
+it('flags cleanup as unconfirmed when a second run may still be active', async () => {
+  const trial = await graded({ runs: 2 })
+  assert.equal(trial.cleanupUnconfirmed, true)
+})
+
 it('passes when one reply resumes the run once and the reply is used', async () => {
   const trial = await graded({})
   assert.equal(trial.outcome, 'passed')
