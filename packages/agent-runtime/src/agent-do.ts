@@ -53,7 +53,7 @@ import { Workspace as ShellWorkspace } from '@cloudflare/shell'
 import { createAITools } from '@cloudflare/computer/tools/ai-sdk'
 import { getSandbox, type Sandbox as SandboxDO } from '@cloudflare/sandbox'
 import { getPooledDb } from '@garden/db/runtime'
-import { and, asc, eq, or } from 'drizzle-orm'
+import { and, eq, or } from 'drizzle-orm'
 import { Result, TaggedError } from 'better-result'
 import { Effect, Layer, ManagedRuntime, Option, Schema, Stream } from 'effect'
 import { connectorRegistry } from '@garden/connectors'
@@ -66,7 +66,6 @@ import {
   type AgentPermissions,
 } from '@garden/core/agents/permissions'
 import type { RunFailure } from '@garden/core/runs/failure'
-import { formatRunFailure, parseRunFailure } from '@garden/core/runs/failure'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import * as schema from '@garden/db/schema'
 import {
@@ -2650,89 +2649,6 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     return result.match<RuntimePreparePayload>({
       ok: () => ({ ok: true }),
       err: (error) => ({ ok: false, error }),
-    })
-  }
-
-  @callable()
-  async loadMessages(): Promise<UIMessage[]> {
-    const messages = [...this.messages]
-    const issueMessages = await this.loadPrimaryIssueMessages()
-    if (issueMessages.length === 0) return messages
-
-    const issueMessageIds = new Set(issueMessages.map((message) => message.id))
-    return [
-      ...issueMessages,
-      ...messages.filter((message) => !issueMessageIds.has(message.id)),
-    ]
-  }
-
-  private async loadPrimaryIssueMessages(): Promise<UIMessage[]> {
-    const db = this.getDb()
-    const [thread] = await db
-      .select({ primaryIssueId: schema.chatThread.primaryIssueId })
-      .from(schema.chatThread)
-      .where(
-        or(
-          eq(schema.chatThread.id, this.name),
-          eq(schema.chatThread.runtimeKey, this.name),
-        ),
-      )
-      .limit(1)
-
-    if (!thread?.primaryIssueId) return []
-
-    const events = await db
-      .select({
-        id: schema.issueRunEvent.id,
-        eventType: schema.issueRunEvent.eventType,
-        message: schema.issueRunEvent.message,
-        payload: schema.issueRunEvent.payload,
-        stream: schema.issueRunEvent.stream,
-        createdAt: schema.issueRunEvent.createdAt,
-      })
-      .from(schema.issueRunEvent)
-      .where(eq(schema.issueRunEvent.issueId, thread.primaryIssueId))
-      .orderBy(
-        asc(schema.issueRunEvent.createdAt),
-        asc(schema.issueRunEvent.seq),
-      )
-
-    return events.flatMap((event) => {
-      const text =
-        event.eventType === 'issue_run:failed'
-          ? formatRunFailure(
-              parseRunFailure(event.payload).unwrapOr({ cause: 'unknown' }),
-            )
-          : event.message?.trim()
-      if (!text) return []
-      if (
-        event.eventType !== 'issue_run:started' &&
-        event.eventType !== 'issue_run:message' &&
-        event.eventType !== 'issue_run:tool_started' &&
-        event.eventType !== 'issue_run:tool_finished' &&
-        event.eventType !== 'issue_run:input_requested' &&
-        event.eventType !== 'issue_run:approval_requested' &&
-        event.eventType !== 'issue_run:work_product_created' &&
-        event.eventType !== 'issue_run:failed' &&
-        event.eventType !== 'issue_run:succeeded' &&
-        event.eventType !== 'issue_run:cancelled' &&
-        event.eventType !== 'issue_run:blocked'
-      ) {
-        return []
-      }
-
-      return [
-        {
-          id: `issue-run-event:${event.id}`,
-          role: event.stream === 'system' ? 'system' : 'assistant',
-          parts: [{ type: 'text' as const, text }],
-          metadata: {
-            createdAt: event.createdAt?.toISOString() ?? null,
-            eventType: event.eventType,
-            source: 'issue_run',
-          },
-        } satisfies UIMessage,
-      ]
     })
   }
 

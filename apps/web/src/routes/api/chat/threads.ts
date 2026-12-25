@@ -1,4 +1,5 @@
 import { and, desc, eq, isNull, sql } from 'drizzle-orm'
+import { teamIssueVisibilityCondition } from '@garden/db/team-issue-visibility'
 import { createFileRoute } from '@tanstack/react-router'
 import {
   createChatThreadBodySchema,
@@ -7,10 +8,13 @@ import {
 import { ensureAgentRow } from '@/lib/server/chat-agents'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { requireReturnedRow, schema } from '@/lib/server/db'
+import { requireIssueAccess } from '@/lib/server/issue-access'
+import { isWorkspaceManager } from '@/lib/server/team-access'
 import {
   badRequest,
   forbidden,
   requireSession,
+  requireWorkspaceAccess,
   resolveWorkspaceId,
   getWorkspaceIssuePrefix,
   toChatThread,
@@ -34,6 +38,8 @@ export const Route = createFileRoute('/api/chat/threads')({
           session.user.id,
         )
         if (!workspaceId) return Response.json([])
+        const access = await requireWorkspaceAccess(appContext, workspaceId)
+        if (access instanceof Response) return access
 
         const db = await appContext.db()
         const rows = await db
@@ -54,7 +60,14 @@ export const Route = createFileRoute('/api/chat/threads')({
           )
           .leftJoin(
             schema.issue,
-            eq(schema.issue.id, schema.chatThread.primaryIssueId),
+            and(
+              eq(schema.issue.id, schema.chatThread.primaryIssueId),
+              eq(schema.issue.workspaceId, schema.chatThread.workspaceId),
+              teamIssueVisibilityCondition({
+                viewerId: session.user.id,
+                manager: isWorkspaceManager(access.membership.role),
+              }),
+            ),
           )
           .where(
             and(
@@ -131,24 +144,21 @@ export const Route = createFileRoute('/api/chat/threads')({
           status: string | null
         } | null = null
         if (primaryIssueId) {
-          const [issue] = await db
-            .select({
-              id: schema.issue.id,
-              number: schema.issue.number,
-              title: schema.issue.title,
-              status: schema.issue.status,
-            })
-            .from(schema.issue)
-            .where(
-              and(
-                eq(schema.issue.id, primaryIssueId),
-                eq(schema.issue.workspaceId, workspaceId),
-              ),
-            )
-            .limit(1)
-
-          if (!issue) return forbidden('Issue access denied')
-          primaryIssue = issue
+          const issueAccess = await requireIssueAccess(
+            appContext,
+            primaryIssueId,
+          )
+          if (issueAccess instanceof Response) return issueAccess
+          const issue = issueAccess.issue
+          if (issue.workspaceId !== workspaceId) {
+            return forbidden('Issue access denied')
+          }
+          primaryIssue = {
+            id: issue.id,
+            number: issue.number,
+            title: issue.title,
+            status: issue.status,
+          }
         }
 
         let issueRuntimeAgentId: string | null = null

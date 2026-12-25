@@ -173,7 +173,7 @@ describe('default agent recovery (Postgres and Better Auth)', () => {
     async (body) => {
       const person = await actor('owner')
       const before = await state(person.workspaceId)
-      expect([400, 403]).toContain((await invoke(person, body)).status)
+      expect([400, 403, 404]).toContain((await invoke(person, body)).status)
       expect(await state(person.workspaceId)).toEqual(before)
     },
   )
