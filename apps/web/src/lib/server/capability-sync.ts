@@ -1,5 +1,5 @@
 import { Effect, Schema } from 'effect'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, ne, sql } from 'drizzle-orm'
 import { getConnectorById } from '@garden/connectors'
 import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
 import { isMcpConnector, isNativeConnector } from '@garden/connectors/sdk'
@@ -231,7 +231,9 @@ const loadWorkspaceAgentIds = Effect.fn('CapabilitySync.workspaceAgents')(
 /**
  * Tool disappearance or integration removal revokes workspace-local grants
  * and expires unresolved requests, while capability rows, resolved requests,
- * and audit history stay intact for provenance (#600).
+ * and audit history stay intact for provenance (#600). An `ask` grant is a
+ * restriction, not access, so it stays: without it the tool would return under
+ * its risk default, which can be looser.
  */
 const revokeStaleCapabilityAccess = Effect.fn(
   'CapabilitySync.revokeStaleAccess',
@@ -258,6 +260,7 @@ const revokeStaleCapabilityAccess = Effect.fn(
           and(
             inArray(schema.permissionGrant.capabilityId, staleCapabilityIds),
             inArray(schema.permissionGrant.agentId, workspaceAgentIds),
+            ne(schema.permissionGrant.trustLevel, 'ask'),
           ),
         )
       await db
@@ -284,9 +287,9 @@ const revokeStaleCapabilityAccess = Effect.fn(
 
 /**
  * Disconnecting or deleting a connection takes that connector's tools away, so
- * every workspace grant for its capabilities is revoked and pending requests
- * expire. Capability rows stay: resolved requests and tool-call audit rows keep
- * pointing at them (#600).
+ * every workspace grant that lets its capabilities run is revoked and pending
+ * requests expire. Capability rows stay: resolved requests and tool-call audit
+ * rows keep pointing at them (#600).
  */
 export const revokeConnectorCapabilityAccess = Effect.fn(
   'CapabilitySync.revokeConnectorAccess',

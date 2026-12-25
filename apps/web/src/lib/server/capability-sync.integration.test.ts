@@ -249,14 +249,14 @@ it('scopes personal connection revocation to the owning member agent', async () 
       id: randomUUID(),
       agentId: first.agentId,
       capabilityId,
-      trustLevel: 'ask',
+      trustLevel: 'allow',
       grantedBy: owner,
     },
     {
       id: randomUUID(),
       agentId: otherAgentId,
       capabilityId,
-      trustLevel: 'ask',
+      trustLevel: 'allow',
       grantedBy: otherOwner,
     },
   ])
@@ -285,4 +285,41 @@ it('scopes personal connection revocation to the owning member agent', async () 
     .from(schema.permissionRequest)
     .where(eq(schema.permissionRequest.id, pendingRequestId))
   expect(otherRequest?.expiresAt).toBeNull()
+})
+
+it('keeps an ask grant when a connection is removed', async () => {
+  const userId = randomUUID()
+  await testDb.db
+    .insert(schema.user)
+    .values({ id: userId, email: `${userId}@example.test` })
+  const workspace = await seedWorkspace(userId, 'Restricted workspace')
+  const capabilityId = randomUUID()
+  await testDb.db.insert(schema.capability).values({
+    id: capabilityId,
+    connectorType: 'gmail',
+    name: 'gmail.users.drafts.update',
+    riskClass: 'write',
+  })
+  await testDb.db.insert(schema.permissionGrant).values({
+    id: randomUUID(),
+    agentId: workspace.agentId,
+    capabilityId,
+    trustLevel: 'ask',
+    grantedBy: userId,
+  })
+
+  await Effect.runPromise(
+    revokeConnectorCapabilityAccess({
+      connectorId: 'google_gmail',
+      workspaceId: workspace.workspaceId,
+      ownerUserId: userId,
+    }),
+  )
+
+  // Without the row, a write tool falls back to its `allow` default.
+  const grants = await testDb.db
+    .select({ trustLevel: schema.permissionGrant.trustLevel })
+    .from(schema.permissionGrant)
+    .where(eq(schema.permissionGrant.capabilityId, capabilityId))
+  expect(grants).toEqual([{ trustLevel: 'ask' }])
 })
