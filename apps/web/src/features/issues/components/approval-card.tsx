@@ -135,12 +135,12 @@ export function ApprovalCard({
 
 // ─── Convenience wrapper for connector-write previews ────────────────────────
 //
-// Default body shape: a 3-line clamp of markdown text. Most callers want this;
-// callers needing richer rendering pass their own `body` to ApprovalCard
-// directly.
+// Default body shape: plain text. Most callers want this; callers needing
+// richer rendering pass their own `body` to ApprovalCard directly.
 
+/** Shows the whole text: a hidden tool name would be approved unseen. */
 export function ConnectorWriteBody({ text }: { text: string }) {
-  return <div className="line-clamp-3">{text}</div>
+  return <div className="break-words">{text}</div>
 }
 
 // ─── Convenience wrapper for agent-proposal previews ─────────────────────────

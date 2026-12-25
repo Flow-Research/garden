@@ -32,6 +32,22 @@ export default defineConnector({
       riskClass: 'read',
       requiredScopes: [calendarReadonlyScope],
     },
+    'calendar.calendarList.list': {
+      riskClass: 'read',
+      requiredScopes: [calendarReadonlyScope],
+    },
+    'calendar.calendarList.get': {
+      riskClass: 'read',
+      requiredScopes: [calendarReadonlyScope],
+    },
+    'calendar.freebusy.query': {
+      riskClass: 'read',
+      requiredScopes: [calendarReadonlyScope],
+    },
+    'calendar.events.instances': {
+      riskClass: 'read',
+      requiredScopes: [calendarReadonlyScope],
+    },
     'calendar.events.list': {
       riskClass: 'read',
       requiredScopes: [calendarReadonlyScope],

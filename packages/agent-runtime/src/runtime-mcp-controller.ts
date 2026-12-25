@@ -299,6 +299,16 @@ export const EXECUTOR_TOOL_KEY_PREFIX = buildMcpAiToolKey(
 )
 
 /**
+ * The shared capability row for Executor's own tools and for integrations that
+ * Garden has no connector for. Their names stay in the workspace's own request
+ * and never enter the global catalogue.
+ */
+const UNCLASSIFIED_EXECUTOR_TOOL = {
+  connectorId: EXECUTOR_MCP_SERVER_ID,
+  toolName: 'unclassified_tool',
+}
+
+/**
  * Approval context shown in the Inbox. When several Teams' rules require the
  * same approval, the context names every Team whose policy held the call.
  */
@@ -1365,15 +1375,29 @@ export class RuntimeMcpController {
       riskClass: string
     }) => boolean
   }) {
-    const refs = extractExecutorToolRefsFromInput(args.toolArgs)
+    const unclassifiedTools = new Set(
+      extractExecutorSystemToolsFromInput(args.toolArgs),
+    )
+    const connectorTools: Array<{ connectorId: string; toolName: string }> = []
+    for (const ref of extractExecutorToolRefsFromInput(args.toolArgs)) {
+      const connector = getConnectorByExecutorSlug(ref.executorSlug)
+      if (connector) {
+        connectorTools.push({ connectorId: connector.id, toolName: ref.tool })
+      } else {
+        unclassifiedTools.add(`${ref.executorSlug}.${ref.tool}`)
+      }
+    }
+
     let needsApproval = false
-    for (const path of extractExecutorSystemToolsFromInput(args.toolArgs)) {
+    if (unclassifiedTools.size > 0) {
+      // These tools share one capability row, and a call is decided per
+      // capability. One request therefore has to name every one of them, or a
+      // person would approve tools the card does not show.
       const approvalResult = await this.ensureConnectorToolNeedsApproval({
-        connectorId: 'executor',
-        toolName: path.replace(/^executor\./, ''),
+        ...UNCLASSIFIED_EXECUTOR_TOOL,
+        toolLabel: [...unclassifiedTools].join(', '),
         toolCallId: args.toolCallId,
         toolArgs: args.toolArgs,
-        forceApproval: true,
       })
       if (approvalResult.isErr()) {
         throw approvalResult.error
@@ -1382,13 +1406,9 @@ export class RuntimeMcpController {
         needsApproval = true
       }
     }
-    for (const ref of refs) {
-      // Registered connectors resolve through the registry; unregistered
-      // Executor slugs fall back to capability.connector_type = slug.
-      const connector = getConnectorByExecutorSlug(ref.executorSlug)
+    for (const connectorTool of connectorTools) {
       const approvalResult = await this.ensureConnectorToolNeedsApproval({
-        connectorId: connector?.id ?? ref.executorSlug,
-        toolName: ref.tool,
+        ...connectorTool,
         toolCallId: args.toolCallId,
         toolArgs: args.toolArgs,
         shouldAutoApprove: args.shouldAutoApprove,
@@ -1406,14 +1426,10 @@ export class RuntimeMcpController {
   private async ensureConnectorToolNeedsApproval(args: {
     connectorId: string
     toolName: string
+    /** What the approver reads, when the decision covers more than this tool. */
+    toolLabel?: string
     toolCallId: string
     toolArgs: unknown
-    /**
-     * Skips the team auto-approval override and any stored grant. Used for
-     * calls whose tool cannot be classified, where no existing decision can
-     * make execution safe.
-     */
-    forceApproval?: boolean
     shouldAutoApprove?: (input: {
       connectorId: string
       toolName: string
@@ -1423,6 +1439,7 @@ export class RuntimeMcpController {
     const identityResult = await this.resolveRuntimeIdentity()
     if (identityResult.isErr()) return identityResult
 
+    const toolLabel = args.toolLabel ?? `${args.connectorId}.${args.toolName}`
     const db = this.getDb()
     const capabilityResult = await Result.tryPromise({
       try: async () =>
@@ -1451,23 +1468,12 @@ export class RuntimeMcpController {
     if (capabilityResult.isErr()) return capabilityResult
 
     let capability = capabilityResult.value[0]
-    // A capability row created at call time is unclassified, so no stored
-    // grant or auto-approval may clear it. Keep forcing approval for this call
-    // even after the row exists.
-    const capabilityWasMissing = capability === undefined
-    const isUnregisteredConnector =
-      getConnectorById(args.connectorId) === undefined
-    const registeredRiskClass = getConnectorById(args.connectorId)?.tools[
-      args.toolName
-    ]?.riskClass
-    const capabilityKey = isUnregisteredConnector
-      ? { connectorType: 'executor', name: 'unclassified_tool' }
-      : { connectorType: args.connectorId, name: args.toolName }
+    const connector = getConnectorById(args.connectorId)
+    const registeredRiskClass = connector?.tools[args.toolName]?.riskClass
     if (!capability) {
-      // Missing capability row at call time: lazily record it as destructive
-      // and continue through the normal approval workflow so the pending
-      // request and inbox entry exist. Covers tools added after install or a
-      // sync that has not run yet.
+      // Sync has not recorded this tool yet. Garden's registry already vouches
+      // for a listed read. Anything else is recorded as destructive, so it asks
+      // until sync classifies it.
       runtimeMcpLogger.warn('mcp.executor_tool_call.missing_capability', {
         agentName: this.host.name,
         connectorId: args.connectorId,
@@ -1480,9 +1486,10 @@ export class RuntimeMcpController {
             .insert(schema.capability)
             .values({
               id: crypto.randomUUID(),
-              connectorType: capabilityKey.connectorType,
-              name: capabilityKey.name,
-              riskClass: 'destructive',
+              connectorType: args.connectorId,
+              name: args.toolName,
+              riskClass:
+                registeredRiskClass === 'read' ? 'read' : 'destructive',
               schemaHash: '',
               requiredScopes: [],
             })
@@ -1495,11 +1502,8 @@ export class RuntimeMcpController {
             .from(schema.capability)
             .where(
               and(
-                eq(
-                  schema.capability.connectorType,
-                  capabilityKey.connectorType,
-                ),
-                eq(schema.capability.name, capabilityKey.name),
+                eq(schema.capability.connectorType, args.connectorId),
+                eq(schema.capability.name, args.toolName),
               ),
             )
             .limit(1)
@@ -1554,14 +1558,9 @@ export class RuntimeMcpController {
       registeredRiskClass !== undefined &&
       (capability.riskClass === registeredRiskClass ||
         (registeredRiskClass === 'read' && capability.riskClass === 'write'))
-    const forceApproval =
-      args.forceApproval === true ||
-      capabilityWasMissing ||
-      isUnregisteredConnector ||
-      !hasSyncedRisk
 
     if (
-      !forceApproval &&
+      hasSyncedRisk &&
       !teamApproval &&
       args.shouldAutoApprove?.({
         connectorId: args.connectorId,
@@ -1626,7 +1625,7 @@ export class RuntimeMcpController {
       return Result.err(
         new RuntimeMcpError({
           code: 'permission_denied',
-          message: `Permission denied for ${args.connectorId}.${args.toolName} (tool call ${args.toolCallId}). The user denied this call; do not retry it.`,
+          message: `Permission denied for ${toolLabel} (tool call ${args.toolCallId}). The user denied this call; do not retry it.`,
         }),
       )
     }
@@ -1681,12 +1680,25 @@ export class RuntimeMcpController {
     })
     if (connectionGrantResult.isErr()) return connectionGrantResult
 
+    const toolTrust = grantResult.value[0]?.trustLevel
     const { trust: trustLevel } = resolveEffectiveTrust({
-      toolTrust: grantResult.value[0]?.trustLevel,
+      toolTrust,
       connectionTrust: connectionGrantResult.value[0]?.trustLevel,
       riskClass: capability.riskClass,
     })
-    if (!forceApproval && trustLevel !== 'ask' && !teamApproval) {
+    // A connector tool the registry does not list is stored as destructive,
+    // whose default grant is `ask`, and a risk rise resets looser grants. A
+    // looser tool grant on such a row is therefore a person's own choice.
+    const isTrustedByPerson =
+      connector !== undefined &&
+      registeredRiskClass === undefined &&
+      capability.riskClass === 'destructive' &&
+      toolTrust !== undefined
+    if (
+      (hasSyncedRisk || isTrustedByPerson) &&
+      trustLevel !== 'ask' &&
+      !teamApproval
+    ) {
       return Result.ok(false)
     }
 
@@ -1740,7 +1752,7 @@ export class RuntimeMcpController {
             : (teamApproval?.team.teamId ?? null)) &&
         request.context ===
           permissionRequestContext(
-            `${args.connectorId}.${args.toolName}`,
+            toolLabel,
             teamApproval ? [teamApproval.team, ...teamApproval.otherTeams] : [],
           ) &&
         Date.now() - request.resolvedAt.getTime() <=
@@ -1774,7 +1786,7 @@ export class RuntimeMcpController {
           capabilityId: capability.id,
           runId: safeRunId,
           context: permissionRequestContext(
-            `${args.connectorId}.${args.toolName}`,
+            toolLabel,
             teamApproval ? [teamApproval.team, ...teamApproval.otherTeams] : [],
           ),
           teamId: teamApproval?.otherTeams.length

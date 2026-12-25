@@ -572,7 +572,8 @@ export async function upsertPermissionRequestInbox(args: {
         issueId: row.request.issueId,
         issueStatus: row.issue?.status ?? null,
         title: `Approval needed${titleSuffix}`,
-        body: truncate(row.request.context),
+        // Names every tool the approval covers, so it is never cut.
+        body: row.request.context,
         actorType: 'agent',
         actorId: row.request.agentId,
         details: {

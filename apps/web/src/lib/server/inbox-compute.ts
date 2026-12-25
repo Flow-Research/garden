@@ -251,7 +251,11 @@ function buildApprovalSource(
     severity: 'action_required',
     issueId: issue?.id ?? null,
     title: `Approval needed${titleSuffix}`,
-    body: truncate(request.body),
+    // A connector approval names every tool it covers, so it is never cut.
+    body:
+      request.kind === 'connector_write'
+        ? request.body
+        : truncate(request.body),
     issueStatus: issue ? pickIssueStatus(issue.status) : null,
     ...actorFromAgentId(request.agentId),
     activityAt,
