@@ -7,7 +7,7 @@ import {
 } from '@tanstack/react-query'
 import { Result } from 'better-result'
 import { toast } from 'sonner'
-import { api } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
 import { inboxKeys } from '@/lib/inbox/queries'
 import { brainFileKeys, brainFolderKeys } from '@/features/brain/queries'
 import { issueKeys, CLOSED_PAGE_SIZE } from './queries'
@@ -820,6 +820,14 @@ export function useResolvePermissionRequest(issueId: string | null) {
     mutationFn: (vars: { id: string; approved: boolean }) =>
       api.resolvePermissionRequest(vars),
     onSuccess: invalidate,
-    onError: () => toast.error('Failed to resolve approval'),
+    onError: (error) => {
+      // 404 and 409 mean nobody can decide this request any more, so refresh
+      // to drop its card.
+      const isClosed =
+        error instanceof ApiError &&
+        (error.status === 404 || error.status === 409)
+      if (isClosed) invalidate()
+      toast.error(isClosed ? error.message : 'Failed to resolve approval')
+    },
   })
 }
