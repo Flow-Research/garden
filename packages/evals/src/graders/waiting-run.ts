@@ -8,6 +8,7 @@ import {
 } from '../index.ts'
 import {
   createWaitingRunEvidence,
+  distinctResumeEvents,
   isReplyEvent,
   isResumeEvent,
   type WaitingRunObservation,
@@ -43,7 +44,7 @@ export function gradeWaitingRun(input: {
   issueRunIds: string[]
 }): Result<TrialReport, GardenEvalError> {
   const { run, events, workProducts } = input.observation
-  const resumes = events.filter(isResumeEvent)
+  const resumes = distinctResumeEvents(events)
   const reply = events.find((event) => isReplyEvent(event, input.commentId))
   const invalidEvidence = (code: string, message: string) =>
     Result.err(

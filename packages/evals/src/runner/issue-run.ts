@@ -176,11 +176,7 @@ export function isTerminalRunStatus(status: IssueRunStatus) {
  */
 export async function stopIssueRun(
   input: IssueRunTarget & { pollIntervalMs: number },
-): Promise<{
-  confirmed: boolean
-  lastStatus?: IssueRunStatus
-  identityError?: GardenEvalError
-}> {
+): Promise<Result<void, GardenEvalError>> {
   const startedAt = Date.now()
   const budgetMs = input.deadlineAt - startedAt
   await input.api.cancelIssueRun({
@@ -194,16 +190,7 @@ export async function stopIssueRun(
       Math.min(input.pollIntervalMs, Math.floor(budgetMs / 4)),
     ),
   })
-  return terminal.isOk()
-    ? { confirmed: true }
-    : {
-        confirmed: false,
-        lastStatus: terminal.error.runStatus,
-        identityError:
-          terminal.error.code === 'identity_mismatch'
-            ? terminal.error
-            : undefined,
-      }
+  return terminal.map(() => undefined)
 }
 
 /** Adds an unconfirmed stop to the error that made the runner give up. */
@@ -395,13 +382,15 @@ export async function runIssueRunTask(input: {
         api: started.cleanupApi,
         deadlineAt: Date.now() + target.pollIntervalMs,
       })
-      if (!stopped.confirmed)
+      if (stopped.isErr()) {
+        const error = stopped.error
         return Result.err(
-          withUnconfirmedStop(stopped.identityError ?? observedResult.error, {
-            ...target,
-            lastStatus: stopped.lastStatus,
-          }),
+          withUnconfirmedStop(
+            error.code === 'identity_mismatch' ? error : observedResult.error,
+            { ...target, lastStatus: error.runStatus },
+          ),
         )
+      }
     }
     const observed = yield* observedResult
     const evidence = createIssueRunEvidence({

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { it } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { waitingRunTask } from '../examples/waiting-run-task.ts'
 import type { IssueRunStatus } from '../index.ts'
 import { createTrialIdentity } from './issue-run.ts'
@@ -31,7 +32,7 @@ const replied: Event = {
 const resumed: Event = {
   type: 'issue_run:message',
   message: 'Run resumed',
-  payload: { trigger: 'resume' },
+  payload: { trigger: 'resume', turn: 2 },
 }
 
 /** What Garden reports once the reply is posted. Defaults to a healthy run. */
@@ -46,6 +47,8 @@ type AfterReply = {
   ignoresCancel?: boolean
   /** The second read after the reply never answers. */
   hangs?: boolean
+  readDelayMs?: number
+  cancelDelayMs?: number
 }
 
 async function runTrial(
@@ -67,6 +70,7 @@ async function runTrial(
       agentId,
       deadlineMs: 600,
       pollIntervalMs: 60,
+      cleanupMs: 250,
       sessionCookie: 'session=synthetic',
       fetch: async (url, init) => {
         const path = new URL(String(url)).pathname
@@ -108,6 +112,10 @@ async function runTrial(
           return Response.json({ id: commentId }, { status: 201 })
         }
         if (path === `/api/issues/${issueId}/cancel`) {
+          if (after.cancelDelayMs)
+            await sleep(after.cancelDelayMs, undefined, {
+              signal: init?.signal ?? undefined,
+            })
           cancelled = !after.ignoresCancel
           return Response.json({ ok: true })
         }
@@ -121,6 +129,10 @@ async function runTrial(
               clearTimeout(hold)
               reject(init.signal?.reason)
             })
+          })
+        if (after.readDelayMs && !cancelled && readsAfterReply > 1)
+          await sleep(after.readDelayMs, undefined, {
+            signal: init?.signal ?? undefined,
           })
         const status = cancelled
           ? 'cancelled'
@@ -218,6 +230,47 @@ it('passes when one reply resumes the run once and the reply is used', async () 
   assert.ok(!stored.includes('What is the launch code?'))
 })
 
+it('counts multiple resume events from one Workflow turn once', async () => {
+  const trial = await graded({
+    events: [queued, asked, replied, resumed, resumed],
+  })
+  assert.equal(trial.outcome, 'passed')
+})
+
+it('still grades a single resume recorded before turn numbers were added', async () => {
+  const trial = await graded({
+    events: [
+      queued,
+      asked,
+      replied,
+      { ...resumed, payload: { trigger: 'resume' } },
+    ],
+  })
+  assert.equal(trial.outcome, 'passed')
+})
+
+it('gets fresh evidence when a slow status read needs the final read budget', async () => {
+  const trial = await graded({
+    status: 'waiting_for_input',
+    events: [queued, asked, replied],
+    readDelayMs: 50,
+  })
+  assert.equal(trial.outcome, 'failed')
+  assert.ok(trial.failedChecks.includes('resumed-once'))
+  assert.equal(trial.cleanupUnconfirmed, false)
+})
+
+it('confirms a cancellation that takes longer than one poll interval', async () => {
+  const trial = await graded({
+    status: 'waiting_for_input',
+    events: [queued, asked, replied],
+    cancelDelayMs: 90,
+  })
+  assert.equal(trial.outcome, 'failed')
+  assert.equal(trial.cancelled, true)
+  assert.equal(trial.cleanupUnconfirmed, false)
+})
+
 it('fails and stops a run that still waits after the reply', async () => {
   const trial = await graded({
     status: 'waiting_for_input',
@@ -242,7 +295,15 @@ it('keeps the failed verdict when a stuck run does not stop', async () => {
 const failures: Array<[string, AfterReply, string[]]> = [
   [
     'the run resumes twice',
-    { events: [queued, asked, replied, resumed, resumed] },
+    {
+      events: [
+        queued,
+        asked,
+        replied,
+        resumed,
+        { ...resumed, payload: { turn: 3 } },
+      ],
+    },
     ['resumed-once'],
   ],
   [

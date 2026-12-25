@@ -1424,6 +1424,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
 
   protected async markRunResumed(
     loaded: LoadedTurnContext,
+    turn: number,
   ): Promise<ResultValue<void, RunSubAgentError>> {
     const now = new Date()
     const result = await Result.tryPromise({
@@ -1444,7 +1445,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       eventType: 'issue_run:message',
       stream: 'system',
       message: 'Run resumed',
-      payload: { trigger: this.currentTriggerReason || 'resume' },
+      payload: { trigger: this.currentTriggerReason || 'resume', turn },
     })
     if (eventResult.isErr()) {
       return Result.err(
