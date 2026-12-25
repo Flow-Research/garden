@@ -12,9 +12,9 @@ A chat thread is a conversation between you and one agent. Its metadata lives in
 
 The server creates every chat ID, because the ID also names the facet that stores the messages. `POST /api/chat/threads` refuses an ID from the caller, and database constraints refuse a key other than the chat's own ID (`chat_thread_runtime_key_is_id`) and a chat that takes its issue's ID (`chat_thread_id_is_not_issue_id`). Before it opens a facet, the Worker looks up that exact ID and checks its owner. The turn then uses the same owner's identity, Team policy, issue access and connectors.
 
-Several members can each have a chat about the same issue with the same agent. Their messages, files and tools stay separate. Opening a chat for an issue again returns your existing one, even if you archived it. The web app opens a chat it already has in its cache without waiting for the server.
+Several members can each have a chat about the same issue with the same agent. Their messages, files and tools stay separate. Opening a chat for an issue again with the same agent returns your existing one, even if you archived it. If the issue has moved to another agent, you get a new chat with that agent, and the earlier chat stays in your list. A chat never changes agent, because its messages live under that agent's `AgentDO`. The web app opens a chat it already has in its cache without waiting for the server. It then refreshes the list, and replaces the chat if you deleted it in another window.
 
-Migration `0089_chat_runtime_isolation` gave every older issue chat an empty facet, because the old ones could hold several members' messages. The chats and their issue links remain. Chats that used the issue ID as their own ID got a new one, so old links to them no longer open.
+Migration `0089_chat_runtime_isolation` gave every older issue chat an empty facet, because the old ones could hold several members' messages. The chats and their issue links remain. Chats that used the issue ID as their own ID got a new one, so old links to them no longer open. The [decision record](../../decisions/2026-12-chat-runtime-isolation.md) explains the choice and what to check after the deploy.
 
 ## The router decides which chat is visible
 

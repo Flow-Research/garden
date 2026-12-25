@@ -18,3 +18,8 @@ issue assigned to an agent that both can see.
    chat opens with its messages.
 8. As member A, delete the chat, then select **Open in chat**. An empty chat
    opens, and member B's chat is unchanged.
+9. As member A, open the issue in one window and delete the chat in another.
+   In the first window, select **Open in chat**. A new empty chat replaces the
+   deleted one.
+10. Assign the issue to another agent and let it run once. As member A, select
+    **Open in chat**. A new chat opens, and the earlier chat keeps its messages.
