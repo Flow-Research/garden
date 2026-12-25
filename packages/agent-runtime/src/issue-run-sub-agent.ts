@@ -7,7 +7,10 @@ import {
   isTransientBrainAuthorityFailure,
 } from './brain-run-authority'
 import { ensureIssueBrainAudience } from './issue-brain-audience'
-import { issueIdFromFacetName } from './issue-agent-context'
+import {
+  issueIdFromFacetName,
+  loadContextChildIssues,
+} from './issue-agent-context'
 import type {
   ChatResponseResult,
   ToolCallContext,
@@ -989,18 +992,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
             .from(schema.issueSourceBinding)
             .where(eq(schema.issueSourceBinding.issueId, runRow.issue.id))
             .orderBy(desc(schema.issueSourceBinding.updatedAt)),
-          db
-            .select({
-              id: schema.issue.id,
-              number: schema.issue.number,
-              title: schema.issue.title,
-              status: schema.issue.status,
-              assigneeType: schema.issue.assigneeType,
-              assigneeId: schema.issue.assigneeId,
-            })
-            .from(schema.issue)
-            .where(eq(schema.issue.parentId, runRow.issue.id))
-            .orderBy(asc(schema.issue.number)),
+          loadContextChildIssues(db, runRow.issue),
           db
             .select({
               id: schema.agent.id,
