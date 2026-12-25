@@ -10,10 +10,17 @@ const nav = vi.hoisted(() => ({ openChatSession: vi.fn() }))
 vi.mock('@/features/navigation/use-surface-navigation', () => ({
   useSurfaceNavigation: () => nav,
 }))
-const api = vi.hoisted(() => ({ openChatForIssue: vi.fn() }))
+const api = vi.hoisted(() => ({
+  listChatThreads: vi.fn(),
+  openChatForIssue: vi.fn(),
+}))
 vi.mock('@/lib/api', async (importActual) => ({
   ...(await importActual<Record<string, unknown>>()),
   api,
+}))
+const tabs = vi.hoisted(() => ({ closeTab: vi.fn() }))
+vi.mock('@garden/app-state/surface-tabs', () => ({
+  useSurfaceTabsStore: { getState: () => tabs },
 }))
 const toast = vi.hoisted(() => ({ error: vi.fn() }))
 vi.mock('sonner', () => ({ toast }))
@@ -57,8 +64,9 @@ function setup(cached?: AgentChatSession[]) {
 describe('useOpenIssueChat', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('opens the server-created chat, then reuses it without a request', async () => {
+  it('opens the server-created chat, then reuses it without waiting', async () => {
     api.openChatForIssue.mockResolvedValue(SESSION)
+    api.listChatThreads.mockResolvedValue([SESSION])
     const { queryClient, open } = setup()
 
     open()
@@ -78,18 +86,54 @@ describe('useOpenIssueChat', () => {
 
     open()
     expect(nav.openChatSession).toHaveBeenCalledTimes(2)
+    await act(async () => {})
+    expect(api.listChatThreads).toHaveBeenCalledTimes(1)
     expect(api.openChatForIssue).toHaveBeenCalledTimes(1)
   })
 
+  it('replaces a cached chat that was deleted in another window', async () => {
+    const replacement = { ...SESSION, id: 'chat-2', runtime_key: 'chat-2' }
+    api.listChatThreads.mockResolvedValue([])
+    api.openChatForIssue.mockResolvedValue(replacement)
+    const { queryClient, open } = setup([SESSION])
+
+    open()
+    expect(nav.openChatSession).toHaveBeenLastCalledWith({
+      id: 'chat-1',
+      title: 'Fix login',
+    })
+
+    await waitFor(() =>
+      expect(nav.openChatSession).toHaveBeenLastCalledWith({
+        id: 'chat-2',
+        title: 'Fix login',
+      }),
+    )
+    expect(tabs.closeTab).toHaveBeenCalledWith('chats', 'chat-1')
+    expect(queryClient.getQueryData(LIST_KEY)).toEqual([replacement])
+  })
+
+  it('keeps the cached chat when the refresh fails', async () => {
+    api.listChatThreads.mockRejectedValue(new Error('Offline'))
+    const { queryClient, open } = setup([SESSION])
+
+    open()
+    await waitFor(() => expect(api.listChatThreads).toHaveBeenCalled())
+    await act(async () => {})
+
+    expect(api.openChatForIssue).not.toHaveBeenCalled()
+    expect(queryClient.getQueryData(LIST_KEY)).toEqual([SESSION])
+  })
+
   it('asks the server when the cached chat is with another agent', async () => {
-    const moved = { ...SESSION, agentId: 'agent-2' }
+    const other = { ...SESSION, id: 'chat-0', agentId: 'agent-2' }
     api.openChatForIssue.mockResolvedValue(SESSION)
-    const { queryClient, open } = setup([moved])
+    const { queryClient, open } = setup([other])
 
     open()
 
     await waitFor(() => expect(nav.openChatSession).toHaveBeenCalledTimes(1))
-    expect(queryClient.getQueryData(LIST_KEY)).toEqual([SESSION])
+    expect(queryClient.getQueryData(LIST_KEY)).toEqual([SESSION, other])
   })
 
   it('stays on the issue and explains when opening fails', async () => {
