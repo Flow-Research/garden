@@ -199,7 +199,10 @@ export async function stopIssueRun(
     : {
         confirmed: false,
         lastStatus: terminal.error.runStatus,
-        identityError: terminal.error.code === 'identity_mismatch' ? terminal.error : undefined,
+        identityError:
+          terminal.error.code === 'identity_mismatch'
+            ? terminal.error
+            : undefined,
       }
 }
 
