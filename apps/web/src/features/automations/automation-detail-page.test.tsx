@@ -103,6 +103,7 @@ function renderPage(onDeleted = vi.fn(), runs: AutomationRun[] = []) {
     automation: AUTOMATION,
     triggers: [TRIGGER],
     runs,
+    run_token_budget: 2_000_000,
   }
   queryClient.setQueryData(automationKeys.detail(WS_ID, 'auto-1'), detail)
   queryClient.setQueryData(automationKeys.runs(WS_ID, 'auto-1', false), runs)
@@ -127,14 +128,14 @@ describe('AutomationDetailPage deletes', () => {
     const onDeleted = renderPage()
 
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Delete automation' }),
+      await screen.findByRole('button', { name: 'Delete workflow' }),
     )
     expect(mocks.deleteAutomation).not.toHaveBeenCalled()
 
     const dialog = await screen.findByRole('alertdialog')
     fireEvent.click(
       Array.from(dialog.querySelectorAll('button')).find(
-        (button) => button.textContent === 'Delete automation',
+        (button) => button.textContent === 'Delete workflow',
       ) ?? dialog,
     )
 
@@ -155,7 +156,9 @@ describe('AutomationDetailPage deletes', () => {
 
   it('keeps edits when the automation refetches while the dialog is open', async () => {
     renderPage()
-    fireEvent.click(await screen.findByRole('button', { name: /edit/i }))
+    fireEvent.click(
+      (await screen.findAllByRole('button', { name: 'Edit' }))[0]!,
+    )
     // Found by its label: the fields used to have no accessible name.
     const name = await screen.findByLabelText('Name')
     expect(name).toHaveValue('Nightly triage')
@@ -167,19 +170,24 @@ describe('AutomationDetailPage deletes', () => {
         automation: { ...AUTOMATION, status: 'paused' },
         triggers: [TRIGGER],
         runs: [],
+        run_token_budget: 2_000_000,
       } satisfies AutomationDetailResponse)
     })
 
     // Wait for the refetched automation to reach the page before checking.
-    await screen.findByText('paused')
+    await waitFor(() =>
+      expect(
+        screen.getByRole('switch', { name: 'On', hidden: true }),
+      ).not.toBeChecked(),
+    )
     expect(screen.getByDisplayValue('Nightly triage v2')).toBeTruthy()
   })
 })
 
-describe('AutomationDetailPage pause', () => {
+describe('AutomationDetailPage on and off', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('locks the button while pausing and says when it worked', async () => {
+  it('locks the switch while turning off and says when it worked', async () => {
     let finish: () => void = () => {}
     mocks.updateAutomation.mockImplementation(
       () =>
@@ -190,29 +198,32 @@ describe('AutomationDetailPage pause', () => {
     const success = vi.spyOn(toast, 'success')
     renderPage()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
-    const pausing = await screen.findByRole('button', { name: 'Pausing…' })
-    expect(pausing).toBeDisabled()
-    fireEvent.click(pausing)
+    fireEvent.click(screen.getByRole('switch', { name: 'On' }))
+    const toggle = screen.getByRole('switch', { name: 'On' })
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(toggle)
     expect(mocks.updateAutomation).toHaveBeenCalledTimes(1)
 
     finish()
     await waitFor(() =>
-      expect(success).toHaveBeenCalledWith('Automation paused'),
+      expect(success).toHaveBeenCalledWith('Workflow turned off'),
     )
   })
 
-  it('says when pausing failed', async () => {
+  it('says when turning off failed', async () => {
     mocks.updateAutomation.mockRejectedValue(new Error('Server unavailable'))
     const error = vi.spyOn(toast, 'error')
     renderPage()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    fireEvent.click(screen.getByRole('switch', { name: 'On' }))
 
     await waitFor(() =>
       expect(error).toHaveBeenCalledWith('Server unavailable'),
     )
-    expect(screen.getByRole('button', { name: 'Pause' })).not.toBeDisabled()
+    expect(screen.getByRole('switch', { name: 'On' })).not.toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
   })
 })
 
@@ -236,6 +247,8 @@ describe('AutomationDetailPage Decide card', () => {
       trigger_payload: null,
       created_at: null,
       decide_analysis_run_ids: [],
+      total_tokens: null,
+      step_count: null,
     })
     renderPage(vi.fn(), [
       run('typed', { cause: 'no_output' }, 'no_output'),
@@ -244,7 +257,7 @@ describe('AutomationDetailPage Decide card', () => {
 
     expect(
       await screen.findByText(
-        /The automation finished without producing any output\./,
+        /Failed · the automation finished without producing any output/,
       ),
     ).toBeTruthy()
     expect(
@@ -270,6 +283,8 @@ describe('AutomationDetailPage Decide card', () => {
       trigger_payload: null,
       created_at: null,
       decide_analysis_run_ids: ['decide-1'],
+      total_tokens: null,
+      step_count: null,
     } satisfies AutomationRun
     const decide: DecideAnalysis = {
       runId: 'decide-1',
@@ -287,6 +302,7 @@ describe('AutomationDetailPage Decide card', () => {
       automation: AUTOMATION,
       triggers: [],
       runs: [run],
+      run_token_budget: 2_000_000,
     } satisfies AutomationDetailResponse)
     queryClient.setQueryData(automationKeys.runs(WS_ID, 'auto-1', false), [run])
     queryClient.setQueryData(workspaceKeys.agents(WS_ID), [])
