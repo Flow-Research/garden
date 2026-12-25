@@ -39,7 +39,7 @@ Each agent gets at most one live run per issue. `startIssueRun` takes a Postgres
 
 If the runtime start fails after the row is written, `markStartFailed` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed`. The timeline, active-run panel, Inbox, and chat transcript use the same failure cause and approved copy. They do not show raw runtime errors.
 
-If the run's Workflow crashes later, for example because the agent's Durable Object runs out of memory on every try or cannot be reached, `RunWorkflow` fails the run through `failIssueRun` in `packages/server/src/issues/run-service.ts`. The agent uses the same function when it fails a run. It writes Postgres without calling the agent, marks the run `failed` with the classified cause, clears `issue.active_run_id` and appends `issue_run:failed`. The issue's own status does not change, and the Inbox shows the failed run like any other. A run that had already ended is left as it is.
+If the run's Workflow crashes later, for example because the agent's Durable Object runs out of memory on every try or cannot be reached, `RunWorkflow` fails the run through `failIssueRun` in `packages/server/src/issues/run-service.ts`. The agent uses the same function when it fails a run. It writes Postgres without calling the agent, marks the run `failed` with the classified cause, clears `issue.active_run_id` and appends `issue_run:failed` in one transaction. If the event cannot be saved, all three writes roll back so a retry can finish. The issue's own status does not change, and the Inbox shows the failed run like any other. A run that had already ended is left as it is.
 
 ## Failed runs show a cause and a next step
 
