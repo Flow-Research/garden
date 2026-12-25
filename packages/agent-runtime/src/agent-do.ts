@@ -120,6 +120,7 @@ import {
   isDecideAnalysisDeliveryTurn,
   chatTurnActiveTools,
   stopAfterDecideAnalysisStarts,
+  loadDecideAnalysisDelivery,
 } from './decide-analysis-chat'
 import { CHAT_MAX_STEPS, chatFinalStep } from './chat-step-limit'
 import { createChatSubAgentTools } from './chat-sub-agent-tools'
@@ -680,33 +681,10 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
    * Returns `delivered: false` for runs that need no message (cancelled).
    */
   async deliverDecideAnalysisResult(input: {
-    threadId: string
     runId: string
     attempt: number
   }): Promise<{ delivered: boolean }> {
-    const [run] = await this.getDb()
-      .select({
-        runId: schema.decideAnalysisRun.id,
-        attempt: schema.decideAnalysisRun.attempt,
-        status: schema.decideAnalysisRun.status,
-        resultJson: schema.decideAnalysisRun.resultJson,
-        errorJson: schema.decideAnalysisRun.errorJson,
-        runtimeKey: schema.chatThread.runtimeKey,
-      })
-      .from(schema.decideAnalysisRun)
-      .innerJoin(
-        schema.chatThread,
-        eq(schema.chatThread.id, schema.decideAnalysisRun.threadId),
-      )
-      .where(
-        and(
-          eq(schema.decideAnalysisRun.id, input.runId),
-          eq(schema.decideAnalysisRun.threadId, input.threadId),
-          eq(schema.decideAnalysisRun.attempt, input.attempt),
-        ),
-      )
-      .limit(1)
-
+    const run = await loadDecideAnalysisDelivery(this.getDb(), input)
     if (!run) throw new Error('Decide analysis run not found')
     if (
       run.status !== 'completed' &&

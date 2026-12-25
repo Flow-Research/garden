@@ -107,7 +107,7 @@ After the terminal commit, the Workflow calls `ChatSubAgent.deliverDecideAnalysi
 
 In the delivery turn the model has no active tools and extra system instructions. It presents Decide's findings with Decide's numbers unchanged. It names generated files without pasting their URLs, and leaves out Decide's narration, progress notes, session IDs, and run IDs. A failed run gets a short plain-language explanation, such as an exhausted Decide credit balance, and no automatic retry.
 
-The service looks up `chat_thread.id` inside your workspace and owner scope and stores it on the run. Delivery uses that thread's `ChatSubAgent` facet.
+The service looks up `chat_thread.id` inside your workspace and owner scope and stores it on the run. Delivery reads the thread from the run when the answer is ready, not from the Workflow's payload, and requires that thread to have the run's owner and agent. It then uses that thread's `ChatSubAgent` facet.
 
 ## In an automation, the run pauses and resumes
 

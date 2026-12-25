@@ -5,6 +5,7 @@ import type * as runtimeDb from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { createIssueFromChat } from './chat-sub-agent-tools'
+import { loadDecideAnalysisDelivery } from './decide-analysis-chat'
 import {
   listDocuments,
   type DocumentToolContext,
@@ -144,6 +145,55 @@ describe('acting identity in issue chats', () => {
         ).toMatchObject({ documents: [{ filename: `${userId}.docx` }] })
       }
     }
+  })
+
+  it("delivers a Decide answer to the run's current chat only", async () => {
+    const { db } = testDb
+    const [run] = await db
+      .insert(schema.decideAnalysisRun)
+      .values({
+        workspaceId,
+        ownerUserId: first.userId,
+        threadId: first.threadId,
+        agentId,
+        agentRuntimeName: agentId,
+        idempotencyKey: randomUUID(),
+        workflowInstanceId: randomUUID(),
+        question: 'Why?',
+        status: 'completed',
+      })
+      .returning()
+    const delivery = { runId: run!.id, attempt: 1 }
+    const moveTo = (threadId: string) =>
+      db
+        .update(schema.decideAnalysisRun)
+        .set({ threadId })
+        .where(eq(schema.decideAnalysisRun.id, delivery.runId))
+
+    expect(await loadDecideAnalysisDelivery(db, delivery)).toMatchObject({
+      runtimeKey: first.threadId,
+    })
+    expect(
+      await loadDecideAnalysisDelivery(db, { ...delivery, attempt: 2 }),
+    ).toBeNull()
+
+    // Migration 0089 moves a run to its chat's new ID while it is active.
+    const replacementId = randomUUID()
+    await db.insert(schema.chatThread).values({
+      id: replacementId,
+      workspaceId,
+      ownerUserId: first.userId,
+      agentId,
+      runtimeKey: replacementId,
+      title: 'Replacement',
+    })
+    await moveTo(replacementId)
+    expect(await loadDecideAnalysisDelivery(db, delivery)).toMatchObject({
+      runtimeKey: replacementId,
+    })
+
+    await moveTo(second.threadId)
+    expect(await loadDecideAnalysisDelivery(db, delivery)).toBeNull()
   })
 
   it('resolves no identity for a runtime named by the issue', async () => {

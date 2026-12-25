@@ -1,4 +1,7 @@
 import { type StopCondition, type ToolSet, type UIMessage } from 'ai'
+import { and, eq } from 'drizzle-orm'
+import type { Db } from '@garden/db/runtime'
+import * as schema from '@garden/db/schema'
 import { z } from 'zod'
 import {
   decideGeneratedFiles,
@@ -141,4 +144,42 @@ export function decideAnalysisDeliveryMessage(
     },
     parts: [{ type: 'text', text }],
   }
+}
+
+/**
+ * Loads one Decide run with the chat that owns it now. A Workflow's payload
+ * keeps the chat ID from when the run started, and migration 0089 gave some
+ * chats a new ID, so the run row decides where the answer goes. The chat must
+ * still have the run's owner and agent.
+ */
+export async function loadDecideAnalysisDelivery(
+  db: Db,
+  input: { runId: string; attempt: number },
+) {
+  const [run] = await db
+    .select({
+      runId: schema.decideAnalysisRun.id,
+      attempt: schema.decideAnalysisRun.attempt,
+      status: schema.decideAnalysisRun.status,
+      resultJson: schema.decideAnalysisRun.resultJson,
+      errorJson: schema.decideAnalysisRun.errorJson,
+      runtimeKey: schema.chatThread.runtimeKey,
+    })
+    .from(schema.decideAnalysisRun)
+    .innerJoin(
+      schema.chatThread,
+      and(
+        eq(schema.chatThread.id, schema.decideAnalysisRun.threadId),
+        eq(schema.chatThread.ownerUserId, schema.decideAnalysisRun.ownerUserId),
+        eq(schema.chatThread.agentId, schema.decideAnalysisRun.agentId),
+      ),
+    )
+    .where(
+      and(
+        eq(schema.decideAnalysisRun.id, input.runId),
+        eq(schema.decideAnalysisRun.attempt, input.attempt),
+      ),
+    )
+    .limit(1)
+  return run ?? null
 }
