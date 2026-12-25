@@ -192,6 +192,7 @@ export function IssueDetail({
     members,
     agents,
     currentMemberRole,
+    canAssignOthers,
     getActorName,
     uploadWithToast,
     issue,
@@ -266,13 +267,22 @@ export function IssueDetail({
     string,
     unknown
   > | null>(null)
-  const openCreateIssue = useCallback(
-    (data?: Record<string, unknown> | null) => {
-      setCreateIssueData(data ?? null)
-      setCreateIssueOpen(true)
-    },
-    [],
-  )
+  /**
+   * A sub-task starts on its parent's Team. Before, the form sent no Team, so
+   * a sub-task of a private Team issue was visible to the whole workspace.
+   */
+  const openCreateSubIssue = () => {
+    if (!issue) return
+    setCreateIssueData({
+      parent_issue_id: issue.id,
+      parent_issue_identifier: issue.identifier,
+      ...(issue.team_id ? { team_id: issue.team_id } : {}),
+      ...(issue.team_id && !canAssignOthers
+        ? { lock_assignee_user_id: user?.id }
+        : {}),
+    })
+    setCreateIssueOpen(true)
+  }
   const closeCreateIssue = useCallback(() => {
     setCreateIssueOpen(false)
     setCreateIssueData(null)
@@ -519,12 +529,7 @@ export function IssueDetail({
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() =>
-                    openCreateIssue({
-                      parent_issue_id: issue.id,
-                      parent_issue_identifier: issue.identifier,
-                    })
-                  }
+                  onClick={() => openCreateSubIssue()}
                 >
                   <Plus className="size-3.5" />
                   <span className="hidden sm:inline">New Sub-task</span>
@@ -539,12 +544,7 @@ export function IssueDetail({
                   onUpdate={handleUpdateField}
                   onOpenChat={handleOpenChat}
                   openChatPending={openChatPending}
-                  onCreateSubIssue={() =>
-                    openCreateIssue({
-                      parent_issue_id: issue.id,
-                      parent_issue_identifier: issue.identifier,
-                    })
-                  }
+                  onCreateSubIssue={() => openCreateSubIssue()}
                   onSetParent={() => setParentPickerOpen(true)}
                   onAddSubIssue={() => setChildPickerOpen(true)}
                   onCopyLink={handleCopyLink}
@@ -878,12 +878,7 @@ export function IssueDetail({
                                 <button
                                   type="button"
                                   className="ml-auto inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
-                                  onClick={() =>
-                                    openCreateIssue({
-                                      parent_issue_id: issue.id,
-                                      parent_issue_identifier: issue.identifier,
-                                    })
-                                  }
+                                  onClick={() => openCreateSubIssue()}
                                   aria-label="Add sub-issue"
                                 >
                                   <Plus className="size-4" />

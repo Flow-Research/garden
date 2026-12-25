@@ -136,6 +136,11 @@ reactions and attachment upload. The header provides **New Sub-task**, the
 existing actions menu, and a properties toggle. The properties rail retains
 assignee, project, parent task, creation details, and debug usage information.
 
+**New Sub-task** on a Team issue opens the create form on the parent's Team. The
+sub-task holds work taken from the parent, and an issue without a Team is
+visible to the whole workspace. A normal Team member can only assign it to
+themselves, as on a [Team page](teams.md#team-members-work-the-whole-team-board).
+
 **Activity** shows work-product cards, then system activity such as status
 changes and run failures. Each agent reply also appears there as one
 "<agent> replied" row; selecting it opens **Comments** and highlights the reply.
