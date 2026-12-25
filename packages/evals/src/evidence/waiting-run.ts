@@ -33,6 +33,7 @@ const replyPayloadSchema = z.object({
   trigger: z.object({ commentId: z.uuid() }),
 })
 
+const resumePayloadSchema = z.object({ turn: z.number().int().nonnegative() })
 type RunEvent = z.infer<typeof eventSchema>
 
 export type WaitingRunObservation = {
@@ -85,6 +86,22 @@ export function isResumeEvent(event: RunEvent) {
   return (
     event.event_type === 'issue_run:message' && event.message === 'Run resumed'
   )
+}
+
+/**
+ * Keeps the first event for each Workflow turn, since submitting the same
+ * turn can retry. Older events do not identify the turn and stay distinct.
+ */
+export function distinctResumeEvents(events: RunEvent[]): RunEvent[] {
+  const turns = new Set<number>()
+  return events.filter((event) => {
+    if (!isResumeEvent(event)) return false
+    const turn = resumePayloadSchema.safeParse(event.payload).data?.turn
+    if (turn === undefined) return true
+    if (turns.has(turn)) return false
+    turns.add(turn)
+    return true
+  })
 }
 
 /**

@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Result } from 'better-result'
-import type { TrialIdentity, TrialReport } from '../index.ts'
+import {
+  evalConfigurationSchema,
+  type TrialIdentity,
+  type TrialReport,
+} from '../index.ts'
 import {
   readWaitingRunObservation,
   type WaitingRunObservation,
@@ -28,17 +32,19 @@ export type WaitingRunTaskResult = {
   cleanupUnconfirmed: boolean
 }
 
-/**
- * Polls until `done` accepts an observation or the deadline passes, and returns
- * the last complete observation. The caller decides what a late run means.
- */
+// Matches the cancellation eval's stop budget and fits within the nightly step margin.
+export const WAITING_RUN_CLEANUP_MS = 20_000
+
+/** Polls for an outcome, reserving time for one fresh read at the end. */
 async function observeRun(input: {
   started: StartedIssueRun
   deadlineAt: number
+  finalReadBudgetMs: number
   done: (observation: WaitingRunObservation) => boolean
 }): Promise<Result<WaitingRunObservation, GardenEvalError>> {
   const { api, configuration, issueId, runId } = input.started
-  const read = async () =>
+  const pollUntil = input.deadlineAt - input.finalReadBudgetMs
+  const read = async (deadlineAt: number) =>
     (
       await readIssueRun({
         api,
@@ -46,22 +52,21 @@ async function observeRun(input: {
         runId,
         workspaceId: configuration.workspaceId,
         agentId: configuration.agentId,
-        deadlineAt: input.deadlineAt,
+        deadlineAt,
       })
     ).andThen(readWaitingRunObservation)
 
   return Result.gen(async function* () {
-    let observed = yield* Result.await(read())
-    while (!input.done(observed)) {
-      // Stop while the last observation is still recent. A poll gets at least
-      // one interval to answer, and one that hangs is an error: an old status
-      // must not prove that the run is stuck.
-      if (input.deadlineAt - Date.now() <= 2 * configuration.pollIntervalMs)
-        break
-      await sleep(configuration.pollIntervalMs)
-      observed = yield* Result.await(read())
+    while (Date.now() < pollUntil) {
+      const polled = await read(pollUntil)
+      if (polled.isErr() && polled.error.code === 'deadline_reached') break
+      const observed = yield* polled
+      if (input.done(observed)) return Result.ok(observed)
+      const remainingMs = pollUntil - Date.now()
+      if (remainingMs > 0)
+        await sleep(Math.min(configuration.pollIntervalMs, remainingMs))
     }
-    return Result.ok(observed)
+    return await read(input.deadlineAt)
   })
 }
 
@@ -84,12 +89,19 @@ async function replyAndGrade(input: {
   const { api, configuration, issueId, runId } = started
 
   return Result.gen(async function* () {
+    // Leave separate budgets for the last status read and the run list.
+    // Cap each relative to the trial so short trials can still observe the run.
+    const readBudgetMs = Math.min(
+      Math.max(3 * configuration.pollIntervalMs, 3_000),
+      Math.floor(configuration.deadlineMs / 8),
+    )
     // Half of the budget is kept for the resume, so a late question cannot
     // make a healthy run look stuck.
     const question = yield* Result.await(
       observeRun({
         started,
         deadlineAt: started.deadlineAt - configuration.deadlineMs / 2,
+        finalReadBudgetMs: readBudgetMs,
         done: ({ run }) =>
           run.status === 'waiting_for_input' || isTerminalRunStatus(run.status),
       }),
@@ -116,16 +128,11 @@ async function replyAndGrade(input: {
         deadlineAt: started.deadlineAt,
       }),
     )
-    // Keep a separate request budget for the list. Cap it relative to the trial
-    // so short simulated trials still have time to observe the resume.
-    const listBudgetMs = Math.min(
-      Math.max(3 * configuration.pollIntervalMs, 3_000),
-      Math.floor(configuration.deadlineMs / 4),
-    )
     const observation = yield* Result.await(
       observeRun({
         started,
-        deadlineAt: started.deadlineAt - listBudgetMs,
+        deadlineAt: started.deadlineAt - readBudgetMs,
+        finalReadBudgetMs: readBudgetMs,
         done: (observed) =>
           isTerminalRunStatus(observed.run.status) || askedAgain(observed),
       }),
@@ -165,11 +172,28 @@ async function replyAndGrade(input: {
  */
 export async function runWaitingRunTask(input: {
   identity: TrialIdentity
-  config: IssueRunRunnerConfig
+  config: IssueRunRunnerConfig & { cleanupMs?: number }
 }): Promise<Result<WaitingRunTaskResult, GardenEvalError>> {
   return Result.gen(async function* () {
+    const { cleanupMs = WAITING_RUN_CLEANUP_MS, ...config } = input.config
+    if (
+      !evalConfigurationSchema.shape.deadlineMs.safeParse(cleanupMs).success
+    ) {
+      return Result.err(
+        new GardenEvalError({
+          stage: 'fixture_setup',
+          code: 'invalid_runner_config',
+          message: 'The waiting run cleanup deadline is invalid.',
+          invalidReason: 'unsupported_environment',
+        }),
+      )
+    }
     const started = yield* Result.await(
-      startIssueRunTrial({ ...input, task: waitingRunTask }),
+      startIssueRunTrial({
+        identity: input.identity,
+        config,
+        task: waitingRunTask,
+      }),
     )
     const graded = await replyAndGrade({
       identity: input.identity,
@@ -193,21 +217,22 @@ export async function runWaitingRunTask(input: {
       workspaceId: configuration.workspaceId,
       agentId: configuration.agentId,
       pollIntervalMs: configuration.pollIntervalMs,
-      deadlineAt: Date.now() + configuration.pollIntervalMs,
+      deadlineAt: Date.now() + cleanupMs,
     })
     return graded
       .map(({ report, duplicateRuns }) => ({
         report,
-        cleanupUnconfirmed: !stopped.confirmed || duplicateRuns,
+        cleanupUnconfirmed: stopped.isErr() || duplicateRuns,
       }))
       .mapError((error) =>
-        stopped.confirmed
-          ? error
-          : withUnconfirmedStop(stopped.identityError ?? error, {
-              issueId,
-              runId,
-              lastStatus: stopped.lastStatus,
-            }),
+        stopped.match({
+          ok: () => error,
+          err: (stopError) =>
+            withUnconfirmedStop(
+              stopError.code === 'identity_mismatch' ? stopError : error,
+              { issueId, runId, lastStatus: stopError.runStatus },
+            ),
+        }),
       )
   })
 }

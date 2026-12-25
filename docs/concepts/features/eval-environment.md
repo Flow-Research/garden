@@ -83,7 +83,7 @@ The waiting run task (`durability.waiting-run-resumes-once`) checks that a run w
 | The run ends in another status, asks again, or ignores the code | `failed` |
 | The run resumed once but is still running at the deadline | `invalid` |
 
-The trial is also `invalid` when the agent never asks, Garden refuses the reply, or the stored events are incomplete. The runner allows half of the deadline for the question, so the resume always gets the other half. It counts resumes by the `Run resumed` event text. If that text changes, a run that succeeds becomes `invalid` with `resume_event_missing`. The task sends one reply. It does not cover two replies sent close together.
+The trial is also `invalid` when the agent never asks, Garden refuses the reply, or the stored events are incomplete. The runner allows half of the deadline for the question, so the resume always gets the other half. It identifies resumes by the `Run resumed` event text and counts a retried Workflow turn once. Older events without a turn number still count individually. The runner reserves time for a fresh final status read and for the run list. It gives cleanup up to 20 seconds to confirm a stop, and flags cleanup as unconfirmed if the trial found a duplicate run. If that text changes, a run that succeeds becomes `invalid` with `resume_event_missing`. The task sends one reply. It does not cover two replies sent close together.
 
 ## Reset a trial
 
