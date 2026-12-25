@@ -43,9 +43,9 @@ import {
 } from '@/components/ai-elements/code-block'
 import type { ChatUiMessage } from '../chat-runtime-provider'
 import {
-  extractExecutorSystemTools,
-  extractExecutorToolRefs,
-} from '@garden/connectors/capabilities'
+  extractExecutorSystemToolsFromInput,
+  extractExecutorToolRefsFromInput,
+} from '@garden/agent-runtime/src/executor-codemode'
 import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
 import {
   canonicalJsonString,
@@ -218,27 +218,30 @@ function isApprovalResolved(args: {
   return args.localApprovalIds.includes(approval.id)
 }
 
+/**
+ * What a person reads before they approve a call. Executor code lists every
+ * tool that the approval check read in it, because approving releases them all.
+ */
 export function extractApprovalDescription(input: unknown): string | null {
   if (!input || typeof input !== 'object') return null
   const record = input as Record<string, unknown>
+  if (typeof record.code === 'string') {
+    const tools = new Set([
+      ...extractExecutorToolRefsFromInput(input).map(
+        (ref) =>
+          `${getConnectorByExecutorSlug(ref.executorSlug)?.label ?? ref.executorSlug} · ${ref.tool}`,
+      ),
+      ...extractExecutorSystemToolsFromInput(input).map(
+        (tool) => `Executor · ${tool}`,
+      ),
+    ])
+    if (tools.size > 0) return [...tools].join(', ')
+  }
   if (typeof record.reason === 'string' && record.reason.trim()) {
     return record.reason.trim()
   }
   if (typeof record.description === 'string' && record.description.trim()) {
     return record.description.trim()
-  }
-  if (typeof record.code === 'string' && record.code.includes('tools.')) {
-    const refs = extractExecutorToolRefs(record.code)
-    const first = refs[0]
-    if (first) {
-      const label =
-        getConnectorByExecutorSlug(first.executorSlug)?.label ??
-        first.executorSlug
-      const rest = refs.length > 1 ? ` (+${refs.length - 1} more)` : ''
-      return `${label} · ${first.tool}${rest}`
-    }
-    const [systemTool] = extractExecutorSystemTools(record.code)
-    if (systemTool) return `Executor · ${systemTool}`
   }
   return null
 }
@@ -350,7 +353,7 @@ export function MessageToolApprovals({
           >
             <ConfirmationRequest>
               <div className="space-y-2">
-                <p className="text-sm font-medium">
+                <p className="text-sm font-medium break-words">
                   {extractApprovalDescription(group.input) ??
                     'Approval required'}
                 </p>

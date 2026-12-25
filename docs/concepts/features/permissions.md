@@ -82,7 +82,7 @@ An approval without an `expiresAt` can be reused inside the 60-second reuse wind
 
 Executor tool calls are resolved to their connector first and checked the same way. The preflight check fails closed:
 
-- **Unregistered Executor slugs** require approval, whatever grants exist. An approved call runs without a Garden connector mapping. Their shared catalog row is generic; the exact connector and tool names stay in the scoped permission request. One request covers every unregistered or Executor-owned tool in a call and names each of them, and neither the Inbox nor the card cuts that text.
+- **Unregistered Executor slugs** require approval, whatever grants exist. An approved call runs without a Garden connector mapping. Their shared catalog row is generic; the exact connector and tool names stay in the scoped permission request. One request covers every unregistered or Executor-owned tool in a call and names each of them, and neither the Inbox nor an approval card cuts that text.
 - **Missing capability rows** at call time require approval, unless Garden's connector registry lists the tool as a `read`. A listed read is recorded as a read and follows the usual trust levels, so a connection that has not synced yet does not ask about plain reads.
 - **Tools the connector registry does not list** are stored as `destructive` and ask by default. A person can still set `auto` or `allow` for one agent and tool on the Connectors page. A connection grant or an approval override does not clear them.
 - **Hidden tools** (a call through a bracket, an alias, or anything other than the literal path) do not run and raise no card, because the card could not name what the person approves. The agent is told to call the tool by its literal path, which Garden can check.
@@ -99,7 +99,7 @@ When several people must approve one call, the chat turn waits until the last re
 
 An Inbox decision on a request that has expired, or that someone else decided first, is not recorded. The API answers with a conflict, the card closes, and the person is told why.
 
-An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
+The chat card also names every tool in the call. An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
 
 ![Permission decision](../../diagrams/permission-decision.drawio.svg)
 
