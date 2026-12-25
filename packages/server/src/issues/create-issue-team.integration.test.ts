@@ -526,6 +526,9 @@ describe('createIssue Team rules (integration)', () => {
         assigneeType: 'user' as const,
         assigneeId: s.otherMemberId,
       }
+      const consoleError = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {})
       await testDb.pool.query(
         'alter table issue_subscriber rename to issue_subscriber_hidden',
       )
@@ -534,8 +537,20 @@ describe('createIssue Team rules (integration)', () => {
           'alter table issue_subscriber_hidden rename to issue_subscriber',
         ),
       )
+      const logged = consoleError.mock.calls.map((call) => call.slice(2))
+      consoleError.mockRestore()
 
       expect(failed.isErr() && failed.error.code).toBe('db_error')
+      // The log names the failed write, without Drizzle's query parameters.
+      expect(logged).toEqual([
+        [
+          'createIssue failed',
+          expect.objectContaining({
+            code: '42P01',
+            message: 'relation "issue_subscriber" does not exist',
+          }),
+        ],
+      ])
       expect(await tasksIn(s.workspaceId)).toEqual([])
 
       ;(await createTask(input)).unwrap()

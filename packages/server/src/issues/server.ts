@@ -1,4 +1,13 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  DrizzleQueryError,
+  eq,
+  inArray,
+  isNull,
+  sql,
+} from 'drizzle-orm'
 import { getPooledDb } from '@garden/db/runtime'
 import {
   addIssueSubscribers,
@@ -225,6 +234,19 @@ function serviceDbError(operation: string, cause: unknown) {
     message: `${operation} failed`,
     cause,
   })
+}
+
+// Drizzle's own message lists the query parameters, which include the issue
+// title and description, so log only the reason that Postgres gave.
+function databaseFailureFields(cause: unknown) {
+  const reason = cause instanceof DrizzleQueryError ? cause.cause : cause
+  if (!(reason instanceof Error)) return { message: 'Unknown database error' }
+  return {
+    message: reason.message,
+    code: 'code' in reason ? reason.code : undefined,
+    table: 'table' in reason ? reason.table : undefined,
+    constraint: 'constraint' in reason ? reason.constraint : undefined,
+  }
 }
 
 // Says nothing about the issue that holds the ID, which the caller may not see.
@@ -1205,7 +1227,15 @@ export async function createIssue(
     catch: (cause) => serviceDbError('create issue', cause),
   })
   const saved = Result.flatten(transactionResult)
-  if (saved.isErr()) return Result.err(saved.error)
+  if (saved.isErr()) {
+    // Callers only see `create issue failed`, so record which write failed.
+    if (saved.error.code === 'db_error')
+      logger.error(
+        'createIssue failed',
+        databaseFailureFields(saved.error.cause),
+      )
+    return Result.err(saved.error)
+  }
   return Result.ok({
     kind: saved.value.kind,
     issue: toIssue(saved.value.issue, { issuePrefix: prefixResult.value }),
