@@ -13,7 +13,7 @@ import { meetingPeople } from './plan'
 
 type ReviewRow = Pick<
   NonNullable<Awaited<ReturnType<typeof findMeetingApproval>>>,
-  'meetingKeys' | 'submitted'
+  'fileId' | 'meetingKeys' | 'submitted' | 'modifiedTime' | 'contentHash'
 >
 type ReviewMeeting = MeetingApprovalReview['meetings'][number]
 
@@ -54,6 +54,30 @@ const readRequestMeetings = Effect.fn('MeetingApproval.meetings')(function* (
   return meetings
 })
 
+/**
+ * The disclosure check shared by the review and the Inbox list: the reviewed
+ * notes version must still be live, an attendee who has not submitted must
+ * be able to read it, and then must be invited to every Meeting.
+ */
+const readDisclosedRequest = Effect.fn('MeetingApproval.disclose')(function* (
+  brain: BrainShape,
+  workspaceId: WorkspaceId,
+  userId: string,
+  row: ReviewRow,
+) {
+  const document = yield* readNotesVersion(brain, workspaceId, row)
+  if (document === null) return { kind: 'stale' } as const
+  if (
+    !row.submitted &&
+    (document.scope?.kind !== 'members' ||
+      !document.scope.userIds.includes(userId))
+  )
+    return { kind: 'forbidden' } as const
+  const meetings = yield* readRequestMeetings(brain, workspaceId, userId, row)
+  if (meetings === null) return { kind: 'forbidden' } as const
+  return { kind: 'disclosed', document, meetings } as const
+})
+
 const latestFirst = (meetings: readonly ReviewMeeting[]) =>
   [...meetings].sort((a, b) =>
     (b.occurredAt ?? '').localeCompare(a.occurredAt ?? ''),
@@ -70,23 +94,14 @@ export const readMeetingApproval = Effect.fn('MeetingApproval.review')(
   }) {
     const { workspaceId, row } = input
     const brain = yield* Brain
-    const document = yield* readNotesVersion(brain, workspaceId, row)
-    if (document === null) return { kind: 'stale' } as const
-
-    if (
-      !row.submitted &&
-      (document.scope?.kind !== 'members' ||
-        !document.scope.userIds.includes(input.userId))
-    )
-      return { kind: 'forbidden' } as const
-
-    const meetings = yield* readRequestMeetings(
+    const disclosed = yield* readDisclosedRequest(
       brain,
       workspaceId,
       input.userId,
       row,
     )
-    if (meetings === null) return { kind: 'forbidden' } as const
+    if (disclosed.kind !== 'disclosed') return disclosed
+    const { document, meetings } = disclosed
     const current = yield* notesQuery(() => findMeetingApproval(input))
     if (current === undefined) return { kind: 'forbidden' } as const
     if (
@@ -117,7 +132,7 @@ export const readMeetingApproval = Effect.fn('MeetingApproval.review')(
 
 /**
  * Names each pending request for the Inbox list without storing titles in
- * Postgres. Each request gets the same Meeting check as its review. A request
+ * Postgres. Each request gets the same disclosure check as its review. A request
  * whose Meetings cannot be read, or that this user may not see, is left out,
  * and its row keeps the generic title and the date from Postgres.
  */
@@ -132,16 +147,18 @@ export const readMeetingApprovalSummaries = Effect.fn(
   const summaries = yield* Effect.forEach(
     input.rows,
     (row) =>
-      readRequestMeetings(brain, input.workspaceId, input.userId, row).pipe(
-        Effect.map((meetings): MeetingApprovalSummary | null => {
-          const [latest] = latestFirst(meetings ?? [])
+      readDisclosedRequest(brain, input.workspaceId, input.userId, row).pipe(
+        Effect.map((disclosed): MeetingApprovalSummary | null => {
+          if (disclosed.kind !== 'disclosed') return null
+          const { meetings } = disclosed
+          const [latest] = latestFirst(meetings)
           if (!latest) return null
           return {
             id: row.id,
             title: latest.title,
             occurredAt: latest.occurredAt,
             people: latest.people?.count ?? null,
-            moreMeetings: (meetings?.length ?? 1) - 1,
+            moreMeetings: meetings.length - 1,
           }
         }),
         Effect.catch(() => Effect.succeed(null)),

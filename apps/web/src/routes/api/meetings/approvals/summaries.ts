@@ -37,8 +37,11 @@ export const Route = createFileRoute('/api/meetings/approvals/summaries')({
         const rows = await db
           .select({
             id: requests.id,
+            fileId: requests.fileId,
             meetingKeys: requests.meetingKeys,
             submitted: requests.submitted,
+            modifiedTime: requests.modifiedTime,
+            contentHash: requests.contentHash,
           })
           .from(requests)
           .where(eq(requests.status, 'pending'))

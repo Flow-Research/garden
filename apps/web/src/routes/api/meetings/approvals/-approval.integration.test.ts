@@ -405,6 +405,15 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(await after.titles(guest)).toEqual([])
     })
 
+    it('hides the title once the reviewed notes version is no longer live', async () => {
+      const { row, titles } = await fixture()
+      await db.db
+        .update(meetingApproval)
+        .set({ contentHash: 'replaced-version' })
+        .where(eq(meetingApproval.id, row.id))
+      expect(await titles(owner)).toEqual([])
+    })
+
     it('returns no titles when the Brain cannot be read', async () => {
       const { titles } = await fixture()
       expect(await titles(owner, { ...env, HELIX_URL: '' })).toEqual([])
