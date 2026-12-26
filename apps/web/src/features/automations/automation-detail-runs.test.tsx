@@ -144,8 +144,8 @@ describe('AutomationDetailPage runs and setup', () => {
       ),
     ).toBeInTheDocument()
     expect(
-      within(runs).getByText(/Run now · 17 steps · 2\.1M tokens/),
-    ).toBeInTheDocument()
+      within(runs).getAllByText(/Run now · 17 steps · 2\.1M tokens/),
+    ).not.toHaveLength(0)
     expect(
       within(runs).getByText('Skipped · another run was still going'),
     ).toBeInTheDocument()

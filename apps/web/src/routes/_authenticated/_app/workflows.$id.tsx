@@ -28,6 +28,12 @@ function AutomationDetailRoute() {
       automationId={params.id}
       onBack={backToList}
       onDeleted={backToList}
+      onOpenRun={(runId) => {
+        void navigate({
+          to: '/workflows/$id/runs/$runId',
+          params: { id: params.id, runId },
+        })
+      }}
     />
   )
 }

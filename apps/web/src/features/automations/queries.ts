@@ -9,6 +9,8 @@ export const automationKeys = {
     [...automationKeys.all(wsId), automationId] as const,
   runs: (wsId: string, automationId: string, debug: boolean) =>
     [...automationKeys.detail(wsId, automationId), 'runs', { debug }] as const,
+  run: (wsId: string, automationId: string, runId: string) =>
+    [...automationKeys.detail(wsId, automationId), 'run', runId] as const,
 }
 
 export function automationListOptions(wsId: string) {
@@ -39,6 +41,22 @@ export function automationRunsOptions(
     // "Run now" stayed "queued" on screen. Poll while any run is unsettled.
     refetchInterval: (query) =>
       query.state.data?.some((run) => UNSETTLED_RUN_STATUSES.has(run.status))
+        ? 3000
+        : false,
+  })
+}
+
+export function automationRunOptions(
+  wsId: string,
+  automationId: string,
+  runId: string,
+) {
+  return queryOptions({
+    queryKey: automationKeys.run(wsId, automationId, runId),
+    queryFn: () => api.getAutomationRun(automationId, runId),
+    refetchInterval: (query) =>
+      query.state.data &&
+      UNSETTLED_RUN_STATUSES.has(query.state.data.run.status)
         ? 3000
         : false,
   })

@@ -156,6 +156,34 @@ export const createAutomationResponseSchema = z.object({
   trigger: automationTriggerSchema.nullable(),
 })
 
+/** One model step on the run page, built from the saved trace. */
+export const automationRunStepSchema = z.object({
+  step: z.number(),
+  tools: z.array(
+    z.object({
+      /** Connector label, e.g. "GitHub"; null for Garden's own tools. */
+      connector: z.string().nullable(),
+      /** The tool's name in plain words, e.g. "list pull requests". */
+      action: z.string(),
+      ok: z.boolean().nullable(),
+      /** Saved error type only; messages stay in the Worker logs. */
+      error_type: z.string().nullable(),
+      duration_ms: z.number().nullable(),
+    }),
+  ),
+  /** Tokens this step added to the run total. */
+  tokens: z.number().nullable(),
+})
+
+export const automationRunDetailResponseSchema = z.object({
+  automation: z.object({ id: z.string(), title: z.string() }),
+  run: automationRunSchema,
+  steps: z.array(automationRunStepSchema),
+  run_token_budget: z.number(),
+  /** Share of input tokens served from cache, 0 to 1, when saved. */
+  cached_input_share: z.number().nullable(),
+})
+
 export const automationRunListSchema = z.array(automationRunSchema)
 
 export const automationTriggerListSchema = z.array(automationTriggerSchema)
@@ -184,6 +212,10 @@ export type AutomationRunStatus = z.infer<typeof automationRunStatusSchema>
 export type Automation = z.infer<typeof automationSchema>
 export type AutomationTrigger = z.infer<typeof automationTriggerSchema>
 export type AutomationRun = z.infer<typeof automationRunSchema>
+export type AutomationRunStep = z.infer<typeof automationRunStepSchema>
+export type AutomationRunDetailResponse = z.infer<
+  typeof automationRunDetailResponseSchema
+>
 export type AutomationRecentRun = z.infer<typeof automationRecentRunSchema>
 export type AutomationListItem = z.infer<typeof automationListItemSchema>
 export type AutomationListResponse = z.infer<

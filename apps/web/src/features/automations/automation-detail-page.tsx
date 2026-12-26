@@ -39,10 +39,12 @@ export function AutomationDetailPage({
   automationId,
   onBack,
   onDeleted,
+  onOpenRun,
 }: {
   automationId: string
   onBack?: () => void
   onDeleted?: () => void
+  onOpenRun?: (runId: string) => void
 }) {
   const wsId = useWorkspaceId()
   const debugMode = useDevSettingsStore((state) => state.debugMode)
@@ -187,6 +189,7 @@ export function AutomationDetailPage({
               runs={runs}
               loading={runsLoading}
               debugMode={debugMode}
+              onOpenRun={onOpenRun}
             />
             <div>
               <Button

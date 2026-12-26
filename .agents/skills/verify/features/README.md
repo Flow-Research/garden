@@ -21,4 +21,5 @@ file when a shipped user path needs repeatable proof.
 | [Settings page](./settings.md) | Direct section links, browser history, responsive shell, and entry points | Shell route regression coverage; local-app evidence recorded separately |
 | [Product tour](./product-tour.md) | First-run tour across sidebar surfaces and their key page controls, Done/close/Escape record completion on the account, no repeat on reload or another device | Step config and gating tests; local browser proof recorded separately |
 | [Responsive Skills library](./skills.md) | Browse, filter, read and edit complete skill bundles on mobile and desktop | Component/client regression tests; local offline browser proof |
+| [Workflows](./workflows.md) | List health and filters, one workflow's runs and setup, one run's steps, old `/automations` links | Component, contract and route tests; local browser proof pending |
 | [Task detail](./tasks.md) | Edit task properties, browse activity and comments, manage sub-tasks, and review agent work | Component regressions; local browser proof recorded separately |
