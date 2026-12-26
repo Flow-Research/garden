@@ -7,6 +7,7 @@ const INBOX_REFRESH_MS = 15_000
 export const inboxKeys = {
   all: (wsId: string) => ['inbox', wsId] as const,
   list: (wsId: string) => [...inboxKeys.all(wsId), 'list'] as const,
+  needsYou: (wsId: string) => [...inboxKeys.all(wsId), 'needs-you'] as const,
 }
 
 // Pure thread helpers live in ./threads so server code can use them without
@@ -16,6 +17,20 @@ export {
   groupInboxItems,
   type InboxThread,
 } from './threads'
+
+/**
+ * The Needs you number for the tab, sidebar badge and Home. It counts the
+ * whole Inbox, so it can be higher than the rows the list has loaded.
+ */
+export function needsYouCountsOptions(wsId: string) {
+  return queryOptions({
+    queryKey: inboxKeys.needsYou(wsId),
+    queryFn: ({ signal }) => api.getNeedsYouCounts(signal),
+    staleTime: INBOX_REFRESH_MS,
+    refetchInterval: INBOX_REFRESH_MS,
+    refetchOnWindowFocus: false,
+  })
+}
 
 export function inboxListOptions(wsId: string) {
   return queryOptions({
@@ -39,6 +54,25 @@ export function meetingApprovalSummariesOptions(
   return queryOptions({
     queryKey: [...inboxKeys.all(wsId), 'meeting-approval-summaries'],
     queryFn: ({ signal }) => api.listMeetingApprovalSummaries(signal),
+    enabled,
+    staleTime: INBOX_REFRESH_MS,
+    refetchInterval: INBOX_REFRESH_MS,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+}
+
+/**
+ * Decision text lives only in the Brain. It refreshes with the list, and a
+ * failed read leaves the rows on their plain wording.
+ */
+export function decisionProposalSummariesOptions(
+  wsId: string,
+  enabled: boolean,
+) {
+  return queryOptions({
+    queryKey: [...inboxKeys.all(wsId), 'decision-proposal-summaries'],
+    queryFn: ({ signal }) => api.listDecisionProposalSummaries(signal),
     enabled,
     staleTime: INBOX_REFRESH_MS,
     refetchInterval: INBOX_REFRESH_MS,

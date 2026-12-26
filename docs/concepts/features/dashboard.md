@@ -3,7 +3,7 @@ title: Workspace overview
 description: Home dashboard metrics, issue distributions, activity, agents, and connections.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-14
+last_reviewed: 2026-12-26
 ---
 
 Home shows an Overview heading, four metric cards, two issue charts, and two columns of workspace details. Recent tasks and recent activity sit in the left column; agents and connections sit in the right. Narrow screens stack the charts and detail columns, with metrics in two columns.
@@ -20,7 +20,7 @@ Charts and lists share the metric cards' smaller corners and padding. Sentence-c
 
 ## Navigation and loading
 
-Metric cards open tasks, blocked tasks, agents, or connections. Blocked resets task scope and filters before selecting blocked status. Recent task rows open task details. Activity rows open their linked task, or the inbox item when no task is attached. View all opens tasks; Manage and connection rows open connections.
+Metric cards open tasks, blocked tasks, agents, or connections. Blocked resets task scope and filters before selecting blocked status. Recent task rows open task details. Activity rows open their linked task, or the inbox item when no task is attached. The Recent activity panel's inbox link shows how many items need you: the same Needs you number as the Inbox tab and the sidebar badge. View all opens tasks; Manage and connection rows open connections.
 
 Overview, charts, activity, and resources retain independent query caching, suspense, and retry boundaries. Loading placeholders follow the same panel arrangement. No dashboard writes or permission changes are introduced by the presentation.
 

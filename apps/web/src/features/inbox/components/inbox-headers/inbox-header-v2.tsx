@@ -1,82 +1,104 @@
-import React from 'react'
 import { Input } from '@garden/ui/components/ui/input'
-import { cn } from '@garden/ui/lib/utils'
+import { Tabs, TabsList, TabsTrigger } from '@garden/ui/components/ui/tabs'
+import { Toggle } from '@garden/ui/components/ui/toggle'
 import { Search } from 'lucide-react'
+import type { GmailView } from '@/lib/api/gmail-contract'
+import {
+  INBOX_TAB_LABELS,
+  isInboxTab,
+  type InboxTab,
+  type InboxView,
+} from '../../inbox-view'
 
-export type InboxFilter = 'All' | 'Unread' | 'In draft' | 'Sent'
+const TABS: readonly InboxTab[] = ['needs', 'updates', 'email']
+const MAIL_VIEWS: readonly { view: GmailView; label: string }[] = [
+  { view: 'drafts', label: 'Drafts' },
+  { view: 'sent', label: 'Sent' },
+]
 
 type InboxListHeaderV2Props = {
   search: string
   onSearchChange: (value: string) => void
-  activeFilter: InboxFilter
-  onFilterChange: (filter: InboxFilter) => void
-  onPrefetchFilter?: (filter: InboxFilter) => void
-  unreadCount: number
+  view: InboxView
+  needsYouCount: number
+  onTabChange: (tab: InboxTab) => void
+  onUnreadOnlyChange: (unreadOnly: boolean) => void
+  onMailChange: (mail: GmailView) => void
+  onPrefetchMail?: (mail: GmailView) => void
 }
 
 export const InboxListHeaderV2 = ({
   search,
   onSearchChange,
-  activeFilter,
-  onFilterChange,
-  onPrefetchFilter,
-  unreadCount,
-}: InboxListHeaderV2Props) => {
-  const filterOptions = ['All', 'Unread', 'In draft', 'Sent'] as const
-
-  const filterDescriptions: Record<InboxFilter, string> = {
-    All: 'All notifications',
-    Unread: `${unreadCount} unread notifications`,
-    'In draft': 'Gmail drafts',
-    Sent: 'Sent Gmail messages',
-  }
-
-  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value
-    onSearchChange(value)
-  }
-
-  return (
-    <div className="w-full max-w-md space-y-1 rounded-lg">
-      {/* Search */}
-      <div className="p-3">
-        <Input
-          value={search}
-          onChange={handleSearchChange}
-          placeholder="Search"
-          aria-label="Search inbox"
-          className="h-10 bg-background shadow-none"
-          leftIcon={<Search className="size-4 text-muted-foreground" />}
-        />
-      </div>
-
-      {/* Filter Tabs Bar */}
-      <div className="flex items-center space-x-1 mx-3 p-1 bg-muted rounded-sm overflow-x-auto">
-        {filterOptions.map((filter) => {
-          const isActive = activeFilter === filter
-          return (
-            <button
-              key={filter}
-              type="button"
-              onClick={() => onFilterChange(filter)}
-              onMouseEnter={() => onPrefetchFilter?.(filter)}
-              className={cn(
-                'cursor-pointer whitespace-nowrap rounded-sm px-4 text-sm font-medium transition-all',
-                isActive
-                  ? 'bg-primary text-primary-foreground shadow-sm'
-                  : 'text-foreground hover:bg-accent hover:text-accent-foreground',
-              )}
-            >
-              {filter}
-            </button>
-          )
-        })}
-      </div>
-
-      {/* Banner */}
-      <div className="px-2.5 text-xs py-1 bg-muted uppercase my-3 rounded-sm text-muted-foreground font-medium">
-        {filterDescriptions[activeFilter]}
-      </div>
+  view,
+  needsYouCount,
+  onTabChange,
+  onUnreadOnlyChange,
+  onMailChange,
+  onPrefetchMail,
+}: InboxListHeaderV2Props) => (
+  <div className="w-full space-y-2 pb-2">
+    <div className="px-3 pt-3">
+      <Input
+        value={search}
+        onChange={(event) => onSearchChange(event.target.value)}
+        placeholder="Search"
+        aria-label="Search inbox"
+        className="h-10 bg-background shadow-none"
+        leftIcon={<Search className="size-4 text-muted-foreground" />}
+      />
     </div>
-  )
-}
+
+    <Tabs
+      value={view.tab}
+      onValueChange={(value) => {
+        if (isInboxTab(value)) onTabChange(value)
+      }}
+      className="px-3"
+    >
+      <TabsList aria-label="Inbox" className="h-10 w-full">
+        {TABS.map((tab) => (
+          <TabsTrigger
+            key={tab}
+            value={tab}
+            onPointerEnter={
+              tab === 'email' ? () => onPrefetchMail?.(view.mail) : undefined
+            }
+          >
+            {INBOX_TAB_LABELS[tab]}
+            {tab === 'needs' && needsYouCount > 0 && (
+              <span className="rounded-full bg-primary px-1.5 text-[11px] leading-4 font-semibold text-primary-foreground">
+                {needsYouCount}
+              </span>
+            )}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
+
+    <div className="flex items-center gap-1 px-3">
+      {view.tab === 'email' ? (
+        MAIL_VIEWS.map(({ view: mail, label }) => (
+          <Toggle
+            key={mail}
+            size="sm"
+            pressed={view.mail === mail}
+            onPressedChange={() => onMailChange(mail)}
+            onPointerEnter={() => onPrefetchMail?.(mail)}
+          >
+            {label}
+          </Toggle>
+        ))
+      ) : (
+        <Toggle
+          size="sm"
+          variant="outline"
+          pressed={view.unreadOnly}
+          onPressedChange={onUnreadOnlyChange}
+        >
+          Unread only
+        </Toggle>
+      )}
+    </div>
+  </div>
+)

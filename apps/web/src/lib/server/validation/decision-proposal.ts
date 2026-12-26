@@ -23,3 +23,14 @@ export const decisionProposalReviewSchema = z.strictObject({
 export type DecisionProposalReview = z.infer<
   typeof decisionProposalReviewSchema
 >
+
+/** What an Inbox row may show of a decision, read with the review's checks. */
+export const decisionProposalSummarySchema = z.strictObject({
+  id: z.uuid(),
+  claim: z.string(),
+  meetingTitle: z.string(),
+})
+
+export type DecisionProposalSummary = z.infer<
+  typeof decisionProposalSummarySchema
+>

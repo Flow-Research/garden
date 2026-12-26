@@ -77,6 +77,8 @@ export function useArchiveInbox() {
         queryKey: listKey,
         exact: true,
       })
+      // Archiving answers nothing, but it removes the card from Needs you.
+      qc.invalidateQueries({ queryKey: inboxKeys.needsYou(wsId), exact: true })
     },
   })
 }
@@ -115,6 +117,7 @@ export function useArchiveAllInbox() {
     mutationFn: () => api.archiveAllInbox(),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: inboxKeys.list(wsId), exact: true })
+      qc.invalidateQueries({ queryKey: inboxKeys.needsYou(wsId), exact: true })
     },
   })
 }
@@ -126,6 +129,7 @@ export function useArchiveAllReadInbox() {
     mutationFn: () => api.archiveAllReadInbox(),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: inboxKeys.list(wsId), exact: true })
+      qc.invalidateQueries({ queryKey: inboxKeys.needsYou(wsId), exact: true })
     },
   })
 }
@@ -137,6 +141,7 @@ export function useArchiveCompletedInbox() {
     mutationFn: () => api.archiveCompletedInbox(),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: inboxKeys.list(wsId), exact: true })
+      qc.invalidateQueries({ queryKey: inboxKeys.needsYou(wsId), exact: true })
     },
   })
 }

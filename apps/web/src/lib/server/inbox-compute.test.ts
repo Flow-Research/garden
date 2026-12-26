@@ -13,6 +13,7 @@ import { startTestDb, type TestDb } from '@garden/db/testing'
 import {
   computeInboxItems,
   computeInboxUnreadCount,
+  computeNeedsYouCounts,
   reconcileInboxItems,
 } from './inbox-compute'
 
@@ -359,6 +360,61 @@ describe('inbox recipient scoping (integration)', () => {
       items.filter((item) => item.type === 'meeting_approval'),
     ).toHaveLength(100)
     expect(items.at(-1)?.id).toBe(connectorKey)
+    // Needs you counts the whole Inbox, past the 100 cards the list loads.
+    expect(await computeNeedsYouCounts(reviewer)).toMatchObject({
+      total: requests.length,
+      groups: { notes: requests.length },
+    })
+  })
+
+  it('counts Needs you by thread, read or unread, and splits decisions from knowledge', async () => {
+    const workspaceId = randomUUID()
+    await testDb.db
+      .insert(schema.organization)
+      .values({ id: workspaceId, name: 'Counts', slug: workspaceId })
+    await testDb.db.insert(schema.member).values({
+      id: randomUUID(),
+      organizationId: workspaceId,
+      userId: ownerUserId,
+      role: 'owner',
+    })
+    const card = (
+      type: string,
+      changes: Partial<typeof schema.inboxItem.$inferInsert> = {},
+    ) => ({
+      id: randomUUID(),
+      workspaceId,
+      recipientType: 'member' as const,
+      recipientId: ownerUserId,
+      itemKey: `${type}:${randomUUID()}`,
+      type,
+      severity: 'action_required' as const,
+      title: type,
+      activityAt: new Date(),
+      ...changes,
+    })
+    await testDb.db
+      .insert(schema.inboxItem)
+      .values([
+        card('review_requested', { read: true }),
+        card('review_requested'),
+        card('review_requested', { archived: true }),
+        card('mentioned'),
+        card('connector_needed'),
+      ])
+    expect(
+      await computeNeedsYouCounts({ workspaceId, userId: ownerUserId }),
+    ).toEqual({
+      total: 2,
+      groups: {
+        questions: 0,
+        approvals: 2,
+        decisions: 0,
+        knowledge: 0,
+        work: 0,
+        notes: 0,
+      },
+    })
   })
 
   it('rewrites no unchanged card on repeat reconcile', async () => {

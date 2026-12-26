@@ -69,6 +69,10 @@ vi.mock('@/lib/api', async () => ({
     getMeetingApproval: vi.fn(),
     resolveMeetingApproval: vi.fn(),
     listMeetingApprovalSummaries: vi.fn(async () => []),
+    listDecisionProposalSummaries: vi.fn(async () => []),
+    getNeedsYouCounts: vi.fn(async () => {
+      throw new Error('counts unavailable in tests unless mocked')
+    }),
     listInbox: vi.fn(async () => []),
     listGmail: vi.fn(async () => ({ items: [], nextCursor: null })),
     createComment: mocks.createComment,
@@ -161,6 +165,7 @@ describe('InboxPage list states', () => {
     vi.mocked(api.listInbox)
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce([THREAD_A])
+    nav.setSearch('tab=updates')
     render(
       <QueryClientProvider
         client={
@@ -215,7 +220,7 @@ describe('InboxPage Gmail paging', () => {
     )
     renderInbox()
 
-    fireEvent.click(screen.getByRole('button', { name: 'In draft' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Email' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     fireEvent.click(screen.getByRole('button', { name: 'Sent' }))
     expect(await screen.findByText('Sent one')).toBeInTheDocument()
@@ -229,7 +234,7 @@ describe('InboxPage Gmail paging', () => {
   })
 })
 
-describe('InboxPage filter in the URL', () => {
+describe('InboxPage view in the URL', () => {
   beforeEach(() => {
     vi.mocked(api.listGmail).mockResolvedValue({ items: [], nextCursor: null })
   })
@@ -241,14 +246,17 @@ describe('InboxPage filter in the URL', () => {
     expect(api.listGmail).toHaveBeenCalledWith('sent')
   })
 
-  it('writes the chosen filter to the URL', () => {
+  it('writes the chosen tab and unread toggle to the URL', () => {
     nav.setSearch('')
     renderInbox()
-    fireEvent.click(screen.getByRole('button', { name: 'Unread' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Unread only' }))
     expect(new URLSearchParams(nav.search).get('filter')).toBe('unread')
 
-    fireEvent.click(screen.getByRole('button', { name: 'All' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Unread only' }))
     expect(new URLSearchParams(nav.search).has('filter')).toBe(false)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Updates' }))
+    expect(new URLSearchParams(nav.search).get('tab')).toBe('updates')
   })
 })
 
@@ -603,5 +611,137 @@ describe('Inbox meeting approvals', () => {
     )
     await waitFor(() => expect(api.listInbox).toHaveBeenCalled())
     await waitFor(() => expect(screen.queryByText(review.body)).toBeNull())
+  })
+})
+
+describe('Inbox sorted by what needs you', () => {
+  const question = inboxItem({
+    id: 'item-question',
+    issue_id: 'issue-q',
+    type: 'waiting_for_input',
+    severity: 'action_required',
+    title: 'Garden is waiting on you on Fix the form',
+    read: true,
+  })
+  const decision = inboxItem({
+    id: 'brain_proposal:proposal-1',
+    issue_id: null,
+    type: 'brain_proposal',
+    severity: 'action_required',
+    title: 'Review a decision from a meeting',
+    body: null,
+    read: false,
+    details: { proposal_id: 'proposal-1', proposal_type: 'decision' },
+  })
+  const mention = inboxItem({
+    id: 'item-mention',
+    issue_id: 'issue-m',
+    type: 'mentioned',
+    severity: 'action_required',
+    title: 'Tobi mentioned you in Fix the list',
+  })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    nav.setSearch('')
+  })
+
+  it('opens on Needs you, grouped, with a count that includes read items', async () => {
+    renderInbox([question, decision, mention])
+    expect(screen.getByRole('tab', { name: /Needs you\s*2/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(screen.getByText('Questions for you · 1')).toBeVisible()
+    expect(screen.getByText('Decisions to check · 1')).toBeVisible()
+    expect(screen.queryByText('Tobi mentioned you in Fix the list')).toBeNull()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Updates' }))
+    expect(
+      await screen.findByText('Tobi mentioned you in Fix the list'),
+    ).toBeVisible()
+  })
+
+  it('takes the count from the server when the list holds only a page', async () => {
+    vi.mocked(api.getNeedsYouCounts).mockResolvedValue({
+      total: 140,
+      groups: {
+        questions: 1,
+        approvals: 0,
+        decisions: 139,
+        knowledge: 0,
+        work: 0,
+        notes: 0,
+      },
+    })
+    renderInbox([question, decision])
+    expect(
+      await screen.findByRole('tab', { name: /Needs you\s*140/ }),
+    ).toBeVisible()
+    expect(screen.getByText('Decisions to check · 139')).toBeVisible()
+    expect(screen.getByText('Showing the 1 newest of 139.')).toBeVisible()
+  })
+
+  it('says nothing needs you when only updates are waiting', () => {
+    renderInbox([mention])
+    expect(screen.getByText('Nothing needs you right now')).toBeVisible()
+  })
+
+  it('shows a decision with plain wording until its text can be read', async () => {
+    renderInbox([decision])
+    expect(screen.getByText('Review a decision from a meeting')).toBeVisible()
+
+    vi.mocked(api.listDecisionProposalSummaries).mockResolvedValue([
+      {
+        id: 'proposal-1',
+        claim: 'Launch on 12 January',
+        meetingTitle: 'Launch planning',
+      },
+    ])
+    renderInbox([decision])
+    expect(await screen.findByText('Launch on 12 January')).toBeVisible()
+    expect(screen.getByText(/From Launch planning/)).toBeVisible()
+  })
+
+  it.each([
+    ['item-question', 'Needs you'],
+    ['item-mention', 'Updates'],
+  ])('opens ?item=%s on the %s tab', (item, tab) => {
+    nav.setSearch(new URLSearchParams({ item, tab: 'email' }).toString())
+    renderInbox([question, mention])
+    // The open item's sheet hides the list from the accessibility tree.
+    expect(
+      screen.getByRole('tab', { name: new RegExp(tab), hidden: true }),
+    ).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('opens an email link on the Email tab', async () => {
+    nav.setSearch('filter=sent')
+    renderInbox([question])
+    expect(screen.getByRole('tab', { name: 'Email' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(await screen.findByText('No sent messages')).toBeVisible()
+  })
+
+  it('searches across Needs you and Updates', () => {
+    renderInbox([question, mention])
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search inbox' }), {
+      target: { value: 'fix the' },
+    })
+    expect(
+      screen.getByText('Garden is waiting on you on Fix the form'),
+    ).toBeVisible()
+    expect(screen.getByText('Tobi mentioned you in Fix the list')).toBeVisible()
+  })
+
+  it('shows only unread items with the toggle', () => {
+    renderInbox([question, decision])
+    fireEvent.click(screen.getByRole('button', { name: 'Unread only' }))
+    expect(
+      screen.queryByText('Garden is waiting on you on Fix the form'),
+    ).toBeNull()
+    expect(screen.getByText('Review a decision from a meeting')).toBeVisible()
   })
 })

@@ -6,7 +6,10 @@ import {
 import { schema } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import type { AppRequestContext } from '@/lib/server/context'
-import { computeInboxItems } from '@/lib/server/inbox-compute'
+import {
+  computeInboxItems,
+  computeNeedsYouCounts,
+} from '@/lib/server/inbox-compute'
 import { deduplicateInboxItems } from '@/lib/inbox/threads'
 import { sortIssuesByUpdatedAt } from '@/lib/server/inbox-surface'
 import { listAvailableConnectorBindings } from '@garden/server/connectors/availability'
@@ -73,7 +76,8 @@ export type DashboardDistributionSnapshot = {
 }
 
 export type DashboardActivitySnapshot = {
-  unreadCount: number
+  /** Inbox items waiting for an answer, the number the sidebar badge shows. */
+  needsYouCount: number
   recentIssues: DashboardIssue[]
   inbox: DashboardInboxItem[]
 }
@@ -307,9 +311,10 @@ export async function getDashboardActivitySnapshot(
   workspaceId: string,
 ) {
   const access = await requireDashboardAccess(appContext, workspaceId)
-  const [issues, inbox] = await Promise.all([
+  const [issues, inbox, needsYou] = await Promise.all([
     loadDashboardIssues(access),
     computeInboxItems(access),
+    computeNeedsYouCounts(access),
   ])
 
   const recentIssues = sortIssuesByUpdatedAt(issues)
@@ -328,12 +333,11 @@ export async function getDashboardActivitySnapshot(
         issue.assigneeType === 'user' ? 'member' : issue.assigneeType,
     }))
 
-  // One row per issue thread, as the sidebar badge and the inbox page count
-  // them. Counting raw events showed a higher number here than in the badge.
+  // One row per issue thread, as the Inbox lists them.
   const threads = deduplicateInboxItems(inbox)
 
   return {
-    unreadCount: threads.filter((item) => !item.read).length,
+    needsYouCount: needsYou.total,
     recentIssues,
     inbox: threads.slice(0, 6).map((item) => ({
       id: item.id,

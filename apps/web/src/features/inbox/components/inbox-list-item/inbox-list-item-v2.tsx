@@ -2,6 +2,7 @@ import { Archive, CalendarDays } from 'lucide-react'
 import { useActorName } from '@/lib/workspace/hooks'
 import type { InboxItem } from '@garden/core/types'
 import { cn } from '@garden/ui/lib/utils'
+import type { DecisionProposalSummary } from '@/lib/server/validation/decision-proposal'
 import type { MeetingApprovalSummary } from '@/lib/server/validation/meeting-approval'
 import { meetingCardRow } from '../../meeting-card'
 
@@ -23,6 +24,7 @@ export function InboxListItemV2({
   item,
   eventCount,
   meetingSummary,
+  decisionSummary,
   isSelected,
   onClick,
   onPreload,
@@ -32,6 +34,8 @@ export function InboxListItemV2({
   eventCount: number
   /** Present once the meeting card's title has been read from the Brain. */
   meetingSummary?: MeetingApprovalSummary | undefined
+  /** Present once the decision's text has been read with the review's checks. */
+  decisionSummary?: DecisionProposalSummary | undefined
   isSelected: boolean
   onClick: () => void
   onPreload?: () => void
@@ -88,19 +92,24 @@ export function InboxListItemV2({
           />
         ) : (
           <span className="block min-w-0">
-            <span className="block truncate text-[13px] font-semibold leading-5 text-foreground">
-              {actorName}
-            </span>
-
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-muted-foreground">
-                {item.title}
+            <span className="flex min-w-0 items-start gap-2">
+              <span className="line-clamp-2 min-w-0 flex-1 break-words text-[13px] font-semibold leading-5 text-foreground">
+                {decisionSummary?.claim ?? item.title}
               </span>
               {eventCount > 1 && (
-                <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                <span className="mt-0.5 shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                   {eventCount}
                 </span>
               )}
+            </span>
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="mt-0.5 min-w-0 flex-1 truncate text-[11px] leading-4 text-muted-foreground">
+                {decisionSummary
+                  ? `From ${decisionSummary.meetingTitle}`
+                  : actorName}{' '}
+                · {formatInboxDate(item.created_at)}
+              </span>
+              {!item.read && <NewBadge />}
             </span>
             {item.type === 'brain_proposal' &&
               item.details?.proposal_type === 'decision' && (
@@ -112,13 +121,6 @@ export function InboxListItemV2({
                       : 'Waiting'}
                 </span>
               )}
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="mt-2 flex items-center gap-1.5 text-[11px] font-medium leading-4 text-foreground">
-                <CalendarDays className="size-3.5 text-muted-foreground" />
-                <span>{formatInboxDate(item.created_at)}</span>
-              </span>
-              {!item.read && <NewBadge />}
-            </span>
           </span>
         )}
       </button>
