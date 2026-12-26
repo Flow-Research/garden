@@ -100,7 +100,8 @@ export const readMeetingApproval = Effect.fn('MeetingApproval.review')(
       input.userId,
       row,
     )
-    if (disclosed.kind !== 'disclosed') return disclosed
+    if (disclosed.kind === 'stale') return { kind: 'stale' } as const
+    if (disclosed.kind === 'forbidden') return { kind: 'forbidden' } as const
     const { document, meetings } = disclosed
     const current = yield* notesQuery(() => findMeetingApproval(input))
     if (current === undefined) return { kind: 'forbidden' } as const

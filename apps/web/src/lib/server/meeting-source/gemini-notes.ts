@@ -67,8 +67,9 @@ function sectionLines(lines: readonly string[], titles: readonly string[]) {
   const first = lines.findIndex(
     (line) => line.trim() && !DATE_LINE.test(line.trim()),
   )
+  const opening = lines[first]?.trim().toLowerCase()
   const titled = new Set(titles.map((title) => title.trim().toLowerCase()))
-  return first !== -1 && titled.has(lines[first].trim().toLowerCase())
+  return opening !== undefined && titled.has(opening)
     ? lines.slice(first + 1)
     : lines
 }
