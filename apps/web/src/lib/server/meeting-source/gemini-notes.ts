@@ -53,9 +53,35 @@ export type GeminiNotesPreview = {
   decisions: string[]
 }
 
-/** Reads Gemini's own Summary and Decisions from exported notes text. */
-export function previewGeminiNotes(body: string): GeminiNotesPreview {
-  const lines = body.split(/\r?\n/)
+const RECORDS_LINE = /^meeting records\b/i
+
+/**
+ * The lines that can hold Gemini's sections. Gemini writes them after its
+ * "Meeting records" line. Without that line, a first line that repeats a
+ * meeting title is the document title, so a meeting called "Summary" is not
+ * read as the Summary heading.
+ */
+function sectionLines(lines: readonly string[], titles: readonly string[]) {
+  const records = lines.findIndex((line) => RECORDS_LINE.test(line.trim()))
+  if (records !== -1) return lines.slice(records + 1)
+  const first = lines.findIndex(
+    (line) => line.trim() && !DATE_LINE.test(line.trim()),
+  )
+  const titled = new Set(titles.map((title) => title.trim().toLowerCase()))
+  return first !== -1 && titled.has(lines[first].trim().toLowerCase())
+    ? lines.slice(first + 1)
+    : lines
+}
+
+/**
+ * Reads Gemini's own Summary and Decisions from exported notes text.
+ * `titles` are the meeting titles the notes may repeat as their first line.
+ */
+export function previewGeminiNotes(
+  body: string,
+  titles: readonly string[] = [],
+): GeminiNotesPreview {
+  const lines = sectionLines(body.split(/\r?\n/), titles)
   const summary = section(lines, 'summary')
   const decisions = (section(lines, 'decisions') ?? [])
     .map(bullet)

@@ -431,7 +431,11 @@ describe('Inbox meeting approvals', () => {
     expect(screen.getByText('The team agreed the date.')).toBeVisible()
     expect(screen.getByText('Launch on 12 January')).toBeVisible()
     expect(screen.getByText(/Ada, Tobi, Zainab and 3 others/)).toBeVisible()
-    expect(screen.getByText('the 6 people invited')).toBeVisible()
+    expect(
+      screen.getByText(
+        'only the people invited to every one of these meetings',
+      ),
+    ).toBeVisible()
     expect(
       screen.getByText(/everyone in the\s+workspace, with the full notes/),
     ).toBeVisible()

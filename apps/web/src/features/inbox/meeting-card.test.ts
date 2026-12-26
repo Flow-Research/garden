@@ -65,4 +65,17 @@ describe('meeting sharing card audience', () => {
     ).toBe('Ada, Tobi, Zainab and 3 others')
     expect(peopleLine(null)).toBe('Guest list incomplete')
   })
+
+  it('drops the number when the notes cover several meetings', () => {
+    expect(audienceNow(6, 2)).toBe(
+      'only the people invited to every one of these meetings',
+    )
+  })
+
+  it('reads properly with no names to show', () => {
+    expect(peopleLine({ count: 3, names: [] })).toBe('3 people')
+    expect(peopleLine({ count: 1, names: [] })).toBe('1 person')
+    expect(peopleLine({ count: 0, names: [] })).toBe('No guests listed')
+    expect(peopleLine({ count: 1, names: ['Ada'] })).toBe('Ada')
+  })
 })

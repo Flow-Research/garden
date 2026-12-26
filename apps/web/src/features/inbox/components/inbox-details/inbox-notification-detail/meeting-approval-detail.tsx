@@ -191,7 +191,7 @@ export function MeetingApprovalDetail({
       <div className="space-y-1 border-t pt-4">
         <p>
           <span className="font-semibold">Now:</span>{' '}
-          {audienceNow(latest?.people?.count ?? null)}
+          {audienceNow(latest?.people?.count ?? null, meetings.length)}
         </p>
         <p>
           <span className="font-semibold">If shared:</span> everyone in the

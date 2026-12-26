@@ -105,7 +105,10 @@ export const readMeetingApproval = Effect.fn('MeetingApproval.review')(
       syncing: row.meetingKeys.length - meetings.length,
       label: document.label,
       body,
-      preview: previewGeminiNotes(body),
+      preview: previewGeminiNotes(
+        body,
+        meetings.map((meeting) => meeting.title),
+      ),
       modifiedTime: row.modifiedTime,
     }
     return { kind: 'review', review } as const

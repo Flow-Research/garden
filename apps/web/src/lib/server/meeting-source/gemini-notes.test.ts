@@ -73,4 +73,28 @@ describe('previewGeminiNotes', () => {
   it('returns no lead for empty notes', () => {
     expect(previewGeminiNotes('')).toEqual({ lead: null, decisions: [] })
   })
+
+  it('does not read a meeting titled "Summary" as the Summary section', () => {
+    const notes = [
+      'Summary',
+      'Dec 24, 2026',
+      'Meeting records Transcript',
+      'Summary',
+      'Gemini’s real summary.',
+      'Details',
+      'More.',
+    ].join('\n')
+    expect(previewGeminiNotes(notes, ['Summary']).lead).toEqual({
+      kind: 'summary',
+      text: 'Gemini’s real summary.',
+    })
+  })
+
+  it('skips a first line that repeats a meeting title when there is no records line', () => {
+    const notes = ['Decisions', 'Ada walked through the plan.'].join('\n')
+    expect(previewGeminiNotes(notes, ['Decisions'])).toEqual({
+      lead: { kind: 'excerpt', text: 'Ada walked through the plan.' },
+      decisions: [],
+    })
+  })
 })
