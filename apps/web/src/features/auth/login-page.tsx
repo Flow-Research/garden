@@ -243,7 +243,19 @@ export function LoginPage({
   }
 
   return (
-    <AuthLayout topRight={modeSwitch}>
+    <AuthLayout
+      topRight={
+        <div className="flex items-center gap-(--space-6)">
+          <a
+            href="/pricing"
+            className="body-small text-text-secondary underline-offset-4 hover:text-text-default hover:underline"
+          >
+            Plans &amp; pricing
+          </a>
+          {modeSwitch}
+        </div>
+      }
+    >
       <LoginForm
         mode={mode}
         step={step}
