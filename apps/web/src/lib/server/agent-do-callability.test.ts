@@ -193,6 +193,13 @@ describe('parent thread methods are native RPC only', () => {
     )
   })
 
+  it('offers no chat method that replays issue run messages', async () => {
+    const agent = runtime(chatClass.prototype)
+    expect(await dispatch(agent, 'loadMessages')).toContainEqual(
+      expect.objectContaining({ error: 'Method loadMessages does not exist' }),
+    )
+  })
+
   it('warms the chat facet through its existing callable method', async () => {
     const agent = runtime(chatClass.prototype)
     const ensureLoaded = vi.fn(async () => Result.ok(undefined))

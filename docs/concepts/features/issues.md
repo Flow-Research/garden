@@ -37,7 +37,7 @@ When you assign an issue to an agent and start it, the work passes through four 
 
 Each agent gets at most one live run per issue. `startIssueRun` takes a Postgres advisory lock on the issue ID, then checks for a live run by the same agent before it inserts. A second start for that agent, from a double click, a retry, or another actor, returns `{ kind: 'already_running', runId }` with the existing run, and no second row or Workflow is created. A waiting run is resumed instead (`resumed`). The Workflow instance ID is the run ID, so retrying the runtime start for the same run cannot create a second instance. Different agents can each run on the same issue, for example after a comment mentions them.
 
-If the runtime start fails after the row is written, `markStartFailed` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed`. The timeline, active-run panel, Inbox, and chat transcript use the same failure cause and approved copy. They do not show raw runtime errors.
+If the runtime start fails after the row is written, `markStartFailed` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed`. The timeline, active-run panel, and Inbox use the same failure cause and approved copy. They do not show raw runtime errors.
 
 If the run's Workflow crashes later, for example because the agent's Durable Object runs out of memory on every try or cannot be reached, `RunWorkflow` fails the run through `failIssueRun` in `packages/server/src/issues/run-service.ts`. The agent uses the same function when it fails a run. It writes Postgres without calling the agent, marks the run `failed` with the classified cause, clears `issue.active_run_id` and appends `issue_run:failed`. The issue's own status does not change, and the Inbox shows the failed run like any other. A run that had already ended is left as it is.
 
@@ -106,7 +106,7 @@ Each time the agent lists or reads issues, Garden checks the [chat owner's curre
 
 `read_run` checks the same access before returning run details. An issue identifier selects the latest run, and a run UUID selects that specific run. Both lookups return `Issue not found.` if the target is missing or the owner cannot see the issue.
 
-A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores the link, `/api/chat/threads/:id/primary-issue` sets it, and the chat title bar shows the issue as a pill. From an issue's detail header you can open an agent chat about that issue. Issue mentions in chat messages render as links through `MentionAwareAnchor` in `apps/web/src/components/ai-elements/message.tsx`.
+A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores the link, `/api/chat/threads/:id/primary-issue` sets it, and the chat title bar shows the issue as a pill. Linking a chat needs [access to the issue](teams.md#team-members-work-the-whole-team-board), and the chat list checks that access again each time it loads. If the owner can no longer see the issue, the chat stays in the list without the issue's identifier, title, or status. A linked chat does not copy the issue's run messages. Open the issue to read its run timeline. From an issue's detail header you can open an agent chat about that issue. Issue mentions in chat messages render as links through `MentionAwareAnchor` in `apps/web/src/components/ai-elements/message.tsx`.
 
 ## How Inbox refreshes saved notifications
 
