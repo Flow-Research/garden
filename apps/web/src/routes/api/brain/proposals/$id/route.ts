@@ -4,11 +4,12 @@ import { makeWebBrainLive } from '@garden/brain/services/web'
 import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import { Cause, Effect, Option, Result } from 'effect'
 import { createFileRoute } from '@tanstack/react-router'
-import { and, eq, inArray, or } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   readDecisionLinks,
   readProposalSource,
+  reviewableDecisionProposals,
 } from '@/lib/server/brain-publish/decision-source'
 import { requireAppRequestContext } from '@/lib/server/context'
 import type { AppRequestContext } from '@/lib/server/context'
@@ -48,19 +49,7 @@ export async function getDecisionProposal({
     .where(
       and(
         eq(schema.brainWriteProposal.id, params.id),
-        eq(schema.brainWriteProposal.workspaceId, workspaceId),
-        eq(schema.brainWriteProposal.assignedReviewerId, userId),
-        eq(schema.brainWriteProposal.proposalType, 'decision'),
-        or(
-          eq(schema.brainWriteProposal.status, 'pending'),
-          and(
-            eq(schema.brainWriteProposal.status, 'approved'),
-            inArray(schema.brainWriteProposal.publishStatus, [
-              'pending',
-              'failed',
-            ]),
-          ),
-        ),
+        reviewableDecisionProposals(workspaceId, userId),
       ),
     )
     .limit(1)

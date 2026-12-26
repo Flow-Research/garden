@@ -12,6 +12,7 @@ import {
   workspaceTestEnv,
 } from '../../../-agent-recovery-fixture'
 import { Route } from './route'
+import { Route as SummariesRoute } from '../summaries'
 
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
   'decision proposal detail route with Postgres and Helix',
@@ -82,7 +83,27 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           params: { id },
         }).finally(() => context.close())
       }
-      return { source, proposal, request }
+      const summaries = async (actor: typeof owner, bindings = env) => {
+        const req = new Request(
+          `${authTestOrigin}/api/brain/proposals/summaries`,
+          {
+            headers: {
+              cookie: actor.cookie,
+              'X-Workspace-ID': source.workspaceId,
+              origin: authTestOrigin,
+            },
+          },
+        )
+        const context = createAppRequestContext(bindings, req)
+        const response = await invokeRouteHandler(SummariesRoute, 'GET', {
+          context,
+          request: req,
+          params: {},
+        }).finally(() => context.close())
+        expect(response.status).toBe(200)
+        return response.json()
+      }
+      return { source, proposal, request, summaries }
     }
 
     it('returns private details only to the assigned workspace reviewer', async () => {
@@ -144,6 +165,38 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       const lostResponse = await lost.request(owner)
       expect(lostResponse.status).toBe(409)
       expect(await lostResponse.text()).not.toContain('Ship the blue release')
+    })
+
+    it('names the decision in the Inbox list only for the assigned reviewer', async () => {
+      const { proposal, summaries } = await fixture()
+      expect(await summaries(owner)).toEqual([
+        {
+          id: proposal.id,
+          claim: 'Ship the blue release',
+          meetingTitle: 'Notes integration meeting',
+        },
+      ])
+      expect(await summaries(other)).toEqual([])
+    })
+
+    it('leaves a decision out of the Inbox list when the review would refuse it', async () => {
+      const changed = await fixture('revision-that-is-not-live')
+      expect(await changed.summaries(owner)).toEqual([])
+
+      const moved = await fixture()
+      await testDb.db
+        .update(brainWriteProposal)
+        .set({ scope: { kind: 'user', userId: other.userId } })
+        .where(eq(brainWriteProposal.id, moved.proposal.id))
+      expect(await moved.summaries(owner)).toEqual([])
+
+      const offline = await fixture()
+      expect(
+        await offline.summaries(owner, {
+          ...env,
+          HELIX_URL: 'http://127.0.0.1:1',
+        }),
+      ).toEqual([])
     })
 
     it('returns 503 when Helix cannot read the source', async () => {

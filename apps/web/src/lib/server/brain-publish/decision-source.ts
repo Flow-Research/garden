@@ -7,13 +7,36 @@ import {
   decisionNotesFileId,
   readMeetingProposalSource,
 } from '@garden/brain/services/write-back'
+import { and, eq, inArray, or } from 'drizzle-orm'
 import { Effect } from 'effect'
-import type { Db, schema } from '../db'
+import { schema, type Db } from '../db'
 
 type Proposal = Omit<
   typeof schema.brainWriteProposal.$inferSelect,
   'proposalType'
 >
+
+/**
+ * The decision proposals a reviewer may open: assigned to them, and pending
+ * or approved but not yet saved. The review screen and the Inbox list use
+ * this same filter before reading the source.
+ */
+export const reviewableDecisionProposals = (
+  workspaceId: string,
+  userId: string,
+) =>
+  and(
+    eq(schema.brainWriteProposal.workspaceId, workspaceId),
+    eq(schema.brainWriteProposal.assignedReviewerId, userId),
+    eq(schema.brainWriteProposal.proposalType, 'decision'),
+    or(
+      eq(schema.brainWriteProposal.status, 'pending'),
+      and(
+        eq(schema.brainWriteProposal.status, 'approved'),
+        inArray(schema.brainWriteProposal.publishStatus, ['pending', 'failed']),
+      ),
+    ),
+  )
 
 /** Resolves the live audience without exposing stored claims after access changes. */
 export const readProposalSource = (
