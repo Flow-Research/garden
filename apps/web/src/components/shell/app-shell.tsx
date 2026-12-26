@@ -22,7 +22,7 @@ import { useIsMobile } from '@garden/ui/hooks/use-mobile'
 import { cn } from '@garden/ui/lib/utils'
 import { useAuthStore } from '@garden/app-state/auth'
 import { useWorkspaceStore } from '@garden/app-state/workspace'
-import { deduplicateInboxItems, inboxListOptions } from '@/lib/inbox/queries'
+import { inboxListOptions, needsYouCountsOptions } from '@/lib/inbox/queries'
 import { subscribeInboxToasts } from '@/features/inbox/inbox-toast'
 import { workspaceListOptions } from '@/lib/workspace/queries'
 import {
@@ -157,7 +157,8 @@ export function AppShell() {
 
   const workspaceId = workspace?.id ?? ''
   const workspaceListQuery = useQuery(workspaceListOptions())
-  const { data: rawInboxItems = [] } = useQuery({
+  // Keeps the Inbox list warm for the new-item toasts and the Inbox page.
+  useQuery({
     ...inboxListOptions(workspaceId),
     enabled: !!workspaceId,
   })
@@ -185,11 +186,12 @@ export function AppShell() {
       }
     : undefined
 
-  const unreadInboxItems = useMemo(
-    () => deduplicateInboxItems(rawInboxItems).filter((item) => !item.read),
-    [rawInboxItems],
-  )
-  const unreadCount = unreadInboxItems.length
+  // The badge shows the Needs you number, so it always matches the Inbox tab.
+  const { data: needsYouCounts } = useQuery({
+    ...needsYouCountsOptions(workspaceId),
+    enabled: !!workspaceId,
+  })
+  const needsYou = needsYouCounts?.total ?? 0
 
   const openInbox = useCallback(() => navigate({ to: '/inbox' }), [navigate])
   const openMembersSettings = useCallback(() => {
@@ -258,13 +260,13 @@ export function AppShell() {
         ...item,
         // Real links, so a nav item can be opened in a new tab.
         href: item.to,
-        badge: item.id === 'inbox' && unreadCount > 0 ? unreadCount : undefined,
+        badge: item.id === 'inbox' && needsYou > 0 ? needsYou : undefined,
         children:
           item.id === 'teams' && canManageTeams
             ? TEAM_NAV_CHILDREN.map((child) => ({ ...child, href: child.to }))
             : undefined,
       })),
-    [unreadCount, canManageTeams],
+    [needsYou, canManageTeams],
   )
 
   const handleSelectNav = useCallback(
