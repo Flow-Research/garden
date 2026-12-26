@@ -463,6 +463,22 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             project: project.id,
             person: person.id,
           })
+          const { id: _, ...original } = await p.row()
+          const [earlier] = await f.db
+            .insert(brainWriteProposal)
+            .values({
+              ...original,
+              operationKey: randomUUID(),
+              claimHash: randomUUID(),
+              status: 'rejected',
+              publishStatus: 'not_required',
+            })
+            .returning({ id: brainWriteProposal.id })
+          if (!earlier) throw new Error('Missing earlier proposal')
+          await f.db
+            .update(brainWriteProposal)
+            .set({ similarToProposalId: earlier.id })
+            .where(eq(brainWriteProposal.id, p.id))
           const approved = await p.row()
           const getDb = vi.spyOn(webDb, 'getDb').mockResolvedValue(f.db)
           onTestFinished(() => getDb.mockRestore())
@@ -528,6 +544,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               supportingPassage: approved.supportingPassage,
               sourceDocumentRevision: approved.sourceDocumentRevision,
               links: { decidedByItemId: person.id, aboutProjectItemId: null },
+              similarToProposalId: earlier.id,
               decidedBy: null,
               decidedAt: null,
               approvedVersion: null,

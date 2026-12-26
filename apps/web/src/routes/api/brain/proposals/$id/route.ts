@@ -116,6 +116,24 @@ export async function getDecisionProposal({
                 .limit(1),
             )
           : [undefined]
+        const similarTo = row.similarToProposalId
+        const [similar] = similarTo
+          ? yield* Effect.promise(() =>
+              db
+                .select({
+                  status: schema.brainWriteProposal.status,
+                  publishStatus: schema.brainWriteProposal.publishStatus,
+                })
+                .from(schema.brainWriteProposal)
+                .where(
+                  and(
+                    eq(schema.brainWriteProposal.id, similarTo),
+                    eq(schema.brainWriteProposal.workspaceId, workspaceId),
+                  ),
+                )
+                .limit(1),
+            )
+          : [undefined]
         return {
           kind: 'review',
           review: {
@@ -133,6 +151,15 @@ export async function getDecisionProposal({
             },
             reviewVersion: row.reviewVersion,
             publishStatus: row.publishStatus,
+            // Extraction links only reviewed findings, so a superseded one was
+            // approved before its notes changed.
+            similarOutcome: similar
+              ? similar.status === 'rejected'
+                ? 'rejected'
+                : similar.publishStatus === 'published'
+                  ? 'published'
+                  : 'approved'
+              : null,
             approvedBy:
               row.status === 'approved' && row.decidedBy === userId
                 ? reviewer?.name?.trim() || 'you'
