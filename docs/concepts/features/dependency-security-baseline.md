@@ -3,7 +3,7 @@ title: Dependency security baseline
 description: Patched dependency families, callback preservation, and required compatibility evidence.
 status: proposal
 owner: "@Umoren"
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-24
 ---
 
 ## Scope
@@ -125,7 +125,7 @@ The December advisory fixes below later raise DOMPurify and move the Prisma dev 
 
 | Dependency                     | Before    | Selected version | Parent that installs it                                    |
 | ------------------------------ | --------- | ---------------- | ---------------------------------------------------------- |
-| `hono`                         | `4.12.34` | `4.13.23`        | Cloudflare Sandbox, the MCP SDK, the Prisma dev server     |
+| `hono`                         | `4.12.34` | `4.13.28`        | Cloudflare Sandbox, the MCP SDK, the Prisma dev server     |
 | `@hono/node-server` major 2    | `2.0.10`  | `2.1.11`         | The MCP SDK                                                |
 | `dompurify`                    | `3.4.13`  | `3.4.18`         | Mermaid and PostHog                                        |
 | `ip-address`                   | `10.3.1`  | `10.7.7`         | `express-rate-limit`                                       |
@@ -197,6 +197,25 @@ ExcelJS uses `unzipper@0.12.5` for the sibling-prefix traversal fix. The [adviso
 The glob checks verify absolute ignores under a directory whose name contains braces and bound amplification in ignore patterns. Promptfoo's matcher also preserves literal names beginning with `!` or `#`, braces and escaped wildcard characters. The transport checks resolve Hono through Promptfoo and exercise request-path refusal and a failed asynchronous WebSocket upgrade.
 
 The published ONNX schema contains static generated decoders; the Protobuf runtime update does not regenerate them or rewrite the browser bundles mentioned above. Those decoders still lack nested-message boundary enforcement. Garden's local embedding path selects the fixed model identifier `Xenova/all-MiniLM-L6-v2`; callers supply text, not model bytes. Loading remote or cached model assets remains an upstream trust boundary. A clean package audit does not prove those embedded decoders have been repaired.
+
+### December 24 alert refresh
+
+Dependabot alerts 241 to 248 affect three package families.
+
+| Dependency   | Before    | Selected version | Parent that installs it                              |
+| ------------ | --------- | ---------------- | ---------------------------------------------------- |
+| `domutils`   | `3.2.2`   | Not installed    | `@react-email/render`, an optional peer of Resend    |
+| `es-toolkit` | `1.45.1`  | `1.54.0`         | Mermaid, and Ink in the Alchemy CLI                  |
+| `hono`       | `4.13.23` | `4.13.28`        | Cloudflare Sandbox, the MCP SDK, the Prisma dev server |
+
+The fixed `domutils` release is in major 4, and `htmlparser2@8` declares major 3. No major 3 release has the fix.
+Resend loads `@react-email/render` only when a caller passes a `react` email body. Garden passes explicit `html` and `text`, so the override `resend>@react-email/render` removes the optional peer and its parser packages.
+To send a `react` email body later, first remove that override and select a renderer without the vulnerable `domutils`.
+
+Mermaid and Ink declare ranges that include `es-toolkit@1.54.0`, so the lock file selects it without an override.
+The Hono advisory needs `4.13.26`. Version `4.13.28` also contains the later 4.x security fixes.
+
+The dependency checks send a Resend message without the renderer, refuse a Lambda `Host` header that changes the request path, and refuse code in the `es-toolkit` template options.
 
 ## Server functions
 
