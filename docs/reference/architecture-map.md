@@ -57,7 +57,7 @@ Executor runs inside this Worker. There is no connector service binding, and no 
 ## Durable Object addressing
 
 - `AgentDO` is named by `agent.host_name` or the agent id.
-- A chat thread does not get its own `AgentDO`. It opens a `ChatSubAgent` facet named by `chat_thread.runtime_key`.
+- A chat thread does not get its own `AgentDO`. It opens a `ChatSubAgent` facet named by `chat_thread.runtime_key`, which always equals the thread ID.
 - Issue run facets are named by issue id. Automation run facets are named by run id.
 
 See [agent runtime](../concepts/architecture/agent-runtime.md).

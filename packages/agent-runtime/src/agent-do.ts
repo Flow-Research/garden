@@ -53,7 +53,7 @@ import { Workspace as ShellWorkspace } from '@cloudflare/shell'
 import { createAITools } from '@cloudflare/computer/tools/ai-sdk'
 import { getSandbox, type Sandbox as SandboxDO } from '@cloudflare/sandbox'
 import { getPooledDb } from '@garden/db/runtime'
-import { and, asc, eq, or } from 'drizzle-orm'
+import { and, asc, eq } from 'drizzle-orm'
 import { Result, TaggedError } from 'better-result'
 import { Effect, Layer, ManagedRuntime, Option, Schema, Stream } from 'effect'
 import { connectorRegistry } from '@garden/connectors'
@@ -120,6 +120,7 @@ import {
   isDecideAnalysisDeliveryTurn,
   chatTurnActiveTools,
   stopAfterDecideAnalysisStarts,
+  loadDecideAnalysisDelivery,
 } from './decide-analysis-chat'
 import { CHAT_MAX_STEPS, chatFinalStep } from './chat-step-limit'
 import { createChatSubAgentTools } from './chat-sub-agent-tools'
@@ -675,42 +676,15 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
   }
 
   /**
-   * Hands one finished Decide run to its chat as a model turn. Before, the
-   * Workflow appended Decide's raw blocks as an assistant message, which
-   * landed mid-turn with session IDs and progress logs, and it addressed the
-   * facet by `chat_thread.id` although facets are named by `runtime_key`.
-   * Now the run is joined to its thread to find the facet, and the facet
+   * Hands one finished Decide run to its chat as a model turn. The facet
    * submits an internal user message that the model turns into the answer.
    * Returns `delivered: false` for runs that need no message (cancelled).
    */
   async deliverDecideAnalysisResult(input: {
-    threadId: string
     runId: string
     attempt: number
   }): Promise<{ delivered: boolean }> {
-    const [run] = await this.getDb()
-      .select({
-        runId: schema.decideAnalysisRun.id,
-        attempt: schema.decideAnalysisRun.attempt,
-        status: schema.decideAnalysisRun.status,
-        resultJson: schema.decideAnalysisRun.resultJson,
-        errorJson: schema.decideAnalysisRun.errorJson,
-        runtimeKey: schema.chatThread.runtimeKey,
-      })
-      .from(schema.decideAnalysisRun)
-      .innerJoin(
-        schema.chatThread,
-        eq(schema.chatThread.id, schema.decideAnalysisRun.threadId),
-      )
-      .where(
-        and(
-          eq(schema.decideAnalysisRun.id, input.runId),
-          eq(schema.decideAnalysisRun.threadId, input.threadId),
-          eq(schema.decideAnalysisRun.attempt, input.attempt),
-        ),
-      )
-      .limit(1)
-
+    const run = await loadDecideAnalysisDelivery(this.getDb(), input)
     if (!run) throw new Error('Decide analysis run not found')
     if (
       run.status !== 'completed' &&
@@ -1546,10 +1520,7 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
       .where(
         and(
           eq(schema.chatThread.agentId, agentId),
-          or(
-            eq(schema.chatThread.id, threadId),
-            eq(schema.chatThread.runtimeKey, threadId),
-          ),
+          eq(schema.chatThread.id, threadId),
         ),
       )
       .limit(1)
@@ -1557,7 +1528,6 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     if (!row) return false
 
     this.authorizedThreadIds.add(row.id)
-    this.authorizedThreadIds.add(threadId)
     return true
   }
 
@@ -2225,12 +2195,7 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       })
       .from(schema.chatThread)
       .innerJoin(schema.agent, eq(schema.agent.id, schema.chatThread.agentId))
-      .where(
-        or(
-          eq(schema.chatThread.id, this.name),
-          eq(schema.chatThread.runtimeKey, this.name),
-        ),
-      )
+      .where(eq(schema.chatThread.id, this.name))
       .limit(1)
     this.currentPermissions = identity
       ? derivePermissions({ agent: { permissions: identity.agentPermissions } })
@@ -2680,12 +2645,7 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     const [thread] = await db
       .select({ primaryIssueId: schema.chatThread.primaryIssueId })
       .from(schema.chatThread)
-      .where(
-        or(
-          eq(schema.chatThread.id, this.name),
-          eq(schema.chatThread.runtimeKey, this.name),
-        ),
-      )
+      .where(eq(schema.chatThread.id, this.name))
       .limit(1)
 
     if (!thread?.primaryIssueId) return []

@@ -42,7 +42,7 @@ afterAll(async () => {
   await testDb?.cleanup()
 })
 
-async function seedThread(options: { primaryIssue?: boolean } = {}) {
+async function seedThread() {
   const workspaceId = randomUUID()
   const ownerUserId = randomUUID()
   const agentId = randomUUID()
@@ -65,18 +65,15 @@ async function seedThread(options: { primaryIssue?: boolean } = {}) {
     hostName: `host-${agentId}`,
     status: 'active',
   })
-  // An issue-linked thread's facet is named by the issue ID, so its
-  // runtime_key differs from its row ID.
-  const runtimeKey = options.primaryIssue ? randomUUID() : threadId
   await testDb.db.insert(schema.chatThread).values({
     id: threadId,
     workspaceId,
     ownerUserId,
     agentId,
-    runtimeKey,
+    runtimeKey: threadId,
     title: 'Revenue',
   })
-  return { workspaceId, ownerUserId, agentId, threadId, runtimeKey }
+  return { workspaceId, ownerUserId, agentId, threadId }
 }
 
 type Thread = Awaited<ReturnType<typeof seedThread>>
@@ -91,20 +88,17 @@ async function seedSiblingThread(thread: Thread): Promise<Thread> {
     runtimeKey: threadId,
     title: 'Churn',
   })
-  return { ...thread, threadId, runtimeKey: threadId }
+  return { ...thread, threadId }
 }
 
 const chat = (threadId: string) => ({ kind: 'chat' as const, threadId })
 
-const start = (
-  thread: Thread,
-  input: { data?: string; threadKey?: string; key?: string } = {},
-) =>
+const start = (thread: Thread, input: { data?: string; key?: string } = {}) =>
   startDecideAnalysis({
     env,
     workspaceId: thread.workspaceId,
     ownerUserId: thread.ownerUserId,
-    owner: chat(input.threadKey ?? thread.threadId),
+    owner: chat(thread.threadId),
     idempotencyKey: input.key ?? randomUUID(),
     question: 'What drove revenue?',
     ...(input.data === undefined
@@ -290,17 +284,6 @@ describe('startDecideAnalysis', () => {
     const fresh = (await start(thread, { data: 'b\n2' })).unwrap()
 
     expect(fresh.snapshot.providerSessionId).toBeNull()
-  })
-
-  it('resolves an issue-linked thread by its runtime key', async () => {
-    const thread = await seedThread({ primaryIssue: true })
-
-    const started = (
-      await start(thread, { threadKey: thread.runtimeKey, data: 'a\n1' })
-    ).unwrap()
-
-    expect(started.kind).toBe('started')
-    expect(started.snapshot.owner).toEqual(chat(thread.threadId))
   })
 
   it('does not resolve a thread owned by another user', async () => {

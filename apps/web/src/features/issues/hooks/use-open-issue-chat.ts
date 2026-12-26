@@ -1,16 +1,18 @@
 import { useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Result } from 'better-result'
 import { toast } from 'sonner'
 import type { Issue } from '@garden/core/types'
+import { useSurfaceTabsStore } from '@garden/app-state/surface-tabs'
 import { api, sortSessions, type AgentChatSession } from '@/lib/api'
 import { chatThreadKeys } from '@/features/chat/queries'
 import { useSurfaceNavigation } from '@/features/navigation/use-surface-navigation'
-import { useSurfaceTabsStore } from '@garden/app-state/surface-tabs'
 
 /**
- * "Open in chat" for an agent-assigned issue. Optimistically inserts the
- * issue's chat thread into the thread list and opens it, then swaps in the
- * server's thread (or rolls back and toasts on failure).
+ * "Open in chat" for an agent-assigned issue. Opens the member's cached chat
+ * with the assigned agent at once, then refreshes the list and replaces the
+ * chat if it was deleted elsewhere. Without a cached chat, the server creates
+ * one or reopens an archived one, and it opens when the server returns its ID.
  */
 export function useOpenIssueChat({
   issueId,
@@ -22,12 +24,12 @@ export function useOpenIssueChat({
   userId: string | undefined
 }) {
   const queryClient = useQueryClient()
-  const { openChatSession, openIssue } = useSurfaceNavigation()
+  const { openChatSession } = useSurfaceNavigation()
 
   const mutation = useMutation({
     mutationFn: async (input: {
       agentId: string
-      optimisticThreadId: string
+      userId: string
       workspaceId: string
     }) =>
       api.openChatForIssue({
@@ -35,91 +37,19 @@ export function useOpenIssueChat({
         issueId,
         issueTitle: issue?.title ?? 'Issue chat',
         agentId: input.agentId,
-        threadId: input.optimisticThreadId,
       }),
-    onMutate: async (input) => {
-      if (!issue || !userId) return null
-
-      const queryKey = chatThreadKeys.list(input.workspaceId, userId)
-      const previousSessions =
-        queryClient.getQueryData<AgentChatSession[]>(queryKey)
-
-      const now = new Date().toISOString()
-      const optimisticSession: AgentChatSession = {
-        id: input.optimisticThreadId,
-        workspaceId: input.workspaceId,
-        ownerUserId: userId,
-        title: issue.title,
-        agentId: input.agentId,
-        hostName: input.agentId,
-        primary_issue_id: issue.id,
-        runtime_kind: 'issue_run',
-        runtime_key: issue.id,
-        primaryIssue: {
-          id: issue.id,
-          identifier: issue.identifier,
-          title: issue.title,
-          status: issue.status,
-        },
-        createdAt: now,
-        updatedAt: now,
-        lastMessage: '',
-        archivedAt: null,
-        status: 'idle',
-        unread: false,
-        optimistic: true,
-      }
-
-      queryClient.setQueryData<AgentChatSession[]>(queryKey, (current = []) =>
-        sortSessions([
-          optimisticSession,
-          ...current.filter((session) => session.id !== optimisticSession.id),
-        ]),
+    onSuccess: (session, input) => {
+      queryClient.setQueryData<AgentChatSession[]>(
+        chatThreadKeys.list(input.workspaceId, input.userId),
+        (current = []) =>
+          sortSessions([
+            session,
+            ...current.filter((item) => item.id !== session.id),
+          ]),
       )
-
-      openChatSession({
-        id: optimisticSession.id,
-        title: optimisticSession.title,
-      })
-
-      return {
-        optimisticThreadId: optimisticSession.id,
-        previousSessions,
-        queryKey,
-      }
+      openChatSession({ id: session.id, title: session.title })
     },
-    onSuccess: (session, _input, context) => {
-      if (context) {
-        queryClient.setQueryData<AgentChatSession[]>(
-          context.queryKey,
-          (current = []) =>
-            sortSessions([
-              session,
-              ...current.filter(
-                (item) =>
-                  item.id !== context.optimisticThreadId &&
-                  item.id !== session.id,
-              ),
-            ]),
-        )
-      }
-
-      openChatSession({
-        id: session.id,
-        title: session.title,
-      })
-    },
-    onError: (err, _input, context) => {
-      if (context) {
-        queryClient.setQueryData(context.queryKey, context.previousSessions)
-        // The chat was opened optimistically. Leaving its tab and route in
-        // place pointed at a thread that was never created; go back to the
-        // issue instead.
-        useSurfaceTabsStore
-          .getState()
-          .closeTab('chats', context.optimisticThreadId)
-        if (issue) openIssue({ id: issue.id, title: issue.title })
-      }
+    onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Failed to open chat')
     },
   })
@@ -133,12 +63,38 @@ export function useOpenIssueChat({
 
     if (!userId) return
 
-    mutation.mutate({
+    const queryKey = chatThreadKeys.list(issue.workspace_id, userId)
+    const input = {
       agentId: issue.assignee_id,
-      optimisticThreadId: issue.id,
+      userId,
       workspaceId: issue.workspace_id,
-    })
-  }, [issue, mutation, userId])
+    }
+    const cached = queryClient
+      .getQueryData<AgentChatSession[]>(queryKey)
+      ?.find(
+        (session) =>
+          session.primary_issue_id === issue.id &&
+          session.agentId === issue.assignee_id,
+      )
+    if (cached) {
+      openChatSession({ id: cached.id, title: cached.title })
+      // A failed refresh keeps the cached chat; the chat screen reports it.
+      void Result.tryPromise(() =>
+        queryClient.fetchQuery({
+          queryKey,
+          queryFn: () => api.listChatThreads(issue.workspace_id),
+        }),
+      ).then((refreshed) => {
+        if (refreshed.isErr()) return
+        if (refreshed.value.some((session) => session.id === cached.id)) return
+        useSurfaceTabsStore.getState().closeTab('chats', cached.id)
+        mutation.mutate(input)
+      })
+      return
+    }
+
+    mutation.mutate(input)
+  }, [issue, mutation, openChatSession, queryClient, userId])
 
   return { openChat, isPending: mutation.isPending }
 }

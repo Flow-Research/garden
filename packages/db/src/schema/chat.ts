@@ -35,6 +35,7 @@ export const chatThread = pgTable(
       onDelete: 'set null',
     }),
     runtimeKind: text('runtime_kind').notNull().default('chat'),
+    /** Names the chat's `ChatSubAgent` facet. Always equal to `id`. */
     runtimeKey: uuid('runtime_key').notNull(),
     title: text('title').notNull(),
     lastMessage: text('last_message').notNull().default(''),
@@ -64,10 +65,18 @@ export const chatThread = pgTable(
     ),
     index('chat_thread_agent_idx').on(table.agentId),
     index('chat_thread_primary_issue_idx').on(table.primaryIssueId),
-    index('chat_thread_runtime_idx').on(table.runtimeKind, table.runtimeKey),
     check(
       'chat_thread_runtime_kind_check',
       sql`${table.runtimeKind} in ('chat', 'issue_run')`,
+    ),
+    check(
+      'chat_thread_runtime_key_is_id',
+      sql`${table.runtimeKey} = ${table.id}`,
+    ),
+    // Issue IDs name the shared runtimes that issue chats used before 0089.
+    check(
+      'chat_thread_id_is_not_issue_id',
+      sql`${table.id} is distinct from ${table.primaryIssueId}`,
     ),
     check(
       'chat_thread_title_nonempty',
