@@ -317,6 +317,7 @@ export abstract class RunSubAgentBase<
   ): Promise<ResultValue<void, RunSubAgentError>>
   protected abstract markRunResumed(
     loaded: TLoaded,
+    turn: number,
   ): Promise<ResultValue<void, RunSubAgentError>>
   protected abstract setCancelRequested(
     runId: string,
@@ -1143,7 +1144,7 @@ export abstract class RunSubAgentBase<
     const statusResult =
       mode === 'start'
         ? await this.markRunStarted(loadedResult.value)
-        : await this.markRunResumed(loadedResult.value)
+        : await this.markRunResumed(loadedResult.value, input.turn)
     if (statusResult.isErr()) return Result.err(statusResult.error)
 
     this.currentRunId = input.runId
