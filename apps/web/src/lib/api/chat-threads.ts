@@ -156,7 +156,13 @@ export function resolveToolApproval(args: {
   threadId: string
   toolCallId?: string
   permissionRequestId?: string
-}): Promise<{ toolCallIds?: unknown[] }> {
+}): Promise<{
+  toolCallIds?: unknown[]
+  deniedToolCallIds?: unknown[]
+  pendingToolCallIds?: unknown[]
+  settledToolCalls?: unknown[]
+  expiredToolCallIds?: unknown[]
+}> {
   return getApiTransport().request(
     `/api/chat/threads/${args.threadId}/tool-approval`,
     {

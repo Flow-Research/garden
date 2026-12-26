@@ -26,7 +26,7 @@ The work splits between the two like this:
 | Remote MCP, OpenAPI, and GraphQL execution  | Executor                                              |
 | MCP session warm state                      | A scoped `ExecutorMcpSession` Durable Object          |
 
-The native connector registry contains `discord`, `github`, `gmail`, `google-drive`, and `slack`. The curated Executor MCP catalogue also includes Workstream. GitHub and Discord are Garden-native: their tools run through typed Effect services in Garden. The other integrations run through Executor. Executor's `github-rest` and `github-graphql` presets stay disabled, so GitHub runs only through the Garden GitHub App installation (native tools and the Garden-hosted MCP server), never through sandbox HTTP or personal access token presets.
+The native connector registry contains `discord`, `github`, `gmail`, `google-drive`, `google-calendar`, and `slack`. The curated Executor MCP catalogue also includes Workstream. GitHub and Discord are Garden-native: their tools run through typed Effect services in Garden. The other integrations run through Executor. Executor's `github-rest` and `github-graphql` presets stay disabled, so GitHub runs only through the Garden GitHub App installation (native tools and the Garden-hosted MCP server), never through sandbox HTTP or personal access token presets.
 
 ## State lives in three places
 
@@ -36,7 +36,7 @@ Executor stores integration and connection state in the `EXECUTOR_DB` D1 databas
 
 `packages/connectors/src/sdk.ts` defines four risk classes: `read`, `write`, `send_external`, and `destructive`. An agent's trust level for a tool is `auto`, `allow`, or `ask`. `packages/connectors/src/capabilities.ts` maps a risk class to its default trust and resolves the effective trust for a connection. Team agent policy can also require approval for a risk class, and it is checked before any rule that skips approval.
 
-Capability sync refuses to store a tool it cannot classify, a tool with no risk class defaults to `ask`, and unclassified native or hosted GitHub tools are not exposed. The runtime approval check only gates tools that have a capability row, so an Executor tool added after the last sync, or one from a source Garden does not register, runs without a Garden approval. Executor receives tenant and member identity from Garden, and it never replaces Garden's workspace authorization checks.
+Capability sync stores every Executor tool with the curated risk class from the connector registry, raised from `read` to `write` when Executor marks the tool `requiresApproval`. Unclassified tools (no registry entry) default to `destructive` so they cannot run silently. Sync never lowers a curated risk class. Disconnect cleanup is scoped to the connection owner for personal accounts and to the workspace for shared connections, and it keeps `ask` grants. Resync refreshes connections and synchronizes capability risks, so a newly stricter classification resets looser grants. The runtime approval check fails closed: missing capability rows at call time require approval, and unregistered Executor slugs require approval using a generic shared capability row. Executor then checks each tool the code dispatches against the authority Garden sent with the call, and refuses any other tool ([permissions](../features/permissions.md#the-runtime-turns-trust-levels-into-approvals)). Executor receives tenant and member identity from Garden, and it never replaces Garden's workspace authorization checks.
 
 ## Each runtime gets its own Executor MCP session
 

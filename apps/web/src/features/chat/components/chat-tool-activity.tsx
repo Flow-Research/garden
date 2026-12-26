@@ -42,7 +42,10 @@ import {
   CodeBlockTitle,
 } from '@/components/ai-elements/code-block'
 import type { ChatUiMessage } from '../chat-runtime-provider'
-import { extractExecutorToolRefs } from '@garden/connectors/capabilities'
+import {
+  extractExecutorSystemToolsFromInput,
+  extractExecutorToolRefsFromInput,
+} from '@garden/agent-runtime/src/executor-codemode'
 import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
 import {
   canonicalJsonString,
@@ -137,12 +140,28 @@ export async function resolveToolApproval(args: {
   permissionRequestId?: string
 }) {
   const payload = await resolveToolApprovalRequest(args)
-  return {
-    toolCallIds: Array.isArray(payload?.toolCallIds)
-      ? payload.toolCallIds.filter(
-          (toolCallId): toolCallId is string => typeof toolCallId === 'string',
+  const stringIds = (value: unknown) =>
+    Array.isArray(value)
+      ? value.filter((id): id is string => typeof id === 'string')
+      : []
+  const settledToolCalls = (value: unknown) =>
+    Array.isArray(value)
+      ? value.filter(
+          (entry): entry is { approved: boolean; toolCallId: string } =>
+            typeof entry === 'object' &&
+            entry !== null &&
+            'toolCallId' in entry &&
+            typeof entry.toolCallId === 'string' &&
+            'approved' in entry &&
+            typeof entry.approved === 'boolean',
         )
-      : [],
+      : []
+  return {
+    toolCallIds: stringIds(payload?.toolCallIds),
+    deniedToolCallIds: stringIds(payload?.deniedToolCallIds),
+    pendingToolCallIds: stringIds(payload?.pendingToolCallIds),
+    settledToolCalls: settledToolCalls(payload?.settledToolCalls),
+    expiredToolCallIds: stringIds(payload?.expiredToolCallIds),
   }
 }
 
@@ -199,25 +218,30 @@ function isApprovalResolved(args: {
   return args.localApprovalIds.includes(approval.id)
 }
 
+/**
+ * What a person reads before they approve a call. Executor code lists every
+ * tool that the approval check read in it, because approving releases them all.
+ */
 export function extractApprovalDescription(input: unknown): string | null {
   if (!input || typeof input !== 'object') return null
   const record = input as Record<string, unknown>
+  if (typeof record.code === 'string') {
+    const tools = new Set([
+      ...extractExecutorToolRefsFromInput(input).map(
+        (ref) =>
+          `${getConnectorByExecutorSlug(ref.executorSlug)?.label ?? ref.executorSlug} · ${ref.tool}`,
+      ),
+      ...extractExecutorSystemToolsFromInput(input).map(
+        (tool) => `Executor · ${tool}`,
+      ),
+    ])
+    if (tools.size > 0) return [...tools].join(', ')
+  }
   if (typeof record.reason === 'string' && record.reason.trim()) {
     return record.reason.trim()
   }
   if (typeof record.description === 'string' && record.description.trim()) {
     return record.description.trim()
-  }
-  if (typeof record.code === 'string' && record.code.includes('tools.')) {
-    const refs = extractExecutorToolRefs(record.code)
-    const first = refs[0]
-    if (first) {
-      const label =
-        getConnectorByExecutorSlug(first.executorSlug)?.label ??
-        first.executorSlug
-      const rest = refs.length > 1 ? ` (+${refs.length - 1} more)` : ''
-      return `${label} · ${first.tool}${rest}`
-    }
   }
   return null
 }
@@ -329,7 +353,7 @@ export function MessageToolApprovals({
           >
             <ConfirmationRequest>
               <div className="space-y-2">
-                <p className="text-sm font-medium">
+                <p className="text-sm font-medium break-words">
                   {extractApprovalDescription(group.input) ??
                     'Approval required'}
                 </p>

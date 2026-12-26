@@ -37,6 +37,7 @@ import {
 } from '@/lib/issues/queries'
 import {
   useIssueActionInvalidation,
+  useResolvePermissionRequest,
   useReviewWorkProduct,
   type WorkProductReviewAction,
 } from '@/lib/issues/mutations'
@@ -767,14 +768,8 @@ function ApprovalInboxAction({
   item: InboxItem
   fallback: { title: string; body: string; targetLabel?: string } | null
 }) {
-  const invalidate = useIssueActionInvalidation(item.issue_id)
   const requestId = item.details?.request_id ?? item.details?.approval_id
-  const resolveMutation = useMutation({
-    mutationFn: (approved: boolean) =>
-      api.resolvePermissionRequest({ id: requestId!, approved }),
-    onSuccess: invalidate,
-    onError: () => toast.error('Failed to resolve approval'),
-  })
+  const resolveMutation = useResolvePermissionRequest(item.issue_id)
 
   if (!requestId && !fallback) return null
 
@@ -784,8 +779,12 @@ function ApprovalInboxAction({
       title={fallback?.title ?? item.title}
       targetLabel={fallback?.targetLabel}
       body={<ConnectorWriteBody text={fallback?.body ?? item.body ?? ''} />}
-      onApprove={() => requestId && resolveMutation.mutate(true)}
-      onDeny={() => requestId && resolveMutation.mutate(false)}
+      onApprove={() =>
+        requestId && resolveMutation.mutate({ id: requestId, approved: true })
+      }
+      onDeny={() =>
+        requestId && resolveMutation.mutate({ id: requestId, approved: false })
+      }
       pending={resolveMutation.isPending}
       standalone
     />

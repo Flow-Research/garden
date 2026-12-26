@@ -5,22 +5,22 @@ import { buildMcpAiToolKey } from '@garden/connectors/capabilities'
 import type { DecideAnalysisOwner } from './decide-analysis-types'
 import { RuntimeMcpController, type McpHost } from './runtime-mcp-controller'
 
-const DECIDE_TOOL = 'decide_analyze'
-
-/** Calls `decide_analyze` through the wrapper and returns the MCP `_meta`. */
-async function decideMeta(input: {
+/** Calls an Executor tool through the wrapper and returns the MCP `_meta`. */
+async function sentMeta(input: {
   name: string
+  toolName: string
+  toolInput: unknown
   decideAnalysisOwner?: () => DecideAnalysisOwner
 }) {
-  const rawToolKey = buildMcpAiToolKey('executor', DECIDE_TOOL)
+  const rawToolKey = buildMcpAiToolKey('executor', input.toolName)
   const execute = vi.fn(async () => ({ content: [] }))
   const callTool = vi.fn<McpHost['mcp']['callTool']>(async () => ({
     content: [],
   }))
   const rawTools = {
     [rawToolKey]: {
-      name: DECIDE_TOOL,
-      description: 'decide',
+      name: input.toolName,
+      description: input.toolName,
       inputSchema: z.object({}),
       execute,
     },
@@ -32,7 +32,7 @@ async function decideMeta(input: {
     mcp: {
       getAITools: () => rawTools,
       listTools: () => [
-        { name: DECIDE_TOOL, serverId: 'executor', inputSchema: {} },
+        { name: input.toolName, serverId: 'executor', inputSchema: {} },
       ],
       listServers: () => [{ id: 'executor' }],
       discoverIfConnected: async () => ({ success: true }),
@@ -48,13 +48,47 @@ async function decideMeta(input: {
   const tool = wrapped[rawToolKey] as unknown as {
     execute: (input: unknown, options: unknown) => Promise<unknown>
   }
-  await tool.execute(
-    { question: 'q', automationRunId: 'model-supplied' },
-    { toolCallId: 'call-1' },
-  )
+  await tool.execute(input.toolInput, { toolCallId: 'call-1' })
   const params = callTool.mock.calls[0]?.[0] as { _meta?: unknown } | undefined
   return params?._meta
 }
+
+const decideMeta = (input: {
+  name: string
+  decideAnalysisOwner?: () => DecideAnalysisOwner
+}) =>
+  sentMeta({
+    ...input,
+    toolName: 'decide_analyze',
+    toolInput: { question: 'q', automationRunId: 'model-supplied' },
+  })
+
+describe('execute call authority metadata', () => {
+  it('sends the tools the approval check read, not model input', async () => {
+    expect(
+      await sentMeta({
+        name: 'thread-1',
+        toolName: 'execute',
+        toolInput: {
+          code: 'await tools.slack.user.main.slack_read({})',
+          garden: { paths: ['slack.user.main.slack_send_message'] },
+        },
+      }),
+    ).toEqual({
+      garden: { paths: ['slack.user.main.slack_read'] },
+    })
+  })
+
+  it('sends nothing with other Executor tools', async () => {
+    expect(
+      await sentMeta({
+        name: 'thread-1',
+        toolName: 'skills',
+        toolInput: {},
+      }),
+    ).toBeUndefined()
+  })
+})
 
 describe('decide_analyze trusted owner metadata', () => {
   it('keeps the chat thread owner for chat facets', async () => {

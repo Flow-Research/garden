@@ -97,6 +97,26 @@ export default defineConnector({
       riskClass: 'send_external',
       requiredScopes: [gmailSendScope],
     },
+    'gmail.users.threads.list': {
+      riskClass: 'read',
+      requiredScopes: [gmailReadonlyScope],
+    },
+    'gmail.users.threads.get': {
+      riskClass: 'read',
+      requiredScopes: [gmailReadonlyScope],
+    },
+    'gmail.users.labels.list': {
+      riskClass: 'read',
+      requiredScopes: [gmailLabelsScope],
+    },
+    'gmail.users.labels.get': {
+      riskClass: 'read',
+      requiredScopes: [gmailLabelsScope],
+    },
+    'gmail.users.getProfile': {
+      riskClass: 'read',
+      requiredScopes: [gmailReadonlyScope],
+    },
     list_labels: {
       riskClass: 'read',
       requiredScopes: [gmailLabelsScope],

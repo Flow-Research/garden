@@ -30,11 +30,13 @@ import {
 } from '@garden/connectors/capabilities'
 import {
   executorFailureModelOutput,
+  extractExecutorSystemToolsFromInput,
   extractExecutorToolFailure,
+  executorCallAuthority,
   extractExecutorToolRefsFromInput,
-  mentionsUnparsedExecutorTools,
   type ExecutorToolFailure,
 } from './executor-codemode'
+import type { ExecutorCallAuthority } from './executor-call-authority'
 import type {
   DecideAnalysisOwner,
   GardenDecideMeta,
@@ -295,6 +297,16 @@ export const EXECUTOR_TOOL_KEY_PREFIX = buildMcpAiToolKey(
   EXECUTOR_MCP_SERVER_ID,
   '',
 )
+
+/**
+ * The shared capability row for Executor's own tools and for integrations that
+ * Garden has no connector for. Their names stay in the workspace's own request
+ * and never enter the global catalogue.
+ */
+const UNCLASSIFIED_EXECUTOR_TOOL = {
+  connectorId: EXECUTOR_MCP_SERVER_ID,
+  toolName: 'unclassified_tool',
+}
 
 /**
  * Approval context shown in the Inbox. When several Teams' rules require the
@@ -676,8 +688,9 @@ export class RuntimeMcpController {
                         kind: 'chat',
                         threadId: this.host.name,
                       }
-                    const gardenMeta: { garden: GardenDecideMeta } | undefined =
-                      tool.serverId === EXECUTOR_MCP_SERVER_ID &&
+                    const gardenMeta:
+                      | { garden: GardenDecideMeta | ExecutorCallAuthority }
+                      | undefined =
                       tool.name === 'decide_analyze'
                         ? {
                             garden: {
@@ -685,7 +698,9 @@ export class RuntimeMcpController {
                               ...(toolCallId === null ? {} : { toolCallId }),
                             },
                           }
-                        : undefined
+                        : tool.name === 'execute'
+                          ? { garden: executorCallAuthority(args[0]) }
+                          : undefined
 
                     const result = await Result.tryPromise({
                       try: async () => {
@@ -1345,10 +1360,11 @@ export class RuntimeMcpController {
 
   /**
    * Keeps the chat-side approval preflight aligned with Executor MCP defaults.
-   * Before this, old workspaces with missing grant rows were forced into `ask`
-   * here even though the proxy and Connections UI derive defaults from risk.
-   * That created stale approval cards for read tools and blocked connector
-   * writes that had product-default grants backfilled later.
+   * Every tool that isn't registered in a Garden connector or classified by a
+   * capability row requires approval, and so do Executor's own tools. Code that
+   * hides which tool it calls gets no card: a person could not see what they
+   * approve, and Executor refuses the tool because the call's authority does
+   * not name it.
    */
   private async ensureExecutorToolNeedsApproval(args: {
     toolCallId: string
@@ -1359,22 +1375,40 @@ export class RuntimeMcpController {
       riskClass: string
     }) => boolean
   }) {
-    const refs = extractExecutorToolRefsFromInput(args.toolArgs)
-    if (refs.length === 0 && mentionsUnparsedExecutorTools(args.toolArgs)) {
-      runtimeMcpLogger.warn('mcp.executor_tool_call.unparsed', {
-        agentName: this.host.name,
-        toolCallId: args.toolCallId,
-      })
-    }
-    let needsApproval = false
-    for (const ref of refs) {
+    const unclassifiedTools = new Set(
+      extractExecutorSystemToolsFromInput(args.toolArgs),
+    )
+    const connectorTools: Array<{ connectorId: string; toolName: string }> = []
+    for (const ref of extractExecutorToolRefsFromInput(args.toolArgs)) {
       const connector = getConnectorByExecutorSlug(ref.executorSlug)
-      if (!connector) {
-        continue
+      if (connector) {
+        connectorTools.push({ connectorId: connector.id, toolName: ref.tool })
+      } else {
+        unclassifiedTools.add(`${ref.executorSlug}.${ref.tool}`)
       }
+    }
+
+    let needsApproval = false
+    if (unclassifiedTools.size > 0) {
+      // These tools share one capability row, and a call is decided per
+      // capability. One request therefore has to name every one of them, or a
+      // person would approve tools the card does not show.
       const approvalResult = await this.ensureConnectorToolNeedsApproval({
-        connectorId: connector.id,
-        toolName: ref.tool,
+        ...UNCLASSIFIED_EXECUTOR_TOOL,
+        toolLabel: [...unclassifiedTools].join(', '),
+        toolCallId: args.toolCallId,
+        toolArgs: args.toolArgs,
+      })
+      if (approvalResult.isErr()) {
+        throw approvalResult.error
+      }
+      if (approvalResult.value) {
+        needsApproval = true
+      }
+    }
+    for (const connectorTool of connectorTools) {
+      const approvalResult = await this.ensureConnectorToolNeedsApproval({
+        ...connectorTool,
         toolCallId: args.toolCallId,
         toolArgs: args.toolArgs,
         shouldAutoApprove: args.shouldAutoApprove,
@@ -1392,6 +1426,8 @@ export class RuntimeMcpController {
   private async ensureConnectorToolNeedsApproval(args: {
     connectorId: string
     toolName: string
+    /** What the approver reads, when the decision covers more than this tool. */
+    toolLabel?: string
     toolCallId: string
     toolArgs: unknown
     shouldAutoApprove?: (input: {
@@ -1403,6 +1439,7 @@ export class RuntimeMcpController {
     const identityResult = await this.resolveRuntimeIdentity()
     if (identityResult.isErr()) return identityResult
 
+    const toolLabel = args.toolLabel ?? `${args.connectorId}.${args.toolName}`
     const db = this.getDb()
     const capabilityResult = await Result.tryPromise({
       try: async () =>
@@ -1430,9 +1467,67 @@ export class RuntimeMcpController {
     })
     if (capabilityResult.isErr()) return capabilityResult
 
-    const capability = capabilityResult.value[0]
+    let capability = capabilityResult.value[0]
+    const connector = getConnectorById(args.connectorId)
+    const registeredRiskClass = connector?.tools[args.toolName]?.riskClass
     if (!capability) {
-      return Result.ok(false)
+      // Sync has not recorded this tool yet. Garden's registry already vouches
+      // for a listed read. Anything else is recorded as destructive, so it asks
+      // until sync classifies it.
+      runtimeMcpLogger.warn('mcp.executor_tool_call.missing_capability', {
+        agentName: this.host.name,
+        connectorId: args.connectorId,
+        toolName: args.toolName,
+        toolCallId: args.toolCallId,
+      })
+      const createdResult = await Result.tryPromise({
+        try: async () => {
+          await db
+            .insert(schema.capability)
+            .values({
+              id: crypto.randomUUID(),
+              connectorType: args.connectorId,
+              name: args.toolName,
+              riskClass:
+                registeredRiskClass === 'read' ? 'read' : 'destructive',
+              schemaHash: '',
+              requiredScopes: [],
+            })
+            .onConflictDoNothing()
+          const rows = await db
+            .select({
+              id: schema.capability.id,
+              riskClass: schema.capability.riskClass,
+            })
+            .from(schema.capability)
+            .where(
+              and(
+                eq(schema.capability.connectorType, args.connectorId),
+                eq(schema.capability.name, args.toolName),
+              ),
+            )
+            .limit(1)
+          return rows[0] ?? null
+        },
+        catch: (cause) =>
+          new RuntimeMcpError({
+            code: 'database_failed',
+            message:
+              cause instanceof Error
+                ? cause.message
+                : `Failed to record capability for ${args.connectorId}.${args.toolName}`,
+          }),
+      })
+      if (createdResult.isErr()) return createdResult
+      capability = createdResult.value ?? undefined
+    }
+    if (!capability) {
+      return Result.err(
+        new RuntimeMcpError({
+          code: 'database_failed',
+          message: `Failed to record capability for ${args.connectorId}.${args.toolName}`,
+        }),
+      )
     }
 
     // Team policy can only add approvals, so it is read before any rule that
@@ -1457,8 +1552,15 @@ export class RuntimeMcpController {
       teamPolicyResult.value,
       capability.riskClass,
     )
+    // Capability sync raises a registry `read` to `write` when Executor flags
+    // the tool. Any other difference is a row sync has not classified yet.
+    const hasSyncedRisk =
+      registeredRiskClass !== undefined &&
+      (capability.riskClass === registeredRiskClass ||
+        (registeredRiskClass === 'read' && capability.riskClass === 'write'))
 
     if (
+      hasSyncedRisk &&
       !teamApproval &&
       args.shouldAutoApprove?.({
         connectorId: args.connectorId,
@@ -1475,6 +1577,7 @@ export class RuntimeMcpController {
         db
           .select({
             argsJson: schema.permissionRequest.argsJson,
+            expiresAt: schema.permissionRequest.expiresAt,
             status: schema.permissionRequest.status,
           })
           .from(schema.permissionRequest)
@@ -1508,7 +1611,13 @@ export class RuntimeMcpController {
       return Result.ok(true)
     }
 
-    if (existingRequest?.status === 'approved') {
+    // Capability sync expires approvals when a tool's risk rises, including
+    // the approval for this exact tool call, so a retried call asks again.
+    if (
+      existingRequest?.status === 'approved' &&
+      (!existingRequest.expiresAt ||
+        existingRequest.expiresAt.getTime() > Date.now())
+    ) {
       return Result.ok(false)
     }
 
@@ -1516,7 +1625,7 @@ export class RuntimeMcpController {
       return Result.err(
         new RuntimeMcpError({
           code: 'permission_denied',
-          message: `Permission denied for ${args.connectorId}.${args.toolName} (tool call ${args.toolCallId}). The user denied this call; do not retry it.`,
+          message: `Permission denied for ${toolLabel} (tool call ${args.toolCallId}). The user denied this call; do not retry it.`,
         }),
       )
     }
@@ -1571,12 +1680,25 @@ export class RuntimeMcpController {
     })
     if (connectionGrantResult.isErr()) return connectionGrantResult
 
+    const toolTrust = grantResult.value[0]?.trustLevel
     const { trust: trustLevel } = resolveEffectiveTrust({
-      toolTrust: grantResult.value[0]?.trustLevel,
+      toolTrust,
       connectionTrust: connectionGrantResult.value[0]?.trustLevel,
       riskClass: capability.riskClass,
     })
-    if (trustLevel !== 'ask' && !teamApproval) {
+    // A connector tool the registry does not list is stored as destructive,
+    // whose default grant is `ask`, and a risk rise resets looser grants. A
+    // looser tool grant on such a row is therefore a person's own choice.
+    const isTrustedByPerson =
+      connector !== undefined &&
+      registeredRiskClass === undefined &&
+      capability.riskClass === 'destructive' &&
+      toolTrust !== undefined
+    if (
+      (hasSyncedRisk || isTrustedByPerson) &&
+      trustLevel !== 'ask' &&
+      !teamApproval
+    ) {
       return Result.ok(false)
     }
 
@@ -1586,6 +1708,7 @@ export class RuntimeMcpController {
           .select({
             argsJson: schema.permissionRequest.argsJson,
             resolvedAt: schema.permissionRequest.resolvedAt,
+            expiresAt: schema.permissionRequest.expiresAt,
             status: schema.permissionRequest.status,
             teamId: schema.permissionRequest.teamId,
             context: schema.permissionRequest.context,
@@ -1617,6 +1740,10 @@ export class RuntimeMcpController {
       if (request.status !== 'approved' || !request.resolvedAt) {
         return false
       }
+      // Capability sync expires approvals when a tool's risk rises (#600).
+      if (request.expiresAt && request.expiresAt.getTime() <= Date.now()) {
+        return false
+      }
 
       return (
         request.teamId ===
@@ -1625,7 +1752,7 @@ export class RuntimeMcpController {
             : (teamApproval?.team.teamId ?? null)) &&
         request.context ===
           permissionRequestContext(
-            `${args.connectorId}.${args.toolName}`,
+            toolLabel,
             teamApproval ? [teamApproval.team, ...teamApproval.otherTeams] : [],
           ) &&
         Date.now() - request.resolvedAt.getTime() <=
@@ -1637,6 +1764,19 @@ export class RuntimeMcpController {
       return Result.ok(false)
     }
 
+    // Verify the runId references an existing issue_run before inserting;
+    // automations use a different run table and would hit a FK violation.
+    const safeRunId = identityResult.value.runId
+      ? await (async () => {
+          const runRow = await db
+            .select({ id: schema.issueRun.id })
+            .from(schema.issueRun)
+            .where(eq(schema.issueRun.id, identityResult.value.runId!))
+            .limit(1)
+          return runRow.length > 0 ? identityResult.value.runId : null
+        })()
+      : null
+
     const insertResult = await Result.tryPromise({
       try: async () => {
         const requestId = crypto.randomUUID()
@@ -1644,9 +1784,9 @@ export class RuntimeMcpController {
           id: requestId,
           agentId: identityResult.value.agentId,
           capabilityId: capability.id,
-          runId: identityResult.value.runId ?? null,
+          runId: safeRunId,
           context: permissionRequestContext(
-            `${args.connectorId}.${args.toolName}`,
+            toolLabel,
             teamApproval ? [teamApproval.team, ...teamApproval.otherTeams] : [],
           ),
           teamId: teamApproval?.otherTeams.length

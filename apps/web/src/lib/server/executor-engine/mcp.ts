@@ -32,7 +32,6 @@ import {
   type McpExecutionOwnerDirectory,
   type McpExecutionOwnerRoute,
 } from '@executor-js/cloudflare/mcp/execution-owner-directory'
-import { mcpSessionStub } from '@executor-js/cloudflare/mcp/session-stub'
 import { makeDynamicWorkerExecutor } from '@executor-js/runtime-dynamic-worker'
 import type { DecideAnalysisWorkflowBinding } from '@garden/agent-runtime'
 
@@ -42,6 +41,7 @@ import { makeDecideAnalysisStarter } from './decide-analysis-starter'
 import { makeR2BlobStore } from './r2'
 import { makeExecutorPlugins, type GardenExecutorPlugins } from './plugins'
 import { boundExecutionEngine } from './output-bound'
+import { guardExecutorDispatch, provideCallAuthority } from './call-authority'
 import { EXECUTOR_MCP_RPC_TIMEOUT_MS } from './mcp-timeout-config'
 
 type ExecutorMcpEnv = Env & {
@@ -128,6 +128,11 @@ const buildGardenExecutionStack = (
       }),
       httpClientLayer: makeHostedHttpClientLayer(hostedHttpOptions),
       fetch: hostedFetch,
+      // Accept-all for direct executor.execute() calls (Drive/Gmail/Calendar
+      // readers). Agent code never gets this handler: the engine below runs it
+      // through guardExecutorDispatch, which refuses any tool Garden did not
+      // clear for the call. Model resume is blocked in the vendored MCP host
+      // (PATCHES.md #12) and by forwardModelResumeToOwner.
       onElicitation: 'accept-all',
       ...(webBaseUrl === undefined
         ? {}
@@ -145,7 +150,7 @@ const buildGardenExecutionStack = (
 
     const engine = boundExecutionEngine(
       createExecutionEngine({
-        executor,
+        executor: guardExecutorDispatch(executor),
         codeExecutor: makeDynamicWorkerExecutor({ loader: env.LOADER }),
       }),
     )
@@ -209,6 +214,12 @@ export class ExecutorMcpSession extends McpAgentSessionDOBase<
           artifactsEnabled: false,
           restoredAppsEnabled: false,
           browserApprovalStore: this.browserApprovalStore,
+          provideExecuteContext: provideCallAuthority,
+          // Garden has no `/resume/:executionId` page or decision handler yet.
+          // A tool that asks for more input while it runs therefore cannot get
+          // an answer: the host declines it and returns
+          // `user_approval_unavailable` instead of waiting out the lease.
+          browserApprovalAvailable: false,
           pausedExecutionHooks: this.pausedExecutionHooks,
           pausedExecutionLeaseMs: PAUSED_APPROVAL_TIMEOUT_MS,
           resumeFallback: this.modelResumeFallback,
@@ -243,20 +254,18 @@ export class ExecutorMcpSession extends McpAgentSessionDOBase<
     )
   }
 
+  /**
+   * Blocks cross-session model resume. Local resumes are already forced
+   * through the browser approval store by the vendored MCP host
+   * (PATCHES.md #12), so chat message consent cannot approve a pause.
+   */
   protected override forwardModelResumeToOwner(
-    owner: McpExecutionOwnerRoute,
-    identity: McpApprovalOwner,
-    executionId: string,
-    response: ResumeResponse,
+    _owner: McpExecutionOwnerRoute,
+    _identity: McpApprovalOwner,
+    _executionId: string,
+    _response: ResumeResponse,
   ): Effect.Effect<McpSessionModelResumeResult, unknown> {
-    return Effect.tryPromise({
-      try: () =>
-        mcpSessionStub(
-          this.gardenEnv.EXECUTOR_MCP_SESSION,
-          owner.sessionId,
-        ).resumeExecutionForModel(executionId, identity, response),
-      catch: (cause) => cause,
-    })
+    return Effect.succeed({ status: 'execution_forbidden' as const })
   }
 }
 

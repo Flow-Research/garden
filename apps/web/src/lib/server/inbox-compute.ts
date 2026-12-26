@@ -22,6 +22,7 @@ import {
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
 import { appEnv } from '@/lib/server/env'
+import { notExpired } from '@/lib/server/permission-request'
 import { reviewableMeetingApprovals } from '@/lib/server/queries/meetings/approval'
 import type {
   InboxItem,
@@ -250,7 +251,11 @@ function buildApprovalSource(
     severity: 'action_required',
     issueId: issue?.id ?? null,
     title: `Approval needed${titleSuffix}`,
-    body: truncate(request.body),
+    // A connector approval names every tool it covers, so it is never cut.
+    body:
+      request.kind === 'connector_write'
+        ? request.body
+        : truncate(request.body),
     issueStatus: issue ? pickIssueStatus(issue.status) : null,
     ...actorFromAgentId(request.agentId),
     activityAt,
@@ -612,6 +617,7 @@ async function computeInboxSourceItems(
       and(
         eq(schema.permissionRequest.kind, 'connector_write'),
         eq(schema.permissionRequest.status, 'pending'),
+        notExpired(),
         or(
           isNull(schema.permissionRequest.issueId),
           inArray(schema.permissionRequest.issueId, visibleIssueIds),

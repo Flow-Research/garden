@@ -86,6 +86,34 @@ documented compatibility changes:
     issuer revocation. A database rollback retains local custody for retry. A
     competing grant change leaves the current connection intact.
 
+12. `packages/hosts/mcp/src/tool-server.ts` no longer registers the
+    model-controlled `resume` tool in `elicitation_mode=model`. Every non-native
+    connection exposes only the browser-approval `resume` tool, so a model
+    cannot accept its own local pause with `action`/`content`. The shell-owned
+    `execute-action-resume` path is unchanged.
+
+13. `packages/hosts/mcp/src/tool-server.ts` accepts `browserApprovalAvailable`
+    (default true). When false, `resume` does not wait on the browser approval
+    store and returns an error result with status `user_approval_unavailable`
+    instead of an approval URL, because no page can record the decision. Garden
+    passes false until it serves the `/resume/:executionId` page and decision
+    handler (see [known gaps](../../docs/reference/known-gaps.md)).
+
+14. The same file settles a pause it cannot collect a decision for. With
+    `browserApprovalAvailable` false, `execute`, `execute-action`, and `resume`
+    decline the paused execution through the resume lifecycle before returning
+    `user_approval_unavailable`. The pause no longer waits for the approval
+    lease to time out, and the declined action never runs. The result names the
+    declined tools and carries what the script returned after the decline,
+    because its other calls may have run. It is an error only when the script
+    failed or returned nothing.
+
+15. The same file accepts `provideExecuteContext`, which wraps one `execute`
+    call with host context read from its MCP request `_meta`. The engine is
+    shared by a session, so this is how Garden authorizes each call separately
+    (`apps/web/src/lib/server/executor-engine/call-authority.ts`). Hosts that
+    leave it unset are unaffected.
+
 Garden aliases only the exact retained entrypoints. The generic MCP serving
 envelope and in-memory session host, its browser-approval store, and Executor's
 duplicate Cloudflare R2 adapter are not reachable from Garden's Worker and are

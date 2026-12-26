@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { upsertPermissionRequestInbox } from '@garden/db/inbox'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import {
@@ -131,6 +132,36 @@ describe('Team owner approvals (integration)', () => {
     })
     expect(response.status).toBe(200)
     expect(await statusOf(requestId)).toBe('approved')
+  })
+
+  it('reports an expired request instead of a recorded approval', async () => {
+    const { fixture, requestId } = await seed()
+    await upsertPermissionRequestInbox({
+      db: testDb.db,
+      workspaceId: fixture.workspaceId,
+      requestId,
+    })
+    await testDb.db
+      .update(schema.permissionRequest)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(schema.permissionRequest.id, requestId))
+    const response = await resolveAs({
+      workspaceId: fixture.workspaceId,
+      requestId,
+      userId: fixture.adminId,
+      role: 'admin',
+    })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({
+      error: expect.stringContaining('was not recorded'),
+    })
+    expect(await statusOf(requestId)).toBe('pending')
+    const cards = await testDb.db
+      .select({ archived: schema.inboxItem.archived })
+      .from(schema.inboxItem)
+      .where(eq(schema.inboxItem.itemKey, `approval:${requestId}`))
+    expect(cards.length).toBeGreaterThan(0)
+    expect(cards.every((card) => card.archived)).toBe(true)
   })
 
   it('follows an ownership transfer to the new owner', async () => {

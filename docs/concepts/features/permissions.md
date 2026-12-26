@@ -24,7 +24,7 @@ An agent can act through direct tools, through codemode, and through connector t
 A Team can cap what any agent does for its members. The runtime loads the policies of every Team the acting user belongs to and combines them strictest-wins. The acting user is the chat owner, or the user who started the issue or automation run.
 
 - **Existence.** A tool exists only when the agent's permissions allow it and no applicable Team blocks its area, its connector, or its risk class. `evaluateRuntimeToolPermission` in `packages/agent-runtime/src/chat-permissions.ts` applies both, so a Team policy never grants a tool the agent lacks.
-- **Approval.** A connector call needs approval when trust resolution says `ask` or any applicable Team marks its risk class **Approval required**. A Team rule wins over the agent's `approval_overrides`. The request records `permission_request.team_id`, and that Team's current owner may decide it alongside `permissionManage` holders.
+- **Approval.** A connector call needs approval when trust resolution says `ask` or any applicable Team marks its risk class **Approval required**. A Team rule wins over the agent's `approval_overrides`. Unknown Executor tools are treated as destructive by Team policy. The request records `permission_request.team_id`, and that Team's current owner may decide it alongside `permissionManage` holders.
 
 [Teams](./teams.md#agent-policy-caps-what-agents-do-for-a-teams-members) describes the policy shape, the UI, and the approval routing.
 
@@ -54,11 +54,52 @@ Grants attach a trust level to a capability. `permission_grant` and `connection_
 
 Older planning documents used `ask_always`, `ask_on_risky`, and `never_ask`. Those names do not exist in the code. A future product setting for connector posture must compile down to per-capability `auto`, `allow`, or `ask` rows.
 
+## Sync keeps history and follows risk changes
+
+`apps/web/src/lib/server/capability-sync.ts` owns capability rows and the grants that hang off them. It never deletes a capability row: resolved requests and `tool_call_audit` rows keep pointing at it, so a tool that disappears or a connection that is removed leaves its history readable.
+
+What changes when a tool's exposure changes:
+
+| Change                             | Tool grants (`permission_grant`)                             | Open requests               | Capability row |
+| ---------------------------------- | ------------------------------------------------------------ | --------------------------- | -------------- |
+| Risk class rises                   | Grants looser than the new default are reset to that default | Approved and pending expire | Kept           |
+| Risk class drops                   | Kept                                                         | Kept                        | Kept           |
+| Tool disappears from the connector | `auto` and `allow` revoked for this workspace's agents       | Pending ones expire         | Kept           |
+| Discovery returns no tools         | Kept                                                         | Kept                        | Kept           |
+| Connection or integration removed  | `auto` and `allow` revoked for this workspace's agents       | Pending ones expire         | Kept           |
+
+An `ask` grant survives every one of these changes. It is a restriction, so deleting it would loosen a `write` tool to its `allow` default when the connection returns.
+
+An empty discovery result is treated as a failed discovery, not as every tool disappearing. Sync logs `capability_sync.empty_prune_refused` and changes nothing.
+
+Sync never deletes `connection_grant` rows, so an agent's connection-level trust survives a removed connection and applies again after a reconnect. When a tool's risk rises, sync expires its pending requests as well, because they name the approver that the old risk called for. Sync also adds a stricter tool grant for each agent whose connection grant is looser, because a tool grant wins over a connection grant. Removing a personal account revokes tool grants only for agents owned by that member.
+
+An approval without an `expiresAt` can be reused inside the 60-second reuse window. One with an `expiresAt` stops being reusable when that time passes, even inside the window. A pending request whose `expiresAt` has passed can no longer be approved. Capabilities are a global catalogue, so a risk rise resets every workspace's grants for the affected tools; removal and tool-disappearance cleanup only touch agents in the workspace that owns the connection.
+
 ## The runtime turns trust levels into approvals
 
-`packages/agent-runtime/src/runtime-mcp-controller.ts` wraps each MCP tool with a `needsApproval` check. For a connector call, it looks up the capability's risk class, then takes the trust level from the agent's tool grant, else its connection grant, else the risk-based default that Executor and the Connectors page use (`resolveEffectiveTrust`), so read tools do not raise stale approval cards. Calls routed through Executor are resolved to their connector first and then checked the same way.
+`packages/agent-runtime/src/runtime-mcp-controller.ts` wraps each MCP tool with a `needsApproval` check. For a connector call, it looks up the capability's risk class, then takes the trust level from the agent's tool grant, else its connection grant, else the risk-based default that Executor and the Connectors page use (`resolveEffectiveTrust`), so read tools do not raise stale approval cards.
 
-An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
+Executor tool calls are resolved to their connector first and checked the same way. The preflight check fails closed:
+
+- **Unregistered Executor slugs** require approval, whatever grants exist. An approved call runs without a Garden connector mapping. Their shared catalog row is generic; the exact connector and tool names stay in the scoped permission request. One request covers every unregistered or Executor-owned tool in a call and names each of them, and neither the Inbox nor an approval card cuts that text.
+- **Missing capability rows** at call time require approval, unless Garden's connector registry lists the tool as a `read`. A listed read is recorded as a read and follows the usual trust levels, so a connection that has not synced yet does not ask about plain reads.
+- **Tools the connector registry does not list** are stored as `destructive` and ask by default. A person can still set `auto` or `allow` for one agent and tool on the Connectors page. A connection grant or an approval override does not clear them.
+- **Hidden tools** (a call through a bracket, an alias, or anything other than the literal path) do not run and raise no card, because the card could not name what the person approves. The agent is told to call the tool by its literal path, which Garden can check.
+- **Mixed calls** resume only after every approval for their outer tool-call ID is settled; one decision cannot release another pending capability action. One denial, one expired request, or one approval that a risk rise revoked settles the whole call as not approved. A chat card decides every request for its call, and a card that groups identical calls records a decision for each one. An Inbox card names one capability and decides only that request.
+- **Executor's own tools**, such as `tools.executor.coreTools.connections.remove`, always require approval, and the request names the tool. Four read-only lookups do not ask, because they never reach a connected account: `tools.search`, `tools.describe.tool`, `tools.executor.integrations.list`, and `tools.executor.coreTools.connections.list`.
+
+Reading the code decides when to ask. It is not the enforcement point, because code can reach a tool in ways that no scan of its source finds. Executor enforces the decision instead. With every `execute` call, Garden's runtime sends the literal tool paths that passed the check as trusted MCP `_meta.garden`. `guardExecutorDispatch` in `apps/web/src/lib/server/executor-engine/call-authority.ts` compares that authority with the real address of each tool the code dispatches. A tool outside it does not run, and the code gets `garden_approval_required`. A call with no authority can run only the read-only lookups.
+
+Executor also has its own approval gate for tools it marks `requiresApproval`. An authorized tool passes that gate, because Garden already decided the call, so a person is asked once. A question that a tool asks while it runs is different: nobody has answered it, so it stays an Executor pause.
+
+The model cannot self-approve an Executor pause. `ExecutorMcpSession.forwardModelResumeToOwner` returns `execution_forbidden`, and the model-facing `resume` tool never accepts an `action` or `content`. Chat message consent does not count. Garden does not yet serve the browser approval page that would record a human decision, so a pause fails closed with `user_approval_unavailable` and the tool gets no answer. The rest of the script can still finish, so the model gets the script's own result together with the names of the declined tools. The host declines consecutive pauses through the resume lifecycle; if a fourth pause remains, it is handed to the host's configured pause-cleanup lifecycle instead of being orphaned.
+
+When several people must approve one call, the chat turn waits until the last request is settled. The person who settles it may do so from the Inbox, which does not notify the chat. The owner of the chat thread chooses **Approve** again on the card, and `POST /api/chat/threads/:id/tool-approval` returns the stored decision without recording a new one. Choosing **Deny** there never runs the call.
+
+An Inbox decision on a request that has expired, or that someone else decided first, is not recorded. The API answers with a conflict, the card closes, and the person is told why.
+
+The chat card also names every tool in the call. An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
 
 ![Permission decision](../../diagrams/permission-decision.drawio.svg)
 
@@ -78,6 +119,12 @@ Garden has two ways to run code. They do not share files.
 `createExecuteTool` builds the codemode tool in `packages/agent-runtime/src/chat-sub-agent-tools.ts` and `automation-run-sub-agent.ts`. The sandbox tools live in `packages/agent-runtime/src/sandbox-tools.ts`. The [execution runtimes](../architecture/execution-runtimes.md) page explains both.
 
 Codemode matters for permissions because its inner tool calls are not outer model tool calls. AI SDK `needsApproval` never sees them, so a tool that may pause for approval must not be reachable only from inside codemode.
+
+## Automations: run_id FK safety
+
+Automations use a different run ledger than issues. The `permission_request.run_id` column references `issue_run.id`, so an automation run ID would cause a FK violation. The runtime verifies the run ID exists in `issue_run` before inserting a permission request. If it does not exist, `run_id` is stored as `null`. This means an automation's approved tool call is not scoped to its run — the approval reuses the 60-second window and matches by agent + capability + args instead.
+
+The simplest safe behavior: an unapproved tool call in an automation never runs. The approval card surfaces through the same path, and it is decided by someone with `permissionManage` or by the owner of the Team whose policy held the request; owning the automation does not by itself authorize a decision. An automation does not wait for approval: when its turn settles with an unapproved tool call, the run completes from the assistant's final text, or fails with `no_output` when there is no text. No automation code path resumes a settled run from a later approval, so grant trust before relying on automation writes.
 
 ## The target is one policy module at the Executor boundary
 

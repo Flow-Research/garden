@@ -137,4 +137,27 @@ describe('Team policy tool gate', () => {
         .allowed,
     ).toBe(true)
   })
+
+  it('blocks unknown Executor tools when a Team blocks destructive actions', () => {
+    const policy = teamPolicy({ blocked_risk_classes: ['destructive'] })
+    expect(
+      evaluateExecutorCallTeamPolicy(policy, {
+        code: 'await tools.custom_crm.user.main.get_record({})',
+      }).allowed,
+    ).toBe(false)
+  })
+
+  it('blocks Executor system tools when a Team blocks destructive actions', () => {
+    const code = 'await tools.executor.coreTools.connections.remove({})'
+    const policy = teamPolicy({ blocked_risk_classes: ['destructive'] })
+    expect(evaluateExecutorCallTeamPolicy(policy, { code }).allowed).toBe(false)
+    expect(evaluateExecutorCallTeamPolicy(teamPolicy({}), { code })).toEqual({
+      allowed: true,
+    })
+    expect(
+      evaluateExecutorCallTeamPolicy(policy, {
+        code: 'await tools.executor.coreTools.connections.list({})',
+      }).allowed,
+    ).toBe(true)
+  })
 })

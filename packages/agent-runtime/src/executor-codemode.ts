@@ -1,10 +1,12 @@
 import { Result } from 'better-result'
 import {
+  extractExecutorSystemTools,
   extractExecutorToolRefs,
   extractExecutorToolRefsForCopy,
   type ExecutorToolRef,
 } from '@garden/connectors/capabilities'
 import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
+import type { ExecutorCallAuthority } from './executor-call-authority'
 
 export { extractExecutorToolRefs, type ExecutorToolRef }
 
@@ -103,13 +105,14 @@ function inputCode(input: unknown): string | null {
 export function extractExecutorToolRefsFromInput(
   input: unknown,
 ): ExecutorToolRef[] {
-  if (typeof input === 'string') return extractExecutorToolRefs(input)
+  if (typeof input === 'string') {
+    return extractExecutorToolRefs(stripNonExecutableTokens(input))
+  }
   if (input && typeof input === 'object') {
     const code = inputCode(input)
-    const direct = code === null ? [] : extractExecutorToolRefs(code)
-    return direct.length > 0
-      ? direct
-      : extractExecutorToolRefs(serializedInput(input))
+    return extractExecutorToolRefs(
+      code === null ? serializedInput(input) : stripNonExecutableTokens(code),
+    )
   }
   return []
 }
@@ -129,20 +132,261 @@ function extractExecutorToolRefsForCopyFromInput(
   return []
 }
 
-export function mentionsUnparsedExecutorTools(input: unknown): boolean {
-  const serialized =
-    typeof input === 'string'
-      ? input
-      : input && typeof input === 'object'
-        ? serializedInput(input)
-        : ''
-  // Direct calls only: a `describe.tool` path names a tool to inspect, not one
-  // to run, so it must not silence the warning that execution could not be
-  // parsed.
-  return (
-    serialized.includes('tools.') &&
-    extractExecutorToolRefsFromInput(input).length === 0
-  )
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'await',
+  'case',
+  'delete',
+  'do',
+  'else',
+  'in',
+  'instanceof',
+  'new',
+  'of',
+  'return',
+  'throw',
+  'typeof',
+  'void',
+  'yield',
+])
+
+/** What an open bracket holds, which decides how a slash after it reads. */
+type Opener = 'block' | 'control' | 'group' | 'object' | 'template'
+
+/** The identifier or keyword that ends `code`, or null after a property name. */
+const trailingWord = (code: string) =>
+  /(?<![\w$.])[\w$]+$/.exec(code)?.[0] ?? null
+
+const isLineTerminator = (char: string) =>
+  char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029'
+
+/**
+ * Removes string and comment contents so tool extraction only sees executable
+ * identifiers. A tool path or the word `tools` inside copy, a query
+ * string, or a comment is not an access. Template expressions keep their code.
+ * Each removed literal leaves `""`, so a slash after it still reads as division.
+ */
+function stripNonExecutableTokens(code: string): string {
+  let output = ''
+  let index = 0
+  let mode:
+    | 'code'
+    | 'line-comment'
+    | 'block-comment'
+    | 'single-quote'
+    | 'double-quote'
+    | 'template' = 'code'
+
+  const appendSpace = () => {
+    if (!output.endsWith(' ')) output += ' '
+  }
+  const appendLiteral = () => {
+    output += ' "" '
+  }
+
+  const openers: Opener[] = []
+  // What the most recent `)` or `}` closed. Read only right after that bracket.
+  let lastClosed: Opener | undefined
+
+  const parenOpener = (): Opener =>
+    /(?<![\w$.])(?:if|while|for|for\s+await|with)\s*$/.test(output)
+      ? 'control'
+      : 'group'
+
+  const braceOpener = (): Opener => {
+    const trimmed = output.trimEnd()
+    const previous = trimmed.at(-1)
+    if (previous === undefined || ';{})'.includes(previous)) return 'block'
+    if (trimmed.endsWith('=>')) return 'block'
+    if (previous === ':') {
+      const isLabel =
+        /(?:(?<![\w$.])case\b[^;{}?]*|(?<![\w$.])default\s*|(?:^|[;{}])\s*[\w$]+\s*):$/
+      return openers.at(-1) !== 'object' && isLabel.test(trimmed)
+        ? 'block'
+        : 'object'
+    }
+    const word = trailingWord(trimmed)
+    if (word === null) return 'object'
+    return REGEX_PRECEDING_KEYWORDS.has(word) &&
+      word !== 'do' &&
+      word !== 'else'
+      ? 'object'
+      : 'block'
+  }
+
+  // A regex literal can hold a quote, and a stray quote would otherwise start
+  // string mode and swallow executable code after it. A slash starts a regex
+  // where a value may begin, and divides where one just ended.
+  const startsRegexLiteral = () => {
+    const trimmed = output.trimEnd()
+    const previous = trimmed.at(-1)
+    if (previous === undefined) return true
+    if (previous === ')') return lastClosed === 'control'
+    if (previous === '}') return lastClosed === 'block'
+    if (trimmed.endsWith('++') || trimmed.endsWith('--')) return false
+    if ('(,=:[!&|?{;+-*/%<>~^'.includes(previous)) return true
+    const word = trailingWord(trimmed)
+    return word !== null && REGEX_PRECEDING_KEYWORDS.has(word)
+  }
+
+  // Returns the index after the closing slash, or -1 for division.
+  const skipRegexLiteral = () => {
+    let cursor = index + 1
+    let inCharacterClass = false
+    while (cursor < code.length) {
+      const current = code.charAt(cursor)
+      if (isLineTerminator(current)) return -1
+      if (current === '\\') {
+        cursor += 2
+        continue
+      }
+      if (current === '[') inCharacterClass = true
+      else if (current === ']') inCharacterClass = false
+      else if (current === '/' && !inCharacterClass) return cursor + 1
+      cursor += 1
+    }
+    return -1
+  }
+
+  while (index < code.length) {
+    const char = code.charAt(index)
+    const next = code[index + 1]
+
+    if (mode === 'line-comment') {
+      index += 1
+      // ECMAScript ends a line comment at any line terminator, not only LF.
+      if (isLineTerminator(char)) {
+        output += '\n'
+        mode = 'code'
+      }
+      continue
+    }
+
+    if (mode === 'block-comment') {
+      if (char === '*' && next === '/') {
+        index += 2
+        appendSpace()
+        mode = 'code'
+      } else {
+        index += 1
+      }
+      continue
+    }
+
+    if (mode === 'single-quote' || mode === 'double-quote') {
+      const quote = mode === 'single-quote' ? "'" : '"'
+      if (char === '\\') {
+        index += 2
+        continue
+      }
+      index += 1
+      if (char === quote) {
+        appendLiteral()
+        mode = 'code'
+      }
+      continue
+    }
+
+    if (mode === 'template') {
+      if (char === '\\') {
+        index += 2
+        continue
+      }
+      if (char === '`') {
+        index += 1
+        appendLiteral()
+        mode = 'code'
+        continue
+      }
+      if (char === '$' && next === '{') {
+        index += 2
+        openers.push('template')
+        output += ' ('
+        mode = 'code'
+        continue
+      }
+      index += 1
+      continue
+    }
+
+    if (char === '/' && next === '/') {
+      index += 2
+      appendSpace()
+      mode = 'line-comment'
+      continue
+    }
+    if (char === '/' && next === '*') {
+      index += 2
+      appendSpace()
+      mode = 'block-comment'
+      continue
+    }
+    if (char === '/' && startsRegexLiteral()) {
+      const afterRegex = skipRegexLiteral()
+      if (afterRegex !== -1) {
+        index = afterRegex
+        appendLiteral()
+        continue
+      }
+    }
+    if (char === "'") {
+      index += 1
+      appendSpace()
+      mode = 'single-quote'
+      continue
+    }
+    if (char === '"') {
+      index += 1
+      appendSpace()
+      mode = 'double-quote'
+      continue
+    }
+    if (char === '`') {
+      index += 1
+      appendSpace()
+      mode = 'template'
+      continue
+    }
+    if (char === '(') openers.push(parenOpener())
+    if (char === '{') openers.push(braceOpener())
+    if (char === ')' || char === '}') {
+      lastClosed = openers.pop()
+      if (lastClosed === 'template') {
+        index += 1
+        output += ') '
+        mode = 'template'
+        continue
+      }
+    }
+
+    output += char
+    index += 1
+  }
+
+  return output
+}
+
+/** Executor's own tools that the code calls by their literal path. */
+export function extractExecutorSystemToolsFromInput(input: unknown): string[] {
+  const code = typeof input === 'string' ? input : inputCode(input)
+  return code === null
+    ? []
+    : extractExecutorSystemTools(stripNonExecutableTokens(code))
+}
+
+/**
+ * The authority to send with an `execute` call that passed its approval check.
+ * It reads the code exactly as that check did, so a tool the check did not see
+ * is a tool Executor will not run.
+ */
+export function executorCallAuthority(input: unknown): ExecutorCallAuthority {
+  return {
+    paths: [
+      ...extractExecutorToolRefsFromInput(input).map((ref) =>
+        [ref.executorSlug, ref.owner, ref.connection, ref.tool].join('.'),
+      ),
+      ...extractExecutorSystemToolsFromInput(input),
+    ],
+  }
 }
 
 /** Returns an object value for safe inspection of an Executor response. */
