@@ -11,6 +11,7 @@ import {
   issueUsageOptions,
 } from '@/lib/issues/queries'
 import { memberListOptions, agentListOptions } from '@/lib/workspace/queries'
+import { teamDetailOptions } from '@/features/teams/queries'
 import { useRecentIssuesStore } from '@garden/app-state/issues/stores/recent-issues-store'
 import { useIssueTimeline } from './use-issue-timeline'
 import { useIssueReactions } from './use-issue-reactions'
@@ -66,6 +67,19 @@ export function useIssueDetailData(issueId: string) {
   const retryIssue = () => void issueQuery.refetch()
   const retryingIssue = issueQuery.isFetching
 
+  // Who may assign a Team issue to someone else: workspace managers and the
+  // Team owner. The server enforces the same rule. Until the Team has loaded,
+  // a normal member is treated as unable to.
+  const isManager =
+    currentMemberRole === 'owner' || currentMemberRole === 'admin'
+  const teamId = issue?.team_id ?? ''
+  const { data: team } = useQuery({
+    ...teamDetailOptions(wsId, teamId),
+    enabled: !!teamId && !isManager,
+  })
+  const canAssignOthers =
+    isManager || (team?.id === teamId && team.owner_user_id === userId)
+
   // Once per issue opened. Depending on the issue object as well rewrote the
   // persisted recent-visits list on every update to the issue.
   const recordVisit = useRecentIssuesStore((state) => state.recordVisit)
@@ -101,6 +115,7 @@ export function useIssueDetailData(issueId: string) {
     members,
     agents,
     currentMemberRole,
+    canAssignOthers,
     getActorName,
     uploadWithToast,
     issue,

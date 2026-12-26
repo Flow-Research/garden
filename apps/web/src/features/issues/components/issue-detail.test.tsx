@@ -69,6 +69,8 @@ vi.mock('@/lib/workspace/hooks', () => ({
   }),
 }))
 
+const memberRole = vi.hoisted(() => ({ value: 'admin' }))
+
 // Mock workspace queries
 vi.mock('@/lib/workspace/queries', () => ({
   memberListOptions: () => ({
@@ -79,7 +81,7 @@ vi.mock('@/lib/workspace/queries', () => ({
           user_id: 'user-1',
           name: 'Test User',
           email: 'test@test.com',
-          role: 'admin',
+          role: memberRole.value,
         },
       ]),
   }),
@@ -173,6 +175,7 @@ vi.mock('../../projects/components/project-picker', () => ({
 // Mock api
 const mockApiObj = vi.hoisted(() => ({
   getIssue: vi.fn(),
+  getTeam: vi.fn(),
   listTimeline: vi.fn().mockResolvedValue([]),
   listComments: vi.fn().mockResolvedValue([]),
   createComment: vi.fn(),
@@ -214,6 +217,13 @@ const mockApiObj = vi.hoisted(() => ({
 vi.mock('@/lib/api', () => ({
   api: mockApiObj,
   getApi: () => mockApiObj,
+}))
+
+// Shows what the create form was opened with.
+vi.mock('../../modals/create-issue', () => ({
+  CreateIssueModal: ({ data }: { data?: Record<string, unknown> | null }) => (
+    <output data-testid="create-issue-data">{JSON.stringify(data)}</output>
+  ),
 }))
 
 // Mock recent issues store
@@ -1052,6 +1062,86 @@ describe('IssueDetail (shared)', () => {
     const approve = await screen.findByRole('button', { name: 'Approve' })
     expect(approve).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled()
+  })
+})
+
+describe('IssueDetail new sub-task', () => {
+  const teamIssue = { ...mockIssue, team_id: 'team-1' }
+
+  /** Opens the create form from a button and returns what it was given. */
+  async function openSubTask(button = /^New Sub-task/) {
+    fireEvent.click(await screen.findByRole('button', { name: button }))
+    const form = await screen.findByTestId('create-issue-data')
+    return JSON.parse(form.textContent ?? '') as Record<string, unknown>
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    navigationSearch.value = ''
+    memberRole.value = 'admin'
+    mockApiObj.getIssue.mockResolvedValue(teamIssue)
+    mockApiObj.getTeam.mockResolvedValue({
+      id: 'team-1',
+      owner_user_id: 'user-2',
+    })
+    mockApiObj.listTimeline.mockResolvedValue(mockTimeline)
+    mockApiObj.listIssueReactions.mockResolvedValue([])
+    mockApiObj.listIssueSubscribers.mockResolvedValue([])
+    mockApiObj.listChildIssues.mockResolvedValue({ issues: [] })
+  })
+
+  it.each([/^New Sub-task/, /^Add sub-issue$/])(
+    'keeps the sub-task on the parent Team from %s',
+    async (button) => {
+      mockApiObj.listChildIssues.mockResolvedValue({
+        issues: [{ ...teamIssue, id: 'issue-2', parent_issue_id: 'issue-1' }],
+      })
+      renderIssueDetail()
+      await screen.findByRole('button', { name: 'Add sub-issue' })
+
+      expect(await openSubTask(button)).toEqual({
+        parent_issue_id: 'issue-1',
+        parent_issue_identifier: 'TES-1',
+        team_id: 'team-1',
+      })
+    },
+  )
+
+  it('sends no Team when the parent has none', async () => {
+    mockApiObj.getIssue.mockResolvedValue(mockIssue)
+    renderIssueDetail()
+
+    expect(await openSubTask()).toEqual({
+      parent_issue_id: 'issue-1',
+      parent_issue_identifier: 'TES-1',
+    })
+    expect(mockApiObj.getTeam).not.toHaveBeenCalled()
+  })
+
+  it('locks a normal Team member to assigning themselves', async () => {
+    memberRole.value = 'member'
+    renderIssueDetail()
+
+    expect(await openSubTask()).toMatchObject({
+      team_id: 'team-1',
+      lock_assignee_user_id: 'user-1',
+    })
+  })
+
+  it('lets the Team owner assign others', async () => {
+    memberRole.value = 'member'
+    mockApiObj.getTeam.mockResolvedValue({
+      id: 'team-1',
+      owner_user_id: 'user-1',
+    })
+    renderIssueDetail()
+
+    // The form stays locked until the Team has loaded, so open it again.
+    await waitFor(async () => {
+      const data = await openSubTask()
+      expect(data.team_id).toBe('team-1')
+      expect(data).not.toHaveProperty('lock_assignee_user_id')
+    })
   })
 })
 
