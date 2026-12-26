@@ -14,7 +14,6 @@ const DUE = new Date('2026-12-25T08:00:00Z')
 function health(overrides: Partial<Parameters<typeof scheduleHealth>[0]>) {
   return scheduleHealth({
     status: 'active',
-    automationUpdatedAt: new Date('2026-12-01T00:00:00Z'),
     triggers: [DAILY_9_LAGOS],
     lastScheduledRunAt: DUE,
     now: NOW,
@@ -73,10 +72,30 @@ describe('scheduleHealth', () => {
   })
 
   it('does not expect a run from before the workflow was turned back on', () => {
+    // Turning a workflow on re-installs its schedule and touches the trigger.
     expect(
       health({
         lastScheduledRunAt: null,
-        automationUpdatedAt: new Date('2026-12-25T10:00:00Z'),
+        triggers: [
+          { ...DAILY_9_LAGOS, updatedAt: new Date('2026-12-25T10:00:00Z') },
+        ],
+      }).missedRunAt,
+    ).toBeNull()
+  })
+
+  it('a manual run after a missed scheduled run does not hide it', () => {
+    // Only scheduled runs count; Run now at 10:00 leaves the 9:00 run missed.
+    expect(
+      health({ lastScheduledRunAt: new Date('2026-12-24T08:00:00Z') })
+        .missedRunAt,
+    ).toEqual(DUE)
+  })
+
+  it('a fire after the run was missed clears it', () => {
+    expect(
+      health({
+        lastScheduledRunAt: DUE,
+        now: new Date('2026-12-25T08:30:00Z'),
       }).missedRunAt,
     ).toBeNull()
   })

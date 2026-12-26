@@ -60,7 +60,7 @@ The Workflows list row shows the title, the first line of the saved prompt (or o
 Two filters come from saved data only:
 
 - **Failing**: the newest run that reached `completed`, `failed`, or `cancelled` is `failed`.
-- **Gone quiet**: the workflow is `active`, has an enabled schedule, and the schedule's most recent fire time passed with no scheduled run at or after it. Fire times from before the last change to the workflow or the schedule do not count. The rule follows each schedule's cron expression, so a weekly workflow is not quiet midweek.
+- **Gone quiet**: the workflow is `active`, has an enabled schedule, and the schedule's most recent fire time passed with no scheduled run at or after it. Fire times from before the schedule's own `updated_at` do not count. Turning the workflow off or on and editing the schedule touch that field; runs and schedule fires never write the trigger row, so a manual run cannot hide a missed scheduled run. The rule follows each schedule's cron expression, so a weekly workflow is not quiet midweek.
 
 Garden does not record whether a run did its job, so the list shows only the saved run status.
 

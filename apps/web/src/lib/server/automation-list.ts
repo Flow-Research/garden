@@ -49,13 +49,15 @@ function cronTimes(trigger: ScheduleTrigger, now: Date) {
 
 /**
  * Next fire time and the newest missed fire time, worked out from each
- * enabled schedule. A fire time is missed when it is later than the last
- * change to the workflow or the schedule and no scheduled run was recorded
- * at or after it. A paused workflow has neither.
+ * enabled schedule. A fire time is missed when it is later than the
+ * schedule's own `updatedAt` and no scheduled run was recorded at or after
+ * it. Turning the workflow off or on, and editing the schedule, touch that
+ * field (`syncAutomationSchedules`, `uninstallAutomationSchedules`); runs and
+ * schedule fires never write the trigger row, so run activity cannot hide a
+ * missed run. A paused workflow has neither.
  */
 export function scheduleHealth(args: {
   status: string
-  automationUpdatedAt: Date
   triggers: ScheduleTrigger[]
   lastScheduledRunAt: Date | null
   now: Date
@@ -77,9 +79,7 @@ export function scheduleHealth(args: {
       nextRunAt = times.next
       nextRunTimezone = times.timezone
     }
-    const expectedSinceChange =
-      times.previous > trigger.updatedAt &&
-      times.previous > args.automationUpdatedAt
+    const expectedSinceChange = times.previous > trigger.updatedAt
     const ran =
       args.lastScheduledRunAt !== null &&
       args.lastScheduledRunAt >= times.previous
@@ -120,7 +120,6 @@ export async function listAutomationItems(args: {
       assigneeAgentName: schema.agent.name,
       status: schema.automation.status,
       lastRunAt: schema.automation.lastRunAt,
-      updatedAt: schema.automation.updatedAt,
     })
     .from(schema.automation)
     .innerJoin(
@@ -196,8 +195,7 @@ export async function listAutomationItems(args: {
 
   return rows.map((row) => {
     const health = scheduleHealth({
-      status,
-      automationUpdatedAt: row.updatedAt,
+      status: row.status,
       triggers: triggers.filter((trigger) => trigger.automationId === row.id),
       lastScheduledRunAt:
         lastScheduled.find((run) => run.automationId === row.id)?.triggeredAt ??
