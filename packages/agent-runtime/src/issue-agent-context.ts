@@ -1,5 +1,5 @@
 import { Result } from 'better-result'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, or, sql } from 'drizzle-orm'
 import type { Db } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
 
@@ -140,4 +140,37 @@ export async function resetIssueAgentContext(
         return next
       }),
   )
+}
+
+/**
+ * Child issues listed in the context of a run on `issue`. A child can sit on
+ * another Team after a move, and what the run writes is visible to everyone
+ * who can open the parent, so only children that audience can see are listed.
+ */
+export async function loadContextChildIssues(
+  db: Pick<Db, 'select'>,
+  issue: { id: string; teamId: string | null },
+) {
+  return await db
+    .select({
+      id: schema.issue.id,
+      number: schema.issue.number,
+      title: schema.issue.title,
+      status: schema.issue.status,
+      assigneeType: schema.issue.assigneeType,
+      assigneeId: schema.issue.assigneeId,
+    })
+    .from(schema.issue)
+    .where(
+      and(
+        eq(schema.issue.parentId, issue.id),
+        issue.teamId
+          ? or(
+              isNull(schema.issue.teamId),
+              eq(schema.issue.teamId, issue.teamId),
+            )
+          : isNull(schema.issue.teamId),
+      ),
+    )
+    .orderBy(asc(schema.issue.number))
 }

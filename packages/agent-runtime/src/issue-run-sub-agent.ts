@@ -7,7 +7,10 @@ import {
   isTransientBrainAuthorityFailure,
 } from './brain-run-authority'
 import { ensureIssueBrainAudience } from './issue-brain-audience'
-import { issueIdFromFacetName } from './issue-agent-context'
+import {
+  issueIdFromFacetName,
+  loadContextChildIssues,
+} from './issue-agent-context'
 import type {
   ChatResponseResult,
   ToolCallContext,
@@ -40,7 +43,10 @@ import { failIssueRun } from '@garden/server/issues/run-service'
 import issueInteractionSkillMarkdown from './skills/issue-interaction/SKILL.md?raw'
 import { createAskQuestionTool } from './agent-tools/ask-question'
 import { createAttachSourceBindingTool } from './agent-tools/attach-source-binding'
-import { createCreateChildIssueTool } from './agent-tools/create-child-issue'
+import {
+  childIssueMayExist,
+  createCreateChildIssueTool,
+} from './agent-tools/create-child-issue'
 import { createCreateWorkProductTool } from './agent-tools/create-work-product'
 import {
   IssueRunToolError,
@@ -123,7 +129,7 @@ const ISSUE_RUN_TERMINAL_TOOL_STOP_CONDITIONS = [
   hasToolCall('create_work_product'),
   hasToolCall('revise_work_product'),
   hasToolCall('mark_blocked'),
-  hasToolCall('create_child_issue'),
+  childIssueMayExist,
 ]
 
 let cachedIssueInteractionSkillMarkdown: string | null = null
@@ -986,18 +992,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
             .from(schema.issueSourceBinding)
             .where(eq(schema.issueSourceBinding.issueId, runRow.issue.id))
             .orderBy(desc(schema.issueSourceBinding.updatedAt)),
-          db
-            .select({
-              id: schema.issue.id,
-              number: schema.issue.number,
-              title: schema.issue.title,
-              status: schema.issue.status,
-              assigneeType: schema.issue.assigneeType,
-              assigneeId: schema.issue.assigneeId,
-            })
-            .from(schema.issue)
-            .where(eq(schema.issue.parentId, runRow.issue.id))
-            .orderBy(asc(schema.issue.number)),
+          loadContextChildIssues(db, runRow.issue),
           db
             .select({
               id: schema.agent.id,

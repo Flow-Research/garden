@@ -7,6 +7,7 @@ import {
   ISSUE_CONTEXT_RESET_MESSAGE,
   issueIdFromFacetName,
   issueRunFacetName,
+  loadContextChildIssues,
   readIssueAgentContextGeneration,
   resetIssueAgentContext,
 } from './issue-agent-context'
@@ -73,6 +74,44 @@ describe('resetIssueAgentContext (integration)', () => {
       })
     return { workspaceId, userId, agentId, issueId, runIds }
   }
+
+  it('lists only child issues that the parent issue’s audience can see', async () => {
+    const { workspaceId, userId, issueId } = await seedIssueWithRuns(0)
+    const [teamId, otherTeamId] = [randomUUID(), randomUUID()]
+    await testDb.db.insert(schema.team).values(
+      [teamId, otherTeamId].map((id) => ({
+        id,
+        workspaceId,
+        name: `Team ${id}`,
+        ownerUserId: userId,
+        createdBy: userId,
+      })),
+    )
+    await testDb.db.insert(schema.issue).values(
+      [
+        { title: 'No Team', teamId: null },
+        { title: 'Same Team', teamId },
+        { title: 'Other Team', teamId: otherTeamId },
+      ].map((child, index) => ({
+        ...child,
+        id: randomUUID(),
+        workspaceId,
+        number: index + 2,
+        createdBy: userId,
+        parentId: issueId,
+      })),
+    )
+    const titles = async (parentTeamId: string | null) =>
+      (
+        await loadContextChildIssues(testDb.db, {
+          id: issueId,
+          teamId: parentTeamId,
+        })
+      ).map((child) => child.title)
+
+    expect(await titles(teamId)).toEqual(['No Team', 'Same Team'])
+    expect(await titles(null)).toEqual(['No Team'])
+  })
 
   async function seedSecondAgentRun(seeded: {
     workspaceId: string
