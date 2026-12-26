@@ -81,9 +81,9 @@ describe('list screens on a failed load', () => {
       .mockResolvedValueOnce({ automations: [] })
     renderScreen(<AutomationsPage />)
 
-    expect(screen.queryByText('No automations yet')).toBeNull()
-    await expectLoadErrorThenRetry('Could not load automations.')
-    expect(screen.getByText('No automations yet')).toBeInTheDocument()
+    expect(screen.queryByText('No workflows yet')).toBeNull()
+    await expectLoadErrorThenRetry('Could not load workflows.')
+    expect(screen.getByText('No workflows yet')).toBeInTheDocument()
   })
 
   it('members', async () => {

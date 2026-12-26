@@ -1,6 +1,9 @@
-import { and, desc, eq, ne } from 'drizzle-orm'
 import { Result } from 'better-result'
 import { createFileRoute } from '@tanstack/react-router'
+import {
+  automationListResponseSchema,
+  createAutomationResponseSchema,
+} from '@/lib/api/automations-contract'
 import { requireAppRequestContext } from '@/lib/server/context'
 import {
   isProjectReferenceError,
@@ -16,11 +19,11 @@ import {
   installScheduleTrigger,
   nextRunFromCron,
   toAutomation,
-  toAutomationListItem,
   toAutomationTrigger,
   writeWithScheduleSync,
 } from '@/lib/server/automations'
 import { requireWorkspaceContext } from '@/lib/server/control-plane'
+import { listAutomationItems } from '@/lib/server/automation-list'
 import {
   requireWorkspacePermission,
   workspacePermissions,
@@ -46,7 +49,8 @@ export const Route = createFileRoute('/api/automations')({
       GET: async ({ context, request }) => {
         const appContext = requireAppRequestContext(context)
         const workspaceContext = await requireWorkspaceContext(appContext, {
-          missingWorkspaceResponse: () => automationOk({ automations: [] }),
+          missingWorkspaceResponse: () =>
+            automationOk(automationListResponseSchema, { automations: [] }),
         })
         if (workspaceContext instanceof Response) return workspaceContext
 
@@ -59,39 +63,15 @@ export const Route = createFileRoute('/api/automations')({
           return automationErr(searchResult.error.message)
 
         const db = await appContext.db()
-        const conditions = [
-          eq(schema.automation.workspaceId, workspaceContext.workspaceId),
-        ]
-        if (searchResult.value.status) {
-          conditions.push(
-            eq(schema.automation.status, searchResult.value.status),
-          )
-        } else {
-          conditions.push(ne(schema.automation.status, 'archived'))
-        }
-        const whereClause = and(...conditions)
-        const rows = await db
-          .select({
-            id: schema.automation.id,
-            title: schema.automation.title,
-            assigneeAgentId: schema.automation.assigneeAgentId,
-            assigneeAgentName: schema.agent.name,
-            status: schema.automation.status,
-            lastRunAt: schema.automation.lastRunAt,
-          })
-          .from(schema.automation)
-          .innerJoin(
-            schema.agent,
-            eq(schema.agent.id, schema.automation.assigneeAgentId),
-          )
-          .where(whereClause)
-          .orderBy(desc(schema.automation.updatedAt))
-          .limit(searchResult.value.limit ?? 50)
-          .offset(searchResult.value.offset ?? 0)
-
-        return automationOk({
-          automations: rows.map(toAutomationListItem),
+        const automations = await listAutomationItems({
+          db,
+          workspaceId: workspaceContext.workspaceId,
+          status: searchResult.value.status,
+          limit: searchResult.value.limit ?? 50,
+          offset: searchResult.value.offset ?? 0,
+          now: new Date(),
         })
+        return automationOk(automationListResponseSchema, { automations })
       },
       POST: async ({ context, request }) => {
         const appContext = requireAppRequestContext(context)
@@ -255,6 +235,7 @@ export const Route = createFileRoute('/api/automations')({
           },
         })
         return automationOk(
+          createAutomationResponseSchema,
           {
             automation: toAutomation(automation),
             trigger: trigger ? toAutomationTrigger(trigger) : null,

@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm'
 import { Result } from 'better-result'
 import { createFileRoute } from '@tanstack/react-router'
+import { automationTriggerSchema } from '@/lib/api/automations-contract'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { schema } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
@@ -122,7 +123,10 @@ export const Route = createFileRoute(
         if (writeResult.isErr()) return automationErr(writeResult.error)
         if (!writeResult.value) return notFound('Automation trigger not found')
 
-        return automationOk(toAutomationTrigger(writeResult.value))
+        return automationOk(
+          automationTriggerSchema,
+          toAutomationTrigger(writeResult.value),
+        )
       },
       DELETE: async ({ context, params }) => {
         const appContext = requireAppRequestContext(context)
@@ -157,7 +161,10 @@ export const Route = createFileRoute(
         )
         if (uninstallResult.isErr()) return automationErr(uninstallResult.error)
 
-        return automationOk(toAutomationTrigger(trigger))
+        return automationOk(
+          automationTriggerSchema,
+          toAutomationTrigger(trigger),
+        )
       },
     },
   },

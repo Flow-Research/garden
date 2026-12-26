@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.options.json",
   "include": [
+    "src/lib/api/automations-contract.ts",
     "src/lib/api/document-artifact-contract.ts",
     "src/lib/api/gmail-contract.ts",
     "src/lib/api/garden-api-contract.ts",
