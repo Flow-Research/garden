@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { WorkspaceIdProvider } from '@garden/app-state/hooks'
 import {
@@ -13,12 +19,20 @@ import { AutomationDetailPage } from './automation-detail-page'
 import { automationKeys } from './queries'
 
 const getAutomation = vi.fn()
+const listAutomationRuns = vi.fn(async (): Promise<AutomationRun[]> => [])
+const triggerAutomation = vi.fn()
+const toast = vi.hoisted(() =>
+  Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
+)
+
+vi.mock('sonner', () => ({ toast }))
 
 vi.mock('@/lib/api', async (importActual) => ({
   ...(await importActual<Record<string, unknown>>()),
   api: {
     getAutomation: (id: string) => getAutomation(id),
-    listAutomationRuns: vi.fn(async () => []),
+    listAutomationRuns: () => listAutomationRuns(),
+    triggerAutomation: (id: string) => triggerAutomation(id),
     listAgents: vi.fn(async () => []),
   },
 }))
@@ -92,11 +106,15 @@ function run(
 }
 
 function renderSeeded(runs: AutomationRun[]) {
+  renderSeededWith(AUTOMATION, runs)
+}
+
+function renderSeededWith(automation: Automation, runs: AutomationRun[]) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
   queryClient.setQueryData(automationKeys.detail(WS_ID, 'auto-1'), {
-    automation: AUTOMATION,
+    automation,
     triggers: [],
     runs,
     run_token_budget: 2_000_000,
@@ -136,6 +154,9 @@ describe('AutomationDetailPage runs and setup', () => {
       run('queued', 'queued'),
       run('pending', 'pending'),
       run('cancelled', 'cancelled'),
+      run('replaced', 'cancelled', {
+        failure_reason: 'replaced_by_automation',
+      }),
     ])
     const runs = await screen.findByRole('region', { name: 'Runs' })
     expect(
@@ -154,7 +175,56 @@ describe('AutomationDetailPage runs and setup', () => {
     for (const label of ['Running', 'Queued', 'Starting', 'Cancelled'])
       expect(within(runs).getByText(label)).toBeInTheDocument()
 
+    expect(
+      within(runs).getByText('Cancelled · a newer run replaced it'),
+    ).toBeInTheDocument()
     expect(screen.getByText('The last run used all of it.')).toBeInTheDocument()
+  })
+
+  it('says when the usage comes from an older run', async () => {
+    renderSeeded([
+      run('newest', 'failed', { failure: { cause: 'no_output' } }),
+      run('older', 'completed', { total_tokens: 40_000, step_count: 3 }),
+    ])
+    expect(
+      await screen.findByText(
+        'The last run with saved usage used 40.0k tokens.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('shows a retry when the runs fail to load', async () => {
+    getAutomation.mockResolvedValue({
+      automation: AUTOMATION,
+      triggers: [],
+      runs: [],
+      run_token_budget: 2_000_000,
+    } satisfies AutomationDetailResponse)
+    listAutomationRuns.mockRejectedValueOnce(new Error('Server unavailable'))
+    renderFetched()
+    expect(await screen.findByText('Could not load runs.')).toBeInTheDocument()
+    expect(
+      screen.queryByText('No runs yet. Use Run now to start one.'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('says a skipped Run now did not start', async () => {
+    triggerAutomation.mockResolvedValue(run('skip-1', 'skipped'))
+    renderSeeded([])
+    fireEvent.click(await screen.findByRole('button', { name: 'Run now' }))
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        'Not started: another run was still going',
+      ),
+    )
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it('explains why Run now is off', async () => {
+    renderSeededWith({ ...AUTOMATION, status: 'paused' }, [])
+    expect(
+      await screen.findByRole('button', { name: 'Run now' }),
+    ).toHaveAccessibleDescription('Turn the workflow on to run it.')
   })
 
   it('shows a workflow that has never run', async () => {

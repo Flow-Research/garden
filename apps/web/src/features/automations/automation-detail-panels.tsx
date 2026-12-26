@@ -109,6 +109,11 @@ export function LimitsPanel({
 }) {
   const last = runs.find((run) => run.total_tokens !== null)
   const used = last?.total_tokens ?? null
+  // The newest run may have stopped before saving usage; say which run this is.
+  const which =
+    last && last.id === runs[0]?.id
+      ? 'The last run'
+      : 'The last run with saved usage'
   const share = used === null ? 0 : Math.min(1, used / budget)
   return (
     <Panel title="Limits">
@@ -120,7 +125,7 @@ export function LimitsPanel({
         <>
           <div
             role="meter"
-            aria-label="Tokens the last run used"
+            aria-label={`Tokens ${which.charAt(0).toLowerCase()}${which.slice(1)} used`}
             aria-valuemin={0}
             aria-valuemax={budget}
             aria-valuenow={Math.min(used, budget)}
@@ -136,8 +141,8 @@ export function LimitsPanel({
           </div>
           <span className="text-xs text-muted-foreground">
             {share >= 1
-              ? 'The last run used all of it.'
-              : `The last run used ${formatCompactNumber(used)} tokens.`}
+              ? `${which} used all of it.`
+              : `${which} used ${formatCompactNumber(used)} tokens.`}
           </span>
         </>
       ) : null}

@@ -5,6 +5,7 @@ import type {
   AutomationRunSource,
   AutomationRunStatus,
 } from '@/lib/api'
+import { LoadError } from '@garden/ui/components/common/load-error'
 import { Skeleton } from '@garden/ui/components/ui/skeleton'
 import { cn } from '@garden/ui/lib/utils'
 import { DecideAnalysisStatusCard } from '../chat/components/chat-decide-analysis'
@@ -38,6 +39,12 @@ const SOURCE_LABEL: Record<AutomationRunSource, string> = {
  */
 function runReason(run: AutomationRun) {
   if (run.status === 'skipped') return 'another run was still going'
+  // Written by the replace concurrency policy when a newer run starts.
+  if (
+    run.status === 'cancelled' &&
+    run.failure_reason === 'replaced_by_automation'
+  )
+    return 'a newer run replaced it'
   if (run.status !== 'failed') return null
   if (!run.failure) return 'Garden did not save a known reason'
   const title = describeRunFailure(run.failure).title
@@ -87,7 +94,9 @@ function RunRow({
           <span className="text-sm text-muted-foreground">
             {describeRunFailure(run.failure).nextStep}
           </span>
-        ) : run.status === 'failed' && run.failure_reason ? (
+        ) : (run.status === 'failed' || run.status === 'cancelled') &&
+          run.failure_reason &&
+          run.failure_reason !== 'replaced_by_automation' ? (
           <span className="text-sm text-muted-foreground">
             {run.failure_reason}
           </span>
@@ -112,10 +121,13 @@ function RunRow({
 export function AutomationRunList({
   runs,
   loading,
+  error,
   debugMode,
 }: {
   runs: AutomationRun[]
   loading: boolean
+  /** Set when the runs failed to load and there is nothing cached to show. */
+  error: { onRetry: () => void; retrying: boolean } | null
   debugMode: boolean
 }) {
   return (
@@ -134,6 +146,14 @@ export function AutomationRunList({
           {Array.from({ length: 3 }).map((_, index) => (
             <Skeleton key={index} className="h-12 w-full" />
           ))}
+        </div>
+      ) : error ? (
+        <div className="p-4">
+          <LoadError
+            message="Could not load runs."
+            onRetry={error.onRetry}
+            retrying={error.retrying}
+          />
         </div>
       ) : runs.length === 0 ? (
         <p className="px-5 py-8 text-center text-sm text-muted-foreground">

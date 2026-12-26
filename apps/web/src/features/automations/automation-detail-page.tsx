@@ -49,9 +49,10 @@ export function AutomationDetailPage({
   const { getActorName } = useActorName()
   const detailQuery = useQuery(automationDetailOptions(wsId, automationId))
   const { data, isLoading } = detailQuery
-  const { data: runs = [], isLoading: runsLoading } = useQuery(
+  const runsQuery = useQuery(
     automationRunsOptions(wsId, automationId, debugMode),
   )
+  const runs = runsQuery.data ?? []
   const { data: agents = [] } = useQuery(agentListOptions(wsId))
   const updateAutomation = useUpdateAutomation()
   const deleteAutomation = useDeleteAutomation()
@@ -100,6 +101,11 @@ export function AutomationDetailPage({
     )
     if (Result.isError(result)) {
       toast.error(errorText(result.error, 'Could not start a run'))
+      return
+    }
+    // The skip policy saves a skipped run instead of starting one (202).
+    if (result.value.status === 'skipped') {
+      toast('Not started: another run was still going')
       return
     }
     toast.success('Run started')
@@ -173,19 +179,35 @@ export function AutomationDetailPage({
             <Button
               onClick={handleRunNow}
               disabled={!isOn || triggerAutomation.isPending}
-              title={isOn ? undefined : 'Turn the workflow on to run it'}
+              aria-describedby={isOn ? undefined : 'run-now-off-hint'}
             >
               <Play className="mr-1 size-3.5" />
               {triggerAutomation.isPending ? 'Starting…' : 'Run now'}
             </Button>
           </div>
+          {isOn ? null : (
+            <p
+              id="run-now-off-hint"
+              className="w-full text-xs text-muted-foreground sm:text-right"
+            >
+              Turn the workflow on to run it.
+            </p>
+          )}
         </header>
 
         <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
           <main className="flex min-w-0 flex-col gap-6">
             <AutomationRunList
               runs={runs}
-              loading={runsLoading}
+              loading={runsQuery.isLoading}
+              error={
+                !runsQuery.data && runsQuery.isError
+                  ? {
+                      onRetry: () => void runsQuery.refetch(),
+                      retrying: runsQuery.isFetching,
+                    }
+                  : null
+              }
               debugMode={debugMode}
             />
             <div>

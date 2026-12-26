@@ -42,10 +42,10 @@ function formatDuration(value: unknown) {
 function summarizeTrace(trace: Record<string, unknown>[]) {
   const toolFinished = trace.filter((event) => event.kind === 'tool_finished')
   const failedTools = toolFinished.filter((event) => event.ok === false)
-  const browserCalls = trace.filter(
+  const browserCalls = toolFinished.filter(
     (event) => stringValue(event.toolName) === 'browser_execute',
   )
-  const githubCalls = trace.filter((event) =>
+  const githubCalls = toolFinished.filter((event) =>
     stringValue(event.toolName)?.startsWith('tool_github'),
   )
   return { toolFinished, failedTools, browserCalls, githubCalls }
