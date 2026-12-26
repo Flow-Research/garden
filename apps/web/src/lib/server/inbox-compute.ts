@@ -16,6 +16,13 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm'
 import {
+  INBOX_ITEM_PLACES,
+  NEEDS_YOU_GROUPS,
+  emptyNeedsYouGroups,
+  type InboxPlace,
+} from '@/lib/inbox/sections'
+import type { NeedsYouCounts } from '@/lib/server/validation/inbox-needs-you'
+import {
   isWorkspaceManagerRole,
   teamIssueVisibilityCondition,
 } from '@garden/db/team-issue-visibility'
@@ -1297,4 +1304,54 @@ export async function computeInboxUnreadCount(args: {
     .from(schema.inboxItem)
     .where(and(itemFilter, eq(schema.inboxItem.read, false)))
   return row?.count ?? 0
+}
+
+const UPDATES_RANK = NEEDS_YOU_GROUPS.length
+
+/**
+ * Counts what waits on the reader across the whole Inbox, not one page of
+ * it, using the same placement as the list: each item gets its group's rank
+ * from `INBOX_ITEM_PLACES`, a thread takes its best rank, and threads are
+ * counted per group. Read and unread items both count.
+ */
+export async function computeNeedsYouCounts(args: {
+  db?: Db
+  workspaceId: string
+  userId: string
+}): Promise<NeedsYouCounts> {
+  const { db, itemFilter } = await loadInboxScope(args)
+  const { type, details, issueId, id, archived } = schema.inboxItem
+  const rankOf = (place: InboxPlace) =>
+    place === 'updates' ? UPDATES_RANK : NEEDS_YOU_GROUPS.indexOf(place)
+  const rank = sql<number>`case
+    when ${type} = 'brain_proposal'
+      and coalesce(${details}->>'proposal_type', '') <> 'decision'
+      then ${rankOf('knowledge')}
+    ${sql.join(
+      Object.entries(INBOX_ITEM_PLACES).map(
+        ([itemType, place]) =>
+          sql`when ${type} = ${itemType} then ${rankOf(place)}`,
+      ),
+      sql` `,
+    )}
+    else ${UPDATES_RANK} end`
+  const threads = db
+    .select({ rank: sql<number>`min(${rank})`.as('rank') })
+    .from(schema.inboxItem)
+    .where(and(itemFilter, eq(archived, false)))
+    .groupBy(sql`coalesce(${issueId}::text, ${id}::text)`)
+    .as('threads')
+  const rows = await db
+    .select({ rank: threads.rank, count: count() })
+    .from(threads)
+    .groupBy(threads.rank)
+  const groups = emptyNeedsYouGroups()
+  for (const row of rows) {
+    const group = NEEDS_YOU_GROUPS[Number(row.rank)]
+    if (group) groups[group] = row.count
+  }
+  return {
+    total: Object.values(groups).reduce((sum, value) => sum + value, 0),
+    groups,
+  }
 }

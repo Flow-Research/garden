@@ -9,6 +9,7 @@
     "src/lib/auth/connector-account-adapter.ts",
     "src/lib/auth/server.ts",
     "src/lib/posthog-server.ts",
+    "src/lib/inbox/sections.ts",
     "src/lib/inbox/threads.ts",
     "src/calendar-sync-workflow.ts",
     "src/decide-analysis-workflow.ts",
