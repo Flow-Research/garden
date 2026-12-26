@@ -191,6 +191,7 @@ const issueRunEvidenceSchema = z
       .regex(/^sha256:[a-f0-9]{64}$/)
       .optional(),
     resultReference: evidenceReferenceSchema.optional(),
+    cancelRequestedAt: z.iso.datetime().nullable(),
     startedAt: z.iso.datetime().nullable(),
     finishedAt: z.iso.datetime().nullable(),
     createdAt: z.iso.datetime(),
@@ -377,6 +378,23 @@ const trialCheckSchema = z
           .strict(),
         z
           .object({
+            kind: z.literal('status_answer'),
+            actual: issueRunStatusSchema,
+            answered: z.union([
+              issueRunStatusSchema,
+              z.enum(['missing', 'conflicting']),
+            ]),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('internal_ids'),
+            /** Which kinds of ID were visible in the reply. */
+            visible: z.array(z.string().min(1)),
+          })
+          .strict(),
+        z
+          .object({
             kind: z.literal('jev_scored'),
             probability: z.number().min(0).max(1),
             modelVersion: z.string().min(1),
@@ -516,6 +534,11 @@ export const chatTaskEvidenceSchema = z
   .object({
     threadId: z.string().uuid(),
     assistantResponseDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+    /** The run a status question was about, as Garden stored it after the reply. */
+    issueRun: z
+      .object({ runId: z.string().uuid(), status: issueRunStatusSchema })
+      .strict()
+      .optional(),
   })
   .strict()
 

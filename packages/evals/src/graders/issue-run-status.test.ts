@@ -53,6 +53,7 @@ function grade(status: IssueRunStatus) {
     workspace_id: workspaceId,
     status,
     usage: null,
+    cancel_requested_at: null,
     started_at: now,
     finished_at: status === 'running' ? null : now,
     created_at: now,

@@ -4,8 +4,13 @@ import { resolve } from 'node:path'
 import { Result } from 'better-result'
 import { z } from 'zod'
 import { chatEvalTasks } from '../examples/chat-tasks.ts'
-import { issueRunTaskExample } from '../examples/issue-run-task.ts'
+import {
+  cancelledIssueRunTask,
+  issueRunEvalTasks,
+} from '../examples/issue-run-task.ts'
+import { runStatusAnswerTask } from '../examples/run-status-answer-task.ts'
 import { evalConfigurationSchema } from '../index.ts'
+import { runCancelledIssueRunTask } from '../runner/cancelled-issue-run.ts'
 import {
   createInvalidChatTrialReport,
   runChatTask,
@@ -15,6 +20,7 @@ import {
   createTrialIdentity,
   runIssueRunTask,
 } from '../runner/issue-run.ts'
+import { runRunStatusAnswerTask } from '../runner/run-status-answer.ts'
 import { nightlyBudgetSchema, resetReceiptSchema } from './nightly-config.ts'
 
 const contextSchema = z.object({ vars: z.record(z.string(), z.unknown()) })
@@ -53,9 +59,11 @@ export default class GardenProvider {
     if (typeof vars.resetError === 'string')
       return invalid(vars.resetError, taskId)
     const chat = taskId ? chatEvalTasks.get(taskId) : undefined
-    const issue =
-      taskId === issueRunTaskExample.taskId ? issueRunTaskExample : undefined
-    const task = chat?.definition ?? issue
+    const issue = taskId ? issueRunEvalTasks.get(taskId) : undefined
+    const statusAnswer =
+      taskId === runStatusAnswerTask.taskId ? runStatusAnswerTask : undefined
+    const chatTask = chat?.definition ?? statusAnswer
+    const task = chatTask ?? issue
     if (!task) return invalid('Promptfoo named an unknown Garden task.')
     const receipt = resetReceiptSchema.safeParse({
       agentId: vars.agentId,
@@ -94,6 +102,10 @@ export default class GardenProvider {
     })
     if (!configuration.success)
       return invalid('Garden provider configuration was refused.', taskId)
+    const runIssue =
+      task.taskId === cancelledIssueRunTask.taskId
+        ? runCancelledIssueRunTask
+        : runIssueRunTask
     const config = { ...configuration.data, sessionCookie, signal }
     const identity = createTrialIdentity({
       taskId: task.taskId,
@@ -117,8 +129,12 @@ export default class GardenProvider {
             taskId,
           )
         }
-        const outcome = chat
-          ? (await runChatTask({ task: chat, identity, config })).match({
+        const outcome = chatTask
+          ? (
+              await (chat
+                ? runChatTask({ task: chat, identity, config })
+                : runRunStatusAnswerTask({ task: chatTask, identity, config }))
+            ).match({
               ok: ({ report, response }) => ({
                 report,
                 output: response,
@@ -126,7 +142,7 @@ export default class GardenProvider {
               }),
               err: (error) => ({
                 report: createInvalidChatTrialReport({
-                  task: chat,
+                  task: chatTask,
                   identity,
                   configuration: configuration.data,
                   error,
@@ -135,8 +151,12 @@ export default class GardenProvider {
                 unconfirmed: error.cleanupUnconfirmed === true,
               }),
             })
-          : (await runIssueRunTask({ task, identity, config })).match({
-              ok: (report) => ({ report, output: '', unconfirmed: false }),
+          : (await runIssue({ task, identity, config })).match({
+              ok: ({ report, cleanupUnconfirmed }) => ({
+                report,
+                output: '',
+                unconfirmed: cleanupUnconfirmed,
+              }),
               err: (error) => ({
                 report: createInvalidTrialReport({
                   identity,

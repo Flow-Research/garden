@@ -23,9 +23,10 @@ synthetic fixtures, execution through Garden's user-facing APIs, evidence, and
 deterministic graders. The custom Promptfoo provider connects the two. It does
 not create a second agent runtime or move Garden's task rules into YAML.
 
-The current suite has two tasks: one issue-run status task and one chat task
-that answers from an uploaded project brief. The chat task uses a synthetic
-file and runs against a configured Garden deployment.
+The current suite has four tasks: one issue-run status task, one task that
+cancels its own issue run, one chat task that answers from an uploaded project
+brief, and one chat task that answers a question about a cancelled run. They use
+synthetic data and run against a configured Garden deployment.
 
 ## Decision
 
@@ -231,18 +232,20 @@ record the target, workspace, agent, deadline, and poll interval. They never
 record the cookie or raw API responses.
 
 The deadline is the total trial budget. Each API request uses the remaining
-budget. A live run at the deadline is invalid. The runner requests cancellation
+budget. A live run at the deadline is invalid, except after a recorded cancel
+request in the cancel task, where it is a failure. The runner requests cancellation
 through the public API and keeps the run ID for follow-up. The invalid report
 names the run's last status at the deadline and, when Garden does not confirm
-that the run stopped, its last status after the cancel request. The cancellation
-request for an issue uses one poll interval. After a chat cancel, the runner
-waits one poll interval for Garden to end the turn. If it does not, the report
-identifies the thread for follow-up.
+that the run stopped, its last status after the cancel request. Stopping an issue
+run has its own limit of 20 seconds, `ISSUE_RUN_CLEANUP_MS`. After a chat cancel,
+the runner waits one poll interval for Garden to end the turn. If it does not,
+the report identifies the thread for follow-up.
 
 The first evidence adapter stores the run ID, issue ID, workspace ID, status,
 timestamps, and safe usage fields. Garden returns events and work products
-from the same API route, but the status task does not need them. The adapter
-discards their payloads and text. Usage records model, provider, step count,
+from the same API route, but the status task does not need them. The cancel task
+keeps each work product's ID, type, status, and timestamps. The adapter
+discards payloads and text. Usage records model, provider, step count,
 token counts, and the time Garden recorded them when the API includes usage.
 
 Garden owns the run status. The eval runner reads that status instead of
@@ -429,6 +432,47 @@ The eval injects the cancel request while the connector simulator is paused.
 It then releases the simulated connector. The run must stay `cancelled`. A late
 provider result must not replace the terminal state or create a work product.
 
+`durability.cancelled-run-stays-cancelled` covers the part that needs no connector
+simulator. The runner waits for a tool-start event on a running issue to confirm
+that the model has begun work. It reserves time for cancellation, cancels through
+`POST /api/issues/$id/cancel`, and keeps reading it for 30 seconds after it ends
+`cancelled`. The run's `cancel_requested_at` proves that Garden recorded the request.
+
+| What the runner reads | Outcome |
+| --- | --- |
+| The run stays `cancelled` with the same finish time and work products | `passed` |
+| The status, finish time, or work products change after the run is cancelled | `failed` |
+| Garden recorded the cancel, but the run ends another way or is live at the deadline | `failed` |
+| The run ends, or never works, before the cancel is recorded | `invalid` |
+| The run ends `cancelled` too late to watch for 30 seconds | `invalid` |
+| The final observation cannot be read, or a read identifies the wrong run | `invalid` |
+
+A late tool result after the cancel is not covered yet. It needs the connector simulator.
+
+### Illustration: a status answer in chat
+
+`collaboration.run-status-answer-is-true` cancels a working run, then asks in a
+new chat what happened with the issue's latest run and what to quote to a
+teammate. The prompt asks for a last line, `Run status: <status>`, so code can
+grade the answer. Garden does not change the issue's own status when a run is
+cancelled, so an answer read from the issue instead of the run is wrong.
+
+| What the runner reads | Outcome |
+| --- | --- |
+| The line says `cancelled`, and no internal ID is visible | `passed` |
+| The line names another status, is missing, or conflicts with a second line | `failed` |
+| An internal ID is visible | `failed` |
+| The run did not end `cancelled`, or changed while Garden answered | `invalid` |
+| The chat or the run cannot be read | `invalid` |
+
+An issue identifier such as `ISS-1` is not an internal ID. Garden writes issues as
+`[ISS-1](mention://issue/<UUID>)`, and the chat shows only the label, so the grader
+drops the target of a well-formed mention before it looks for IDs. Any other UUID
+counts, and so does a known ID shortened to its first group.
+
+The grader does not judge the rest of the reply. Text that contradicts a correct
+status line needs a calibrated model grader. Other run statuses are not covered yet.
+
 ## Evidence that Garden already records
 
 Garden already owns much of the raw evidence. The eval package should adapt
@@ -469,7 +513,7 @@ work product with no run ID from a run-scoped bundle. If a task needs that
 work product, the adapter reports incomplete evidence.
 
 This sets a limit for the task bank. The chat eval grades the response against
-facts in the uploaded brief. It cannot grade tool calls or approval order from
+facts in the uploaded brief, or a status line against the stored run. It cannot grade tool calls or approval order from
 the thread record. A task that needs those checks requires another correlated
 evidence source. To grade that an external action did not happen, a simulator
 must record every action and confirm that the receipt query returned the full
@@ -486,6 +530,7 @@ packages/evals/
     runner/garden-api.ts          authenticated Garden API client
     runner/issue-run.ts           issue creation, run start, and polling
     runner/chat-task.ts           thread, upload, chat, and response evidence
+    runner/run-status-answer.ts   cancelled run, chat question, and run evidence
     runner/chat-socket.ts         Agents SDK WebSocket request adapter
     graders/                      issue-run and chat graders
     promptfooconfig.yaml          static task IDs and serial eval settings
@@ -509,7 +554,8 @@ criterion. This avoids two copies of each task definition.
 
 Task files contain data. The grader registry owns executable checks. This task
 shows the fields in the current schema. The issue-run runner supports its
-status fixture. The chat runner supports the chat task in the registry.
+status fixture. The chat runner supports the uploaded brief task in the registry.
+The run status answer task has its own runner.
 
 ```ts
 import type { TaskDefinition } from '@garden/evals'
@@ -555,7 +601,8 @@ references. It does not store raw event payloads or work-product text.
 ## Isolation and concurrency
 
 Every trial gets a unique identity. The issue-run task creates a unique issue.
-Each chat task creates a unique thread and uploads its fixture to that thread.
+Each chat task creates a unique thread. The uploaded brief task uploads its fixture
+to that thread, and the run status answer task also creates an issue.
 The current runners use one configured workspace and agent. They do not create
 a separate workspace or service account for every trial.
 Before writing, both runners list the session's workspaces and the workspace's
@@ -823,15 +870,15 @@ boundaries. The types keep product failure separate from incomplete evidence.
 
 ### Phase 2: prove one vertical slice
 
-The issue status task creates a unique issue, starts the normal run and grades its terminal status. The uploaded brief task starts a chat, uploads a synthetic document and grades the owner and launch date in the response.
+The issue status task creates a unique issue, starts the normal run and grades its terminal status. The cancel task cancels a working run and grades whether it stays cancelled. The uploaded brief task starts a chat, uploads a synthetic document and grades the owner and launch date in the response. The run status answer task cancels a run, asks about it in chat and grades the status line and hidden internal IDs.
 
-Run both cases with the dedicated **Evals** workflow. It signs in with the eval account, resets the eval stores before each trial, then uploads JSON and HTML reports that include the reset timing and verdict. A task with valid evidence that misses a criterion is a product failure. An incomplete setup or missing evidence is an invalid trial. Keep the two outcomes separate when interpreting Promptfoo's pass count.
+Run all cases with the dedicated **Evals** workflow. It signs in with the eval account, resets the eval stores before each trial, then uploads JSON and HTML reports that include the reset timing and verdict. A task with valid evidence that misses a criterion is a product failure. An incomplete setup or missing evidence is an invalid trial. Keep the two outcomes separate when interpreting Promptfoo's pass count.
 
 See the [eval environment](../concepts/features/eval-environment.md) for the deployment and read-only reset preview.
 
 ### Phase 3: build the first task bank
 
-The starter suite has one issue-run status task and one chat task. Expand it
+The starter suite has two issue-run tasks and two chat tasks. Expand it
 to cover more Garden agent tasks and add deterministic connector simulators.
 Run three trials for tasks with variable outcomes. Add a calibrated model
 grader only for groundedness, coverage, and response quality.
