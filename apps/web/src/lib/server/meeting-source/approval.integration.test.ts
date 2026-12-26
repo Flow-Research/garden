@@ -173,6 +173,60 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           { modifiedTime: new Date(editedModifiedTime).toISOString() },
         ])
       })
+      const age = (f: Awaited<ReturnType<typeof setup>>) =>
+        database.db
+          .update(meetingNotes)
+          .set({ occurredAt: new Date(hoursAgo(24 * 30)) })
+          .where(eq(meetingNotes.workspaceId, f.workspaceId))
+
+      it('replaces a waiting request on an edit, even once the meeting is old', async () => {
+        const f = await setup(database.db)
+        await f.write(f.ada.id)
+        await f.save()
+        expect(await pending(f)).toHaveLength(1)
+        await age(f)
+        await f.save({
+          text: 'Summary\nEdited while waiting\n',
+          modifiedTime: editedModifiedTime,
+        })
+        expect(await pending(f)).toMatchObject([
+          { modifiedTime: new Date(editedModifiedTime).toISOString() },
+        ])
+      })
+
+      it('keeps a waiting request for the meeting left after a detach, even once both are old', async () => {
+        const f = await setup(database.db)
+        await f.write(f.ada.id)
+        await f.save()
+        const uid = randomUUID()
+        await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: uid }))
+        expect((await pending(f)).map((row) => row.meetingKeys.length)).toEqual(
+          [2],
+        )
+        await age(f)
+        await f.write(f.ada.id, f.event(f.ada.id, { attachments: [] }))
+        expect((await pending(f)).map((row) => row.meetingKeys)).toEqual([
+          [`gcal:${uid}`],
+        ])
+      })
+
+      it('asks when a recent meeting attaches notes first saved for an older one', async () => {
+        const f = await setup(database.db)
+        await f.write(
+          f.ada.id,
+          f.event(f.ada.id, { start: { dateTime: hoursAgo(24 * 30) } }),
+        )
+        await f.save()
+        expect(await pending(f)).toEqual([])
+        const uid = randomUUID()
+        await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: uid }))
+        expect(await pending(f)).toMatchObject([
+          {
+            modifiedTime: new Date(firstModifiedTime).toISOString(),
+            meetingKeys: expect.arrayContaining([f.key, `gcal:${uid}`]),
+          },
+        ])
+      })
     })
 
     describe('decision publication recovery', () => {
