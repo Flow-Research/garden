@@ -69,7 +69,9 @@ When pstack is available, use these skills for the matching work:
   documents.
 
 If pstack is not available, follow the work sequence and produce the same
-pull-request fields and evidence.
+pull-request fields and evidence. [`principles/`](principles/README.md)
+describes what each pstack step checks, with Garden examples, so you can run
+the same checks by hand.
 
 ## Minimum handoff
 
