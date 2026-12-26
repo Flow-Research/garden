@@ -64,6 +64,12 @@ Two filters come from saved data only:
 
 Garden does not record whether a run did its job, so the list shows only the saved run status.
 
+## One workflow's page shows its runs and setup
+
+The workflow page has the on/off switch, **Edit** and **Run now** at the top. Below them is the run list, newest first. Each failed run names one reason, taken from its saved error type through `describeRunFailure`, followed by the suggested next step. Each run also shows its source, step count and token count from its saved usage. Side panels show when it runs, with each schedule and the concurrency rule; the instructions; and the token budget, which is `RUN_TOKEN_BUDGET`, with the share the last run used.
+
+The page has no "What it can do" panel. A run's tool gate combines the agent's permissions (`evaluateToolPermission`), the tools that live connectors and Executor sources expose at run time, the GitHub closure controls in the execution config, and approval rules that #624 is still settling. The page cannot reproduce that from saved data without risking a panel that disagrees with the run.
+
 ## Only `skip` and `replace` concurrency work today
 
 `AutomationTriggerDO` applies the automation's concurrency policy before it starts the next scheduled run, and `dispatchAutomation` applies it before a manual or API run. `skip` is the safe default: a new run is skipped while one is active. `replace` is also accepted. The schema allows `queue`, but `parseConcurrencyPolicy` rejects it with the `unsupported_policy` error "Automation queue concurrency policy is not implemented." Do not expose `queue` in the product until the runtime implements it end to end.
