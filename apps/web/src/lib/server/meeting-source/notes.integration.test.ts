@@ -28,6 +28,7 @@ import {
   editedModifiedTime,
   firstModifiedTime,
   forgetAttendees,
+  meetingStart,
   setup,
 } from '@/test/meeting-notes'
 import { expireMeetingAccess } from './expire-access'
@@ -1146,7 +1147,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         revision: saved?.revision,
       })
       await expect(row()).resolves.toMatchObject({
-        occurredAt: new Date('2026-12-01T14:00:00Z'),
+        occurredAt: new Date(meetingStart),
       })
     })
 

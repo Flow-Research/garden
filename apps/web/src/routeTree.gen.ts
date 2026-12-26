@@ -147,6 +147,7 @@ import { Route as ApiIssuesIdUnsubscribeRouteImport } from './routes/api/issues/
 import { Route as ApiIssuesIdUsageRouteImport } from './routes/api/issues/$id/usage'
 import { Route as ApiIssuesIdWorkProductsRouteImport } from './routes/api/issues/$id/work-products'
 import { Route as ApiMeetingsApprovalsIdRouteImport } from './routes/api/meetings/approvals/$id'
+import { Route as ApiMeetingsApprovalsSummariesRouteImport } from './routes/api/meetings/approvals/summaries'
 import { Route as ApiPermissionRequestsIdResolveRouteImport } from './routes/api/permission-requests/$id/resolve'
 import { Route as ApiTeamsTeamIdAgentPolicyRouteImport } from './routes/api/teams/$teamId/agent-policy'
 import { Route as ApiTeamsTeamIdMembersRouteImport } from './routes/api/teams/$teamId/members'
@@ -908,6 +909,12 @@ const ApiMeetingsApprovalsIdRoute = ApiMeetingsApprovalsIdRouteImport.update({
   path: '/api/meetings/approvals/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiMeetingsApprovalsSummariesRoute =
+  ApiMeetingsApprovalsSummariesRouteImport.update({
+    id: '/api/meetings/approvals/summaries',
+    path: '/api/meetings/approvals/summaries',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPermissionRequestsIdResolveRoute =
   ApiPermissionRequestsIdResolveRouteImport.update({
     id: '/api/permission-requests/$id/resolve',
@@ -1246,6 +1253,7 @@ export interface FileRoutesByFullPath {
   '/api/issues/$id/usage': typeof ApiIssuesIdUsageRoute
   '/api/issues/$id/work-products': typeof ApiIssuesIdWorkProductsRoute
   '/api/meetings/approvals/$id': typeof ApiMeetingsApprovalsIdRouteWithChildren
+  '/api/meetings/approvals/summaries': typeof ApiMeetingsApprovalsSummariesRoute
   '/api/permission-requests/$id/resolve': typeof ApiPermissionRequestsIdResolveRoute
   '/api/teams/$teamId/agent-policy': typeof ApiTeamsTeamIdAgentPolicyRoute
   '/api/teams/$teamId/members': typeof ApiTeamsTeamIdMembersRouteWithChildren
@@ -1414,6 +1422,7 @@ export interface FileRoutesByTo {
   '/api/issues/$id/usage': typeof ApiIssuesIdUsageRoute
   '/api/issues/$id/work-products': typeof ApiIssuesIdWorkProductsRoute
   '/api/meetings/approvals/$id': typeof ApiMeetingsApprovalsIdRouteWithChildren
+  '/api/meetings/approvals/summaries': typeof ApiMeetingsApprovalsSummariesRoute
   '/api/permission-requests/$id/resolve': typeof ApiPermissionRequestsIdResolveRoute
   '/api/teams/$teamId/agent-policy': typeof ApiTeamsTeamIdAgentPolicyRoute
   '/api/teams/$teamId/members': typeof ApiTeamsTeamIdMembersRouteWithChildren
@@ -1591,6 +1600,7 @@ export interface FileRoutesById {
   '/api/issues/$id/usage': typeof ApiIssuesIdUsageRoute
   '/api/issues/$id/work-products': typeof ApiIssuesIdWorkProductsRoute
   '/api/meetings/approvals/$id': typeof ApiMeetingsApprovalsIdRouteWithChildren
+  '/api/meetings/approvals/summaries': typeof ApiMeetingsApprovalsSummariesRoute
   '/api/permission-requests/$id/resolve': typeof ApiPermissionRequestsIdResolveRoute
   '/api/teams/$teamId/agent-policy': typeof ApiTeamsTeamIdAgentPolicyRoute
   '/api/teams/$teamId/members': typeof ApiTeamsTeamIdMembersRouteWithChildren
@@ -1767,6 +1777,7 @@ export interface FileRouteTypes {
     | '/api/issues/$id/usage'
     | '/api/issues/$id/work-products'
     | '/api/meetings/approvals/$id'
+    | '/api/meetings/approvals/summaries'
     | '/api/permission-requests/$id/resolve'
     | '/api/teams/$teamId/agent-policy'
     | '/api/teams/$teamId/members'
@@ -1935,6 +1946,7 @@ export interface FileRouteTypes {
     | '/api/issues/$id/usage'
     | '/api/issues/$id/work-products'
     | '/api/meetings/approvals/$id'
+    | '/api/meetings/approvals/summaries'
     | '/api/permission-requests/$id/resolve'
     | '/api/teams/$teamId/agent-policy'
     | '/api/teams/$teamId/members'
@@ -2111,6 +2123,7 @@ export interface FileRouteTypes {
     | '/api/issues/$id/usage'
     | '/api/issues/$id/work-products'
     | '/api/meetings/approvals/$id'
+    | '/api/meetings/approvals/summaries'
     | '/api/permission-requests/$id/resolve'
     | '/api/teams/$teamId/agent-policy'
     | '/api/teams/$teamId/members'
@@ -2216,6 +2229,7 @@ export interface RootRouteChildren {
   ApiGithubIdentityUnlinkRoute: typeof ApiGithubIdentityUnlinkRoute
   ApiInternalExecutorCatalogRoute: typeof ApiInternalExecutorCatalogRoute
   ApiMeetingsApprovalsIdRoute: typeof ApiMeetingsApprovalsIdRouteWithChildren
+  ApiMeetingsApprovalsSummariesRoute: typeof ApiMeetingsApprovalsSummariesRoute
   ApiPermissionRequestsIdResolveRoute: typeof ApiPermissionRequestsIdResolveRoute
   ApiWorkProductsIdReviewRoute: typeof ApiWorkProductsIdReviewRoute
 }
@@ -3186,6 +3200,13 @@ declare module '@tanstack/react-router' {
       path: '/api/meetings/approvals/$id'
       fullPath: '/api/meetings/approvals/$id'
       preLoaderRoute: typeof ApiMeetingsApprovalsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/meetings/approvals/summaries': {
+      id: '/api/meetings/approvals/summaries'
+      path: '/api/meetings/approvals/summaries'
+      fullPath: '/api/meetings/approvals/summaries'
+      preLoaderRoute: typeof ApiMeetingsApprovalsSummariesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/permission-requests/$id/resolve': {
@@ -4170,6 +4191,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiGithubIdentityUnlinkRoute: ApiGithubIdentityUnlinkRoute,
   ApiInternalExecutorCatalogRoute: ApiInternalExecutorCatalogRoute,
   ApiMeetingsApprovalsIdRoute: ApiMeetingsApprovalsIdRouteWithChildren,
+  ApiMeetingsApprovalsSummariesRoute: ApiMeetingsApprovalsSummariesRoute,
   ApiPermissionRequestsIdResolveRoute: ApiPermissionRequestsIdResolveRoute,
   ApiWorkProductsIdReviewRoute: ApiWorkProductsIdReviewRoute,
 }

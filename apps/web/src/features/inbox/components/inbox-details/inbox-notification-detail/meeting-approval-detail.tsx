@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { InboxItem } from '@garden/core/types'
 import { LoadError } from '@garden/ui/components/common/load-error'
@@ -6,6 +7,11 @@ import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import type { MeetingApprovalDecision } from '@/lib/server/validation/meeting-approval'
 import { inboxKeys, meetingApprovalOptions } from '@/lib/inbox/queries'
+import {
+  audienceNow,
+  formatMeetingTime,
+  peopleLine,
+} from '../../../meeting-card'
 
 function reviewUnavailable(error: unknown) {
   return (
@@ -16,8 +22,8 @@ function reviewUnavailable(error: unknown) {
 const confirmation = {
   pending: 'Sent to workspace owners and admins for review',
   kept_private: 'This version will stay private',
-  approved: 'Meeting notes approved',
-  rejected: 'Meeting notes rejected',
+  approved: 'Shared with everyone in the workspace',
+  rejected: 'These notes stay private',
 }
 
 /** Each stage acts on the exact version returned by the review endpoint. */
@@ -29,6 +35,7 @@ export function MeetingApprovalDetail({
   approvalId: string
 }) {
   const client = useQueryClient()
+  const [fullNotes, setFullNotes] = useState(false)
   const listKey = inboxKeys.list(item.workspace_id)
   const options = meetingApprovalOptions(item, approvalId)
   const refreshInbox = () => client.invalidateQueries({ queryKey: listKey })
@@ -100,7 +107,7 @@ export function MeetingApprovalDetail({
       </p>
     )
   }
-  const { meetings, syncing, label, body, modifiedTime } = review.data
+  const { meetings, syncing, label, body, preview, modifiedTime } = review.data
   const submitting = review.data.stage === 'attendee'
   const decide = (action: MeetingApprovalDecision['action']) =>
     decision.mutate({
@@ -108,45 +115,94 @@ export function MeetingApprovalDetail({
       modifiedTime,
       meetingKeys: meetings.map((meeting) => meeting.key),
     })
+  const [latest, ...others] = meetings
   return (
     <article className="ph-no-capture space-y-4 rounded-lg border bg-card p-4 text-sm sm:p-5">
-      <ul className="space-y-3">
-        {meetings.map((meeting) => (
-          <li key={meeting.key}>
-            <h3 className="break-words font-semibold">{meeting.title}</h3>
-            {meeting.occurredAt && (
-              <time
-                className="text-xs text-muted-foreground"
-                dateTime={meeting.occurredAt}
-              >
-                {new Date(meeting.occurredAt).toLocaleString(undefined, {
-                  dateStyle: 'medium',
-                  timeStyle: 'short',
-                })}
-              </time>
-            )}
-          </li>
-        ))}
-      </ul>
-      <section className="space-y-2 border-y py-4 break-words">
-        <h3 className="font-semibold">{label}</h3>
-        <div className="leading-relaxed whitespace-pre-wrap">{body}</div>
-      </section>
-      {submitting ? (
-        <p className="text-muted-foreground">
-          Requesting sharing lets workspace owners and admins review this
-          version. If approved, everyone in the workspace can see the listed
-          meetings and this version of the notes. Later edits need a new
-          request.
-        </p>
-      ) : (
-        <p className="text-muted-foreground">
-          Approving shares{' '}
-          {meetings.length === 1 ? 'this meeting' : 'the meetings listed above'}{' '}
-          and this version of the notes with everyone in the workspace. Later
-          edits to the notes need a new request.
-        </p>
+      {latest && (
+        <header className="space-y-0.5">
+          <h3 className="break-words text-base font-semibold">
+            {latest.title}
+          </h3>
+          <p className="text-muted-foreground">
+            {[
+              latest.occurredAt && formatMeetingTime(latest.occurredAt),
+              peopleLine(latest.people),
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        </header>
       )}
+      {others.length > 0 && (
+        <section className="space-y-1">
+          <h4 className="font-semibold">Also covers</h4>
+          <ul className="space-y-0.5 text-muted-foreground">
+            {others.map((meeting) => (
+              <li key={meeting.key} className="break-words">
+                {meeting.title}
+                {meeting.occurredAt &&
+                  ` · ${formatMeetingTime(meeting.occurredAt)}`}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {preview.lead && (
+        <section className="space-y-1">
+          <h4 className="font-semibold">
+            {preview.lead.kind === 'summary' ? 'Summary' : 'From the notes'}
+          </h4>
+          <p className="leading-relaxed break-words whitespace-pre-wrap">
+            {preview.lead.text}
+          </p>
+        </section>
+      )}
+      {preview.decisions.length > 0 && (
+        <section className="space-y-1">
+          <h4 className="font-semibold">Decisions</h4>
+          <ul className="list-disc space-y-0.5 pl-5">
+            {preview.decisions.map((text, index) => (
+              <li key={index} className="break-words">
+                {text}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <div className="space-y-3">
+        <Button
+          size="sm"
+          variant="outline"
+          aria-expanded={fullNotes}
+          aria-controls={`meeting-notes-${approvalId}`}
+          onClick={() => setFullNotes((open) => !open)}
+        >
+          {fullNotes ? 'Hide full notes' : 'Read full notes'}
+        </Button>
+        <section
+          id={`meeting-notes-${approvalId}`}
+          hidden={!fullNotes}
+          className="space-y-2 rounded-md border bg-background p-3 break-words"
+        >
+          <h4 className="font-semibold">{label}</h4>
+          <div className="leading-relaxed whitespace-pre-wrap">{body}</div>
+        </section>
+      </div>
+      <div className="space-y-1 border-t pt-4">
+        <p>
+          <span className="font-semibold">Now:</span>{' '}
+          {audienceNow(latest?.people?.count ?? null, meetings.length)}
+        </p>
+        <p>
+          <span className="font-semibold">If shared:</span> everyone in the
+          workspace, with the full notes
+        </p>
+        {submitting && (
+          <p className="text-muted-foreground">
+            An owner or admin reviews your request first.
+          </p>
+        )}
+      </div>
       {syncing > 0 && (
         <p className="text-muted-foreground">
           {syncing === 1
@@ -162,7 +218,7 @@ export function MeetingApprovalDetail({
           disabled={decision.isPending}
           onClick={() => decide(submitting ? 'request' : 'approve')}
         >
-          {submitting ? 'Request workspace sharing' : 'Approve'}
+          {submitting ? 'Request workspace sharing' : 'Share with workspace'}
         </Button>
         <Button
           size="sm"
@@ -170,7 +226,7 @@ export function MeetingApprovalDetail({
           disabled={decision.isPending}
           onClick={() => decide(submitting ? 'keep_private' : 'reject')}
         >
-          {submitting ? 'Keep private' : 'Reject'}
+          Keep private
         </Button>
       </div>
     </article>

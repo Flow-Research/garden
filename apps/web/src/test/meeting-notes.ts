@@ -27,6 +27,13 @@ import { writeMeeting } from '@/lib/server/meeting-source/write-meeting'
 export const helixUrl = 'http://localhost:6968'
 export const firstModifiedTime = '2026-12-01T15:00:00Z'
 export const editedModifiedTime = '2026-12-02T15:00:00Z'
+/**
+ * Two hours ago on the hour: inside the window in which new notes ask for
+ * workspace sharing (`RECENT_MEETING_HOURS`).
+ */
+export const meetingStart = new Date(
+  Math.floor(Date.now() / 3_600_000) * 3_600_000 - 2 * 3_600_000,
+).toISOString()
 
 const equals = (property: string, value: string) => ({
   eq: { left: { property }, right: { constant: { string: value } } },
@@ -199,7 +206,7 @@ export async function setup(db: Db, actors?: { ada: string; tunde: string }) {
     iCalUID: uid,
     summary: 'Notes integration meeting',
     status: 'confirmed',
-    start: { dateTime: '2026-12-01T14:00:00Z' },
+    start: { dateTime: meetingStart },
     organizer: { email: ada.email, self: userId === ada.id },
     attendees: [ada, tunde].map(({ id, email }) => ({
       email,

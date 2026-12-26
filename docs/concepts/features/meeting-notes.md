@@ -3,7 +3,7 @@ title: Google Drive meeting notes
 description: How attendees read Gemini notes, attendees request sharing and workspace owners and admins approve a version.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-25
 ---
 
 ## What the feature does
@@ -12,18 +12,27 @@ Garden reads Gemini notes attached to the confirmed lead copy of a [Meeting](./m
 
 ## Review in Inbox
 
-Notes start private, including one-on-ones. As an attendee with access to the live notes, open **Request workspace sharing for meeting notes?** in **Inbox**. Check the document title, the notes and the titles and times of the listed Meetings.
+Notes start private, including one-on-ones. Garden asks about sharing only for notes whose Meeting started in the last 72 hours (`RECENT_MEETING_HOURS` in `notes-change.ts`). Notes from older Meetings stay with the people invited, so connecting a calendar does not fill **Inbox** with past meetings. There is one exception: once a version of a file has been shared, an edit to it still asks for a new review, whatever the Meeting's age. Requests that were already waiting before this rule stay in **Inbox** until someone decides them. Garden never approves or rejects them on its own. A request that replaces a waiting one is always created, whatever the Meeting's age: an edit to the notes, or a detach that leaves other Meetings on the request. When a recent Meeting attaches notes first saved for an older one, Garden asks for sharing, using the Drive version recorded on the older Meeting.
+
+Each card is named after its Meeting: **Share notes: <meeting name>**, then the meeting's date and time and the number of people invited. A card for 2 people or fewer carries a **Small meeting** label, because sharing it may surprise the people in it. When the guest list is incomplete, the card leaves the number out. When one notes file covers several Meetings, the card names the latest one and says how many more it covers.
+
+Postgres holds no Meeting titles, and that includes the stored Inbox rows. Each row keeps the generic title "Share meeting notes" and the meeting date from `meeting_notes`. The list then reads titles and people counts from the Brain through `GET /api/meetings/approvals/summaries`. That endpoint uses the same membership and per-request checks as the review: an attendee must be invited to every listed Meeting. It reads every card's Meetings in one request. If the Brain cannot be read, rows keep the generic title and the date.
+
+The open card shows the meeting name, date and the people invited. Below that are Gemini's own **Summary** and **Decisions** sections, read from the saved text on the server without a model call (`gemini-notes.ts`). Gemini's `text/plain` export puts each heading on its own line: `Summary`, `Decisions`, `Next steps`, `Details`. Notes without a Summary show their first lines under **From the notes**, never called a summary. Notes without Decisions leave that heading out. The full notes sit behind **Read full notes**, which starts closed. Above the buttons, the card says who can read the notes now (the people invited, or "the people invited who use Garden" when the guest list is incomplete) and who will if they are shared: "everyone in the workspace, with the full notes".
+
+As an attendee with access to the live notes who cannot approve:
 
 - **Keep private** closes the request for this version. Existing access stays the same.
 - **Request workspace sharing** lets workspace owners and admins review this version, even if they did not attend. Only someone who attends every Meeting using the file can submit it.
 
 You can mark a request as read. Archive and bulk archive skip open requests. Inbox removes your card when you respond or the request expires.
 
-Eligible owners and admins get **Meeting notes ready to share**. A later edit stays private until an eligible attendee submits it again or an attending reviewer approves it.
+Eligible owners and admins get the same card. A later edit stays private until an eligible attendee submits it again or an attending reviewer shares it.
 
-- **Approve** shares the reviewed version and all listed Meetings that still have the attachment. Members can find them in the Brain.
-- **Reject** leaves existing access unchanged. Repeated syncs of the same version do not ask for another decision. Attaching that version to another Meeting asks for a new decision covering every attached Meeting.
+- **Share with workspace** shares the reviewed version and all listed Meetings that still have the attachment. Members can find them in the Brain.
+- **Keep private** rejects the request and leaves existing access unchanged. Repeated syncs of the same version do not ask for another decision. Attaching that version to another Meeting asks for a new decision covering every attached Meeting.
 - If someone else decides first or the notes change, reload **Inbox**. A reviewer cannot approve a newer edit from an older request.
+- When some Meetings are still syncing from Calendar, the card says so. The decision covers only the Meetings shown, and the others get their own request.
 
 After approval, edits update the live Document. The workspace keeps the last approved version until a reviewer approves a replacement. Attendees can see both Documents. If sharing fails after approval, Garden retries publication without asking for another decision.
 
@@ -230,3 +239,4 @@ Follow the [meeting source verification path](../../../.agents/skills/verify/fea
 - Garden does not extract notes whose Meeting started more than 72 hours before the file’s first saved version. It does not backfill those Meetings.
 - Calendars synced before notes storage need a one-time full resync to discover older attached notes. Before [PR #530](https://github.com/Flow-Research/garden/pull/530), Garden did not detect real Gemini notes titles at all.
 - Full Drive sync, other notes providers and embeddings remain separate work.
+- The sharing card counts people from the Meeting's `Attendees:` line, which separates names with commas. A name that contains a comma, such as “Doe, Jane”, counts as two people, so a 1:1 can miss its **Small meeting** label. Fixing it means changing how that line is written on every Meeting in the Brain.

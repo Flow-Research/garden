@@ -443,6 +443,14 @@ function pendingMeetingApprovals(
       createdAt: requests.createdAt,
       requestedAt: requests.requestedAt,
       reviewer: requests.reviewer,
+      // A date, never a title: Postgres holds no Meeting titles.
+      meetingAt: sql<string | null>`(
+        select max(${schema.meetingNotes.occurredAt})::text
+        from ${schema.meetingNotes}
+        where ${schema.meetingNotes.workspaceId} = ${requests.workspaceId}
+          and ${schema.meetingNotes.fileId} = ${requests.fileId}
+          and ${schema.meetingNotes.meetingKey} = any(${requests.meetingKeys})
+      )`.as('meeting_at'),
     })
     .from(requests)
     .where(eq(requests.status, 'pending'))
@@ -946,15 +954,18 @@ async function computeInboxSourceItems(
       type: 'meeting_approval',
       severity: 'action_required',
       issueId: null,
-      title: approval.reviewer
-        ? 'Meeting notes ready to share'
-        : 'Request workspace sharing for meeting notes?',
+      title: 'Share meeting notes',
       body: null,
       issueStatus: null,
       actorType: null,
       actorId: null,
       activityAt: approval.requestedAt ?? approval.createdAt,
-      details: { approval_id: approval.id },
+      details: {
+        approval_id: approval.id,
+        ...(approval.meetingAt === null
+          ? {}
+          : { meeting_at: new Date(approval.meetingAt).toISOString() }),
+      },
     })
   }
 
