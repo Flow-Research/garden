@@ -57,3 +57,4 @@ Static content; no loader, no session, no server calls.
 ## Verification
 
 - `apps/web/src/features/pricing/pricing-page.test.tsx`
+- Manual path: `.agents/skills/verify/features/pricing.md`
