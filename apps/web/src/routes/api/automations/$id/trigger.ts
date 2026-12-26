@@ -1,4 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
+import { automationRunSchema } from '@/lib/api/automations-contract'
 import { appEnv } from '@/lib/server/env'
 import {
   automationErr,
@@ -65,7 +66,11 @@ export const Route = createFileRoute('/api/automations/$id/trigger')({
             outcome: dispatchResult.value.status,
           },
         })
-        return automationOk(toAutomationRun(dispatchResult.value), 202)
+        return automationOk(
+          automationRunSchema,
+          toAutomationRun(dispatchResult.value),
+          202,
+        )
       },
     },
   },
