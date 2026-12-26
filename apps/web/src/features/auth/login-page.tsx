@@ -245,10 +245,10 @@ export function LoginPage({
   return (
     <AuthLayout
       topRight={
-        <div className="flex items-center gap-(--space-6)">
+        <div className="flex flex-wrap items-center justify-end gap-x-(--space-6) gap-y-(--space-1)">
           <a
             href="/pricing"
-            className="body-small text-text-secondary underline-offset-4 hover:text-text-default hover:underline"
+            className="whitespace-nowrap body-small text-text-secondary underline-offset-4 hover:text-text-default hover:underline"
           >
             Plans &amp; pricing
           </a>

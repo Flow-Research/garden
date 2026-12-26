@@ -120,7 +120,9 @@ function PlanCard({ plan }: { plan: PricingPlan }) {
     <section
       aria-labelledby={`plan-${plan.id}`}
       className={cn(
-        'flex flex-col gap-(--space-6) rounded-xl border-[0.5px] bg-(--ob-surface) p-(--space-6) shadow-5',
+        // Subgrid rows line up name, price, details and button across cards
+        // whose summaries wrap to different heights.
+        'row-span-4 grid grid-rows-subgrid gap-y-(--space-6) rounded-xl border-[0.5px] bg-(--ob-surface) p-(--space-6) shadow-5',
         plan.highlighted
           ? 'border-border-brand-secondary'
           : 'border-border-default',
@@ -142,7 +144,7 @@ function PlanCard({ plan }: { plan: PricingPlan }) {
         </span>
       </p>
 
-      <ul className="flex flex-1 flex-col gap-(--space-2) body-small text-text-default">
+      <ul className="flex flex-col gap-(--space-2) body-small text-text-default">
         <li>{plan.members}</li>
         <li>{plan.monthlyAllowance}</li>
       </ul>
@@ -158,7 +160,7 @@ function UsageLimits({ plans }: { plans: PricingPlan[] }) {
   return (
     <section
       aria-labelledby="usage-limits"
-      className="mt-(--space-12) w-full max-w-[760px]"
+      className="mt-(--space-11) w-full max-w-[760px]"
     >
       <h2 id="usage-limits" className="body-main-medium text-text-default">
         Usage limits
