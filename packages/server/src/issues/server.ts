@@ -1,4 +1,13 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  DrizzleQueryError,
+  eq,
+  inArray,
+  isNull,
+  sql,
+} from 'drizzle-orm'
 import { getPooledDb } from '@garden/db/runtime'
 import {
   addIssueSubscribers,
@@ -49,6 +58,7 @@ const MENTION_LINK_PATTERN = /\(mention:\/\/(member|user|agent)\/([^)\s]+)\)/g
 export class IssueServiceError extends TaggedError('IssueServiceError')<{
   code:
     | 'issue_not_found'
+    | 'issue_id_conflict'
     | 'team_not_found'
     | 'team_access_denied'
     | 'team_assignee_invalid'
@@ -67,20 +77,27 @@ const sourceInputSchema = z
   })
   .strict()
 
+// Postgres returns UUIDs in lowercase, and `createIssue` compares its input with
+// stored IDs and builds a lock key from one, so every ID must use that spelling.
+const canonicalUuidSchema = uuidSchema.toLowerCase()
+
 const createIssueInputSchema = z
   .object({
     databaseUrl: z.string().trim().min(1),
-    workspaceId: issueInsertSchema.shape.workspaceId,
+    // Makes creation safe to retry. Only trusted server code may set it: never
+    // map it from an API body, agent tool arguments, or other client input.
+    id: canonicalUuidSchema.optional(),
+    workspaceId: canonicalUuidSchema,
     title: issueInsertSchema.shape.title,
     description: z.string().optional().nullable(),
     status: issueStatusSchema.optional(),
     priority: issuePrioritySchema.optional(),
-    createdBy: issueInsertSchema.shape.createdBy,
+    createdBy: canonicalUuidSchema,
     assigneeType: z.enum(['user', 'agent']).optional().nullable(),
-    assigneeId: issueInsertSchema.shape.assigneeId.optional().nullable(),
-    teamId: issueInsertSchema.shape.teamId.optional().nullable(),
-    parentId: issueInsertSchema.shape.parentId.optional().nullable(),
-    projectId: issueInsertSchema.shape.projectId.optional().nullable(),
+    assigneeId: canonicalUuidSchema.optional().nullable(),
+    teamId: canonicalUuidSchema.optional().nullable(),
+    parentId: canonicalUuidSchema.optional().nullable(),
+    projectId: canonicalUuidSchema.optional().nullable(),
     dueDate: z.date().optional().nullable(),
     source: sourceInputSchema.optional(),
     attachmentIds: z.array(z.string().uuid()).optional(),
@@ -216,6 +233,27 @@ function serviceDbError(operation: string, cause: unknown) {
     code: 'db_error',
     message: `${operation} failed`,
     cause,
+  })
+}
+
+// Drizzle's own message lists the query parameters, which include the issue
+// title and description, so log only the reason that Postgres gave.
+function databaseFailureFields(cause: unknown) {
+  const reason = cause instanceof DrizzleQueryError ? cause.cause : cause
+  if (!(reason instanceof Error)) return { message: 'Unknown database error' }
+  return {
+    message: reason.message,
+    code: 'code' in reason ? reason.code : undefined,
+    table: 'table' in reason ? reason.table : undefined,
+    constraint: 'constraint' in reason ? reason.constraint : undefined,
+  }
+}
+
+// Says nothing about the issue that holds the ID, which the caller may not see.
+function issueIdConflictError() {
+  return new IssueServiceError({
+    code: 'issue_id_conflict',
+    message: 'Issue ID is not available',
   })
 }
 
@@ -903,13 +941,12 @@ export type TeamIssueCreateInput = {
  * only assign themselves (the Team owner and workspace managers may assign
  * others); any assignee must be a Team member (user or Team agent).
  *
- * Before: these rules lived only inline in the web `POST /api/issues` route,
- * so the agent `create_issue` tool, which calls `createIssue` directly, could
- * file Team issues for non-members and assign anyone. After: the issue service
- * owns the rules; `createIssue` applies them whenever `teamId` is set, and the
- * web route calls this function to keep its pre-validation ordering.
- * Reference: `apps/web/src/routes/api/issues.ts` (previous inline block) and
- * `isWorkspaceManagerRole` in `@garden/db/team-issue-visibility`.
+ * The issue service owns these rules so that every caller gets them, including
+ * the agent `create_issue` tool. `createIssue` applies them before it inserts
+ * an issue with a `teamId`. A retry that returns an existing issue skips them,
+ * so its success does not prove that the creator still has Team access. The web
+ * `POST /api/issues` route also calls this function first, to keep its
+ * validation order.
  */
 export async function authorizeTeamIssueCreate(
   db: Pick<IssueDb, 'select'>,
@@ -1012,12 +1049,33 @@ export async function authorizeTeamIssueCreate(
 }
 
 /**
+ * What `createIssue` did. `existing` means an earlier call with the same `id`
+ * made the issue. It does not mean that the caller's next steps ran, or that
+ * the creator can still see the issue: check access before showing it.
+ */
+export type CreateIssueOutcome<TIssue = Issue> = {
+  kind: 'created' | 'existing'
+  issue: TIssue
+}
+
+type SaveIssueResult = ResultValue<
+  CreateIssueOutcome<typeof schema.issue.$inferSelect>,
+  IssueServiceError
+>
+
+/**
  * Creates an issue. When `teamId` is set, `authorizeTeamIssueCreate` runs
- * first so every caller (web route, agent chat tool) gets the same Team rules.
+ * before the insert so every caller (web route, agent chat tool) gets the same
+ * Team rules.
+ *
+ * A caller that may retry passes a stable `id`. If that workspace and creator
+ * already created the issue, it is returned as `existing`, as it is now,
+ * without repeating the Team check or any write. An `id` held by another
+ * workspace or creator returns `issue_id_conflict`.
  */
 export async function createIssue(
   input: CreateIssueInput,
-): Promise<ResultValue<Issue, IssueServiceError>> {
+): Promise<ResultValue<CreateIssueOutcome, IssueServiceError>> {
   const parsed = createIssueInputSchema.safeParse(input)
   if (!parsed.success) {
     return Result.err(
@@ -1026,29 +1084,72 @@ export async function createIssue(
   }
 
   const db = getIssueDb(parsed.data.databaseUrl)
-  if (parsed.data.teamId) {
-    const teamResult = await authorizeTeamIssueCreate(db, {
-      workspaceId: parsed.data.workspaceId,
-      teamId: parsed.data.teamId,
-      createdBy: parsed.data.createdBy,
-      assigneeType: parsed.data.assigneeType,
-      assigneeId: parsed.data.assigneeId,
-    })
+  const authorizeTeam = async (
+    executor: Pick<IssueDb, 'select'>,
+  ): Promise<ResultValue<void, IssueServiceError>> =>
+    parsed.data.teamId
+      ? await authorizeTeamIssueCreate(executor, {
+          workspaceId: parsed.data.workspaceId,
+          teamId: parsed.data.teamId,
+          createdBy: parsed.data.createdBy,
+          assigneeType: parsed.data.assigneeType,
+          assigneeId: parsed.data.assigneeId,
+        })
+      : Result.ok(undefined)
+
+  // Without an `id` there is no earlier issue to look for, so check the Team
+  // rules before taking the workspace lock that other creates wait for.
+  if (!parsed.data.id) {
+    const teamResult = await authorizeTeam(db)
     if (teamResult.isErr()) return Result.err(teamResult.error)
   }
-  const result = await Result.tryPromise({
+
+  // Read before the insert: a failure here must not report a saved issue as
+  // an error.
+  const prefixResult = await Result.tryPromise({
+    try: async () => await loadIssuePrefix(db, parsed.data.workspaceId),
+    catch: (cause) => serviceDbError('load issue prefix', cause),
+  })
+  if (prefixResult.isErr()) return Result.err(prefixResult.error)
+
+  const transactionResult = await Result.tryPromise({
     try: async () =>
-      await db.transaction(async (tx) => {
+      // Returning `Result.err` commits; only a throw rolls back. Return errors
+      // before the first write, and throw after it.
+      await db.transaction(async (tx): Promise<SaveIssueResult> => {
         const status = parsed.data.status ?? 'todo'
         const slot = await allocateIssueSlot(tx, {
           workspaceId: parsed.data.workspaceId,
           status,
         })
 
-        const [insertedIssue] = await tx
+        // `allocateIssueSlot` holds the workspace lock, so a concurrent call
+        // with this ID has either committed its issue or not inserted it yet.
+        if (parsed.data.id) {
+          const [existing] = await tx
+            .select()
+            .from(schema.issue)
+            .where(eq(schema.issue.id, parsed.data.id))
+          if (existing) {
+            return existing.workspaceId === parsed.data.workspaceId &&
+              existing.createdBy === parsed.data.createdBy
+              ? Result.ok({ kind: 'existing', issue: existing })
+              : Result.err(issueIdConflictError())
+          }
+          // The foreign key accepts a row that references itself.
+          if (parsed.data.parentId === parsed.data.id) {
+            return Result.err(
+              validationError('An issue cannot be its own parent'),
+            )
+          }
+          const teamResult = await authorizeTeam(tx)
+          if (teamResult.isErr()) return Result.err(teamResult.error)
+        }
+
+        const [inserted] = await tx
           .insert(schema.issue)
           .values({
-            id: crypto.randomUUID(),
+            id: parsed.data.id ?? crypto.randomUUID(),
             workspaceId: parsed.data.workspaceId,
             number: slot.number,
             position: slot.position,
@@ -1064,19 +1165,16 @@ export async function createIssue(
             projectId: parsed.data.projectId ?? null,
             dueDate: parsed.data.dueDate ?? null,
           })
+          .onConflictDoNothing({ target: schema.issue.id })
           .returning()
-        if (!insertedIssue) {
-          throw new IssueServiceError({
-            code: 'db_error',
-            message: 'Issue insert returned no row',
-          })
-        }
-        const issue = insertedIssue
+        // The lock covers one workspace, so only another workspace can have
+        // taken the ID since the read above.
+        if (!inserted) return Result.err(issueIdConflictError())
 
         if (parsed.data.source) {
           await attachSourceBindingInTransaction(tx, {
             workspaceId: parsed.data.workspaceId,
-            issueId: issue.id,
+            issueId: inserted.id,
             connectorId: parsed.data.source.connectorId,
             sourceKind: parsed.data.source.sourceKind,
             externalId: parsed.data.source.externalId,
@@ -1088,53 +1186,60 @@ export async function createIssue(
           db: tx,
           workspaceId: parsed.data.workspaceId,
           attachmentIds: parsed.data.attachmentIds,
-          issueId: issue.id,
+          issueId: inserted.id,
           uploaderType: 'member',
           uploaderId: parsed.data.createdBy,
         })
 
-        return issue
+        // Saved with the issue: a retry returns the existing issue without
+        // writing, so it could not add participants that were missed here.
+        const assigneeType = assigneeToSubscriberType(inserted.assigneeType)
+        const initialSubscribers: SubscriberEntry[] = [
+          {
+            userType: 'member',
+            userId: parsed.data.createdBy,
+            reason: 'creator',
+          },
+        ]
+        if (assigneeType && inserted.assigneeId) {
+          initialSubscribers.push({
+            userType: assigneeType,
+            userId: inserted.assigneeId,
+            reason: 'assignee',
+          })
+        }
+        await addIssueSubscribers(tx, {
+          workspaceId: parsed.data.workspaceId,
+          issueId: inserted.id,
+          entries: initialSubscribers,
+        })
+
+        if (!parsed.data.source)
+          return Result.ok({ kind: 'created', issue: inserted })
+        // Attaching the source also set the issue's source summary and
+        // `updatedAt`, so the inserted row is out of date.
+        const [withSource] = await tx
+          .select()
+          .from(schema.issue)
+          .where(eq(schema.issue.id, inserted.id))
+        return Result.ok({ kind: 'created', issue: withSource ?? inserted })
       }),
     catch: (cause) => serviceDbError('create issue', cause),
   })
-  if (result.isErr()) return Result.err(result.error)
-
-  // Durably record the issue's initial participants so the creator (and any
-  // up-front assignee, including an agent) show up in the participants panel
-  // and receive activity. Idempotent + best-effort: a failure here must not
-  // fail issue creation, which already committed above.
-  const createdIssue = result.value
-  const initialSubscribers: SubscriberEntry[] = [
-    { userType: 'member', userId: parsed.data.createdBy, reason: 'creator' },
-  ]
-  const createdAssigneeType = assigneeToSubscriberType(
-    createdIssue.assigneeType,
-  )
-  if (createdAssigneeType && createdIssue.assigneeId) {
-    initialSubscribers.push({
-      userType: createdAssigneeType,
-      userId: createdIssue.assigneeId,
-      reason: 'assignee',
-    })
+  const saved = Result.flatten(transactionResult)
+  if (saved.isErr()) {
+    // Callers only see `create issue failed`, so record which write failed.
+    if (saved.error.code === 'db_error')
+      logger.error(
+        'createIssue failed',
+        databaseFailureFields(saved.error.cause),
+      )
+    return Result.err(saved.error)
   }
-  const subscribeResult = await Result.tryPromise({
-    try: () =>
-      addIssueSubscribers(db, {
-        workspaceId: parsed.data.workspaceId,
-        issueId: createdIssue.id,
-        entries: initialSubscribers,
-      }),
-    catch: (cause) => serviceDbError('add issue subscribers', cause),
+  return Result.ok({
+    kind: saved.value.kind,
+    issue: toIssue(saved.value.issue, { issuePrefix: prefixResult.value }),
   })
-  if (subscribeResult.isErr())
-    logger.error('addIssueSubscribers failed', subscribeResult.error.message)
-
-  const prefixResult = await Result.tryPromise({
-    try: async () => await loadIssuePrefix(db, parsed.data.workspaceId),
-    catch: (cause) => serviceDbError('load issue prefix', cause),
-  })
-  if (prefixResult.isErr()) return Result.err(prefixResult.error)
-  return Result.ok(toIssue(result.value, { issuePrefix: prefixResult.value }))
 }
 
 /**

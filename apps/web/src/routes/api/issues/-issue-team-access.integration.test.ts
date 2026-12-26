@@ -362,6 +362,29 @@ describe('team issue access (integration)', () => {
     expect(nonMember.status).toBe(403)
   })
 
+  it('does not let a client choose the issue ID', async () => {
+    const { fixture } = await seedScenario()
+    const id = crypto.randomUUID()
+
+    const response = await callAs({
+      route: IssuesRoute,
+      method: 'POST',
+      url: '/api/issues',
+      workspaceId: fixture.workspaceId,
+      userId: fixture.ownerId,
+      role: 'owner',
+      body: { id, title: 'Client chosen ID' },
+    })
+
+    expect(response.status).toBe(400)
+    expect(
+      await testDb.db
+        .select()
+        .from(schema.issue)
+        .where(eq(schema.issue.id, id)),
+    ).toEqual([])
+  })
+
   it('lets Team members create self-assigned Team issues only', async () => {
     const { fixture, teamId } = await seedScenario()
 
