@@ -939,7 +939,18 @@ async function callWritebackWithApproval(args: {
     permissionRequestId: firstCall.value.requestId,
     workspaceId: args.workspaceId,
   })
-  if (approvalResult.isErr())
+  if (approvalResult.isErr()) {
+    // Someone decided the request while writeback was approving it. Report the
+    // conflict as a conflict, not as a database failure.
+    if (approvalResult.error.code === 'permission_request_already_resolved') {
+      return Result.err(
+        new WorkProductReviewError({
+          code: 'invalid_state',
+          status: 409,
+          message: approvalResult.error.message,
+        }),
+      )
+    }
     return Result.err(
       new WorkProductReviewError({
         code: 'database_failed',
@@ -947,6 +958,7 @@ async function callWritebackWithApproval(args: {
         message: `Permission request resolution failed: ${approvalResult.error.message}`,
       }),
     )
+  }
 
   const secondCall = await callConnectorTool({
     agentId: args.agentId,

@@ -263,6 +263,9 @@ Each connector tool has a risk class: `read`, `write`, `send_external`, or
 - `allow` lets the tool proceed and records the action in the audit trail; and
 - `ask` pauses and sends an approval request to Garden's inbox.
 
+The first decision stands. If you [retry a connector approval](docs/concepts/features/permissions.md#the-runtime-turns-trust-levels-into-approvals)
+by request ID, Garden returns HTTP 409 and keeps the original audit entry.
+
 Unknown tools fail closed instead of inheriting a permissive default.
 
 ### Skills

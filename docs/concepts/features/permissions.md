@@ -3,7 +3,7 @@ title: One permission story covers direct tools, codemode, and connectors
 description: How agent permissions, capability risk classes, and trust levels decide whether a tool call runs, asks for approval, or is blocked, and the rules that keep approvals out of codemode.
 status: current
 owner: '@Flow-Research/security'
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-22
 ---
 
 An agent can act through direct tools, through codemode, and through connector tools that Executor serves over MCP. Approval behavior should not depend on which of those paths a call took. Garden is not fully there yet, but every path already reads the same two inputs: the agent's permissions and the capability's trust level.
@@ -58,7 +58,11 @@ Older planning documents used `ask_always`, `ask_on_risky`, and `never_ask`. Tho
 
 `packages/agent-runtime/src/runtime-mcp-controller.ts` wraps each MCP tool with a `needsApproval` check. For a connector call, it looks up the capability's risk class, then takes the trust level from the agent's tool grant, else its connection grant, else the risk-based default that Executor and the Connectors page use (`resolveEffectiveTrust`), so read tools do not raise stale approval cards. Calls routed through Executor are resolved to their connector first and then checked the same way.
 
-An approval surfaces in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. Approval decisions write `tool_call_audit` rows (`packages/db/src/schema/audit.ts`) through `apps/web/src/lib/server/permission-request.ts`, and the agent and connector activity routes read them. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
+An approval appears in the chat timeline through `apps/web/src/features/chat/use-tool-approvals.ts` and in the Inbox as a `permission_request`. The service in `apps/web/src/lib/server/permission-request.ts` records decisions in `tool_call_audit`. The agent and connector activity routes read those rows. You manage grants on the Connectors page, `apps/web/src/features/connections/components/connections-page.tsx`.
+
+Only the first decision on a connector request commits. An authorized caller who loses a race or retries an approved or denied request by ID gets HTTP 409 with the message "This approval was already decided". The service returns `permission_request_already_resolved`, writes no new audit row and retries no tool call. If another decision wins for any request in a matched batch, the whole batch rolls back.
+
+An unknown request ID returns 404. The current owner of the Team that requested approval can retry by ID. Another Team's owner still needs workspace permission to see the conflict. Chat lookups by tool call ID only match pending requests because more than one request can share a tool call ID.
 
 ![Permission decision](../../diagrams/permission-decision.drawio.svg)
 
