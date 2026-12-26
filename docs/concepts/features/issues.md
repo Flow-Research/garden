@@ -3,7 +3,7 @@ title: Issues are the shared ledger of work for people and agents
 description: How an issue becomes an agent run, where that run's events and outputs live, and how issues connect to chat and the Inbox.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-26
 ---
 
 An issue is a unit of work that a person or an agent owns. The UI calls issues Tasks and shows them at `/tasks`. Assigning an issue to an agent turns it into a run: the agent works on the issue in the background, records what it did, and returns reviewable outputs to the same issue.
@@ -114,9 +114,30 @@ A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores
 
 Inbox uses one Postgres snapshot to find active notifications and archive stale ones. This keeps a change in [Team access](./teams.md#team-members-work-the-whole-team-board) during a refresh from marking a hidden mention as read. If a concurrent update causes a serialization failure, Inbox retries the entire refresh once with a fresh snapshot. After the transaction commits, Inbox checks current access again before returning saved notifications.
 
-Inbox refresh creates a card for every active [Brain proposal](./brain-write-approval.md) assigned to the reviewer, even when more than 100 newer proposals exist. The 100-card limit applies when reading the list. A Decision card in the list shows only the title "Review a decision from a meeting" and its publish state: waiting, saving or couldn't save. It contains no claim, Meeting title, supporting passage or link names, and the list, Home activity and unread count read it from Postgres without calling HelixDB. Opening the card loads the details through one authorized read that checks the reviewer, the proposal and current access to the Meeting and its notes. When the source changed or access was lost, the card says the decision is no longer available to review. When HelixDB is unavailable, it shows an error with a retry. Approval keeps the card visible until the publisher saves the Decision and all approved links. Rejection archives it immediately. Single-item and bulk archive skip active Decision cards, stale reconciliation keeps them unarchived, and a refresh restores a Decision card that an older client archived early.
+Inbox refresh creates a card for every active [Brain proposal](./brain-write-approval.md) assigned to the reviewer, even when more than 100 newer proposals exist. The 100-card limit applies when reading the list. A stored Decision card holds only the title "Review a decision from a meeting" and its publish state: waiting, saving or couldn't save. It contains no claim, Meeting title, supporting passage or link names. The Inbox list reads the claim and Meeting title separately, with the review's checks, as [Brain write approval](./brain-write-approval.md) describes. Opening the card loads the details through one authorized read that checks the reviewer, the proposal and current access to the Meeting and its notes. When the source changed or access was lost, the card says the decision is no longer available to review. When HelixDB is unavailable, it shows an error with a retry. Approval keeps the card visible until the publisher saves the Decision and all approved links. Rejection archives it immediately. Single-item and bulk archive skip active Decision cards, stale reconciliation keeps them unarchived, and a refresh restores a Decision card that an older client archived early.
 
 When text or audience changes replace the notes revision, pending proposals and unpublished approvals tied to a different or missing revision leave the Inbox. Proposals already checked against the live revision stay reviewable.
+
+## Inbox sorts by what needs you
+
+The Inbox has three tabs. **Needs you** opens first and holds every item that waits for the person's answer, read or unread. **Updates** holds everything else. **Email** holds Gmail drafts and sent mail, as before.
+
+`INBOX_ITEM_PLACES` in `apps/web/src/lib/inbox/sections.ts` places every `InboxItemType`. Its `satisfies Record<InboxItemType, …>` makes a new type fail the typecheck until someone places it. Placement is by type, not `severity`, because mentions and assigned tasks are `action_required` too.
+
+| Group in Needs you | Item types |
+| --- | --- |
+| Questions for you | `waiting_for_input`, `agent_blocked` |
+| Actions to approve | `review_requested` |
+| Decisions to check | `brain_proposal` with `proposal_type` `decision` |
+| Knowledge to check | other `brain_proposal` items |
+| Work to review | `wp_review` |
+| Notes to share | `meeting_approval` |
+
+Groups appear in that order, oldest first inside each, and an empty group is hidden. An issue thread goes to the first group any of its items belongs to, so a comment after a question leaves the question in Needs you.
+
+The Needs you number counts the whole Inbox, not the rows the list loaded. `GET /api/inbox/needs-you` runs `computeNeedsYouCounts`, which ranks each active item by the same map, takes each thread's best rank and counts threads per group. The tab, the sidebar badge and the Home page all show this number. The list still reads the newest 100 sharing cards and the newest 100 other cards, so a group can say "Showing the 100 newest of 4400." Archiving refreshes the count; marking as read does not change it.
+
+The URL keeps the view: `?tab=updates` or `?tab=email`. Old links still work: `?filter=drafts` and `?filter=sent` open Email, and `?filter=unread` turns on **Unread only**. An `?item=` link opens the tab that holds the item. Search looks across Needs you and Updates together.
 
 ## The UI polls active runs and listens for issue events
 
