@@ -101,3 +101,42 @@ test('counts violations in a .mjs file', () => {
     1,
   )
 })
+
+test('debug-leftover counts debugger and console.log in app and package source', () => {
+  const rule = 'debug-leftover'
+  assert.equal(count('apps/web/src/a.ts', 'debugger', rule), 1)
+  assert.equal(count('packages/x/src/a.ts', 'console.log(1)', rule), 1)
+  assert.equal(count('packages/x/src/a.ts', "console['log'](1)", rule), 1)
+})
+
+test('debug-leftover allows console output in scripts, fixtures, tests, and other levels', () => {
+  const rule = 'debug-leftover'
+  assert.equal(count('packages/x/scripts/a.ts', 'console.log(1)', rule), 0)
+  assert.equal(count('packages/x/fixtures/a.ts', 'console.log(1)', rule), 0)
+  assert.equal(count('apps/web/src/a.test.ts', 'console.log(1)', rule), 0)
+  assert.equal(
+    count('apps/web/src/a.ts', 'console.info(1); console.error(1)', rule),
+    0,
+  )
+  assert.equal(count('apps/web/src/a.ts', 'logger.log(1)', rule), 0)
+})
+
+test('todo-without-issue counts unlinked markers in comments only', () => {
+  const rule = 'todo-without-issue'
+  assert.equal(count('apps/web/src/a.ts', '// TODO: fix this', rule), 1)
+  assert.equal(count('apps/web/src/a.ts', '/* FIXME later */', rule), 1)
+  assert.equal(
+    count('apps/web/src/a.ts', '// TODO(#580): wire the stream', rule),
+    0,
+  )
+  assert.equal(
+    count(
+      'apps/web/src/a.ts',
+      '// TODO https://github.com/Flow-Research/garden/issues/580',
+      rule,
+    ),
+    0,
+  )
+  assert.equal(count('apps/web/src/a.ts', "const s = 'TODO'", rule), 0)
+  assert.equal(count('apps/web/src/a.ts', '// todos list view', rule), 0)
+})

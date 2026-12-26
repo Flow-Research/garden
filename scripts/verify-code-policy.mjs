@@ -7,8 +7,9 @@ import { parseSync } from 'oxc-parser'
  * Ratchet for Garden code rules that oxlint cannot express.
  *
  * Counts `try/catch`, `useEffect`, type-escape casts (`as any`,
- * `as unknown as T`), assignments to a `prototype`, and `packages/*` imports
- * of `apps/*` per file, and compares the counts to
+ * `as unknown as T`), assignments to a `prototype`, `packages/*` imports
+ * of `apps/*`, leftover `debugger` / `console.log`, and TODOs without an
+ * issue link per file, and compares the counts to
  * `scripts/code-policy-baseline.json`. CI fails when a file gains a
  * violation, and also when a file drops below its baseline, so the
  * baseline only ever shrinks. Run `pnpm verify:code-policy --update`
@@ -39,7 +40,22 @@ export const rules = {
     'Do not assign to a prototype (monkey-patching SDK or built-in methods). Use the SDK hook or wrap the call site.',
   'package-imports-app':
     'Packages must not import from apps/*. Move the shared code into a package.',
+  'debug-leftover':
+    'Remove `debugger` and `console.log` left from debugging. Use `console.info` or a logger for output that should stay.',
+  'todo-without-issue':
+    'Link a TODO, FIXME, or XXX to its issue (`#123` or the issue URL), or remove it.',
 }
+
+/** Scripts, fixtures, and tests may print with `console.log`. */
+function allowsConsoleLog(file) {
+  return (
+    /(^|\/)(scripts|fixtures)\//.test(file) ||
+    /\.test\.[cm]?[jt]sx?$/.test(file)
+  )
+}
+
+const todoMarker = /\b(TODO|FIXME|XXX)\b/
+const issueLink = /#\d+|https?:\/\/\S+\/issues\/\d+/
 
 function listSources(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -181,10 +197,15 @@ function importsApp(file, node) {
  * decides whether the package-import rule applies.
  */
 export function countViolations(file, source) {
-  const { program } = parseSync(file, source)
+  const { program, comments } = parseSync(file, source)
   const bindings = reactBindings(program)
   const counts = Object.fromEntries(Object.keys(rules).map((rule) => [rule, 0]))
   const inPackage = file.startsWith('packages/')
+  const consoleLogAllowed = allowsConsoleLog(file)
+  counts['todo-without-issue'] = comments.filter(
+    (comment) =>
+      todoMarker.test(comment.value) && !issueLink.test(comment.value),
+  ).length
   const visit = (node) => {
     if (Array.isArray(node)) return node.forEach(visit)
     if (!node || typeof node.type !== 'string') return
@@ -202,6 +223,16 @@ export function countViolations(file, source) {
     }
     if (isPrototypeAssignment(node)) counts['prototype-assign'] += 1
     if (inPackage && importsApp(file, node)) counts['package-imports-app'] += 1
+    if (node.type === 'DebuggerStatement') counts['debug-leftover'] += 1
+    if (
+      !consoleLogAllowed &&
+      node.type === 'CallExpression' &&
+      node.callee.type === 'MemberExpression' &&
+      node.callee.object.type === 'Identifier' &&
+      node.callee.object.name === 'console' &&
+      memberName(node.callee) === 'log'
+    )
+      counts['debug-leftover'] += 1
     for (const [key, value] of Object.entries(node)) {
       if (key !== 'parent' && value && typeof value === 'object') visit(value)
     }
