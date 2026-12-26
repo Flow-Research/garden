@@ -115,7 +115,9 @@ describe('AutomationsPage', () => {
     renderPage()
 
     const failing = (await screen.findByText('Status report')).closest('a')!
-    expect(within(failing).getByText('Last run failed')).toBeInTheDocument()
+    expect(
+      within(failing).getByText('Last finished run failed'),
+    ).toBeInTheDocument()
     expect(
       within(failing).getByText('Write the status doc'),
     ).toBeInTheDocument()

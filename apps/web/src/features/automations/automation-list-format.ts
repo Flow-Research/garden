@@ -20,6 +20,14 @@ function dayKey(date: Date, timeZone: string) {
   }).format(date)
 }
 
+/** The calendar day after a `YYYY-MM-DD` key; DST cannot skip or repeat it. */
+function nextDayKey(key: string) {
+  const [year, month, day] = key.split('-').map(Number)
+  return new Date(Date.UTC(year!, month! - 1, day! + 1))
+    .toISOString()
+    .slice(0, 10)
+}
+
 /**
  * "today, 9:00", "tomorrow, 9:00" or "Mon 28 Dec, 9:00", in the schedule's
  * own time zone so the hour matches what the user set.
@@ -33,8 +41,7 @@ export function formatRunTime(iso: string, timeZone: string, now: Date) {
   }).format(date)
   const day = dayKey(date, timeZone)
   if (day === dayKey(now, timeZone)) return `today, ${time}`
-  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000)
-  if (day === dayKey(tomorrow, timeZone)) return `tomorrow, ${time}`
+  if (day === nextDayKey(dayKey(now, timeZone))) return `tomorrow, ${time}`
   const date_ = new Intl.DateTimeFormat('en-GB', {
     timeZone,
     weekday: 'short',

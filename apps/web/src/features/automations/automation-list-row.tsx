@@ -22,7 +22,7 @@ function statusLabels(item: AutomationListItem, now: Date): Label[] {
   const labels: Label[] = []
   if (item.status === 'paused') labels.push({ text: 'Off', tone: 'neutral' })
   if (isFailingAutomation(item))
-    labels.push({ text: 'Last run failed', tone: 'danger' })
+    labels.push({ text: 'Last finished run failed', tone: 'danger' })
   if (isQuietAutomation(item)) {
     labels.push({
       text: item.last_run_at
