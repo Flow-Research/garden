@@ -1,7 +1,10 @@
+import { parseWorkProductPrTarget } from '@garden/core/issues/work-product-pr-target'
+import { parseWorkProductSavedFile } from '@garden/core/issues/work-product-saved-file'
 import { useEffect, useRef, useState } from 'react'
 import {
   Check,
   CheckCircle2,
+  Download,
   ExternalLink,
   FileText,
   GitPullRequest,
@@ -59,7 +62,10 @@ export interface WorkProductCardProps {
     title: string
     body: string
     applied_external_url: string | null
+    /** Carries `pr_target` when the work product can be applied as a PR. */
+    payload?: Record<string, unknown> | null
     previous_versions_count: number
+    created_at: string
     updated_at: string
   }
   /** When set, shows an Apply button + connector icon. */
@@ -68,7 +74,10 @@ export interface WorkProductCardProps {
   pulseOnMount?: boolean
   /** The review action in flight for this card; disables its actions. */
   pendingAction?: WorkProductReviewAction | null
+  /** Approves and keeps the issue open so follow-up comments can start runs. */
   onApprove?: () => void
+  /** Approves and moves the issue to done. */
+  onApproveAndClose?: () => void
   onRequestChanges?: () => void
   /**
    * Posts the work product to the connector. Confirmed first; return the
@@ -76,6 +85,10 @@ export interface WorkProductCardProps {
    * stays open on failure, for a retry).
    */
   onApply?: () => Promise<unknown>
+  /** Opens a PR writing the body to `payload.pr_target`; confirmed first. */
+  onApplyPr?: () => Promise<unknown>
+  /** Saves an approved workspace document to Files; approval alone does not. */
+  onSaveFiles?: () => void
   onShowDiff?: () => void
 }
 
@@ -150,12 +163,17 @@ export function WorkProductCard({
   pulseOnMount = false,
   pendingAction = null,
   onApprove,
+  onApproveAndClose,
   onRequestChanges,
   onApply,
+  onApplyPr,
+  onSaveFiles,
   onShowDiff,
 }: WorkProductCardProps) {
   const [expanded, setExpanded] = useState(false)
   const [confirmApply, setConfirmApply] = useState(false)
+  const [confirmApplyPr, setConfirmApplyPr] = useState(false)
+  const prTarget = parseWorkProductPrTarget(workProduct.payload)
   const busy = pendingAction !== null
   const connectorName = connectorId
     ? (CONNECTOR_NAME[connectorId] ?? 'the connector')
@@ -167,10 +185,11 @@ export function WorkProductCard({
 
   const showReviewActions =
     workProduct.status === 'review' && workProduct.review_state === 'pending'
-  const showApply =
-    workProduct.status === 'approved' &&
-    !workProduct.applied_external_url &&
-    connectorId
+  const applyable =
+    workProduct.status === 'approved' && !workProduct.applied_external_url
+  const showApply = applyable && connectorId
+  const showApplyPr = applyable && prTarget !== null && onApplyPr
+  const savedFile = parseWorkProductSavedFile(workProduct.payload)
 
   useEffect(() => {
     if (!pulseOnMount) return
@@ -263,6 +282,17 @@ export function WorkProductCard({
             variant="outline"
             className="h-7"
             disabled={busy}
+            onClick={onApproveAndClose}
+          >
+            {pendingAction === 'approve_and_close'
+              ? 'Closing…'
+              : 'Approve and close'}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7"
+            disabled={busy}
             onClick={onRequestChanges}
           >
             {pendingAction === 'request_changes'
@@ -272,21 +302,49 @@ export function WorkProductCard({
         </div>
       )}
 
-      {showApply && (
+      {(showApply || showApplyPr) && (
         <div className="flex items-center gap-2 border-t border-info/15 px-4 py-2.5">
-          <Button
-            size="sm"
-            className="h-7"
-            disabled={busy}
-            onClick={() => setConfirmApply(true)}
-          >
-            <Send className="size-3.5 mr-1" />
-            Apply{connectorId === 'github' ? ' to GitHub' : ''}
-          </Button>
-          <span className="text-xs text-muted-foreground">
-            Posts to the connector under your account.
+          {showApply && (
+            <Button
+              size="sm"
+              className="h-7"
+              disabled={busy}
+              onClick={() => setConfirmApply(true)}
+            >
+              <Send className="size-3.5 mr-1" />
+              Apply{connectorId === 'github' ? ' to GitHub' : ''}
+            </Button>
+          )}
+          {showApplyPr && (
+            <Button
+              size="sm"
+              variant={showApply ? 'outline' : 'default'}
+              className="h-7"
+              disabled={busy}
+              onClick={() => setConfirmApplyPr(true)}
+            >
+              <GitPullRequest className="size-3.5 mr-1" />
+              {pendingAction === 'apply_pr' ? 'Opening PR…' : 'Apply as PR'}
+            </Button>
+          )}
+          <span className="min-w-0 truncate text-xs text-muted-foreground">
+            {showApplyPr && prTarget
+              ? `PR to ${prTarget.repository}: ${prTarget.path}`
+              : 'Posts to the connector under your account.'}
           </span>
         </div>
+      )}
+
+      {prTarget && (
+        <ConfirmDialog
+          open={confirmApplyPr}
+          onOpenChange={setConfirmApplyPr}
+          title="Open a pull request?"
+          description={`Garden will create a branch from ${prTarget.base_branch} in ${prTarget.repository}, write “${workProduct.title}” to ${prTarget.path}, and open a pull request under your approval. Merging stays on GitHub.`}
+          confirmLabel="Open PR"
+          pendingLabel="Opening…"
+          onConfirm={() => (onApplyPr ? onApplyPr() : Promise.resolve())}
+        />
       )}
 
       <ConfirmDialog
@@ -308,8 +366,50 @@ export function WorkProductCard({
             rel="noreferrer"
             className="text-xs text-success hover:underline inline-flex items-center gap-1"
           >
-            View on connector
+            {prTarget ? 'View pull request' : 'View on connector'}
             <ExternalLink className="size-3" />
+          </a>
+        </div>
+      )}
+
+      {onSaveFiles &&
+        (workProduct.status === 'approved' ||
+          workProduct.status === 'applied') &&
+        workProduct.review_state === 'approved' &&
+        documentTypes.has(workProduct.type) && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={onSaveFiles}
+          >
+            {savedFile ? 'Update in Files' : 'Save to Files'}
+          </Button>
+        )}
+      {savedFile && (
+        <div className="flex items-center gap-2 border-t border-border px-4 py-2.5">
+          <a
+            href={savedFile.url}
+            target="_blank"
+            rel="noreferrer"
+            className="min-w-0 truncate text-xs text-foreground hover:underline inline-flex items-center gap-1"
+          >
+            {savedFile.file_name}
+            <ExternalLink className="size-3 shrink-0" />
+          </a>
+          <a
+            href={`${savedFile.url}?download`}
+            className="text-xs text-muted-foreground hover:underline inline-flex items-center gap-1"
+          >
+            <Download className="size-3" />
+            Markdown
+          </a>
+          <a
+            href={savedFile.url.replace(/\/content$/, '/docx')}
+            className="text-xs text-muted-foreground hover:underline inline-flex items-center gap-1"
+          >
+            <Download className="size-3" />
+            Word
           </a>
         </div>
       )}
@@ -335,8 +435,48 @@ interface WorkProductListProps {
   /** The review in flight, if any; only the matching card is disabled. */
   pending?: { id: string; action: WorkProductReviewAction } | null
   onApprove?: (id: string) => void
+  onApproveAndClose?: (id: string) => void
   onRequestChanges?: (id: string) => void
   onApply?: (id: string) => Promise<unknown>
+  onSaveFiles?: (id: string) => void
+  /** The only work product that offers Save to Files. */
+  saveFilesWorkProductId?: string | null
+  onApplyPr?: (id: string) => Promise<unknown>
+}
+
+const documentTypes: ReadonlySet<string> = new Set([
+  'brief',
+  'report',
+  'plan',
+  'checklist',
+])
+
+type LatestCandidate = {
+  id: string
+  type: string
+  status: string
+  created_at: string
+}
+
+/**
+ * The issue's newest document work product. Agents often create a new work
+ * product instead of revising, and nothing marks the older ones superseded,
+ * so only this one offers Save to Files.
+ */
+export function latestDocumentWorkProductId(
+  workProducts: readonly LatestCandidate[],
+): string | null {
+  return (
+    workProducts.reduce<LatestCandidate | null>(
+      (latest, wp) =>
+        documentTypes.has(wp.type) &&
+        wp.status !== 'superseded' &&
+        (!latest || wp.created_at > latest.created_at)
+          ? wp
+          : latest,
+      null,
+    )?.id ?? null
+  )
 }
 
 export function WorkProductList({
@@ -345,8 +485,12 @@ export function WorkProductList({
   pulseId,
   pending = null,
   onApprove,
+  onApproveAndClose,
   onRequestChanges,
   onApply,
+  onApplyPr,
+  onSaveFiles,
+  saveFilesWorkProductId = latestDocumentWorkProductId(workProducts),
 }: WorkProductListProps) {
   if (workProducts.length === 0) return null
 
@@ -359,9 +503,16 @@ export function WorkProductList({
           connectorId={connectorId}
           pulseOnMount={pulseId === wp.id}
           pendingAction={pending?.id === wp.id ? pending.action : null}
+          onSaveFiles={
+            onSaveFiles && wp.id === saveFilesWorkProductId
+              ? () => onSaveFiles(wp.id)
+              : undefined
+          }
           onApprove={() => onApprove?.(wp.id)}
+          onApproveAndClose={() => onApproveAndClose?.(wp.id)}
           onRequestChanges={() => onRequestChanges?.(wp.id)}
           onApply={() => (onApply ? onApply(wp.id) : Promise.resolve())}
+          onApplyPr={onApplyPr ? () => onApplyPr(wp.id) : undefined}
         />
       ))}
     </div>

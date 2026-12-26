@@ -28,6 +28,8 @@ export interface User {
   name: string
   email: string
   avatar_url: string | null
+  /** ISO time the user finished or dismissed the product tour; null shows it. */
+  product_tour_completed_at: string | null
   created_at: string
   updated_at: string
 }

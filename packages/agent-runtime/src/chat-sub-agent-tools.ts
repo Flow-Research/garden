@@ -1,14 +1,14 @@
-import {
-  createWorkspaceStateBackend,
-  type WorkspaceFsLike,
-} from '@cloudflare/shell'
 import { Buffer } from 'node:buffer'
+import type { Workspace } from '@cloudflare/computer'
+import { createChatReadTool } from './legacy-chat-media'
+import { createAITools } from '@cloudflare/computer/tools/ai-sdk'
 import { createExecuteTool } from '@cloudflare/think/tools/execute'
 import type { Sandbox as SandboxDO } from '@cloudflare/sandbox'
 import { Result, type Result as ResultValue } from 'better-result'
 import { tool, type ToolSet } from 'ai'
 import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm'
 import { getPooledDb } from '@garden/db/runtime'
+import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import { z } from 'zod'
 import { connectorRegistry } from '@garden/connectors'
 import type { ExecutorCatalog } from '@garden/core/executor/catalog'
@@ -51,6 +51,7 @@ import {
   listIssues as listIssuesService,
   postIssueComment as postIssueCommentService,
   readIssue as readIssueService,
+  resolveVisibleIssue,
   type IssueSummary,
 } from '@garden/server/issues/server'
 import {
@@ -75,11 +76,12 @@ const chatToolsLogger = createGardenLogger({
 
 type ChatSubAgentToolsInput = {
   ctx: DurableObjectState
+  documentFiles: DocumentToolContext['workspace']
   documentArtifacts?: DocumentArtifactToolAuthority
   exaApiKey?: string
   databaseUrl?: string
   threadId?: string
-  workspace: WorkspaceFsLike
+  workspace: Workspace
   loader: WorkerLoader
   loadExecutorCatalog?: (input: {
     workspaceId: string
@@ -87,16 +89,17 @@ type ChatSubAgentToolsInput = {
   }) => Promise<ExecutorCatalog | null>
   getSandbox: () => SandboxDO
   issueRunEnv: IssueRunEnv
+  /** Run-scoped identity; when set, tools skip the chat-thread lookup. */
+  getRunIdentity?: () => ChatToolRunIdentity | null
   cancelIssueRun?: (input: { issueId: string; runId: string }) => Promise<void>
   brain: {
     helixUrl?: string
     helixApiKey?: string
     ai: Ai
     files: R2Bucket
-    getContext?: () =>
-      | BrainToolContext
-      | null
-      | Promise<BrainToolContext | null>
+    getContext?: (
+      toolName: string,
+    ) => BrainToolContext | null | Promise<BrainToolContext | null>
   }
 }
 
@@ -152,11 +155,30 @@ const createIssueInputSchema = z
     assignee_agent_id: issueInsertSchema.shape.assigneeId
       .optional()
       .describe('Assign the issue to this agent id and start it immediately.'),
+    assignee_member: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe(
+        'Assign the issue to a human workspace member by name, email, or user id. Do not combine with assignee_agent_id.',
+      ),
+    team_id: z
+      .string()
+      .uuid()
+      .optional()
+      .describe(
+        'Create the issue on this Team (uuid). Team rules apply: the chat owner must be on the Team, a normal member may only assign themselves, and any assignee must be on the Team.',
+      ),
     source: issueSourceToolInputSchema
       .optional()
       .describe('Optional external object to bind to the new issue.'),
   })
   .strict()
+  .refine(
+    (input) => !(input.assignee_agent_id && input.assignee_member),
+    'Pass either assignee_agent_id or assignee_member, not both.',
+  )
 
 const readIssueInputSchema = z
   .object({
@@ -287,6 +309,7 @@ type AssignIssueToolResult = {
   run:
     | { kind: 'started'; run_id: string }
     | { kind: 'resumed'; run_id: string }
+    | { kind: 'already_running'; run_id: string }
     | { kind: 'skipped'; reason: string }
 }
 
@@ -403,10 +426,21 @@ type ReadRunToolResult = {
   }>
 }
 
+/**
+ * Authoritative actor for non-chat runtimes. Issue-run facets are named by run,
+ * so the chat-thread lookup cannot find them (issue #376).
+ */
+export type ChatToolRunIdentity = {
+  workspaceId: string
+  agentId: string
+  ownerUserId: string
+}
+
 type ReadRunToolContext = {
   databaseUrl: string
   threadId: string
   issueRunEnv?: IssueRunEnv
+  getRunIdentity?: () => ChatToolRunIdentity | null
 }
 
 type ChatIssueToolContext = {
@@ -414,12 +448,13 @@ type ChatIssueToolContext = {
   threadId: string
   issueRunEnv: IssueRunEnv
   loadExecutorCatalog?: ChatSubAgentToolsInput['loadExecutorCatalog']
+  getRunIdentity?: () => ChatToolRunIdentity | null
 }
 
 const COMPACT_EXECUTE_DESCRIPTION =
   'Run JavaScript in the sandbox for multi-step filesystem work. ' +
-  'Use state.readFile(path), state.writeFile(path, content), state.glob(pattern), state.readDir(path), state.mkdir(path), state.rm(path), state.cp(from, to), and state.mv(from, to). ' +
-  'Only state.* is available; this sandbox has no integrations or tools namespace. ' +
+  'Use tools.read, tools.ls, tools.find, tools.grep, tools.write, tools.edit, and tools.delete from the Computer workspace surface. ' +
+  'Those tools.* calls are the workspace filesystem; this sandbox has no connector or MCP integrations inside execute. ' +
   'Use the Executor MCP tools for connected services instead. ' +
   'Input is an async arrow function body as JavaScript, not TypeScript. Return the useful result.'
 
@@ -508,11 +543,20 @@ async function readRunRows<TRow extends Record<string, unknown>>(
   })
 }
 
+/**
+ * Resolves tool identity for the shared chat/issue tools. Before #376 every
+ * caller was resolved as a chat thread, so issue-run facets (named by run) got
+ * "chat thread not found." Runtimes with their own run identity now resolve the
+ * workspace and agent from it; chat keeps the thread lookup.
+ */
 async function loadChatThreadContext(context: {
   databaseUrl: string
   threadId: string
+  getRunIdentity?: () => ChatToolRunIdentity | null
 }): Promise<ResultValue<{ db: ReadRunDb } & ChatIssueIdentity, string>> {
   const db = getReadRunDb(context.databaseUrl)
+  const runIdentity = context.getRunIdentity?.()
+  if (runIdentity) return await loadRunIdentityContext(db, context, runIdentity)
   const result = await Result.tryPromise<ChatIssueIdentity | null, string>({
     try: async () => {
       const [row] = await db
@@ -547,25 +591,49 @@ async function loadChatThreadContext(context: {
     : Result.err('chat thread not found.')
 }
 
-async function loadReadRunWorkspace(context: ReadRunToolContext): Promise<
-  ResultValue<
-    {
-      db: ReadRunDb
-      workspaceId: string
-      issuePrefix: string
-    },
+/** Loads agent and workspace facts for a run identity (issue #376). */
+async function loadRunIdentityContext(
+  db: ReadRunDb,
+  context: { threadId: string },
+  identity: ChatToolRunIdentity,
+): Promise<ResultValue<{ db: ReadRunDb } & ChatIssueIdentity, string>> {
+  const result = await Result.tryPromise<
+    { isDefault: boolean; issuePrefix: string } | null,
     string
-  >
-> {
-  const threadResult = await loadChatThreadContext(context)
-  if (threadResult.isErr()) {
-    return readRunErr(`read_run: ${threadResult.error}`)
-  }
-  return Result.ok({
-    db: threadResult.value.db,
-    workspaceId: threadResult.value.workspaceId,
-    issuePrefix: threadResult.value.issuePrefix,
+  >({
+    try: async () => {
+      const [row] = await db
+        .select({
+          isDefault: schema.agent.isDefault,
+          issuePrefix: schema.organization.issuePrefix,
+        })
+        .from(schema.agent)
+        .innerJoin(
+          schema.organization,
+          eq(schema.organization.id, schema.agent.workspaceId),
+        )
+        .where(
+          and(
+            eq(schema.agent.id, identity.agentId),
+            eq(schema.agent.workspaceId, identity.workspaceId),
+          ),
+        )
+        .limit(1)
+      return row ?? null
+    },
+    catch: errorMessage,
   })
+  if (result.isErr()) return Result.err(result.error)
+  return result.value
+    ? Result.ok({
+        db,
+        threadId: context.threadId,
+        workspaceId: identity.workspaceId,
+        ownerUserId: identity.ownerUserId,
+        agentId: identity.agentId,
+        ...result.value,
+      })
+    : Result.err('run agent not found in workspace.')
 }
 
 function issueToolErr<T>(error: string): ResultValue<T, string> {
@@ -643,60 +711,22 @@ async function loadWorkspaceMemberCandidates(args: {
   return result.isErr() ? issueToolErr(result.error) : Result.ok(result.value)
 }
 
+/** Keep hidden issues indistinguishable from missing ones for the chat owner. */
 async function resolveChatIssue(args: {
   db: ReadRunDb
   workspaceId: string
+  viewerUserId: string
   issueIdOrIdentifier: string
-}): Promise<
-  ResultValue<
-    {
-      id: string
-      status: string | null
-      activeRunId: string | null
-      assigneeType: string | null
-      assigneeId: string | null
-    },
-    string
-  >
-> {
-  const issueNumber = parseIssueIdentifier(args.issueIdOrIdentifier)
-  const issueUuid = z.string().uuid().safeParse(args.issueIdOrIdentifier.trim())
-  const issueCondition =
-    issueNumber !== null
-      ? eq(schema.issue.number, issueNumber)
-      : issueUuid.success
-        ? eq(schema.issue.id, issueUuid.data)
-        : null
-  if (!issueCondition) {
+}): Promise<ResultValue<typeof schema.issue.$inferSelect, string>> {
+  if (
+    parseIssueIdentifier(args.issueIdOrIdentifier) === null &&
+    !z.string().uuid().safeParse(args.issueIdOrIdentifier.trim()).success
+  ) {
     return issueToolErr('assign_issue: issue must be an identifier or UUID.')
   }
 
-  const result = await Result.tryPromise<
-    {
-      id: string
-      status: string | null
-      activeRunId: string | null
-      assigneeType: string | null
-      assigneeId: string | null
-    } | null,
-    string
-  >({
-    try: async () => {
-      const [issue] = await args.db
-        .select({
-          id: schema.issue.id,
-          status: schema.issue.status,
-          activeRunId: schema.issue.activeRunId,
-          assigneeType: schema.issue.assigneeType,
-          assigneeId: schema.issue.assigneeId,
-        })
-        .from(schema.issue)
-        .where(
-          and(eq(schema.issue.workspaceId, args.workspaceId), issueCondition),
-        )
-        .limit(1)
-      return issue ?? null
-    },
+  const result = await Result.tryPromise({
+    try: () => resolveVisibleIssue(args.db, args),
     catch: errorMessage,
   })
   if (result.isErr()) return issueToolErr(result.error)
@@ -708,66 +738,63 @@ async function resolveChatIssue(args: {
 async function resolveIssueRun(args: {
   db: ReadRunDb
   workspaceId: string
+  viewerUserId: string
   issuePrefix: string
   runIdOrIssueIdentifier: string
 }): Promise<ResultValue<IssueRunRow, string>> {
-  const issueNumber = parseIssueIdentifier(args.runIdOrIssueIdentifier)
-  if (issueNumber !== null) {
-    const rowsResult = await readRunRows<IssueRunRow>(
-      args.db,
-      sql`
-        select
-          r.id,
-          r.issue_id,
-          r.agent_id,
-          r.host_name as agent_host_name,
-          r.status,
-          r.started_at
-        from issue i
-        join issue_run r on r.issue_id = i.id
-        where i.workspace_id = ${args.workspaceId}
-          and i.number = ${issueNumber}
-        order by r.created_at desc
-        limit 1
-      `,
-    )
-    if (rowsResult.isErr()) return readRunErr(rowsResult.error)
-    const [run] = rowsResult.value
-    return run
-      ? Result.ok(run)
-      : readRunErr(
-          `read_run: no run found for ${formatIssueIdentifier(args.issuePrefix, issueNumber)}`,
-        )
-  }
-
-  const runId = z.string().uuid().safeParse(args.runIdOrIssueIdentifier.trim())
-  if (!runId.success) {
+  const target = args.runIdOrIssueIdentifier.trim()
+  const runId = z.string().uuid().safeParse(target)
+  if (!runId.success && parseIssueIdentifier(target) === null) {
     return readRunErr(
       'read_run: expected an issue identifier like ISS-43 or a run UUID.',
     )
   }
 
-  const rowsResult = await readRunRows<IssueRunRow>(
-    args.db,
-    sql`
-      select
-        id,
-        issue_id,
-        agent_id,
-        host_name as agent_host_name,
-        status,
-        started_at
-      from issue_run
-      where workspace_id = ${args.workspaceId}
-        and id = ${runId.data}
-      limit 1
-    `,
-  )
-  if (rowsResult.isErr()) return readRunErr(rowsResult.error)
-  const [run] = rowsResult.value
-  return run
-    ? Result.ok(run)
-    : readRunErr(`read_run: no run found for ${runId.data}`)
+  return Result.gen(async function* () {
+    let issueIdOrIdentifier = target
+    if (runId.success) {
+      const [link] = yield* Result.await(
+        readRunRows<Pick<IssueRunRow, 'issue_id'>>(
+          args.db,
+          sql`
+            select issue_id from issue_run
+            where workspace_id = ${args.workspaceId} and id = ${runId.data}
+          `,
+        ),
+      )
+      if (!link) return Result.err('Issue not found.')
+      issueIdOrIdentifier = link.issue_id
+    }
+
+    const issue = yield* Result.await(
+      resolveChatIssue({
+        db: args.db,
+        workspaceId: args.workspaceId,
+        viewerUserId: args.viewerUserId,
+        issueIdOrIdentifier,
+      }),
+    )
+    const [run] = yield* Result.await(
+      readRunRows<IssueRunRow>(
+        args.db,
+        sql`
+          select id, issue_id, agent_id, host_name as agent_host_name, status, started_at
+          from issue_run
+          where workspace_id = ${args.workspaceId}
+            and issue_id = ${issue.id}
+            ${runId.success ? sql`and id = ${runId.data}` : sql``}
+          order by created_at desc
+          limit 1
+        `,
+      ),
+    )
+    if (run) return Result.ok(run)
+    return Result.err(
+      runId.success
+        ? 'Issue not found.'
+        : `read_run: no run found for ${formatIssueIdentifier(args.issuePrefix, issue.number)}`,
+    )
+  })
 }
 
 async function latestRunEvent(args: {
@@ -947,13 +974,14 @@ async function readRun(
   context: ReadRunToolContext,
   runIdOrIssueIdentifier: string,
 ): Promise<ResultValue<ReadRunToolResult, string>> {
-  const workspaceResult = await loadReadRunWorkspace(context)
-  if (workspaceResult.isErr()) return readRunErr(workspaceResult.error)
-  const { db, workspaceId, issuePrefix } = workspaceResult.value
+  const thread = await loadChatThreadContext(context)
+  if (thread.isErr()) return readRunErr(`read_run: ${thread.error}`)
+  const { db, workspaceId, issuePrefix, ownerUserId } = thread.value
 
   const runResult = await resolveIssueRun({
     db,
     workspaceId,
+    viewerUserId: ownerUserId,
     issuePrefix,
     runIdOrIssueIdentifier,
   })
@@ -1021,7 +1049,51 @@ async function readRun(
   })
 }
 
-async function createIssueFromChat(
+/**
+ * Resolves the chat `create_issue` assignee. A member selector goes through
+ * the same `resolveWorkspaceMember` path as `assign_issue`; an agent id must
+ * be an active workspace agent.
+ */
+async function resolveCreateIssueAssignee(args: {
+  db: ReadRunDb
+  workspaceId: string
+  input: z.infer<typeof createIssueInputSchema>
+}): Promise<
+  ResultValue<{ type: 'user' | 'agent'; id: string } | null, string>
+> {
+  const { input } = args
+  if (input.assignee_member !== undefined) {
+    const membersResult = await loadWorkspaceMemberCandidates(args)
+    if (membersResult.isErr()) return issueToolErr(membersResult.error)
+    return resolveWorkspaceMember(
+      membersResult.value,
+      input.assignee_member,
+    ).map((member) => ({ type: 'user' as const, id: member.userId }))
+  }
+  if (input.assignee_agent_id) {
+    const agentId = input.assignee_agent_id
+    const agentResult = await requireActiveWorkspaceAgent({
+      db: args.db,
+      workspaceId: args.workspaceId,
+      agentId,
+    })
+    return agentResult.map(() => ({ type: 'agent' as const, id: agentId }))
+  }
+  return Result.ok(null)
+}
+
+/**
+ * Creates an issue from chat as the chat owner.
+ *
+ * Before: it could only assign an agent and never set `teamId`, so agents
+ * could not file Team issues or assign a person. After: it accepts `team_id`
+ * and `assignee_member`, and passes `teamId`, the assignee, and
+ * `createdBy = chat owner` to `createIssue`, whose `authorizeTeamIssueCreate`
+ * applies the same Team rules as the web `POST /api/issues` route.
+ * References: `packages/server/src/issues/server.ts` (`createIssue`),
+ * `assignIssueFromChat` for member resolution.
+ */
+export async function createIssueFromChat(
   context: ChatIssueToolContext,
   input: z.infer<typeof createIssueInputSchema>,
 ): Promise<ResultValue<CreateIssueToolResult, string>> {
@@ -1030,16 +1102,14 @@ async function createIssueFromChat(
   const identity = identityResult.value
   const db = getReadRunDb(context.databaseUrl)
 
-  const assigneeAgentId = input.assignee_agent_id
-  if (assigneeAgentId) {
-    const assigneeResult = await requireActiveWorkspaceAgent({
-      db,
-      workspaceId: identity.workspaceId,
-      agentId: assigneeAgentId,
-    })
-    if (assigneeResult.isErr())
-      return issueToolErr(`create_issue: ${assigneeResult.error}`)
-  }
+  const assigneeResult = await resolveCreateIssueAssignee({
+    db,
+    workspaceId: identity.workspaceId,
+    input,
+  })
+  if (assigneeResult.isErr())
+    return issueToolErr(`create_issue: ${assigneeResult.error}`)
+  const assignee = assigneeResult.value
 
   const issueResult = await createIssueService({
     databaseUrl: context.databaseUrl,
@@ -1049,8 +1119,9 @@ async function createIssueFromChat(
     status: 'todo',
     priority: 'medium',
     createdBy: identity.ownerUserId,
-    assigneeType: input.assignee_agent_id ? 'agent' : null,
-    assigneeId: input.assignee_agent_id ?? null,
+    assigneeType: assignee?.type ?? null,
+    assigneeId: assignee?.id ?? null,
+    teamId: input.team_id ?? null,
     source: input.source
       ? {
           connectorId: input.source.connector_id,
@@ -1060,7 +1131,8 @@ async function createIssueFromChat(
         }
       : undefined,
   })
-  if (issueResult.isErr()) return issueToolErr(issueResult.error.message)
+  if (issueResult.isErr())
+    return issueToolErr(`create_issue: ${issueResult.error.message}`)
 
   const issue = issueResult.value
   const linkResult = await Result.tryPromise<void, string>({
@@ -1103,6 +1175,7 @@ async function assignIssueFromChat(
   const issueResult = await resolveChatIssue({
     db,
     workspaceId: identity.workspaceId,
+    viewerUserId: identity.ownerUserId,
     issueIdOrIdentifier: input.issue_id_or_identifier,
   })
   if (issueResult.isErr()) return issueToolErr(issueResult.error)
@@ -1227,6 +1300,7 @@ async function assignIssueFromChat(
     const summaryResult = await readIssueService({
       databaseUrl: context.databaseUrl,
       workspaceId: identity.workspaceId,
+      viewerUserId: identity.ownerUserId,
       issueIdOrIdentifier: issue.id,
     })
     if (summaryResult.isErr()) return issueToolErr(summaryResult.error.message)
@@ -1298,15 +1372,14 @@ async function assignIssueFromChat(
   })
   if (startResult.isErr()) return issueToolErr(startResult.error.message)
   const run: AssignIssueToolResult['run'] =
-    startResult.value.kind === 'started'
-      ? { kind: 'started', run_id: startResult.value.runId }
-      : startResult.value.kind === 'resumed'
-        ? { kind: 'resumed', run_id: startResult.value.runId }
-        : { kind: 'skipped', reason: startResult.value.reason }
+    startResult.value.kind === 'skipped'
+      ? { kind: 'skipped', reason: startResult.value.reason }
+      : { kind: startResult.value.kind, run_id: startResult.value.runId }
 
   const summaryResult = await readIssueService({
     databaseUrl: context.databaseUrl,
     workspaceId: identity.workspaceId,
+    viewerUserId: identity.ownerUserId,
     issueIdOrIdentifier: issue.id,
   })
   if (summaryResult.isErr()) return issueToolErr(summaryResult.error.message)
@@ -1333,6 +1406,7 @@ async function updateIssueStatusFromChat(
   const issueResult = await resolveChatIssue({
     db,
     workspaceId: identity.workspaceId,
+    viewerUserId: identity.ownerUserId,
     issueIdOrIdentifier: input.issue_id_or_identifier,
   })
   if (issueResult.isErr()) return issueToolErr(issueResult.error)
@@ -1426,6 +1500,7 @@ async function updateIssueStatusFromChat(
   const summaryResult = await readIssueService({
     databaseUrl: context.databaseUrl,
     workspaceId: identity.workspaceId,
+    viewerUserId: identity.ownerUserId,
     issueIdOrIdentifier: issue.id,
   })
   if (summaryResult.isErr()) return issueToolErr(summaryResult.error.message)
@@ -1439,7 +1514,7 @@ async function updateIssueStatusFromChat(
   })
 }
 
-async function listWorkspaceInventoryFromChat(
+export async function listWorkspaceInventoryFromChat(
   context: ChatIssueToolContext,
   input: z.infer<typeof listWorkspaceInventoryInputSchema>,
 ): Promise<ResultValue<WorkspaceInventoryToolResult, string>> {
@@ -1789,6 +1864,7 @@ async function readIssueFromChat(
   const issueResult = await readIssueService({
     databaseUrl: context.databaseUrl,
     workspaceId: identityResult.value.workspaceId,
+    viewerUserId: identityResult.value.ownerUserId,
     issueIdOrIdentifier: input.issue_id_or_identifier,
     commentsPage: input.comments_page,
     commentsLimit: input.comments_limit,
@@ -1847,6 +1923,7 @@ async function postIssueCommentFromChat(
 export function createChatSubAgentTools({
   ctx,
   documentArtifacts,
+  documentFiles,
   exaApiKey,
   databaseUrl,
   threadId,
@@ -1855,6 +1932,7 @@ export function createChatSubAgentTools({
   loadExecutorCatalog,
   getSandbox,
   issueRunEnv,
+  getRunIdentity,
   cancelIssueRun,
   brain,
 }: ChatSubAgentToolsInput): ToolSet {
@@ -1863,12 +1941,14 @@ export function createChatSubAgentTools({
       ? {
           databaseUrl,
           ...(documentArtifacts ? { documentArtifacts } : {}),
-          workspace,
+          workspace: documentFiles,
           threadId,
         }
       : null
   const readRunContext = (): ReadRunToolContext | null =>
-    databaseUrl && threadId ? { databaseUrl, threadId, issueRunEnv } : null
+    databaseUrl && threadId
+      ? { databaseUrl, threadId, issueRunEnv, getRunIdentity }
+      : null
   const chatIssueContext = (): ChatIssueToolContext | null =>
     databaseUrl && threadId && issueRunEnv
       ? {
@@ -1876,14 +1956,17 @@ export function createChatSubAgentTools({
           threadId,
           issueRunEnv,
           loadExecutorCatalog,
+          getRunIdentity,
         }
       : null
 
+  const workspaceTools = createAITools({ workspace })
+  const read = createChatReadTool(workspaceTools, documentFiles)
   return {
+    read,
     execute: createExecuteTool({
       ctx,
-      tools: {},
-      state: createWorkspaceStateBackend(workspace),
+      tools: { ...workspaceTools, read },
       loader,
       description: COMPACT_EXECUTE_DESCRIPTION,
     }),
@@ -1911,11 +1994,28 @@ export function createChatSubAgentTools({
             threadId,
           })
           if (threadResult.isErr()) return null
+          const thread = threadResult.value
+          const teamIds = await Result.tryPromise(() =>
+            loadBrainViewerTeamIds(thread.db, {
+              workspaceId: thread.workspaceId,
+              userId: thread.ownerUserId,
+            }),
+          )
+          if (teamIds.isErr()) {
+            chatToolsLogger.error('chat_tools.brain_viewer_teams_failed', {
+              threadId: thread.threadId,
+              workspaceId: thread.workspaceId,
+              userId: thread.ownerUserId,
+              errorMessage: String(teamIds.error),
+            })
+            return null
+          }
           return {
-            workspaceId: threadResult.value.workspaceId,
-            agentId: threadResult.value.agentId,
-            runId: threadResult.value.threadId,
-            userId: threadResult.value.ownerUserId,
+            workspaceId: thread.workspaceId,
+            agentId: thread.agentId,
+            runId: thread.threadId,
+            userId: thread.ownerUserId,
+            teamIds: teamIds.value,
           }
         }),
     }),
@@ -1969,7 +2069,9 @@ export function createChatSubAgentTools({
       description:
         'Create a Garden issue from chat. Optionally assign it to an agent and bind it to an external source. ' +
         'Use assignee_agent_id when the user asks for an agent to do the work; assigned issues start immediately in todo. ' +
-        'Before assigning, list workspace agents and choose an existing active agent; the current agent is a valid assignee when it is the right owner.',
+        'Before assigning, list workspace agents and choose an existing active agent; the current agent is a valid assignee when it is the right owner. ' +
+        'Use assignee_member to assign a named person instead (name/email/id; never both assignees). ' +
+        'Pass team_id when the user asks for the issue on a specific Team; Team membership and self-assignment rules apply.',
       inputSchema: createIssueInputSchema,
       execute: async (input) => {
         const context = chatIssueContext()
@@ -2132,12 +2234,11 @@ export function createChatSubAgentTools({
       },
     }),
 
-    readDocument: tool<
-      { documentId: string },
-      Awaited<ReturnType<typeof readDocument>>
-    >({
+    // AI SDK 7 `tool` takes <INPUT, OUTPUT, CONTEXT>; omit type args so
+    // inference keeps OUTPUT (a two-arg form would treat OUTPUT as CONTEXT).
+    readDocument: tool({
       description:
-        "Read the full content of a product attachment/document. Text documents return text. Images are lazily loaded into the model, using the same private image-data tool-result pattern as Think's workspace read tool. Always call this before answering questions about, summarizing, citing, editing, or visually inspecting an uploaded attachment.",
+        "Read the full content of a product attachment/document. Text documents return text. Images are lazily loaded into the model, using the same private image-data tool-result pattern as Think's workspace read tool. Always call this before answering questions about, summarizing, citing, editing, or visually inspecting an uploaded attachment. When text cannot be extracted, the error explains why and how to recover.",
       inputSchema: z.object({
         documentId: z
           .string()

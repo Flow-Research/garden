@@ -14,7 +14,7 @@ import {
 import { useUpdateIssue } from '@/lib/issues/mutations'
 import { projectListOptions } from '@/lib/projects/queries'
 import { teamIssueViewStore } from '../view-store'
-import { hashColor } from './team-tokens'
+import { hashColor, TEAM_BOARD_FRAME_CLASS } from './team-tokens'
 
 const STATUSES = BOARD_STATUSES
 
@@ -23,8 +23,7 @@ const STATUSES = BOARD_STATUSES
  * Team-filtered issue set. The toolbar owns search, filter, and the list/board
  * toggle (matching the design's single control row); this panel applies the
  * shared `teamIssueViewStore` filters plus the search query and renders the
- * store's current viewMode — the old per-tab `initialView` forcing is gone
- * because there is a single Issues view the user flips in place.
+ * store's current viewMode.
  */
 export function TeamIssuesPanel({
   issues,
@@ -63,9 +62,11 @@ export function TeamIssuesPanel({
   const includeNoProject = useViewStore((s) => s.includeNoProject)
   const updateIssueMutation = useUpdateIssue()
 
-  const filteredIssues = useMemo(() => {
+  // Search and every filter except status. The board counts its hidden
+  // columns from this set, so the status filter must not have emptied them.
+  const issuesBeforeStatus = useMemo(() => {
     const visible = filterIssues(issues, {
-      statusFilters,
+      statusFilters: [],
       priorityFilters,
       assigneeFilters,
       includeNoAssignee,
@@ -79,7 +80,6 @@ export function TeamIssuesPanel({
   }, [
     issues,
     deferredSearch,
-    statusFilters,
     priorityFilters,
     assigneeFilters,
     includeNoAssignee,
@@ -87,6 +87,16 @@ export function TeamIssuesPanel({
     projectFilters,
     includeNoProject,
   ])
+
+  const filteredIssues = useMemo(
+    () =>
+      statusFilters.length > 0
+        ? issuesBeforeStatus.filter((issue) =>
+            statusFilters.includes(issue.status),
+          )
+        : issuesBeforeStatus,
+    [issuesBeforeStatus, statusFilters],
+  )
 
   const doneTotal = useMemo(
     () => filteredIssues.filter((issue) => issue.status === 'done').length,
@@ -128,15 +138,17 @@ export function TeamIssuesPanel({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {viewMode === 'board' ? (
-        <BoardView
-          allIssues={filteredIssues}
-          doneTotal={doneTotal}
-          hiddenStatuses={hiddenStatuses}
-          issues={filteredIssues}
-          onCreateIssue={onCreateIssue}
-          onMoveIssue={handleMoveIssue}
-          visibleStatuses={visibleStatuses}
-        />
+        <div className={TEAM_BOARD_FRAME_CLASS}>
+          <BoardView
+            allIssues={issuesBeforeStatus}
+            doneTotal={doneTotal}
+            hiddenStatuses={hiddenStatuses}
+            issues={filteredIssues}
+            onCreateIssue={onCreateIssue}
+            onMoveIssue={handleMoveIssue}
+            visibleStatuses={visibleStatuses}
+          />
+        </div>
       ) : (
         <ListView
           doneTotal={doneTotal}

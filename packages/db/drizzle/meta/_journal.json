@@ -470,6 +470,160 @@
       "when": 1794060980219,
       "tag": "0066_warm_king_bedlam",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1794343742586,
+      "tag": "0067_invitation_teams",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1794398075271,
+      "tag": "0068_mushy_old_lace",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1794698481249,
+      "tag": "0069_brain_write_operation_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1795096808919,
+      "tag": "0070_salty_the_anarchist",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1796090044710,
+      "tag": "0071_clean_jamie_braddock",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796216107466,
+      "tag": "0072_backfill_product_tour_completed",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1796740294985,
+      "tag": "0073_calendar_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1796825527643,
+      "tag": "0074_clear_orphan_project_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1796825527644,
+      "tag": "0075_projects",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796967234235,
+      "tag": "0076_brain_sync_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1796967238750,
+      "tag": "0077_brain_sync_triggers",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1797225759025,
+      "tag": "0078_plain_storm",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1797257035847,
+      "tag": "0079_chat_message_ratings",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797496746296,
+      "tag": "0080_calendar_notes_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1797496983644,
+      "tag": "0081_meeting_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797496983645,
+      "tag": "0082_executor_risk_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797839913845,
+      "tag": "0083_curious_devos",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797841803139,
+      "tag": "0084_cynical_misty_knight",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1797843986169,
+      "tag": "0085_perpetual_unus",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1797956632986,
+      "tag": "0086_backfill_brain_proposal_reviewers",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1797962300393,
+      "tag": "0087_supersede_legacy_decisions",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1798113224344,
+      "tag": "0088_sad_tarot",
+      "breakpoints": true
     }
   ]
 }

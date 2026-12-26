@@ -7,6 +7,7 @@ export const updateMeBodySchema = z
   .object({
     name: nonEmptyStringSchema.optional(),
     avatar_url: z.string().trim().min(1).optional().nullable(),
+    product_tour_completed: z.literal(true).optional(),
   })
   .strict()
   .refine(

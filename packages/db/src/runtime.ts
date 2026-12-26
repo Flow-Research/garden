@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Client, Pool } from 'pg'
 import type { GardenDatabase } from './client.js'
@@ -105,3 +106,33 @@ export async function createDb(
 }
 
 export { schema }
+
+/**
+ * Opens a small connection pool for invocation-scoped work that runs
+ * transactions in parallel, such as the Brain sync drain. The caller must
+ * close it when the invocation's work is done.
+ */
+export function createRuntimeDbPool(
+  connectionString: string,
+  maxConnections: number,
+): RuntimeDbClient {
+  const pool = new Pool({ connectionString, max: maxConnections })
+  pool.on('error', () => {})
+  return {
+    db: drizzle(pool, { schema }),
+    close: async () => {
+      await pool.end()
+    },
+  }
+}
+
+/** Serializes version decisions even before the first approval row exists. */
+export async function lockNotesFile(
+  tx: Pick<Db, 'execute'>,
+  workspaceId: string,
+  fileId: string,
+) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['garden.meeting-notes', workspaceId, fileId])}, 0))`,
+  )
+}

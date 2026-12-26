@@ -22,3 +22,11 @@ export function hashColor(id: string): string {
 export function teamColor(teamId: string): string {
   return hashColor(teamId)
 }
+
+/**
+ * Bounds the kanban board on Team pages. Those pages scroll as a whole, so an
+ * unbounded board grows with its tallest column; a viewport-tall frame lets
+ * each column scroll on its own instead.
+ */
+export const TEAM_BOARD_FRAME_CLASS =
+  'flex h-[calc(100dvh-8rem)] min-h-[28rem] flex-col'

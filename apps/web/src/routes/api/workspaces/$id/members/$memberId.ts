@@ -1,6 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
+import { and, eq } from 'drizzle-orm'
 import { Result, TaggedError } from 'better-result'
 import { requireAppRequestContext } from '@/lib/server/context'
+import { schema } from '@/lib/server/db'
 import {
   badRequest,
   forbidden,
@@ -228,6 +230,16 @@ export const Route = createFileRoute('/api/workspaces/$id/members/$memberId')({
         const session = await requireSession(appContext)
         if (!session) return unauthorized()
         const auth = await appContext.auth.getAuth()
+        const db = await appContext.db()
+        const [member] = await db
+          .select({ userId: schema.member.userId })
+          .from(schema.member)
+          .where(
+            and(
+              eq(schema.member.id, params.memberId),
+              eq(schema.member.organizationId, params.id),
+            ),
+          )
         await auth.api.removeMember({
           headers: request.headers,
           body: {
@@ -235,6 +247,18 @@ export const Route = createFileRoute('/api/workspaces/$id/members/$memberId')({
             organizationId: params.id,
           },
         })
+        if (member?.userId) {
+          await db
+            .update(schema.project)
+            .set({ leadType: null, leadId: null })
+            .where(
+              and(
+                eq(schema.project.workspaceId, params.id),
+                eq(schema.project.leadType, 'member'),
+                eq(schema.project.leadId, member.userId),
+              ),
+            )
+        }
         return new Response(null, { status: 204 })
       },
     },

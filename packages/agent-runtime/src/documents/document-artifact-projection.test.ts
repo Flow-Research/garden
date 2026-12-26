@@ -1,5 +1,12 @@
 import { Effect, Layer } from 'effect'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
+import {
+  XML_PARSE_BUDGET_MS,
+  malformedWordDocuments,
+  pathologicalWordDocuments,
+  storedDocx,
+  wordDocument,
+} from '../../fixtures/word-xml'
 import {
   DocumentArtifactProjection,
   type DocumentMarkdownAi,
@@ -246,5 +253,76 @@ describe('makeMammothDocumentMarkdownLayer', () => {
 
     expect(failure._tag).toBe('DocumentArtifactImportError')
     expect(failure.filename).toBe('corrupt.docx')
+  })
+
+  it('imports hand-built word XML through the installed XML parser', async () => {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const projection = yield* DocumentArtifactProjection
+        return yield* projection.importDocx(
+          'Stored.docx',
+          storedDocx(
+            wordDocument('<w:p><w:r><w:t>Owner: Ada</w:t></w:r></w:p>'),
+          ),
+        )
+      }).pipe(Effect.provide(mammothProjectionLayer)),
+    )
+
+    expect(documentBlocksToText(result.blocks)).toContain('Owner: Ada')
+  })
+
+  it.each(malformedWordDocuments)(
+    'fails with the typed import error on word XML with %s',
+    async (_label, documentXml) => {
+      const failure = await Effect.runPromise(
+        Effect.gen(function* () {
+          const projection = yield* DocumentArtifactProjection
+          return yield* projection.importDocx(
+            'malformed.docx',
+            storedDocx(documentXml),
+          )
+        }).pipe(Effect.provide(mammothProjectionLayer), Effect.flip),
+      )
+
+      expect(failure._tag).toBe('DocumentArtifactImportError')
+      expect(failure.filename).toBe('malformed.docx')
+    },
+    // Match the bounded real-DOCX integration allowance in document-tools tests.
+    30_000,
+  )
+
+  describe('bounded XML parse work', () => {
+    // Load Mammoth first so the budget measures parsing, not module loading.
+    beforeAll(async () => {
+      await import('mammoth')
+    })
+
+    it.each(pathologicalWordDocuments)(
+      'imports word XML with %s within the parse budget',
+      async (_label, documentXml, expected) => {
+        const bytes = storedDocx(documentXml)
+        const started = performance.now()
+        const outcome = await Effect.runPromise(
+          Effect.gen(function* () {
+            const projection = yield* DocumentArtifactProjection
+            return yield* projection.importDocx('crafted.docx', bytes)
+          }).pipe(
+            Effect.provide(mammothProjectionLayer),
+            Effect.match({
+              onFailure: (failure) => failure._tag,
+              onSuccess: () => 'imported' as const,
+            }),
+          ),
+        )
+        const elapsed = performance.now() - started
+
+        expect(outcome).toBe(
+          expected === 'rejected' ? 'DocumentArtifactImportError' : 'imported',
+        )
+        expect(elapsed).toBeLessThan(XML_PARSE_BUDGET_MS)
+      },
+      // An unpatched parser takes up to 25 seconds on these inputs.
+      60_000,
+    )
   })
 })

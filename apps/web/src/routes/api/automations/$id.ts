@@ -1,10 +1,20 @@
 import { eq } from 'drizzle-orm'
 import { Result } from 'better-result'
 import { createFileRoute } from '@tanstack/react-router'
+import { RUN_TOKEN_BUDGET } from '@garden/agent-runtime/src/run-token-budget'
+import {
+  automationDetailResponseSchema,
+  automationSchema,
+} from '@/lib/api/automations-contract'
 import { requireAppRequestContext } from '@/lib/server/context'
+import {
+  isProjectReferenceError,
+  isWorkspaceProject,
+} from '@/lib/server/workspace-refs'
 import { schema } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import {
+  AutomationApiError,
   automationErr,
   automationOk,
   ensureAgentInWorkspace,
@@ -27,6 +37,12 @@ import {
   parseJsonBody,
   updateAutomationBodySchema,
 } from '@/lib/server/validation/automations'
+import { createGardenLogger } from '@garden/observability/logger'
+
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'automation-api',
+})
 
 export const Route = createFileRoute('/api/automations/$id')({
   server: {
@@ -56,10 +72,11 @@ export const Route = createFileRoute('/api/automations/$id')({
         })
         if (runsResult.isErr()) return automationErr(runsResult.error)
 
-        return automationOk({
+        return automationOk(automationDetailResponseSchema, {
           automation: toAutomation(automation),
           triggers: triggersResult.value.map(toAutomationTrigger),
           runs: runsResult.value.map((run) => toAutomationRun(run)),
+          run_token_budget: RUN_TOKEN_BUDGET,
         })
       },
       PATCH: async ({ context, request, params }) => {
@@ -153,27 +170,60 @@ export const Route = createFileRoute('/api/automations/$id')({
         values.updatedBy = access.session.user.id
 
         const db = await appContext.db()
-        const writeResult = await writeWithScheduleSync(
-          db,
-          async (tx) => {
-            const [updated] = await tx
-              .update(schema.automation)
-              .set(values)
-              .where(eq(schema.automation.id, automation.id))
-              .returning()
-            return updated ?? null
-          },
-          async (updated) => {
-            if (!updated) return Result.ok()
-            return updated.status === 'active'
-              ? await syncAutomationSchedules(appEnv, updated)
-              : await uninstallAutomationSchedules(appEnv, updated.id)
-          },
-        )
+        if (
+          body.project_id &&
+          !(await isWorkspaceProject(
+            db,
+            automation.workspaceId,
+            body.project_id,
+          ))
+        ) {
+          return automationErr('Project not found in this workspace')
+        }
+        const writeAttempt = await Result.tryPromise({
+          try: () =>
+            writeWithScheduleSync(
+              db,
+              async (tx) => {
+                const [updated] = await tx
+                  .update(schema.automation)
+                  .set(values)
+                  .where(eq(schema.automation.id, automation.id))
+                  .returning()
+                return updated ?? null
+              },
+              async (updated) => {
+                if (!updated) return Result.ok()
+                return updated.status === 'active'
+                  ? await syncAutomationSchedules(appEnv, updated)
+                  : await uninstallAutomationSchedules(appEnv, updated.id)
+              },
+            ),
+          catch: (cause) => cause,
+        })
+        if (writeAttempt.isErr()) {
+          if (isProjectReferenceError(writeAttempt.error))
+            return automationErr('Project not found in this workspace')
+          logger.error('automation.update.write_failed', {
+            errorType:
+              writeAttempt.error instanceof Error
+                ? writeAttempt.error.name
+                : typeof writeAttempt.error,
+          })
+          return automationErr(
+            new AutomationApiError({
+              code: 'db_error',
+              message: 'Automation write failed',
+              cause: writeAttempt.error,
+            }),
+            500,
+          )
+        }
+        const writeResult = writeAttempt.value
         if (writeResult.isErr()) return automationErr(writeResult.error)
         if (!writeResult.value) return notFound('Automation not found')
 
-        return automationOk(toAutomation(writeResult.value))
+        return automationOk(automationSchema, toAutomation(writeResult.value))
       },
       DELETE: async ({ context, params }) => {
         const appContext = requireAppRequestContext(context)
@@ -209,7 +259,7 @@ export const Route = createFileRoute('/api/automations/$id')({
         if (writeResult.isErr()) return automationErr(writeResult.error)
         if (!writeResult.value) return notFound('Automation not found')
 
-        return automationOk(toAutomation(writeResult.value))
+        return automationOk(automationSchema, toAutomation(writeResult.value))
       },
     },
   },

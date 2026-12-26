@@ -75,6 +75,7 @@ const toItem = (
     const note: NewBrainItem = {
       tenantId: workspaceId,
       kind: Kind.make('file'),
+      type: 'document',
       label: title,
       r2Key: doc.path,
       canonical: { type: 'file', value: doc.path },

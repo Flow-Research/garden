@@ -1,5 +1,11 @@
 import type { MCPClientManager, MCPServerFilter } from 'agents/mcp/client'
-import { jsonSchema, tool, type ModelMessage, type ToolSet } from 'ai'
+import {
+  jsonSchema,
+  tool,
+  type ModelMessage,
+  type Tool,
+  type ToolSet,
+} from 'ai'
 import { Effect } from 'effect'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
 import { and, desc, eq, isNotNull } from 'drizzle-orm'
@@ -23,6 +29,7 @@ import {
   resolveEffectiveTrust,
 } from '@garden/connectors/capabilities'
 import {
+  executorFailureModelOutput,
   extractExecutorToolFailure,
   extractExecutorToolRefsFromInput,
   mentionsUnparsedExecutorTools,
@@ -41,6 +48,8 @@ import {
   type GardenLogger,
 } from '@garden/observability/logger'
 import { upsertPermissionRequestInbox } from '@garden/db/inbox'
+import { teamApprovalRequirement } from '@garden/core/teams/agent-policy'
+import { loadTeamAgentPolicyForUser } from '@garden/core/teams/agent-policy-store'
 import {
   extractThreadIdFromAgentName,
   type ActiveConnectorBinding,
@@ -168,6 +177,7 @@ function executorToolFailureResult(
   failure: ExecutorToolFailure | null,
 ) {
   const message = failure?.message || error.message || 'MCP tool call failed.'
+  const userMessage = failure?.userMessage ?? "Couldn't complete that action."
   const details = {
     ...(failure?.kind === undefined ? {} : { kind: failure.kind }),
     ...(failure?.status === undefined ? {} : { status: failure.status }),
@@ -190,10 +200,11 @@ function executorToolFailureResult(
   }
   return {
     isError: true,
-    content: [{ type: 'text' as const, text: message }],
+    content: [{ type: 'text' as const, text: userMessage }],
     structuredContent: {
       status: 'error' as const,
       failureStage: failure?.stage ?? 'mcp_handoff',
+      userMessage,
       ...(failure?.code === undefined ? {} : { errorCode: failure.code }),
       error: {
         message,
@@ -204,10 +215,99 @@ function executorToolFailureResult(
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Joins the text blocks Garden is about to replace. The provider's own words
+ * are the only copy Debug mode can read once the plain sentence takes their
+ * place, so they are captured before the rewrite.
+ */
+function textBlockContent(value: unknown) {
+  if (!Array.isArray(value)) return ''
+  return value
+    .map((block) =>
+      isRecord(block) && block.type === 'text' && typeof block.text === 'string'
+        ? block.text.trim()
+        : '',
+    )
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
+ * Adds the plain outcome to a returned failure, including content-only
+ * envelopes, and keeps the raw message for diagnostics.
+ */
+function withPlainFailureMessage(value: unknown, failure: ExecutorToolFailure) {
+  if (!isRecord(value)) return value
+  const structured = isRecord(value.structuredContent)
+    ? value.structuredContent
+    : null
+  const structuredError = structured?.error
+  const preservedError = isRecord(structuredError)
+    ? structuredError
+    : isRecord(value.error)
+      ? value.error
+      : undefined
+  const hasRawMessage =
+    typeof structuredError === 'string'
+      ? structuredError.trim().length > 0
+      : isRecord(structuredError) &&
+        typeof structuredError.message === 'string' &&
+        structuredError.message.trim().length > 0
+  const originalText = textBlockContent(value.content)
+  const keptMessage = hasRawMessage
+    ? typeof structuredError === 'string'
+      ? structuredError.trim()
+      : isRecord(structuredError) && typeof structuredError.message === 'string'
+        ? structuredError.message.trim()
+        : ''
+    : failure.message
+  const content = Array.isArray(value.content) ? value.content : null
+  const failureContent = [{ type: 'text' as const, text: failure.userMessage }]
+  const otherContent = content
+    ? content.filter((block) => !(isRecord(block) && block.type === 'text'))
+    : []
+  return {
+    ...value,
+    content: [...failureContent, ...otherContent],
+    structuredContent: {
+      ...structured,
+      userMessage: failure.userMessage,
+      ...(hasRawMessage
+        ? {}
+        : {
+            error: {
+              ...preservedError,
+              message: failure.message,
+            },
+          }),
+      // The provider text can carry more detail than the message kept above.
+      // Store it under its own key so replacing the text blocks loses nothing.
+      ...(originalText && originalText !== keptMessage ? { originalText } : {}),
+    },
+  }
+}
+
 export const EXECUTOR_TOOL_KEY_PREFIX = buildMcpAiToolKey(
   EXECUTOR_MCP_SERVER_ID,
   '',
 )
+
+/**
+ * Approval context shown in the Inbox. When several Teams' rules require the
+ * same approval, the context names every Team whose policy held the call.
+ */
+function permissionRequestContext(
+  toolLabel: string,
+  teams: readonly { teamName: string }[],
+) {
+  if (teams.length <= 1) return toolLabel
+  const names = teams.map((team) => team.teamName).join(', ')
+  return `${toolLabel} (required by ${names} Team policies)`
+}
 
 export class RuntimeMcpError extends TaggedError('RuntimeMcpError')<{
   code:
@@ -236,7 +336,7 @@ export type ThreadRuntimeIdentity = {
  *
  * Before this scope was explicit, every runtime used `rpc:executor`. Agents
  * maps that name to one Durable Object, so the first initialized Executor
- * runtime could serve later workspaces or users. The installed agents@0.17.3
+ * runtime could serve later workspaces or users. The installed agents@0.34.0
  * `addMcpServer()` and PartyServer `getServerByName()` implementations use the
  * remote name for Durable Object addressing. This name therefore includes the
  * opaque Garden workspace, member, agent, thread, and run identifiers.
@@ -302,8 +402,12 @@ export type McpToolRecord = {
 }
 
 type McpCallToolParams = Parameters<MCPClientManager['callTool']>[0]
-type McpCallToolResultSchema = Parameters<MCPClientManager['callTool']>[1]
-type McpCallToolOptions = Parameters<MCPClientManager['callTool']>[2]
+type McpCallToolOptions = {
+  readonly timeout?: number
+  readonly maxTotalTimeout?: number
+  readonly resetTimeoutOnProgress?: boolean
+  readonly signal?: AbortSignal
+}
 
 type AiJsonSchemaInput = Parameters<typeof jsonSchema>[0]
 
@@ -319,7 +423,6 @@ export type McpClientFacade = {
   getAITools: (filter?: MCPServerFilter) => ToolSet
   callTool: (
     params: McpCallToolParams,
-    resultSchema?: McpCallToolResultSchema,
     options?: McpCallToolOptions,
   ) => Promise<unknown>
   listTools: (filter?: MCPServerFilter) => McpToolRecord[]
@@ -377,11 +480,11 @@ export type McpHost = {
     ResultValue<ThreadRuntimeIdentity, RuntimeMcpError>
   >
   /**
-   * The Decide owner this host's `decide_analyze` calls belong to. Omitted
-   * means a chat facet, whose name is the thread key. Run facets supply it
-   * so an automation's analysis is owned by its run, never by a chat.
+   * The Decide owner this host's `decide_analyze` calls belong to, read per
+   * call. Omitted or null means the facet name is the chat thread key. Run
+   * facets supply it so an automation's analysis is owned by its run.
    */
-  decideAnalysisOwner?: () => DecideAnalysisOwner
+  decideAnalysisOwner?: () => DecideAnalysisOwner | null
 }
 
 export function isMcpDiscoveryCancellation(message: string | undefined) {
@@ -397,15 +500,29 @@ type ActiveNativeConnectorAccount = {
   status: 'connected' | 'degraded'
 }
 
-function requestedGithubAssignees(input: unknown): string[] {
-  return typeof input === 'object' &&
-    input !== null &&
-    'assignees' in input &&
-    Array.isArray(input.assignees)
-    ? input.assignees.filter(
-        (login): login is string => typeof login === 'string',
-      )
-    : []
+type GithubAssigneesInput =
+  | { kind: 'absent' }
+  | { kind: 'invalid' }
+  | { kind: 'valid'; logins: readonly string[] }
+
+/**
+ * Classifies the `assignees` field of an `issue_write` call so the gate can
+ * tell "not provided" from "provided but malformed".
+ * Before (#294): anything other than an array read as no assignees, and
+ * non-string entries were filtered out, so a string, object, or mixed array
+ * skipped the linked-login check and reached GitHub.
+ * After: a present value that is not `string[]` is `invalid` and rejected.
+ */
+function parseGithubAssignees(input: unknown): GithubAssigneesInput {
+  if (!hasAssigneesKey(input)) return { kind: 'absent' }
+  const value = input.assignees
+  if (
+    !Array.isArray(value) ||
+    !value.every((login): login is string => typeof login === 'string')
+  ) {
+    return { kind: 'invalid' }
+  }
+  return { kind: 'valid', logins: value }
 }
 
 /**
@@ -414,7 +531,7 @@ function requestedGithubAssignees(input: unknown): string[] {
  * on update clears every assignee.
  * Ref: github/github-mcp-server pkg/github/issues.go (AssigneesProvided)
  */
-function hasAssigneesKey(input: unknown): boolean {
+function hasAssigneesKey(input: unknown): input is { assignees: unknown } {
   return typeof input === 'object' && input !== null && 'assignees' in input
 }
 
@@ -525,7 +642,9 @@ export class RuntimeMcpController {
 
         if (!connectorId) {
           const baseExecute = rawTool.execute
-          acc[rawToolKey] = {
+          // Provider-defined MCP tools pin `description` to `undefined` in
+          // the Tool union; rebuild as a plain function tool after wrapping.
+          const executorTool = {
             ...rawTool,
             ...(baseExecute
               ? {
@@ -579,7 +698,6 @@ export class RuntimeMcpController {
                               ? {}
                               : { _meta: gardenMeta }),
                           },
-                          undefined,
                           {
                             timeout: mcpRuntimeConfig.executorToolCallTimeoutMs,
                             maxTotalTimeout:
@@ -598,7 +716,7 @@ export class RuntimeMcpController {
                     if (result.isErr()) {
                       const failure = extractExecutorToolFailure({
                         error: result.error,
-                        toolName: tool.name,
+                        toolName: rawToolKey,
                         toolInput: args[0],
                       })
                       runtimeMcpLogger.error('mcp.tool_call.failed', {
@@ -615,7 +733,7 @@ export class RuntimeMcpController {
 
                     const failure = extractExecutorToolFailure({
                       output: result.value,
-                      toolName: tool.name,
+                      toolName: rawToolKey,
                       toolInput: args[0],
                     })
                     if (failure) {
@@ -637,27 +755,43 @@ export class RuntimeMcpController {
                         ...callFields,
                         ...executorResultFields(result.value),
                       })
-                    } else {
-                      runtimeMcpLogger.info('mcp.tool_call.completed', {
-                        agentName: this.host.name,
-                        serverId: tool.serverId,
-                        toolName: tool.name,
-                        durationMs: Date.now() - startedAt,
-                        ...callFields,
-                        ...executorResultFields(result.value),
-                      })
+                      return withPlainFailureMessage(result.value, failure)
                     }
 
+                    runtimeMcpLogger.info('mcp.tool_call.completed', {
+                      agentName: this.host.name,
+                      serverId: tool.serverId,
+                      toolName: tool.name,
+                      durationMs: Date.now() - startedAt,
+                      ...callFields,
+                      ...executorResultFields(result.value),
+                    })
                     return result.value
                   },
                 }
               : {}),
+            toModelOutput: ({ input, output }) => {
+              const failure = extractExecutorToolFailure({
+                output,
+                toolName: rawToolKey,
+                toolInput: input,
+              })
+              if (failure) {
+                return {
+                  type: 'text' as const,
+                  value: executorFailureModelOutput(failure),
+                }
+              }
+              return typeof output === 'string'
+                ? { type: 'text' as const, value: output }
+                : { type: 'json' as const, value: (output ?? null) as never }
+            },
             needsApproval: async (
               input: unknown,
               options: {
                 toolCallId: string
                 messages: ModelMessage[]
-                experimental_context?: unknown
+                context: unknown
               },
             ) =>
               this.ensureExecutorToolNeedsApproval({
@@ -665,7 +799,8 @@ export class RuntimeMcpController {
                 toolArgs: input,
                 shouldAutoApprove: wrapOptions?.shouldAutoApprove,
               }),
-          }
+          } as Tool
+          acc[rawToolKey] = executorTool
           return acc
         }
 
@@ -673,7 +808,9 @@ export class RuntimeMcpController {
 
         const baseNeedsApproval = rawTool.needsApproval
         const baseExecute = rawTool.execute
-        acc[toolKey] = {
+        // Provider-defined MCP tools pin `description` to `undefined` in
+        // the Tool union; rebuild as a plain function tool after wrapping.
+        const wrappedTool = {
           ...rawTool,
           ...(baseExecute
             ? {
@@ -715,7 +852,7 @@ export class RuntimeMcpController {
             options: {
               toolCallId: string
               messages: ModelMessage[]
-              experimental_context?: unknown
+              context: unknown
             },
           ) => {
             const baseApproval =
@@ -740,7 +877,8 @@ export class RuntimeMcpController {
 
             return approvalResult.value
           },
-        }
+        } as Tool
+        acc[toolKey] = wrappedTool
         return acc
       }, {})
 
@@ -847,6 +985,9 @@ export class RuntimeMcpController {
    * Ref: https://docs.github.com/en/rest/issues/assignees#add-assignees-to-an-issue
    * Ref: https://github.com/github/github-mcp-server (issue_write method=update)
    *
+   * A present `assignees` that is not `string[]` is rejected on both
+   * surfaces (#294); before, it skipped the login check and reached GitHub.
+   *
    * Returns the rejection message, or null to proceed.
    */
   private async rejectGithubIssueWrite(
@@ -862,9 +1003,13 @@ export class RuntimeMcpController {
     ) {
       return 'github-mcp.issue_write cannot set assignees on update: it replaces existing assignees. Use github.issue_write, which adds assignees without removing current ones.'
     }
-    const requested = requestedGithubAssignees(input)
-    if (requested.length === 0) return null
-    return this.rejectUnlinkedGithubAssignees(requested)
+    const assignees = parseGithubAssignees(input)
+    if (assignees.kind === 'absent') return null
+    if (assignees.kind === 'invalid') {
+      return `${toolName} rejected: assignees must be an array of GitHub login strings (string[]).`
+    }
+    if (assignees.logins.length === 0) return null
+    return this.rejectUnlinkedGithubAssignees(assignees.logins)
   }
 
   /**
@@ -1289,7 +1434,32 @@ export class RuntimeMcpController {
     if (!capability) {
       return Result.ok(false)
     }
+
+    // Team policy can only add approvals, so it is read before any rule that
+    // skips one. Loaded per decision so a saved policy applies immediately.
+    const teamPolicyResult = await Result.tryPromise({
+      try: () =>
+        loadTeamAgentPolicyForUser(db, {
+          workspaceId: identityResult.value.workspaceId,
+          userId: identityResult.value.userId,
+        }),
+      catch: (cause) =>
+        new RuntimeMcpError({
+          code: 'database_failed',
+          message:
+            cause instanceof Error
+              ? cause.message
+              : 'Failed to load Team agent policy',
+        }),
+    })
+    if (teamPolicyResult.isErr()) return teamPolicyResult
+    const teamApproval = teamApprovalRequirement(
+      teamPolicyResult.value,
+      capability.riskClass,
+    )
+
     if (
+      !teamApproval &&
       args.shouldAutoApprove?.({
         connectorId: args.connectorId,
         toolName: args.toolName,
@@ -1406,7 +1576,7 @@ export class RuntimeMcpController {
       connectionTrust: connectionGrantResult.value[0]?.trustLevel,
       riskClass: capability.riskClass,
     })
-    if (trustLevel !== 'ask') {
+    if (trustLevel !== 'ask' && !teamApproval) {
       return Result.ok(false)
     }
 
@@ -1417,6 +1587,8 @@ export class RuntimeMcpController {
             argsJson: schema.permissionRequest.argsJson,
             resolvedAt: schema.permissionRequest.resolvedAt,
             status: schema.permissionRequest.status,
+            teamId: schema.permissionRequest.teamId,
+            context: schema.permissionRequest.context,
           })
           .from(schema.permissionRequest)
           .where(
@@ -1447,6 +1619,15 @@ export class RuntimeMcpController {
       }
 
       return (
+        request.teamId ===
+          (teamApproval?.otherTeams.length
+            ? null
+            : (teamApproval?.team.teamId ?? null)) &&
+        request.context ===
+          permissionRequestContext(
+            `${args.connectorId}.${args.toolName}`,
+            teamApproval ? [teamApproval.team, ...teamApproval.otherTeams] : [],
+          ) &&
         Date.now() - request.resolvedAt.getTime() <=
           PERMISSION_APPROVAL_REUSE_WINDOW_MS &&
         canonicalJsonString(request.argsJson) === toolArgsSignature
@@ -1464,7 +1645,13 @@ export class RuntimeMcpController {
           agentId: identityResult.value.agentId,
           capabilityId: capability.id,
           runId: identityResult.value.runId ?? null,
-          context: `${args.connectorId}.${args.toolName}`,
+          context: permissionRequestContext(
+            `${args.connectorId}.${args.toolName}`,
+            teamApproval ? [teamApproval.team, ...teamApproval.otherTeams] : [],
+          ),
+          teamId: teamApproval?.otherTeams.length
+            ? null
+            : (teamApproval?.team.teamId ?? null),
           issueId: identityResult.value.issueId ?? null,
           argsJson: args.toolArgs as object,
           toolCallId: args.toolCallId,

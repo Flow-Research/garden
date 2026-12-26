@@ -1,5 +1,55 @@
-import { describe, expect, it } from 'vitest'
-import { mirrorRowValues } from './connection-mirror'
+import { Effect, Option } from 'effect'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { appEnv } from '../env'
+import type * as Database from '../db'
+import {
+  isConnectionBroken,
+  markMirrorDegraded,
+  mirrorExecutorConnection,
+  mirrorRowValues,
+  unmirrorExecutorConnection,
+} from './connection-mirror'
+
+const getDb = vi.hoisted(() => vi.fn())
+vi.mock('../db', async (importOriginal) => ({
+  ...(await importOriginal<typeof Database>()),
+  getDb,
+}))
+
+describe('Calendar mirrors where Calendar sync is off', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    delete appEnv.CALENDAR_SYNC_WORKFLOW
+  })
+
+  it('leaves the shared rows alone', async () => {
+    const input = {
+      executorSlug: 'google_calendar',
+      connectionName: 'primary',
+      userId: 'user-1',
+      workspaceId: 'workspace-1',
+    }
+    await expect(
+      Effect.runPromise(mirrorExecutorConnection(input)),
+    ).resolves.toEqual(Option.none())
+    await Effect.runPromise(unmirrorExecutorConnection(input))
+    await Effect.runPromise(markMirrorDegraded(input))
+    expect(getDb).not.toHaveBeenCalled()
+  })
+})
+
+describe('isConnectionBroken', () => {
+  it.each([
+    [undefined, false],
+    [null, false],
+    [{ status: 'unknown' }, false],
+    [{ status: 'healthy' }, false],
+    [{ status: 'expired' }, true],
+    [{ status: 'degraded' }, true],
+  ])('reads %j as %s', (health, broken) => {
+    expect(isConnectionBroken(health)).toBe(broken)
+  })
+})
 
 describe('mirrorRowValues', () => {
   it('builds an isolated mirror row for a mapped connector', () => {

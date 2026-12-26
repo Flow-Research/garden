@@ -1,13 +1,24 @@
 import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { Context, Effect, Layer, Schema } from 'effect'
-import { ItemId, Kind, WorkspaceId } from '@garden/brain/domain'
-import { orgScope, userScope } from '@garden/brain/domain/scope'
+import {
+  ItemId,
+  Kind,
+  WorkspaceId,
+  type BrainItemType,
+} from '@garden/brain/domain'
+import {
+  orgScope,
+  userScope,
+  type ScopeViewer,
+} from '@garden/brain/domain/scope'
+import { isCoreRelationshipName } from '@garden/brain/domain/relationships'
 import { Brain } from '@garden/brain/services/brain'
 import type { BrainShape } from '@garden/brain/services/brain'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import type { WorkersAiBinding } from '@garden/brain/services/embeddings'
 import type { R2BucketLike } from '@garden/brain/services/raw-file-store'
+import { linkedDecisions } from './linked-decisions'
 
 export type BrainToolContext = {
   readonly workspaceId: string
@@ -16,6 +27,16 @@ export type BrainToolContext = {
   readonly userId?: string
   /** Shared outputs may read only org knowledge; userId still identifies the author. */
   readonly readAudience?: 'org'
+  /** Teams whose Team-scoped items `userId` may read (`loadBrainViewerTeamIds`). */
+  readonly teamIds?: readonly string[]
+}
+
+/** The read audience for a Brain tool call. An `org` audience sees no user or Team items. */
+export function brainToolViewer(ctx: BrainToolContext): ScopeViewer {
+  if (ctx.readAudience === 'org') {
+    return { teamIds: new Set<string>(), userId: undefined }
+  }
+  return { teamIds: new Set(ctx.teamIds ?? []), userId: ctx.userId }
 }
 
 export type BrainToolOperations = Pick<
@@ -161,7 +182,7 @@ const brainLinkInputSchema = z
       .trim()
       .min(1)
       .describe(
-        'Free-text relationship label, e.g. "DECIDED_BY", "MENTIONS", or "SAME_AS".',
+        'Unlisted free-text label, e.g. "REFERENCES". Garden code owns listed names. Use free text only for an uncovered type pair or an untyped item.',
       ),
   })
   .strict()
@@ -176,8 +197,37 @@ const brainNeighborhoodInputSchema = z
       .max(2)
       .optional()
       .describe('Fixed traversal depth (default 1, max 2).'),
+    edge: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe('Exact relationship name to read in one direction.'),
+    direction: z
+      .enum(['incoming', 'outgoing'])
+      .optional()
+      .describe('Read links into the item or links from the item.'),
+    bodyOffset: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'Zero-based character offset into item bodies. Bodies return at most 4000 characters per call; pass nextBodyOffset to read the next page.',
+      ),
   })
   .strict()
+  .refine(
+    (input) => (input.edge === undefined) === (input.direction === undefined),
+    { message: 'Provide both edge and direction for a filtered read.' },
+  )
+  .refine(
+    (input) =>
+      input.edge === undefined ||
+      input.depth === undefined ||
+      input.depth === 1,
+    { message: 'A filtered read supports depth 1 only.' },
+  )
 
 const brainReadFileInputSchema = z
   .object({
@@ -194,8 +244,13 @@ const toHit = (raw: {
     id: string
     label: string
     kind: string
+    type?: BrainItemType
+    taskStatus?: string
+    assigneeAgentId?: string
     summary?: string
     body?: string
+    canonical?: { type: string; value: string }
+    revision?: string
   }
   score: number
   cite?: string
@@ -203,7 +258,18 @@ const toHit = (raw: {
   id: raw.item.id,
   label: raw.item.label,
   kind: raw.item.kind,
+  ...(raw.item.type === undefined ? {} : { type: raw.item.type }),
+  ...(raw.item.taskStatus === undefined
+    ? {}
+    : { taskStatus: raw.item.taskStatus }),
+  ...(raw.item.assigneeAgentId === undefined
+    ? {}
+    : { assigneeAgentId: raw.item.assigneeAgentId }),
   ...(raw.item.summary === undefined ? {} : { summary: raw.item.summary }),
+  ...(raw.item.canonical === undefined
+    ? {}
+    : { canonical: raw.item.canonical }),
+  ...(raw.item.revision === undefined ? {} : { revision: raw.item.revision }),
   ...(raw.item.body === undefined
     ? {}
     : { body: raw.item.body.slice(0, MAX_HIT_BODY_CHARS) }),
@@ -211,21 +277,45 @@ const toHit = (raw: {
   ...(raw.cite === undefined ? {} : { cite: raw.cite }),
 })
 
-const toNeighborhoodItem = (item: {
-  id: string
-  label: string
-  kind: string
-  summary?: string
-  body?: string
-}) => ({
-  id: item.id,
-  label: item.label,
-  kind: item.kind,
-  ...(item.summary === undefined ? {} : { summary: item.summary }),
-  ...(item.body === undefined
-    ? {}
-    : { body: item.body.slice(0, MAX_HIT_BODY_CHARS) }),
-})
+const toNeighborhoodItem = (
+  item: {
+    id: string
+    label: string
+    kind: string
+    type?: BrainItemType
+    taskStatus?: string
+    assigneeAgentId?: string
+    summary?: string
+    body?: string
+    canonical?: { type: string; value: string }
+    revision?: string
+  },
+  bodyOffset = 0,
+) => {
+  const base = {
+    id: item.id,
+    label: item.label,
+    kind: item.kind,
+    ...(item.type === undefined ? {} : { type: item.type }),
+    ...(item.taskStatus === undefined ? {} : { taskStatus: item.taskStatus }),
+    ...(item.assigneeAgentId === undefined
+      ? {}
+      : { assigneeAgentId: item.assigneeAgentId }),
+    ...(item.summary === undefined ? {} : { summary: item.summary }),
+    ...(item.canonical === undefined ? {} : { canonical: item.canonical }),
+    ...(item.revision === undefined ? {} : { revision: item.revision }),
+  }
+  if (item.body === undefined) return base
+  const start = Math.min(Math.max(0, bodyOffset), item.body.length)
+  const end = Math.min(start + MAX_HIT_BODY_CHARS, item.body.length)
+  return {
+    ...base,
+    body: item.body.slice(start, end),
+    bodyOffset: start,
+    bodyLength: item.body.length,
+    ...(end < item.body.length ? { nextBodyOffset: end } : {}),
+  }
+}
 
 const toNeighborhoodEdge = (edge: {
   id: string
@@ -257,7 +347,9 @@ export type BrainToolDependencies = {
   env: { HELIX_URL?: string; HELIX_API_KEY?: string }
   ai: WorkersAiBinding
   files: R2BucketLike
-  getContext: () => BrainToolContext | null | Promise<BrainToolContext | null>
+  getContext: (
+    toolName: string,
+  ) => BrainToolContext | null | Promise<BrainToolContext | null>
   brain?: BrainToolOperations
 }
 
@@ -353,9 +445,11 @@ const makeBrainToolsService = (
   deps: BrainToolDependencies,
   brain: BrainToolOperations | null,
 ): BrainToolsServiceShape => {
-  const resolveContext = Effect.fn('BrainTools.resolveContext')(function* () {
+  const resolveContext = Effect.fn('BrainTools.resolveContext')(function* (
+    toolName: string,
+  ) {
     const ctx = yield* Effect.tryPromise({
-      try: async () => await deps.getContext(),
+      try: async () => await deps.getContext(toolName),
       catch: (cause) =>
         new BrainToolContextError({
           message: 'Failed to resolve the active brain tool context.',
@@ -380,18 +474,24 @@ const makeBrainToolsService = (
   })
 
   const search = Effect.fn('BrainTools.search')(function* (input: SearchInput) {
-    const ctx = yield* resolveContext()
+    const ctx = yield* resolveContext('brain_search')
     const service = yield* requireBrain()
     yield* service.ensureIndexes()
-    return yield* service.search({
-      tenantId: WorkspaceId.make(ctx.workspaceId),
+    const tenantId = WorkspaceId.make(ctx.workspaceId)
+    const viewer = brainToolViewer(ctx)
+    const hits = yield* service.search({
+      tenantId,
       query: input.query,
       k: input.k,
-      viewer: {
-        teamIds: new Set<string>(),
-        userId: ctx.readAudience === 'org' ? undefined : ctx.userId,
-      },
+      viewer,
     })
+    const linked = yield* linkedDecisions({
+      brain: service,
+      tenantId,
+      viewer,
+      hits,
+    })
+    return { hits, linked }
   })
 
   /**
@@ -403,7 +503,7 @@ const makeBrainToolsService = (
   const readFile = Effect.fn('BrainTools.readFile')(function* (
     input: ReadFileInput,
   ) {
-    const ctx = yield* resolveContext()
+    const ctx = yield* resolveContext('brain_read_file')
     const service = yield* requireBrain()
     if (service.readFileItem === undefined) {
       return yield* new BrainToolsUnavailableError({
@@ -459,10 +559,7 @@ const makeBrainToolsService = (
       const item = yield* service.read(
         ItemId.make(itemId),
         WorkspaceId.make(ctx.workspaceId),
-        {
-          teamIds: new Set<string>(),
-          userId: ctx.readAudience === 'org' ? undefined : ctx.userId,
-        },
+        brainToolViewer(ctx),
       )
       if (item === null) {
         return yield* new BrainToolInputError({
@@ -473,7 +570,7 @@ const makeBrainToolsService = (
   )
 
   const add = Effect.fn('BrainTools.add')(function* (input: AddInput) {
-    const ctx = yield* resolveContext()
+    const ctx = yield* resolveContext('add_to_brain')
     const service = yield* requireBrain()
     if (input.mode === 'update') {
       if (
@@ -486,6 +583,7 @@ const makeBrainToolsService = (
         })
       }
       yield* requireVisibleTarget(ctx, service, input.itemId)
+      yield* resolveContext('add_to_brain')
       return yield* service.updateItemMetadata({
         tenantId: WorkspaceId.make(ctx.workspaceId),
         itemId: ItemId.make(input.itemId),
@@ -508,6 +606,7 @@ const makeBrainToolsService = (
         ? userScope(ctx.userId)
         : orgScope()
     yield* service.ensureIndexes()
+    yield* resolveContext('add_to_brain')
     return yield* service.addText({
       tenantId: WorkspaceId.make(ctx.workspaceId),
       label: input.label,
@@ -522,9 +621,10 @@ const makeBrainToolsService = (
   const observeMention = Effect.fn('BrainTools.observeMention')(function* (
     input: ObserveMentionInput,
   ) {
-    const ctx = yield* resolveContext()
+    const ctx = yield* resolveContext('brain_observe_mention')
     const service = yield* requireBrain()
     yield* requireVisibleTarget(ctx, service, input.itemId)
+    yield* resolveContext('brain_observe_mention')
     return yield* service.observeMention({
       tenantId: WorkspaceId.make(ctx.workspaceId),
       itemId: ItemId.make(input.itemId),
@@ -535,10 +635,16 @@ const makeBrainToolsService = (
   })
 
   const link = Effect.fn('BrainTools.link')(function* (input: LinkInput) {
-    const ctx = yield* resolveContext()
+    if (isCoreRelationshipName(input.edge)) {
+      return yield* new BrainToolInputError({
+        message: `Garden code owns the ${input.edge} relationship; agents cannot write listed relationship names.`,
+      })
+    }
+    const ctx = yield* resolveContext('brain_link')
     const service = yield* requireBrain()
     yield* requireVisibleTarget(ctx, service, input.from)
     yield* requireVisibleTarget(ctx, service, input.to)
+    yield* resolveContext('brain_link')
     return yield* service.linkItems({
       tenantId: WorkspaceId.make(ctx.workspaceId),
       from: ItemId.make(input.from),
@@ -551,24 +657,24 @@ const makeBrainToolsService = (
   const neighborhood = Effect.fn('BrainTools.neighborhood')(function* (
     input: NeighborhoodInput,
   ) {
-    const ctx = yield* resolveContext()
+    const ctx = yield* resolveContext('brain_neighborhood')
     const service = yield* requireBrain()
     return yield* service.neighborhood({
       tenantId: WorkspaceId.make(ctx.workspaceId),
       itemId: ItemId.make(input.itemId),
       ...(input.depth === undefined ? {} : { depth: input.depth }),
-      viewer: {
-        teamIds: new Set<string>(),
-        userId: ctx.readAudience === 'org' ? undefined : ctx.userId,
-      },
+      ...(input.edge === undefined ? {} : { edge: input.edge }),
+      ...(input.direction === undefined ? {} : { direction: input.direction }),
+      viewer: brainToolViewer(ctx),
     })
   })
 
   return BrainToolsService.of({
     search: (input) =>
-      toolOutcome('brain_search_failed', search(input), (hits) => ({
+      toolOutcome('brain_search_failed', search(input), ({ hits, linked }) => ({
         ok: true,
         hits: hits.map(toHit),
+        ...(linked.length === 0 ? {} : { linkedDecisions: linked }),
       })),
     readFile: (input) =>
       toolOutcome('brain_read_file_failed', readFile(input), (item) => ({
@@ -607,7 +713,9 @@ const makeBrainToolsService = (
         neighborhood(input),
         (value) => ({
           ok: true,
-          items: value.items.map(toNeighborhoodItem),
+          items: value.items.map((item) =>
+            toNeighborhoodItem(item, input.bodyOffset ?? 0),
+          ),
           edges: value.edges.map(toNeighborhoodEdge),
         }),
       ),
@@ -658,7 +766,7 @@ export function createBrainTools(deps: BrainToolDependencies): ToolSet {
   return {
     brain_search: tool({
       description:
-        'Search the workspace’s Org Brain: indexed files, notes, decisions, and agent-written knowledge. Returns scored, cited hits scoped to this workspace. Use it to recall what the workspace already knows before re-deriving or re-searching the web.',
+        'Search the workspace’s Org Brain: indexed files, notes, decisions, and agent-written knowledge. Returns scored, cited hits scoped to this workspace. When a hit is a Meeting or its notes, `linkedDecisions` lists the Decisions made in that Meeting, each with the Meeting’s title and date. Use it to recall what the workspace already knows before re-deriving or re-searching the web.',
       inputSchema: brainSearchInputSchema,
       execute: (input) =>
         runService((service) =>
@@ -690,14 +798,14 @@ export function createBrainTools(deps: BrainToolDependencies): ToolSet {
 
     brain_link: tool({
       description:
-        'Invent relationship labels as the corpus demands; use SAME_AS only as a soft probable-duplicate link and never merge items.',
+        'Link visible Brain items with an unlisted free-text label when the item-type pair is not covered by a Garden relationship, or when either item has no core type. Garden code writes listed relationship names. Use SAME_AS only as a soft probable-duplicate link and never merge items.',
       inputSchema: brainLinkInputSchema,
       execute: (input) => runService((service) => service.link(input)),
     }),
 
     brain_neighborhood: tool({
       description:
-        'Explore the agent-built graph in a bounded one- or two-hop view; item kinds and relationship labels are free text invented from the corpus.',
+        'Explore visible Brain items in a bounded one- or two-hop view. Item bodies return up to 4,000 characters per call with bodyOffset, bodyLength, and nextBodyOffset for longer documents. Optionally filter to one exact relationship name and direction for a one-hop read.',
       inputSchema: brainNeighborhoodInputSchema,
       execute: (input) => runService((service) => service.neighborhood(input)),
     }),

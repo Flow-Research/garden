@@ -1,0 +1,195 @@
+{
+  "docs": {
+    "artifacts": {
+      "watches": [
+        "apps/web/src/features/artifacts/",
+        "packages/agent-runtime/src/documents/document-tools.ts",
+        "packages/db/src/schema/documents.ts",
+        "packages/agent-runtime/src/sandbox-tools.ts"
+      ]
+    },
+    "automations": {
+      "watches": [
+        "apps/web/src/lib/server/automations.ts",
+        "apps/web/src/routes/api/automations/",
+        "packages/agent-runtime/src/automation-trigger-do.ts",
+        "packages/agent-runtime/src/automation-run-sub-agent.ts",
+        "packages/server/src/automations/run-service.ts",
+        "packages/db/src/schema/automations.ts"
+      ]
+    },
+    "brain-item-types": {
+      "watches": [
+        "packages/brain/src/domain/items.ts",
+        "packages/brain/src/domain/keys.ts",
+        "packages/brain/src/domain/relationships.ts",
+        "apps/web/src/lib/server/brain-file-ingestion.ts",
+        "apps/web/src/lib/server/brain-person.ts",
+        "scripts/backfill-brain-document-type.mjs"
+      ]
+    },
+    "brain-sync": {
+      "watches": [
+        "apps/web/src/lib/server/brain-sync/",
+        "packages/db/src/schema/brain-sync.ts",
+        "scripts/brain-sync-backfill.mjs"
+      ]
+    },
+    "brain-write-approval": {
+      "watches": [
+        "packages/agent-runtime/src/brain-write-back.ts",
+        "packages/db/src/schema/brain-telemetry.ts",
+        "packages/db/src/schema/brain-publish.ts",
+        "apps/web/src/lib/server/brain-publish/",
+        "apps/web/src/routes/api/brain/proposals/",
+        "apps/web/src/features/inbox/components/inbox-control-plane.tsx"
+      ]
+    },
+    "chat": {
+      "watches": [
+        "apps/web/src/features/chat/chat-runtime-provider.tsx",
+        "apps/web/src/features/chat/use-agent-chat-sessions.ts",
+        "apps/web/src/routes/_authenticated/_app/chats.$threadId.tsx",
+        "packages/app-state/src/surface-tabs/store.ts"
+      ]
+    },
+    "dashboard": {
+      "watches": ["apps/web/src/features/dashboard/"]
+    },
+    "database-load-testing": {
+      "watches": ["packages/db/src/load-test.ts"]
+    },
+    "decide": {
+      "watches": [
+        "apps/web/src/decide-analysis-workflow.ts",
+        "apps/web/src/lib/server/decide-analysis/",
+        "packages/agent-runtime/src/decide-analysis-automation.ts",
+        "packages/agent-runtime/src/decide-analysis-result.ts",
+        "packages/db/src/schema/decide-analysis.ts",
+        "apps/web/src/lib/server/executor-engine/direct-decide-mcp.ts"
+      ]
+    },
+    "dependency-security-baseline": {
+      "watches": []
+    },
+    "eval-environment": {
+      "watches": [
+        "packages/eval-fixtures/src/",
+        "scripts/deploy-eval.mjs",
+        "scripts/deploy-ci.mjs",
+        "scripts/verify-deploy-config.mjs"
+      ]
+    },
+    "github-issue-sync": {
+      "watches": [
+        "apps/web/src/lib/server/github-issue-sync.ts",
+        "apps/web/src/lib/server/github-repo-import.ts",
+        "apps/web/src/github-repo-import-workflow.ts",
+        "apps/web/src/lib/server/team-repositories.ts",
+        "apps/web/src/routes/api/teams/$teamId/repositories/",
+        "packages/connectors/src/github/rest-client.ts"
+      ]
+    },
+    "github-webhook-sync": {
+      "watches": [
+        "apps/web/src/routes/api/github/webhook.ts",
+        "apps/web/src/lib/server/github-webhook.ts",
+        "apps/web/src/lib/server/github-webhook-resolve.ts",
+        "apps/web/src/lib/server/github-webhook-delivery.ts",
+        "apps/web/src/lib/server/github-webhook-apply.ts",
+        "packages/db/src/schema/github.ts"
+      ]
+    },
+    "handbook": {
+      "watches": [
+        "apps/web/src/features/handbook/",
+        "apps/web/src/routes/_authenticated/handbook.$.tsx"
+      ]
+    },
+    "issues": {
+      "watches": [
+        "apps/web/src/features/issues/components/",
+        "apps/web/src/lib/issues/queries.ts",
+        "apps/web/src/lib/server/work-products.ts",
+        "apps/web/src/lib/server/inbox-compute.ts",
+        "packages/server/src/issues/server.ts"
+      ]
+    },
+    "meeting-notes": {
+      "watches": [
+        "apps/web/src/lib/server/meeting-source/extract-meeting-notes.ts",
+        "apps/web/src/lib/server/meeting-source/extraction.ts",
+        "apps/web/src/lib/server/meeting-source/notes.ts",
+        "apps/web/src/lib/server/meeting-source/read-notes.ts",
+        "apps/web/src/lib/server/meeting-source/plan.ts"
+      ]
+    },
+    "meeting-source": {
+      "watches": [
+        "apps/web/src/calendar-sync-workflow.ts",
+        "apps/web/src/lib/server/meeting-source/"
+      ]
+    },
+    "model-health-check": {
+      "watches": [
+        "packages/agent-runtime/src/model-health.ts",
+        "apps/web/src/lib/server/model-health-check.ts",
+        "apps/web/src/lib/server/email/model-health-alert.ts"
+      ]
+    },
+    "permissions": {
+      "watches": [
+        "packages/core/src/agents/permissions.ts",
+        "packages/agent-runtime/src/chat-permissions.ts",
+        "packages/agent-runtime/src/runtime-mcp-controller.ts",
+        "packages/connectors/src/capabilities.ts",
+        "apps/web/src/lib/server/permission-request.ts",
+        "apps/web/src/features/chat/use-tool-approvals.ts"
+      ]
+    },
+    "product-tour": {
+      "watches": ["apps/web/src/features/product-tour/"]
+    },
+    "projects": {
+      "watches": [
+        "apps/web/src/routes/api/projects.ts",
+        "apps/web/src/routes/api/projects/",
+        "apps/web/src/lib/server/projects.ts",
+        "apps/web/src/features/projects/"
+      ]
+    },
+    "settings": {
+      "watches": [
+        "apps/web/src/features/settings/",
+        "apps/web/src/routes/_authenticated/_app/settings/",
+        "apps/web/src/routes/_authenticated/_app/settings.tsx"
+      ]
+    },
+    "skills": {
+      "watches": [
+        "packages/agent-runtime/src/skills.ts",
+        "packages/agent-runtime/src/skill-storage-paths.ts",
+        "apps/web/src/lib/server/skills-service.ts",
+        "apps/web/src/lib/server/skills-sh.ts",
+        "packages/db/src/schema/skills.ts"
+      ]
+    },
+    "teams": {
+      "watches": [
+        "apps/web/src/routes/api/teams.ts",
+        "apps/web/src/routes/api/teams/",
+        "apps/web/src/lib/server/teams.ts",
+        "apps/web/src/lib/server/team-access.ts",
+        "apps/web/src/lib/server/team-agent-policy.ts",
+        "apps/web/src/features/teams/"
+      ]
+    },
+    "workstream": {
+      "watches": [
+        "apps/web/src/lib/server/executor-engine/presets.ts",
+        "apps/web/src/routes/api/executor/oauth/start.ts",
+        "apps/web/src/lib/server/executor-engine/mcp.ts"
+      ]
+    }
+  }
+}

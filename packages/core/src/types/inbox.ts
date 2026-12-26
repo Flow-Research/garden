@@ -13,6 +13,7 @@ export type InboxItemType =
   | 'mentioned'
   | 'review_requested'
   | 'brain_proposal'
+  | 'meeting_approval'
   | 'waiting_for_input'
   | 'wp_review'
   | 'task_completed'

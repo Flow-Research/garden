@@ -20,7 +20,10 @@ import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Output from 'alchemy/Output'
 import * as Redacted from 'effect/Redacted'
-import { optionalCredentialPairIsConfigured } from './deploy-env.mjs'
+import {
+  optionalCredentialPairIsConfigured,
+  validateOptionalDiscordCredentials,
+} from './deploy-env.mjs'
 import { deploymentTargetFromEnv } from './deploy-targets.mjs'
 
 const rootEnvPath = fileURLToPath(new URL('./.env', import.meta.url))
@@ -39,6 +42,7 @@ if (!process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CF_ACCOUNT_ID) {
 }
 
 const deployTarget = deploymentTargetFromEnv()
+validateOptionalDiscordCredentials(process.env)
 const SANDBOX_IMAGE = 'docker.io/cloudflare/sandbox:0.12.4-python'
 
 const files = Cloudflare.R2.Bucket(deployTarget.filesId, {
@@ -58,6 +62,10 @@ const executorBlobs = Cloudflare.R2.Bucket(deployTarget.executorBlobsId, {
 
 const database = Cloudflare.Hyperdrive.Connection(deployTarget.databaseId, {
   name: deployTarget.databaseName,
+  // Hyperdrive caches reads for 60s by default, and writes do not invalidate
+  // the cache. With it on, a cancelled run still showed as the issue's live
+  // active run after the cancel returned 200.
+  caching: { disabled: true },
   origin: postgresOriginFromEnv(deployTarget.databaseUrlEnv),
 })
 
@@ -90,6 +98,19 @@ const decideAnalysisWorkflow = Cloudflare.WorkflowResource(
   },
 )
 
+// Preview shares staging Postgres but has its own Executor credentials, so a
+// Calendar sync there would overwrite staging's connections and sync cursor.
+const calendarSyncEnabled = deployTarget.key !== 'preview'
+
+const calendarSyncWorkflow = Cloudflare.WorkflowResource(
+  deployTarget.calendarSyncWorkflowId,
+  {
+    workflowName: deployTarget.calendarSyncWorkflowName,
+    className: 'CalendarSyncWorkflow',
+    scriptName: deployTarget.workerName,
+  },
+)
+
 const githubRepoImportWorkflow = Cloudflare.WorkflowResource(
   deployTarget.githubRepoImportWorkflowId,
   {
@@ -107,6 +128,7 @@ const githubRepoImportWorkflow = Cloudflare.WorkflowResource(
  */
 const aiGateway = Cloudflare.AI.Gateway(`${deployTarget.workerId}-ai-gateway`, {
   id: deployTarget.aiGatewayId,
+  authentication: deployTarget.aiGatewayAuthentication,
   collectLogs: true,
 })
 
@@ -155,6 +177,11 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     date: '2026-04-18',
     flags: ['nodejs_compat'],
   },
+  // A Workflow instance shares one subrequest budget, 10,000 by default.
+  // A member's first Calendar sync writes hundreds of Meetings, each with
+  // several Brain and database calls. 10 million is Cloudflare's maximum.
+  // https://developers.cloudflare.com/workflows/reference/limits/
+  limits: { subrequests: 10_000_000 },
   observability: {
     enabled: true,
     headSamplingRate: 1,
@@ -170,10 +197,17 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       persist: true,
     },
   },
-  // The reconciler performs ledger cleanup without a durable deadline, so a
-  // 12-hour cadence avoids unnecessary database wakeups while still repairing
-  // stale product state.
-  crons: ['0 */12 * * *'],
+  // The shared crons must match `triggers.crons` in apps/web/wrangler.jsonc.
+  // The Brain sync drain cron is per target and never runs locally.
+  // Cloudflare replaces a Worker's crons with the full list it is given.
+  crons: [
+    '0 */12 * * *',
+    '0 8 * * *',
+    ...(calendarSyncEnabled ? ['*/5 * * * *', '0 * * * *'] : []),
+    ...(deployTarget.brainSyncCron === null
+      ? []
+      : [deployTarget.brainSyncCron]),
+  ],
   // Use the stable script name here. Passing the Worker declaration can
   // resolve to `undefined` while Alchemy plans another direct resource.
   tailConsumers: [deployTarget.tailWorkerName],
@@ -187,13 +221,19 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       'EXECUTOR_MCP_EXECUTION_OWNER',
       { className: 'ExecutorMcpExecutionOwnerDirectory' },
     ),
+    BRAIN_SYNC_TICKER: Cloudflare.DurableObject('BRAIN_SYNC_TICKER', {
+      className: 'BrainSyncTicker',
+    }),
     EXECUTOR_SECRET_KEY: Config.redacted('EXECUTOR_SECRET_KEY'),
     BRAIN_FILES: brainFiles,
     FILES: files,
     HYPERDRIVE: database,
     HELIX_URL: plainEnv('HELIX_URL'),
     HELIX_API_KEY: Config.redacted('HELIX_API_KEY'),
-    DATABASE_URL: Config.redacted('DATABASE_URL'),
+    // Same env var as the Hyperdrive origin above, so a target's Worker secret
+    // and its Hyperdrive always point at one database (dev reads
+    // DEV_DATABASE_URL even when deploy:dev:alchemy runs without deploy-dev.mjs).
+    DATABASE_URL: Config.redacted(deployTarget.databaseUrlEnv),
     BETTER_AUTH_SECRET: Config.redacted('BETTER_AUTH_SECRET'),
     RESEND_API_KEY: Config.redacted('RESEND_API_KEY'),
     // Cloudflare does not expose existing Worker secret values. Omitting EXA
@@ -211,28 +251,34 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     SANDBOX_TRANSPORT: plainEnv('SANDBOX_TRANSPORT', 'rpc'),
     SANDBOX_LOG_LEVEL: plainEnv('SANDBOX_LOG_LEVEL', 'warn'),
     GARDEN_LOG_LEVEL: plainEnv('GARDEN_LOG_LEVEL', 'warn'),
-    // Public PostHog runtime config is still bound through Alchemy so the
-    // browser bundle and Worker-side event capture agree on the same project.
-    // The project token is not a secret, but it is required for this product.
-    VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: plainEnv(
-      'VITE_PUBLIC_POSTHOG_PROJECT_TOKEN',
-    ),
-    VITE_PUBLIC_POSTHOG_HOST: plainEnv('VITE_PUBLIC_POSTHOG_HOST'),
+    // The eval target does not emit product analytics.
+    ...(deployTarget.key === 'eval'
+      ? {}
+      : {
+          VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: plainEnv(
+            'VITE_PUBLIC_POSTHOG_PROJECT_TOKEN',
+          ),
+          VITE_PUBLIC_POSTHOG_HOST: plainEnv('VITE_PUBLIC_POSTHOG_HOST'),
+        }),
     // Alchemy resolves this self-reference before Vite builds: each remote
     // target receives its own workers.dev origin and local dev gets its URL.
     // https://alchemy.run/cloudflare/frontend/vite/#the-sites-own-url
     BETTER_AUTH_URL: Cloudflare.Worker.URL,
     ENVIRONMENT: deployTarget.environment,
+    DEPLOY_TARGET: deployTarget.key,
     GOOGLE_CLIENT_ID: plainEnv('GOOGLE_CLIENT_ID'),
     ...optionalCredentialPairBindings(
       'GOOGLE_AUTH_CLIENT_ID',
       'GOOGLE_AUTH_CLIENT_SECRET',
     ),
     ...optionalPlainBindings([
+      'WORKSTREAM_MCP_CLIENT_ID',
       'GITHUB_CLIENT_ID',
       'GITHUB_APP_ID',
       'GITHUB_APP_SLUG',
       'SLACK_CLIENT_ID',
+      'DISCORD_CLIENT_ID',
+      'GARDEN_ALERT_EMAIL',
     ]),
     GOOGLE_CLIENT_SECRET: Config.redacted('GOOGLE_CLIENT_SECRET'),
     ...optionalSecretBindings([
@@ -240,6 +286,8 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       'GITHUB_APP_PRIVATE_KEY',
       'GITHUB_WEBHOOK_SECRET',
       'SLACK_CLIENT_SECRET',
+      'DISCORD_CLIENT_SECRET',
+      'DISCORD_BOT_TOKEN',
     ]),
   },
 })
@@ -329,6 +377,21 @@ export default Alchemy.Stack(
         },
       ],
     })
+    if (calendarSyncEnabled) {
+      const deployedCalendarSyncWorkflow = yield* calendarSyncWorkflow.pipe(
+        Effect.provide(Cloudflare.Workflows.WorkflowProvider()),
+      )
+      yield* deployed.bind(deployTarget.calendarSyncWorkflowId, {
+        bindings: [
+          {
+            type: 'workflow',
+            name: 'CALENDAR_SYNC_WORKFLOW',
+            workflowName: deployedCalendarSyncWorkflow.workflowName,
+            className: 'CalendarSyncWorkflow',
+          },
+        ],
+      })
+    }
     const deployedGitHubRepoImportWorkflow =
       yield* githubRepoImportWorkflow.pipe(
         Effect.provide(Cloudflare.Workflows.WorkflowProvider()),

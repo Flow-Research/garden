@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import type { AppRequestContext } from '@/lib/server/context'
 import { invokeRouteHandler } from '@/test/route-handler'

@@ -1,25 +1,39 @@
 import { randomUUID } from 'node:crypto'
+import { Result } from 'better-result'
 import {
   and,
   count,
   desc,
+  DrizzleQueryError,
   eq,
   inArray,
+  isNull,
   like,
   ne,
   notInArray,
   or,
   sql,
+  type SQLWrapper,
 } from 'drizzle-orm'
+import {
+  isWorkspaceManagerRole,
+  teamIssueVisibilityCondition,
+} from '@garden/db/team-issue-visibility'
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { LIVE_RUN_STATUSES } from '@garden/core/issues/run-sync'
 import { appEnv } from '@/lib/server/env'
+import { reviewableMeetingApprovals } from '@/lib/server/queries/meetings/approval'
 import type {
   InboxItem,
   InboxItemType,
   InboxSeverity,
   IssueStatus,
 } from '@garden/core/types'
+import {
+  describeRunFailure,
+  parseRunFailure,
+  runFailure,
+} from '@garden/core/runs/failure'
 
 type IssueRow = typeof schema.issue.$inferSelect
 type CommentRow = typeof schema.issueComment.$inferSelect
@@ -303,36 +317,14 @@ function payloadValue(payload: unknown, key: string): string | null {
   return null
 }
 
-function payloadError(payload: unknown): string | null {
-  return (
-    payloadValue(payload, 'error') ??
-    payloadValue(payload, 'reason') ??
-    payloadValue(payload, 'message')
-  )
-}
-
 function failedRunBody(run: RunRow, info: FailedRunEventInfo | undefined) {
-  const latestTool = info?.latestToolStarted
-    ? payloadValue(info.latestToolStarted.payload, 'tool')
-    : null
-  const eventError =
-    payloadError(info?.failedEvent?.payload) ??
-    payloadError(info?.latestEvent?.payload) ??
-    info?.failedEvent?.message ??
-    info?.latestEvent?.message ??
-    null
-  const error = run.error?.trim() || eventError
-
-  if (run.error === 'tool_timeout') {
-    return truncate(
-      latestTool
-        ? `Tool timed out: ${latestTool}. The run failed because that tool did not return before the recovery deadline.`
-        : 'A tool timed out before returning a result.',
-    )
-  }
-
-  if (error) return truncate(error)
-  return 'The run failed without a recorded error message.'
+  const failure = parseRunFailure(
+    info?.failedEvent?.payload ?? run.error,
+  ).match({
+    ok: (value) => value,
+    err: () => runFailure('unknown'),
+  })
+  return truncate(describeRunFailure(failure).title)
 }
 
 function buildFailedRunSource(
@@ -345,12 +337,13 @@ function buildFailedRunSource(
   const latestTool = info?.latestToolStarted
     ? payloadValue(info.latestToolStarted.payload, 'tool')
     : null
-  const eventError =
-    payloadError(info?.failedEvent?.payload) ??
-    payloadError(latestEvent?.payload) ??
-    info?.failedEvent?.message ??
-    latestEvent?.message ??
-    null
+  const failure = parseRunFailure(
+    info?.failedEvent?.payload ?? run.error,
+  ).match({
+    ok: (value) => value,
+    err: () => runFailure('unknown'),
+  })
+  const failureDescription = describeRunFailure(failure)
   return {
     key: `failed_run:${run.id}`,
     type: 'task_failed',
@@ -364,8 +357,8 @@ function buildFailedRunSource(
     details: {
       run_id: run.id,
       issue_number: String(issue.number),
-      ...(run.error ? { error: run.error } : {}),
-      ...(eventError ? { event_error: eventError } : {}),
+      failure_cause: failure.cause,
+      failure_title: failureDescription.title,
       ...(latestEvent ? { latest_event: latestEvent.eventType } : {}),
       ...(latestTool ? { latest_tool: latestTool } : {}),
     },
@@ -435,167 +428,300 @@ function rowToInboxItem(row: InboxItemRow): InboxItem {
   }
 }
 
-async function computeInboxSourceItems(args: {
+const meetingCardKey = (id: SQLWrapper) =>
+  sql<string>`'meeting_approval:' || ${id}`
+
+function pendingMeetingApprovals(
+  db: Db,
+  args: { workspaceId: string; userId: string },
+) {
+  const requests = reviewableMeetingApprovals({ ...args, db })
+  return db
+    .select({
+      id: requests.id,
+      key: meetingCardKey(requests.id).as('card_key'),
+      createdAt: requests.createdAt,
+      requestedAt: requests.requestedAt,
+      reviewer: requests.reviewer,
+      // A date, never a title: Postgres holds no Meeting titles.
+      meetingAt: sql<string | null>`(
+        select max(${schema.meetingNotes.occurredAt})::text
+        from ${schema.meetingNotes}
+        where ${schema.meetingNotes.workspaceId} = ${requests.workspaceId}
+          and ${schema.meetingNotes.fileId} = ${requests.fileId}
+          and ${schema.meetingNotes.meetingKey} = any(${requests.meetingKeys})
+      )`.as('meeting_at'),
+    })
+    .from(requests)
+    .where(eq(requests.status, 'pending'))
+}
+
+export const activeProposals = (workspaceId: string, userId: string) =>
+  and(
+    eq(schema.brainWriteProposal.workspaceId, workspaceId),
+    eq(schema.brainWriteProposal.assignedReviewerId, userId),
+    or(
+      eq(schema.brainWriteProposal.status, 'pending'),
+      and(
+        ne(schema.brainWriteProposal.proposalType, 'knowledge'),
+        eq(schema.brainWriteProposal.status, 'approved'),
+        or(
+          eq(schema.brainWriteProposal.publishStatus, 'pending'),
+          eq(schema.brainWriteProposal.publishStatus, 'failed'),
+        ),
+      ),
+    ),
+  )
+
+export const activeMeetingProposals = (workspaceId: string, userId: string) =>
+  and(
+    activeProposals(workspaceId, userId),
+    ne(schema.brainWriteProposal.proposalType, 'knowledge'),
+  )
+
+export const proposalKey = sql<string>`'brain_proposal:' || ${schema.brainWriteProposal.id}`
+
+async function loadInboxScope(args: {
+  db?: Db
   workspaceId: string
   userId: string
-  limit?: number
-}): Promise<{
-  sources: SourceItem[]
-}> {
-  const db = await getDb(appEnv)
+}) {
+  const db = args.db ?? (await getDb(appEnv))
   const { workspaceId, userId } = args
+  const [membership] = await db
+    .select({ role: schema.member.role })
+    .from(schema.member)
+    .where(
+      and(
+        eq(schema.member.organizationId, workspaceId),
+        eq(schema.member.userId, userId),
+      ),
+    )
+    .limit(1)
+  const manager = isWorkspaceManagerRole(membership?.role)
+  const issueFilter = and(
+    eq(schema.issue.workspaceId, workspaceId),
+    teamIssueVisibilityCondition({ viewerId: userId, manager }),
+  )
+  const visibleIssueIds = db
+    .select({ id: schema.issue.id })
+    .from(schema.issue)
+    .where(issueFilter)
+  const recipientScope = and(
+    eq(schema.inboxItem.workspaceId, workspaceId),
+    eq(schema.inboxItem.recipientType, 'member'),
+    eq(schema.inboxItem.recipientId, userId),
+  )
+  const recipientFilter = and(
+    recipientScope,
+    eq(schema.inboxItem.archived, false),
+  )
+  const pending = pendingMeetingApprovals(db, args).as('pending_meetings')
+  // A saved notification can outlive Team access or eligibility to review a meeting.
+  const itemFilter = and(
+    recipientFilter,
+    or(
+      isNull(schema.inboxItem.issueId),
+      inArray(schema.inboxItem.issueId, visibleIssueIds),
+    ),
+    or(
+      ne(schema.inboxItem.type, 'brain_proposal'),
+      inArray(
+        schema.inboxItem.itemKey,
+        db
+          .select({ key: proposalKey })
+          .from(schema.brainWriteProposal)
+          .where(activeProposals(workspaceId, userId)),
+      ),
+    ),
+    or(
+      ne(schema.inboxItem.type, 'meeting_approval'),
+      inArray(
+        schema.inboxItem.itemKey,
+        db.select({ key: pending.key }).from(pending),
+      ),
+    ),
+  )
+  return {
+    db,
+    workspaceId,
+    userId,
+    manager,
+    issueFilter,
+    visibleIssueIds,
+    recipientScope,
+    recipientFilter,
+    itemFilter,
+  }
+}
 
-  const [
-    workspaceIssues,
-    workspaceComments,
-    connectorApprovalRows,
-    agentProposalRows,
-    pendingWorkProducts,
-    pendingBrainProposals,
-    pausedRuns,
-    failedRuns,
-    succeededRuns,
-  ] = await Promise.all([
-    db
-      .select()
-      .from(schema.issue)
-      .where(eq(schema.issue.workspaceId, workspaceId)),
-    db
-      .select({
-        id: schema.issueComment.id,
-        issueId: schema.issueComment.issueId,
-        authorType: schema.issueComment.authorType,
-        authorId: schema.issueComment.authorId,
-        body: schema.issueComment.body,
-        mentions: schema.issueComment.mentions,
-        createdAt: schema.issueComment.createdAt,
-      })
-      .from(schema.issueComment)
-      .innerJoin(schema.issue, eq(schema.issue.id, schema.issueComment.issueId))
-      .where(
-        and(
-          eq(schema.issue.workspaceId, workspaceId),
-          or(
-            eq(schema.issueComment.authorType, 'agent'),
-            and(
-              eq(schema.issueComment.authorType, 'user'),
-              ne(schema.issueComment.authorId, userId),
-            ),
-          ),
-          or(
-            commentMentionsUserSql(userId),
-            eq(schema.issue.createdBy, userId),
-            and(
-              eq(schema.issue.assigneeType, 'user'),
-              eq(schema.issue.assigneeId, userId),
-            ),
+type InboxScope = Awaited<ReturnType<typeof loadInboxScope>>
+
+async function computeInboxSourceItems(
+  scope: InboxScope,
+): Promise<SourceItem[]> {
+  const { db, workspaceId, userId, manager, issueFilter, visibleIssueIds } =
+    scope
+
+  // The transaction uses one Postgres connection, which runs one query at a time.
+  const workspaceIssues = await db
+    .select()
+    .from(schema.issue)
+    .where(issueFilter)
+  const workspaceComments = await db
+    .select({
+      id: schema.issueComment.id,
+      issueId: schema.issueComment.issueId,
+      authorType: schema.issueComment.authorType,
+      authorId: schema.issueComment.authorId,
+      body: schema.issueComment.body,
+      mentions: schema.issueComment.mentions,
+      createdAt: schema.issueComment.createdAt,
+    })
+    .from(schema.issueComment)
+    .innerJoin(schema.issue, eq(schema.issue.id, schema.issueComment.issueId))
+    .where(
+      and(
+        issueFilter,
+        or(
+          eq(schema.issueComment.authorType, 'agent'),
+          and(
+            eq(schema.issueComment.authorType, 'user'),
+            ne(schema.issueComment.authorId, userId),
           ),
         ),
-      )
-      .orderBy(desc(schema.issueComment.createdAt))
-      .limit(300),
-    db
-      .select({
-        id: schema.permissionRequest.id,
-        agentId: schema.permissionRequest.agentId,
-        issueId: schema.permissionRequest.issueId,
-        context: schema.permissionRequest.context,
-        requestedAt: schema.permissionRequest.requestedAt,
-        status: schema.permissionRequest.status,
-      })
-      .from(schema.permissionRequest)
-      .innerJoin(
-        schema.agent,
-        eq(schema.agent.id, schema.permissionRequest.agentId),
-      )
-      .where(
-        and(
-          eq(schema.permissionRequest.kind, 'connector_write'),
-          eq(schema.permissionRequest.status, 'pending'),
-          eq(schema.agent.workspaceId, workspaceId),
+        or(
+          commentMentionsUserSql(userId),
+          eq(schema.issue.createdBy, userId),
+          and(
+            eq(schema.issue.assigneeType, 'user'),
+            eq(schema.issue.assigneeId, userId),
+          ),
         ),
-      )
-      .orderBy(desc(schema.permissionRequest.requestedAt))
-      .limit(50),
-    db
-      .select({
-        id: schema.agentProposalRequest.id,
-        agentId: schema.agentProposalRequest.agentId,
-        issueId: schema.agentProposalRequest.issueId,
-        argsJson: schema.agentProposalRequest.argsJson,
-        requestedAt: schema.agentProposalRequest.requestedAt,
-        status: schema.agentProposalRequest.status,
-      })
-      .from(schema.agentProposalRequest)
-      .innerJoin(
-        schema.agent,
-        eq(schema.agent.id, schema.agentProposalRequest.agentId),
-      )
-      .where(
-        and(
-          eq(schema.agentProposalRequest.status, 'pending'),
-          eq(schema.agent.workspaceId, workspaceId),
+      ),
+    )
+    .orderBy(desc(schema.issueComment.createdAt))
+    .limit(300)
+  const connectorApprovalRows = await db
+    .select({
+      id: schema.permissionRequest.id,
+      agentId: schema.permissionRequest.agentId,
+      issueId: schema.permissionRequest.issueId,
+      context: schema.permissionRequest.context,
+      requestedAt: schema.permissionRequest.requestedAt,
+      status: schema.permissionRequest.status,
+    })
+    .from(schema.permissionRequest)
+    .innerJoin(
+      schema.agent,
+      eq(schema.agent.id, schema.permissionRequest.agentId),
+    )
+    .where(
+      and(
+        eq(schema.permissionRequest.kind, 'connector_write'),
+        eq(schema.permissionRequest.status, 'pending'),
+        or(
+          isNull(schema.permissionRequest.issueId),
+          inArray(schema.permissionRequest.issueId, visibleIssueIds),
         ),
-      )
-      .orderBy(desc(schema.agentProposalRequest.requestedAt))
-      .limit(50),
-    db
-      .select()
-      .from(schema.issueWorkProduct)
-      .where(
-        and(
-          eq(schema.issueWorkProduct.workspaceId, workspaceId),
-          eq(schema.issueWorkProduct.status, 'review'),
-          eq(schema.issueWorkProduct.reviewState, 'pending'),
+        eq(schema.agent.workspaceId, workspaceId),
+      ),
+    )
+    .orderBy(desc(schema.permissionRequest.requestedAt))
+    .limit(50)
+  const agentProposalRows = await db
+    .select({
+      id: schema.agentProposalRequest.id,
+      agentId: schema.agentProposalRequest.agentId,
+      issueId: schema.agentProposalRequest.issueId,
+      argsJson: schema.agentProposalRequest.argsJson,
+      requestedAt: schema.agentProposalRequest.requestedAt,
+      status: schema.agentProposalRequest.status,
+    })
+    .from(schema.agentProposalRequest)
+    .innerJoin(
+      schema.agent,
+      eq(schema.agent.id, schema.agentProposalRequest.agentId),
+    )
+    .where(
+      and(
+        eq(schema.agentProposalRequest.status, 'pending'),
+        or(
+          isNull(schema.agentProposalRequest.issueId),
+          inArray(schema.agentProposalRequest.issueId, visibleIssueIds),
         ),
-      )
-      .orderBy(desc(schema.issueWorkProduct.updatedAt))
-      .limit(100),
-    db
-      .select()
-      .from(schema.brainWriteProposal)
-      .where(
-        and(
-          eq(schema.brainWriteProposal.workspaceId, workspaceId),
-          eq(schema.brainWriteProposal.status, 'pending'),
-        ),
-      )
-      .orderBy(desc(schema.brainWriteProposal.createdAt))
-      .limit(100),
-    db
-      .select()
-      .from(schema.issueRun)
-      .where(
-        and(
-          eq(schema.issueRun.workspaceId, workspaceId),
-          eq(schema.issueRun.status, 'waiting_for_input'),
-        ),
-      )
-      .orderBy(desc(schema.issueRun.updatedAt))
-      .limit(100),
-    db
-      .select()
-      .from(schema.issueRun)
-      .where(
-        and(
-          eq(schema.issueRun.workspaceId, workspaceId),
-          eq(schema.issueRun.status, 'failed'),
-        ),
-      )
-      .orderBy(desc(schema.issueRun.finishedAt))
-      .limit(100),
-    db
-      .select()
-      .from(schema.issueRun)
-      .where(
-        and(
-          eq(schema.issueRun.workspaceId, workspaceId),
-          eq(schema.issueRun.status, 'succeeded'),
-        ),
-      )
-      .orderBy(desc(schema.issueRun.finishedAt))
-      .limit(100),
-  ])
+        eq(schema.agent.workspaceId, workspaceId),
+      ),
+    )
+    .orderBy(desc(schema.agentProposalRequest.requestedAt))
+    .limit(50)
+  const pendingWorkProducts = await db
+    .select()
+    .from(schema.issueWorkProduct)
+    .where(
+      and(
+        eq(schema.issueWorkProduct.workspaceId, workspaceId),
+        inArray(schema.issueWorkProduct.issueId, visibleIssueIds),
+        eq(schema.issueWorkProduct.status, 'review'),
+        eq(schema.issueWorkProduct.reviewState, 'pending'),
+      ),
+    )
+    .orderBy(desc(schema.issueWorkProduct.updatedAt))
+    .limit(100)
+  // Apply the visible limit after reconciliation. Older proposals may never
+  // have had a card, and newer decisions may be hidden by live source checks.
+  const proposals = schema.brainWriteProposal
+  const pendingBrainProposals = await db
+    .select({
+      id: proposals.id,
+      runId: proposals.runId,
+      proposalType: proposals.proposalType,
+      claim: proposals.claim,
+      createdAt: proposals.createdAt,
+      kind: proposals.kind,
+      confidence: proposals.confidence,
+      publishStatus: proposals.publishStatus,
+      reviewVersion: proposals.reviewVersion,
+    })
+    .from(proposals)
+    .where(activeProposals(workspaceId, userId))
+  const meetingApprovals = await pendingMeetingApprovals(db, scope)
+  const pausedRuns = await db
+    .select()
+    .from(schema.issueRun)
+    .where(
+      and(
+        eq(schema.issueRun.workspaceId, workspaceId),
+        inArray(schema.issueRun.issueId, visibleIssueIds),
+        eq(schema.issueRun.status, 'waiting_for_input'),
+      ),
+    )
+    .orderBy(desc(schema.issueRun.updatedAt))
+    .limit(100)
+  const failedRuns = await db
+    .select()
+    .from(schema.issueRun)
+    .where(
+      and(
+        eq(schema.issueRun.workspaceId, workspaceId),
+        inArray(schema.issueRun.issueId, visibleIssueIds),
+        eq(schema.issueRun.status, 'failed'),
+      ),
+    )
+    .orderBy(desc(schema.issueRun.finishedAt))
+    .limit(100)
+  const succeededRuns = await db
+    .select()
+    .from(schema.issueRun)
+    .where(
+      and(
+        eq(schema.issueRun.workspaceId, workspaceId),
+        inArray(schema.issueRun.issueId, visibleIssueIds),
+        eq(schema.issueRun.status, 'succeeded'),
+      ),
+    )
+    .orderBy(desc(schema.issueRun.finishedAt))
+    .limit(100)
 
   const approvalRows: ApprovalRow[] = [
     ...connectorApprovalRows.map((row) => ({
@@ -735,43 +861,9 @@ async function computeInboxSourceItems(args: {
     }
   }
 
-  const approvalIssueIds = approvalRows
-    .map((row) => row.issueId)
-    .filter((id): id is string => Boolean(id))
-  const approvalIssues =
-    approvalIssueIds.length === 0
-      ? new Map<string, IssueRow>()
-      : indexById(
-          await db
-            .select()
-            .from(schema.issue)
-            .where(
-              and(
-                eq(schema.issue.workspaceId, workspaceId),
-                inArray(schema.issue.id, approvalIssueIds),
-              ),
-            ),
-        )
-  const [viewerMember] =
-    approvalRows.length === 0
-      ? []
-      : await db
-          .select({ role: schema.member.role })
-          .from(schema.member)
-          .where(
-            and(
-              eq(schema.member.organizationId, workspaceId),
-              eq(schema.member.userId, userId),
-            ),
-          )
-          .limit(1)
-  const viewerCanApprove =
-    viewerMember?.role === 'owner' || viewerMember?.role === 'admin'
   for (const request of approvalRows) {
-    if (!viewerCanApprove) continue
-    const issue = request.issueId
-      ? approvalIssues.get(request.issueId)
-      : undefined
+    if (!manager) continue
+    const issue = request.issueId ? issuesById.get(request.issueId) : undefined
     if (request.issueId && !issue) continue
     if (issue && isTerminalIssue(issue)) continue
     const item = buildApprovalSource(request, issue)
@@ -795,10 +887,10 @@ async function computeInboxSourceItems(args: {
   const automationRunIds = runRefs
     .filter((ref) => ref.kind === 'automation')
     .map((ref) => ref.id)
-  const [issueOwners, automationOwners] = await Promise.all([
+  const issueOwners =
     issueRunIds.length === 0
-      ? Promise.resolve([])
-      : db
+      ? []
+      : await db
           .select({
             id: schema.issueRun.id,
             agentId: schema.issueRun.agentId,
@@ -806,10 +898,11 @@ async function computeInboxSourceItems(args: {
           })
           .from(schema.issueRun)
           .innerJoin(schema.agent, eq(schema.agent.id, schema.issueRun.agentId))
-          .where(inArray(schema.issueRun.id, issueRunIds)),
+          .where(inArray(schema.issueRun.id, issueRunIds))
+  const automationOwners =
     automationRunIds.length === 0
-      ? Promise.resolve([])
-      : db
+      ? []
+      : await db
           .select({
             id: schema.automationRun.id,
             agentId: schema.automationRun.agentId,
@@ -820,8 +913,7 @@ async function computeInboxSourceItems(args: {
             schema.agent,
             eq(schema.agent.id, schema.automationRun.agentId),
           )
-          .where(inArray(schema.automationRun.id, automationRunIds)),
-  ])
+          .where(inArray(schema.automationRun.id, automationRunIds))
   const runOwnerById = new Map(
     [...issueOwners, ...automationOwners].map((run) => [run.id, run]),
   )
@@ -829,16 +921,18 @@ async function computeInboxSourceItems(args: {
   for (const proposal of pendingBrainProposals) {
     const ref = parseBrainWriteBackRunId(proposal.runId)
     const run = ref === null ? undefined : runOwnerById.get(ref.id)
-    const reviewerUserId =
-      proposal.scope.kind === 'user' ? proposal.scope.userId : run?.ownerUserId
-    if (reviewerUserId !== userId) continue
+    const knowledge = proposal.proposalType === 'knowledge'
     sources.push({
       key: `brain_proposal:${proposal.id}`,
       type: 'brain_proposal',
       severity: 'action_required',
       issueId: null,
-      title: `Review knowledge: ${proposal.claim.slice(0, 60)}`,
-      body: proposal.claim,
+      title: knowledge
+        ? `Review knowledge: ${proposal.claim.slice(0, 60)}`
+        : proposal.proposalType === 'decision'
+          ? 'Review a decision from a meeting'
+          : `Review ${proposal.proposalType}`,
+      body: knowledge ? proposal.claim : null,
       issueStatus: null,
       ...actorFromAgentId(run?.agentId ?? null),
       activityAt: proposal.createdAt ?? new Date(),
@@ -847,6 +941,30 @@ async function computeInboxSourceItems(args: {
         run_id: proposal.runId,
         kind: proposal.kind,
         confidence: String(proposal.confidence),
+        proposal_type: proposal.proposalType,
+        publish_status: proposal.publishStatus,
+        review_version: String(proposal.reviewVersion),
+      },
+    })
+  }
+
+  for (const approval of meetingApprovals) {
+    sources.push({
+      key: approval.key,
+      type: 'meeting_approval',
+      severity: 'action_required',
+      issueId: null,
+      title: 'Share meeting notes',
+      body: null,
+      issueStatus: null,
+      actorType: null,
+      actorId: null,
+      activityAt: approval.requestedAt ?? approval.createdAt,
+      details: {
+        approval_id: approval.id,
+        ...(approval.meetingAt === null
+          ? {}
+          : { meeting_at: new Date(approval.meetingAt).toISOString() }),
       },
     })
   }
@@ -892,32 +1010,32 @@ async function computeInboxSourceItems(args: {
     )
   }
 
-  return {
-    sources: sources.sort(
-      (left, right) => right.activityAt.getTime() - left.activityAt.getTime(),
-    ),
-  }
+  return sources.sort(
+    (left, right) => right.activityAt.getTime() - left.activityAt.getTime(),
+  )
 }
 
-async function persistInboxSourceItems(args: {
-  workspaceId: string
-  userId: string
-  sources: SourceItem[]
-  limit?: number
-}): Promise<InboxItem[]> {
-  const db = await getDb(appEnv)
+async function persistInboxSourceItems(
+  scope: InboxScope,
+  sources: SourceItem[],
+) {
+  const { db, workspaceId, userId, itemFilter } = scope
   const now = new Date()
-  const sourceKeys = args.sources.map((source) => source.key)
+  const sourceKeys = sources.map((source) => source.key)
 
-  if (args.sources.length > 0) {
+  // A Calendar backfill can exceed Postgres's 65,535 bind parameters in one
+  // INSERT. Keep the full set of source keys for the archive pass.
+  const batchSize = 1000
+  for (let start = 0; start < sources.length; start += batchSize) {
+    const batch = sources.slice(start, start + batchSize)
     await db
       .insert(schema.inboxItem)
       .values(
-        args.sources.map((source) => ({
+        batch.map((source) => ({
           id: randomUUID(),
-          workspaceId: args.workspaceId,
+          workspaceId,
           recipientType: 'member',
-          recipientId: args.userId,
+          recipientId: userId,
           itemKey: source.key,
           actorType: source.actorType,
           actorId: source.actorId,
@@ -950,26 +1068,25 @@ async function persistInboxSourceItems(args: {
           body: sql`excluded.body`,
           details: sql`excluded.details`,
           read: sql`case when excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.read} end`,
-          archived: sql`case when excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.archived} end`,
+          archived: sql`case when excluded.type = 'meeting_approval' or excluded.activity_at > ${schema.inboxItem.activityAt} then false else ${schema.inboxItem.archived} end`,
           activityAt: sql`greatest(${schema.inboxItem.activityAt}, excluded.activity_at)`,
           updatedAt: now,
         },
+        // Every reconcile resends each pending approval, so an unchanged
+        // card must not cost a row write.
+        setWhere: sql`excluded.activity_at > ${schema.inboxItem.activityAt}
+          or (excluded.type = 'meeting_approval' and ${schema.inboxItem.archived})
+          or (${schema.inboxItem.actorType}, ${schema.inboxItem.actorId}, ${schema.inboxItem.type}, ${schema.inboxItem.severity}, ${schema.inboxItem.issueId}, ${schema.inboxItem.issueStatus}, ${schema.inboxItem.title}, ${schema.inboxItem.body}, ${schema.inboxItem.details})
+            is distinct from (excluded.actor_type, excluded.actor_id, excluded.type, excluded.severity, excluded.issue_id, excluded.issue_status, excluded.title, excluded.body, excluded.details)`,
       })
   }
-
-  const visibleFilter = and(
-    eq(schema.inboxItem.workspaceId, args.workspaceId),
-    eq(schema.inboxItem.recipientType, 'member'),
-    eq(schema.inboxItem.recipientId, args.userId),
-    eq(schema.inboxItem.archived, false),
-  )
 
   const existingWaiting = await db
     .select({ itemKey: schema.inboxItem.itemKey })
     .from(schema.inboxItem)
     .where(
       and(
-        visibleFilter,
+        itemFilter,
         sql`${schema.inboxItem.itemKey} like ${'waiting_for_input:%'}`,
       ),
     )
@@ -1004,74 +1121,151 @@ async function persistInboxSourceItems(args: {
     'brain_proposal:',
   ]
   const staleFilter = and(
-    visibleFilter,
+    itemFilter,
     or(
       ...managedPrefixes.map((prefix) =>
         like(schema.inboxItem.itemKey, `${prefix}%`),
       ),
     ),
-    keepKeys.length > 0
-      ? notInArray(schema.inboxItem.itemKey, keepKeys)
-      : undefined,
+    sql`${schema.inboxItem.itemKey} <> all(${sql.param(keepKeys)}::text[])`,
   )
 
   await db
     .update(schema.inboxItem)
     .set({ archived: true, read: true, updatedAt: now })
     .where(staleFilter)
+  // Active decisions stay visible until publication succeeds. A stale client
+  // or reconciliation pass must not leave a decision card archived.
+  await db
+    .update(schema.inboxItem)
+    .set({ archived: false, updatedAt: now })
+    .where(
+      and(
+        scope.recipientScope,
+        eq(schema.inboxItem.type, 'brain_proposal'),
+        eq(schema.inboxItem.archived, true),
+        inArray(
+          schema.inboxItem.itemKey,
+          db
+            .select({ key: proposalKey })
+            .from(schema.brainWriteProposal)
+            .where(activeMeetingProposals(workspaceId, userId)),
+        ),
+      ),
+    )
+  // Losing the reviewer role only hides a card, so promotion restores it. A
+  // request that is no longer pending retires this recipient's card; claiming
+  // a decision archives every recipient's card at once.
+  await db
+    .update(schema.inboxItem)
+    .set({ archived: true, read: true, updatedAt: now })
+    .where(
+      and(
+        scope.recipientFilter,
+        eq(schema.inboxItem.type, 'meeting_approval'),
+        notInArray(
+          schema.inboxItem.itemKey,
+          db
+            .select({
+              key: meetingCardKey(schema.meetingApproval.id),
+            })
+            .from(schema.meetingApproval)
+            .where(
+              and(
+                eq(schema.meetingApproval.workspaceId, workspaceId),
+                eq(schema.meetingApproval.status, 'pending'),
+              ),
+            ),
+        ),
+      ),
+    )
+}
 
+async function readNewestInboxItems(
+  scope: InboxScope,
+  approvals: boolean,
+  limit: number,
+): Promise<InboxItem[]> {
+  const { db, itemFilter } = scope
+  if (approvals) {
+    const rows = await db
+      .select()
+      .from(schema.inboxItem)
+      .where(and(itemFilter, eq(schema.inboxItem.type, 'meeting_approval')))
+      .orderBy(desc(schema.inboxItem.activityAt), desc(schema.inboxItem.id))
+      .limit(limit)
+    return rows.map(rowToInboxItem)
+  }
   const rows = await db
     .select()
     .from(schema.inboxItem)
-    .where(
-      and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
-      ),
-    )
-    .orderBy(desc(schema.inboxItem.activityAt))
-    .limit(args.limit ?? 100)
-
+    .where(and(itemFilter, ne(schema.inboxItem.type, 'meeting_approval')))
+    .orderBy(desc(schema.inboxItem.activityAt), desc(schema.inboxItem.id))
+    .limit(limit)
   return rows.map(rowToInboxItem)
 }
 
+async function readInboxItems(
+  scope: InboxScope,
+  limit = 100,
+): Promise<InboxItem[]> {
+  // Meeting approvals get their own budget, so a Calendar backfill cannot
+  // push every other notification out of the list.
+  const [approvals, others] = await Promise.all([
+    readNewestInboxItems(scope, true, limit),
+    readNewestInboxItems(scope, false, limit),
+  ])
+  return [...approvals, ...others].sort(
+    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
+  )
+}
+
+/** Reads saved notifications with the recipient's current Team access. */
 export async function computeInboxItems(args: {
   db?: Db
   workspaceId: string
   userId: string
   limit?: number
 }): Promise<InboxItem[]> {
-  const db = args.db ?? (await getDb(appEnv))
-  const rows = await db
-    .select()
-    .from(schema.inboxItem)
-    .where(
-      and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
-      ),
-    )
-    .orderBy(desc(schema.inboxItem.activityAt))
-    .limit(args.limit ?? 100)
-
-  return rows.map(rowToInboxItem)
+  return readInboxItems(await loadInboxScope(args), args.limit)
 }
 
+/** Refreshes issue-backed notifications and returns the visible inbox. */
 export async function reconcileInboxItems(args: {
   workspaceId: string
   userId: string
   limit?: number
 }): Promise<InboxItem[]> {
-  const { sources } = await computeInboxSourceItems(args)
-  return persistInboxSourceItems({
-    workspaceId: args.workspaceId,
-    userId: args.userId,
-    sources,
-    limit: args.limit,
+  const db = await getDb(appEnv)
+  // Archival must see the same Team access as discovery, or a restored
+  // membership can make a hidden, unread card look stale.
+  const refresh = await Result.tryPromise(
+    () =>
+      db.transaction(
+        async (tx) => {
+          const scope = await loadInboxScope({ ...args, db: tx })
+          const sources = await computeInboxSourceItems(scope)
+          await persistInboxSourceItems(scope, sources)
+        },
+        { isolationLevel: 'repeatable read' },
+      ),
+    {
+      retry: {
+        times: 1,
+        delayMs: 0,
+        backoff: 'constant',
+        shouldRetry: ({ cause }) => {
+          const error = cause instanceof DrizzleQueryError ? cause.cause : cause
+          return (
+            error instanceof Error && 'code' in error && error.code === '40001'
+          )
+        },
+      },
+    },
+  )
+  return refresh.match({
+    ok: () => computeInboxItems({ ...args, db }),
+    err: ({ cause }) => Promise.reject(cause),
   })
 }
 
@@ -1095,18 +1289,12 @@ export async function computeInboxUnreadCount(args: {
   workspaceId: string
   userId: string
 }): Promise<number> {
-  const db = await getDb(appEnv)
+  const { db, itemFilter } = await loadInboxScope(args)
   const [row] = await db
-    .select({ count: count() })
+    .select({
+      count: count(),
+    })
     .from(schema.inboxItem)
-    .where(
-      and(
-        eq(schema.inboxItem.workspaceId, args.workspaceId),
-        eq(schema.inboxItem.recipientType, 'member'),
-        eq(schema.inboxItem.recipientId, args.userId),
-        eq(schema.inboxItem.archived, false),
-        eq(schema.inboxItem.read, false),
-      ),
-    )
+    .where(and(itemFilter, eq(schema.inboxItem.read, false)))
   return row?.count ?? 0
 }
