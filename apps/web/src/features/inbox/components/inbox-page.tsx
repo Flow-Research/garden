@@ -42,7 +42,8 @@ import { InboxListHeaderV2 } from './inbox-headers/inbox-header-v2'
 import {
   needsYouCount,
   needsYouSections,
-  type NeedsYouGroup,
+  NEEDS_YOU_GROUPS,
+  NEEDS_YOU_GROUP_LABELS,
   placeOfThread,
   updateThreads,
 } from '@/lib/inbox/sections'
@@ -481,8 +482,34 @@ export function InboxPage() {
   // list is only a fallback until they arrive.
   const countsQuery = useQuery(needsYouCountsOptions(wsId))
   const needsYou = countsQuery.data?.total ?? needsYouCount(allThreads)
-  const groupTotal = (group: NeedsYouGroup, loaded: number) =>
-    Math.max(countsQuery.data?.groups[group] ?? 0, loaded)
+  // A group is truncated when the server counts more than the list loaded,
+  // whatever the Unread only toggle hides. A group with no loaded rows still
+  // shows, so waiting work past the list's limit never reads as none.
+  const loadedByGroup = useMemo(
+    () =>
+      new Map(
+        needsYouSections(allThreads).map((section) => [
+          section.group,
+          section.threads.length,
+        ]),
+      ),
+    [allThreads],
+  )
+  const needsYouGroups = NEEDS_YOU_GROUPS.map((group) => {
+    const loaded = loadedByGroup.get(group) ?? 0
+    return {
+      group,
+      label: NEEDS_YOU_GROUP_LABELS[group],
+      threads:
+        sections.find((section) => section.group === group)?.threads ?? [],
+      loaded,
+      total: Math.max(countsQuery.data?.groups[group] ?? 0, loaded),
+    }
+  }).filter(
+    (group) =>
+      group.threads.length > 0 ||
+      (!view.unreadOnly && group.total > group.loaded),
+  )
 
   const isDesktop = useIsDesktop()
 
@@ -775,7 +802,7 @@ export function InboxPage() {
         </>
       )
     ) : tab === 'needs' ? (
-      sections.length === 0 ? (
+      needsYouGroups.length === 0 ? (
         view.unreadOnly && needsYou > 0 ? (
           <InboxEmptyState
             title="Nothing unread"
@@ -788,22 +815,21 @@ export function InboxPage() {
           />
         )
       ) : (
-        sections.map((section) => {
-          const total = groupTotal(section.group, section.threads.length)
-          return (
-            <ListSection
-              key={section.group}
-              label={`${section.label} · ${total}`}
-            >
-              {section.threads.map(renderRow)}
-              {total > section.threads.length && (
-                <p className="px-3 py-2 text-xs text-muted-foreground">
-                  Showing the {section.threads.length} newest of {total}.
-                </p>
-              )}
-            </ListSection>
-          )
-        })
+        needsYouGroups.map((section) => (
+          <ListSection
+            key={section.group}
+            label={`${section.label} · ${section.total}`}
+          >
+            {section.threads.map(renderRow)}
+            {section.total > section.loaded && (
+              <p className="px-3 py-2 text-xs text-muted-foreground">
+                {section.loaded === 0
+                  ? `${section.total} waiting, older than what the Inbox has loaded.`
+                  : `Showing the ${section.loaded} newest of ${section.total}.`}
+              </p>
+            )}
+          </ListSection>
+        ))
       )
     ) : updates.length === 0 ? (
       <InboxEmptyState

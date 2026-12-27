@@ -9,6 +9,8 @@ export const inboxKeys = {
   all: (wsId: string) => ['inbox', wsId] as const,
   list: (wsId: string) => [...inboxKeys.all(wsId), 'list'] as const,
   needsYou: (wsId: string) => [...inboxKeys.all(wsId), 'needs-you'] as const,
+  decisionSummaries: (wsId: string) =>
+    [...inboxKeys.all(wsId), 'decision-proposal-summaries'] as const,
 }
 
 /**
@@ -92,7 +94,7 @@ export function decisionProposalSummariesOptions(
   enabled: boolean,
 ) {
   return queryOptions({
-    queryKey: [...inboxKeys.all(wsId), 'decision-proposal-summaries'],
+    queryKey: inboxKeys.decisionSummaries(wsId),
     queryFn: ({ signal }) => api.listDecisionProposalSummaries(signal),
     enabled,
     staleTime: INBOX_REFRESH_MS,

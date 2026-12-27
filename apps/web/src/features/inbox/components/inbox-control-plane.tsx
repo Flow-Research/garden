@@ -42,6 +42,7 @@ import {
 } from '@/lib/issues/mutations'
 import {
   decisionProposalOptions,
+  inboxKeys,
   refreshInboxAndCount,
 } from '@/lib/inbox/queries'
 import { useWorkspaceId } from '@garden/app-state/hooks'
@@ -266,6 +267,11 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
     if (proposalId) {
       void queryClient.invalidateQueries({
         queryKey: decisionProposalOptions(item, proposalId).queryKey,
+      })
+      // An edit changes the claim the list row and search show.
+      void queryClient.invalidateQueries({
+        queryKey: inboxKeys.decisionSummaries(item.workspace_id),
+        exact: true,
       })
       void refreshInboxAndCount(queryClient, item.workspace_id)
     }

@@ -681,6 +681,46 @@ describe('Inbox sorted by what needs you', () => {
     expect(screen.getByText('Showing the 1 newest of 139.')).toBeVisible()
   })
 
+  const counts = (groups: Partial<Record<string, number>>) => {
+    const all = {
+      questions: 0,
+      approvals: 0,
+      decisions: 0,
+      work: 0,
+      notes: 0,
+      ...groups,
+    }
+    return {
+      total: Object.values(all).reduce((sum, n) => sum + n, 0),
+      groups: all,
+    }
+  }
+
+  it('shows waiting work the list did not load instead of an empty state', async () => {
+    vi.mocked(api.getNeedsYouCounts).mockResolvedValue(counts({ questions: 1 }))
+    renderInbox([mention])
+    expect(await screen.findByText('Questions for you · 1')).toBeVisible()
+    expect(
+      screen.getByText('1 waiting, older than what the Inbox has loaded.'),
+    ).toBeVisible()
+    expect(screen.queryByText('Nothing needs you right now')).toBeNull()
+  })
+
+  it('does not call a fully loaded group truncated under Unread only', async () => {
+    const readDecision = inboxItem({
+      ...decision,
+      id: 'brain_proposal:proposal-2',
+      read: true,
+      details: { proposal_id: 'proposal-2', proposal_type: 'decision' },
+    })
+    vi.mocked(api.getNeedsYouCounts).mockResolvedValue(counts({ decisions: 2 }))
+    renderInbox([decision, readDecision])
+    expect(await screen.findByText('Decisions to check · 2')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Unread only' }))
+    expect(screen.getByText('Decisions to check · 2')).toBeVisible()
+    expect(screen.queryByText(/Showing the/)).toBeNull()
+  })
+
   it('says nothing needs you when only updates are waiting', () => {
     renderInbox([mention])
     expect(screen.getByText('Nothing needs you right now')).toBeVisible()
@@ -737,17 +777,15 @@ describe('Inbox sorted by what needs you', () => {
 
   it('offers Start Email and email wording only on the Email tab', async () => {
     // The empty right-hand pane exists only at desktop width.
-    const matchMedia = vi
-      .spyOn(window, 'matchMedia')
-      .mockImplementation(
-        (query) =>
-          ({
-            matches: query === '(min-width: 1024px)',
-            media: query,
-            addEventListener: () => undefined,
-            removeEventListener: () => undefined,
-          }) as Partial<MediaQueryList> as MediaQueryList,
-      )
+    const matchMedia = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches: query === '(min-width: 1024px)',
+          media: query,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }) as Partial<MediaQueryList> as MediaQueryList,
+    )
     renderInbox([question, mention])
     expect(screen.queryByRole('button', { name: '+ Start Email' })).toBeNull()
     expect(
