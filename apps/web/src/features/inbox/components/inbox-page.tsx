@@ -11,6 +11,7 @@ import {
   inboxKeys,
   inboxListOptions,
   meetingApprovalOptions,
+  meetingApprovalSummariesOptions,
   groupInboxItems,
   type InboxThread,
 } from '@/lib/inbox/queries'
@@ -398,6 +399,19 @@ export function InboxPage() {
   const queryItems = inboxQuery.data ?? NO_INBOX_ITEMS
   const gmailQuery = useQuery(gmailListOptions(wsId, gmailView))
   const allThreads = useMemo(() => groupInboxItems(queryItems), [queryItems])
+  const summariesQuery = useQuery(
+    meetingApprovalSummariesOptions(
+      wsId,
+      queryItems.some((item) => item.type === 'meeting_approval'),
+    ),
+  )
+  const meetingSummaries = useMemo(
+    () =>
+      new Map(
+        (summariesQuery.data ?? []).map((summary) => [summary.id, summary]),
+      ),
+    [summariesQuery.data],
+  )
 
   const { getActorName } = useActorName()
 
@@ -409,6 +423,7 @@ export function InboxPage() {
       const haystack = thread.items
         .flatMap((item) => [
           item.title,
+          meetingSummaries.get(item.details?.approval_id ?? '')?.title ?? '',
           item.body ?? '',
           typeLabels[item.type] ?? '',
           getActorName(
@@ -420,7 +435,7 @@ export function InboxPage() {
         .toLowerCase()
       return haystack.includes(query)
     })
-  }, [allThreads, search, unreadsOnly, getActorName])
+  }, [allThreads, search, unreadsOnly, getActorName, meetingSummaries])
 
   const isDesktop = useIsDesktop()
 
@@ -681,6 +696,9 @@ export function InboxPage() {
             key={thread.id}
             item={thread.summary}
             eventCount={thread.items.length}
+            meetingSummary={meetingSummaries.get(
+              thread.summary.details?.approval_id ?? '',
+            )}
             isSelected={thread.id === selectedThread?.id}
             onPreload={() => {
               const item = thread.summary

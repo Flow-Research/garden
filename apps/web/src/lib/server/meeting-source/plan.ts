@@ -268,3 +268,31 @@ export function planMeeting(
   }
   return { kind: 'meeting', ...meeting }
 }
+
+const ATTENDEES_PREFIX = 'Attendees: '
+const EXTERNAL_COUNT = /^\+ (\d+) external guests?$/
+
+/**
+ * Reads back the attendee line `planMeeting` writes into a Meeting body.
+ * Returns null when the body has none, which `planMeeting` does when the guest
+ * list is incomplete or hidden, so callers never guess a number.
+ */
+export function meetingPeople(
+  body: string | undefined,
+): { count: number; names: string[] } | null {
+  const line = body
+    ?.split('\n')
+    .find((value) => value.startsWith(ATTENDEES_PREFIX))
+  if (line === undefined) return null
+  const names: string[] = []
+  let count = 0
+  for (const entry of line.slice(ATTENDEES_PREFIX.length).split(', ')) {
+    const external = EXTERNAL_COUNT.exec(entry)
+    if (external) count += Number(external[1])
+    else if (entry) {
+      names.push(entry.replace(/ \(external\)$/, ''))
+      count += 1
+    }
+  }
+  return { count, names }
+}
