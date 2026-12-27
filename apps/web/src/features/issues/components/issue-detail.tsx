@@ -193,6 +193,7 @@ export function IssueDetail({
     agents,
     currentMemberRole,
     canAssignOthers,
+    retryAssignRights,
     getActorName,
     uploadWithToast,
     issue,
@@ -263,30 +264,10 @@ export function IssueDetail({
   const [parentPickerOpen, setParentPickerOpen] = useState(false)
   const [childPickerOpen, setChildPickerOpen] = useState(false)
   const [createIssueOpen, setCreateIssueOpen] = useState(false)
-  const [createIssueData, setCreateIssueData] = useState<Record<
-    string,
-    unknown
-  > | null>(null)
-  /**
-   * A sub-task starts on its parent's Team. Before, the form sent no Team, so
-   * a sub-task of a private Team issue was visible to the whole workspace.
-   */
   const openCreateSubIssue = () => {
-    if (!issue) return
-    setCreateIssueData({
-      parent_issue_id: issue.id,
-      parent_issue_identifier: issue.identifier,
-      ...(issue.team_id ? { team_id: issue.team_id } : {}),
-      ...(issue.team_id && !canAssignOthers
-        ? { lock_assignee_user_id: user?.id }
-        : {}),
-    })
+    retryAssignRights()
     setCreateIssueOpen(true)
   }
-  const closeCreateIssue = useCallback(() => {
-    setCreateIssueOpen(false)
-    setCreateIssueData(null)
-  }, [])
 
   const {
     timeline,
@@ -1151,8 +1132,21 @@ export function IssueDetail({
           )}
         </div>
       ) : null}
-      {createIssueOpen ? (
-        <CreateIssueModal onClose={closeCreateIssue} data={createIssueData} />
+      {createIssueOpen && issue ? (
+        // An issue without a Team is visible to the whole workspace, so a
+        // sub-task starts on its parent's Team. The assignee lock is read on
+        // every render because the role and Team can load after the form opens.
+        <CreateIssueModal
+          onClose={() => setCreateIssueOpen(false)}
+          data={{
+            parent_issue_id: issue.id,
+            parent_issue_identifier: issue.identifier,
+            ...(issue.team_id ? { team_id: issue.team_id } : {}),
+            ...(issue.team_id && !canAssignOthers
+              ? { lock_assignee_user_id: user?.id }
+              : {}),
+          }}
+        />
       ) : null}
     </BoneyardSkeleton>
   )

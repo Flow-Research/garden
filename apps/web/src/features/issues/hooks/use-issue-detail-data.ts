@@ -35,7 +35,8 @@ export function useIssueDetailData(issueId: string) {
   const userId = useAuthStore((state) => state.user?.id)
   const workspace = useWorkspaceStore((state) => state.workspace)
   const wsId = useWorkspaceId()
-  const { data: members = [] } = useQuery(memberListOptions(wsId))
+  const membersQuery = useQuery(memberListOptions(wsId))
+  const members = membersQuery.data ?? []
   const { data: agents = [] } = useQuery(agentListOptions(wsId))
   const currentMemberRole = members.find(
     (member) => member.user_id === user?.id,
@@ -73,12 +74,18 @@ export function useIssueDetailData(issueId: string) {
   const isManager =
     currentMemberRole === 'owner' || currentMemberRole === 'admin'
   const teamId = issue?.team_id ?? ''
-  const { data: team } = useQuery({
+  const teamQuery = useQuery({
     ...teamDetailOptions(wsId, teamId),
     enabled: !!teamId && !isManager,
   })
+  const team = teamQuery.data
   const canAssignOthers =
     isManager || (team?.id === teamId && team.owner_user_id === userId)
+  /** Reloads the role and Team if they failed, so a manager is not left locked. */
+  const retryAssignRights = () => {
+    if (membersQuery.isError) void membersQuery.refetch()
+    if (teamQuery.isError) void teamQuery.refetch()
+  }
 
   // Once per issue opened. Depending on the issue object as well rewrote the
   // persisted recent-visits list on every update to the issue.
@@ -116,6 +123,7 @@ export function useIssueDetailData(issueId: string) {
     agents,
     currentMemberRole,
     canAssignOthers,
+    retryAssignRights,
     getActorName,
     uploadWithToast,
     issue,

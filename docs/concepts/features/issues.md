@@ -140,6 +140,8 @@ assignee, project, parent task, creation details, and debug usage information.
 sub-task holds work taken from the parent, and an issue without a Team is
 visible to the whole workspace. A normal Team member can only assign it to
 themselves, as on a [Team page](teams.md#team-members-work-the-whole-team-board).
+The form locks the assignee until the person's role and the Team have loaded, and
+unlocks by itself if they may assign others.
 
 **Activity** shows work-product cards, then system activity such as status
 changes and run failures. Each agent reply also appears there as one

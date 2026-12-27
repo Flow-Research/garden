@@ -10,6 +10,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Issue, TimelineEntry } from '@garden/core/types'
 import { WorkspaceIdProvider } from '@garden/app-state/hooks'
+import { teamKeys } from '@/features/teams/queries'
 import type {
   MockContentEditorHandle,
   MockEditorProps,
@@ -1118,9 +1119,21 @@ describe('IssueDetail new sub-task', () => {
     expect(mockApiObj.getTeam).not.toHaveBeenCalled()
   })
 
+  /** What the open form currently holds. */
+  const formData = () =>
+    JSON.parse(
+      screen.getByTestId('create-issue-data').textContent ?? '',
+    ) as Record<string, unknown>
+
   it('locks a normal Team member to assigning themselves', async () => {
     memberRole.value = 'member'
-    renderIssueDetail()
+    const { queryClient } = renderIssueDetail()
+    // The form is also locked while the Team loads, so wait for the Team.
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(teamKeys.detail('ws-1', 'team-1')),
+      ).toMatchObject({ owner_user_id: 'user-2' }),
+    )
 
     expect(await openSubTask()).toMatchObject({
       team_id: 'team-1',
@@ -1128,20 +1141,44 @@ describe('IssueDetail new sub-task', () => {
     })
   })
 
-  it('lets the Team owner assign others', async () => {
+  it('unlocks the open form once the Team shows the user owns it', async () => {
     memberRole.value = 'member'
+    let resolveTeam: (team: unknown) => void = () => {}
+    mockApiObj.getTeam.mockReturnValue(
+      new Promise((resolve) => {
+        resolveTeam = resolve
+      }),
+    )
+    renderIssueDetail()
+
+    expect(await openSubTask()).toHaveProperty('lock_assignee_user_id')
+    resolveTeam({ id: 'team-1', owner_user_id: 'user-1' })
+
+    await waitFor(() =>
+      expect(formData()).not.toHaveProperty('lock_assignee_user_id'),
+    )
+    expect(formData().team_id).toBe('team-1')
+  })
+
+  it('loads the Team again when it failed before the form opened', async () => {
+    memberRole.value = 'member'
+    mockApiObj.getTeam.mockRejectedValueOnce(new Error('offline'))
     mockApiObj.getTeam.mockResolvedValue({
       id: 'team-1',
       owner_user_id: 'user-1',
     })
-    renderIssueDetail()
+    const { queryClient } = renderIssueDetail()
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(teamKeys.detail('ws-1', 'team-1'))?.status,
+      ).toBe('error'),
+    )
 
-    // The form stays locked until the Team has loaded, so open it again.
-    await waitFor(async () => {
-      const data = await openSubTask()
-      expect(data.team_id).toBe('team-1')
-      expect(data).not.toHaveProperty('lock_assignee_user_id')
-    })
+    await openSubTask()
+
+    await waitFor(() =>
+      expect(formData()).not.toHaveProperty('lock_assignee_user_id'),
+    )
   })
 })
 

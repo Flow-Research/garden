@@ -106,6 +106,7 @@ export function CreateIssueModal({
   const [pickedTeamId, setPickedTeamId] = useState<string | undefined>(
     undefined,
   )
+  // The lock can lift while the form is open, so it stays out of state.
   const lockedAssigneeUserId =
     typeof data?.lock_assignee_user_id === 'string'
       ? data.lock_assignee_user_id
@@ -128,9 +129,9 @@ export function CreateIssueModal({
   // unassigned and lists only the Team's members.
   const [assigneeType, setAssigneeType] = useState<
     IssueAssigneeType | undefined
-  >(lockedAssigneeUserId ? 'member' : teamId ? undefined : draft.assigneeType)
+  >(teamId ? undefined : draft.assigneeType)
   const [assigneeId, setAssigneeId] = useState<string | undefined>(
-    lockedAssigneeUserId ?? (teamId ? undefined : draft.assigneeId),
+    teamId ? undefined : draft.assigneeId,
   )
   const [dueDate, setDueDate] = useState<string | null>(draft.dueDate)
   const [projectId, setProjectId] = useState<string | undefined>(
