@@ -194,14 +194,19 @@ describe('createIssue Team rules (integration)', () => {
       teamId: null,
       requireParentTeam: true,
     })
-    await vi.waitFor(async () => {
-      const { rows } = await testDb.pool.query(
-        `select 1 from pg_stat_activity where wait_event_type = 'Lock'`,
-      )
-      expect(rows).toHaveLength(1)
-    })
-    await mover.query('commit')
-    mover.release()
+    await vi
+      .waitFor(async () => {
+        const { rows } = await testDb.pool.query(
+          `select 1 from pg_stat_activity where wait_event_type = 'Lock'`,
+        )
+        expect(rows).toHaveLength(1)
+      })
+      .then(() => mover.query('commit'))
+      .finally(async () => {
+        // Closing the connection also rolls back a move that did not commit.
+        mover.release(true)
+        await creating
+      })
 
     const result = await creating
     expect(result.isErr() && result.error.code).toBe('validation_failed')
