@@ -49,6 +49,7 @@ function grade(status: IssueRunStatus) {
   const run: GardenIssueRunResponse['run'] = {
     id: runId,
     issue_id: issueId,
+    agent_id: configuration.agentId,
     workspace_id: workspaceId,
     status,
     usage: null,
