@@ -11,7 +11,7 @@ import {
   issueUsageOptions,
 } from '@/lib/issues/queries'
 import { memberListOptions, agentListOptions } from '@/lib/workspace/queries'
-import { teamDetailOptions } from '@/features/teams/queries'
+import { useTeamAssignRights } from '@/features/teams/use-team-assign-rights'
 import { useRecentIssuesStore } from '@garden/app-state/issues/stores/recent-issues-store'
 import { useIssueTimeline } from './use-issue-timeline'
 import { useIssueReactions } from './use-issue-reactions'
@@ -35,12 +35,8 @@ export function useIssueDetailData(issueId: string) {
   const userId = useAuthStore((state) => state.user?.id)
   const workspace = useWorkspaceStore((state) => state.workspace)
   const wsId = useWorkspaceId()
-  const membersQuery = useQuery(memberListOptions(wsId))
-  const members = membersQuery.data ?? []
+  const { data: members = [] } = useQuery(memberListOptions(wsId))
   const { data: agents = [] } = useQuery(agentListOptions(wsId))
-  const currentMemberRole = members.find(
-    (member) => member.user_id === user?.id,
-  )?.role
   const { getActorName } = useActorName()
   const { uploadWithToast } = useAttachmentUpload()
 
@@ -68,24 +64,7 @@ export function useIssueDetailData(issueId: string) {
   const retryIssue = () => void issueQuery.refetch()
   const retryingIssue = issueQuery.isFetching
 
-  // Who may assign a Team issue to someone else: workspace managers and the
-  // Team owner. The server enforces the same rule. Until the Team has loaded,
-  // a normal member is treated as unable to.
-  const isManager =
-    currentMemberRole === 'owner' || currentMemberRole === 'admin'
-  const teamId = issue?.team_id ?? ''
-  const teamQuery = useQuery({
-    ...teamDetailOptions(wsId, teamId),
-    enabled: !!teamId && !isManager,
-  })
-  const team = teamQuery.data
-  const canAssignOthers =
-    isManager || (team?.id === teamId && team.owner_user_id === userId)
-  /** Reloads the role and Team if they failed, so a manager is not left locked. */
-  const retryAssignRights = () => {
-    if (membersQuery.isError) void membersQuery.refetch()
-    if (teamQuery.isError) void teamQuery.refetch()
-  }
+  const assignRights = useTeamAssignRights(issue?.team_id)
 
   // Once per issue opened. Depending on the issue object as well rewrote the
   // persisted recent-visits list on every update to the issue.
@@ -121,8 +100,7 @@ export function useIssueDetailData(issueId: string) {
     wsId,
     members,
     agents,
-    canAssignOthers,
-    retryAssignRights,
+    assignRights,
     getActorName,
     uploadWithToast,
     issue,

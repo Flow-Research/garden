@@ -33,30 +33,21 @@ import { PriorityIcon } from './priority-icon'
 import { StatusIcon } from './status-icon'
 import { dueDateInDays } from '@/lib/issues/due-date'
 
-/**
- * Assignees the server accepts from this user. On a Team issue, a normal Team
- * member can only pick themselves and cannot clear the assignee.
- */
+/** Loads the assignee choices only while the submenu is open. */
 function AssigneeMenuItems({
   issue,
-  currentUserId,
-  canAssignOthers,
   onUpdate,
 }: {
   issue: Issue
-  currentUserId: string | undefined
-  canAssignOthers: boolean
   onUpdate: (updates: Partial<UpdateIssueRequest>) => void
 }) {
-  const { memberOptions, agentOptions } = useAssigneeOptions(issue.team_id)
-  const selfOnly = Boolean(issue.team_id) && !canAssignOthers
-  const members = selfOnly
-    ? memberOptions.filter((member) => member.user_id === currentUserId)
-    : memberOptions
-  const agents = selfOnly ? [] : agentOptions.filter((agent) => agent.allowed)
+  const { memberOptions, agentOptions, canUnassign } = useAssigneeOptions(
+    issue.team_id,
+  )
+  const agents = agentOptions.filter((agent) => agent.allowed)
   return (
     <>
-      {selfOnly ? null : (
+      {canUnassign && (
         <DropdownMenuItem
           onClick={() => onUpdate({ assignee_type: null, assignee_id: null })}
         >
@@ -67,7 +58,7 @@ function AssigneeMenuItems({
           )}
         </DropdownMenuItem>
       )}
-      {members.map((member) => (
+      {memberOptions.map((member) => (
         <DropdownMenuItem
           key={member.user_id}
           onClick={() =>
@@ -104,8 +95,6 @@ function AssigneeMenuItems({
 /** The issue header's "…" menu: quick property edits and issue actions. */
 export function IssueActionsMenu({
   issue,
-  currentUserId,
-  canAssignOthers,
   onUpdate,
   onOpenChat,
   openChatPending,
@@ -116,9 +105,6 @@ export function IssueActionsMenu({
   onDelete,
 }: {
   issue: Issue
-  currentUserId: string | undefined
-  /** Whether the user may assign a Team issue to someone else. */
-  canAssignOthers: boolean
   onUpdate: (updates: Partial<UpdateIssueRequest>) => void
   onOpenChat: () => void
   openChatPending: boolean
@@ -199,12 +185,7 @@ export function IssueActionsMenu({
             Assignee
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent>
-            <AssigneeMenuItems
-              issue={issue}
-              currentUserId={currentUserId}
-              canAssignOthers={canAssignOthers}
-              onUpdate={onUpdate}
-            />
+            <AssigneeMenuItems issue={issue} onUpdate={onUpdate} />
           </DropdownMenuSubContent>
         </DropdownMenuSub>
 

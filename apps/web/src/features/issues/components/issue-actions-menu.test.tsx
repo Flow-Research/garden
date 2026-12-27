@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   listMembers: vi.fn(),
   listAgents: vi.fn(),
   listTeamMembers: vi.fn(),
+  getTeam: vi.fn(),
 }))
 
 vi.mock('@/lib/workspace/queries', () => ({
@@ -26,6 +27,10 @@ vi.mock('@/lib/workspace/queries', () => ({
   }),
 }))
 vi.mock('@/features/teams/queries', () => ({
+  teamDetailOptions: (_wsId: string, teamId: string) => ({
+    queryKey: ['team', teamId],
+    queryFn: () => api.getTeam(teamId),
+  }),
   teamMemberListOptions: (_wsId: string, teamId: string) => ({
     queryKey: ['team-members', teamId],
     queryFn: () => api.listTeamMembers(teamId),
@@ -51,8 +56,12 @@ const TEAM_MEMBERS = [
 /** Opens the Assignee submenu and returns its choices once they load. */
 async function assigneeChoices(args: {
   teamId: string | null
-  canAssignOthers: boolean
+  canManage: boolean
 }) {
+  api.getTeam.mockResolvedValue({
+    id: args.teamId,
+    can_manage: args.canManage,
+  })
   const issue = {
     id: 'issue-1',
     status: 'todo',
@@ -66,8 +75,6 @@ async function assigneeChoices(args: {
       <WorkspaceIdProvider wsId="ws-1">
         <IssueActionsMenu
           issue={issue}
-          currentUserId="user-1"
-          canAssignOthers={args.canAssignOthers}
           onUpdate={vi.fn()}
           onOpenChat={vi.fn()}
           openChatPending={false}
@@ -101,19 +108,21 @@ describe('IssueActionsMenu assignees', () => {
 
   it('offers a normal Team member only themselves', async () => {
     expect(
-      await assigneeChoices({ teamId: 'team-1', canAssignOthers: false }),
+      await assigneeChoices({ teamId: 'team-1', canManage: false }),
     ).toEqual(['Ada'])
   })
 
   it('offers the whole Team, and nobody outside it, to those who may assign others', async () => {
     expect(
-      await assigneeChoices({ teamId: 'team-1', canAssignOthers: true }),
+      await assigneeChoices({ teamId: 'team-1', canManage: true }),
     ).toEqual(['Unassigned', 'Ada', 'Bob', 'Team Agent'])
   })
 
   it('offers the workspace on an issue without a Team', async () => {
-    expect(
-      await assigneeChoices({ teamId: null, canAssignOthers: false }),
-    ).toEqual(['Unassigned', 'Ada', 'Outsider'])
+    expect(await assigneeChoices({ teamId: null, canManage: false })).toEqual([
+      'Unassigned',
+      'Ada',
+      'Outsider',
+    ])
   })
 })

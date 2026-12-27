@@ -70,8 +70,6 @@ vi.mock('@/lib/workspace/hooks', () => ({
   }),
 }))
 
-const memberRole = vi.hoisted(() => ({ value: 'admin' }))
-
 // Mock workspace queries
 vi.mock('@/lib/workspace/queries', () => ({
   memberListOptions: () => ({
@@ -82,7 +80,7 @@ vi.mock('@/lib/workspace/queries', () => ({
           user_id: 'user-1',
           name: 'Test User',
           email: 'test@test.com',
-          role: memberRole.value,
+          role: 'admin',
         },
       ]),
   }),
@@ -1069,6 +1067,12 @@ describe('IssueDetail (shared)', () => {
 describe('IssueDetail new sub-task', () => {
   const teamIssue = { ...mockIssue, team_id: 'team-1' }
 
+  /** What the open form currently holds. */
+  const formData = () =>
+    JSON.parse(
+      screen.getByTestId('create-issue-data').textContent ?? '',
+    ) as Record<string, unknown>
+
   /** Opens the create form from a button and returns what it was given. */
   async function openSubTask(button = /^New Sub-task/) {
     fireEvent.click(await screen.findByRole('button', { name: button }))
@@ -1079,11 +1083,10 @@ describe('IssueDetail new sub-task', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     navigationSearch.value = ''
-    memberRole.value = 'admin'
     mockApiObj.getIssue.mockResolvedValue(teamIssue)
     mockApiObj.getTeam.mockResolvedValue({
       id: 'team-1',
-      owner_user_id: 'user-2',
+      can_manage: true,
     })
     mockApiObj.listTimeline.mockResolvedValue(mockTimeline)
     mockApiObj.listIssueReactions.mockResolvedValue([])
@@ -1100,11 +1103,14 @@ describe('IssueDetail new sub-task', () => {
       renderIssueDetail()
       await screen.findByRole('button', { name: 'Add sub-issue' })
 
-      expect(await openSubTask(button)).toEqual({
-        parent_issue_id: 'issue-1',
-        parent_issue_identifier: 'TES-1',
-        team_id: 'team-1',
-      })
+      await openSubTask(button)
+      await waitFor(() =>
+        expect(formData()).toEqual({
+          parent_issue_id: 'issue-1',
+          parent_issue_identifier: 'TES-1',
+          team_id: 'team-1',
+        }),
+      )
     },
   )
 
@@ -1119,20 +1125,14 @@ describe('IssueDetail new sub-task', () => {
     expect(mockApiObj.getTeam).not.toHaveBeenCalled()
   })
 
-  /** What the open form currently holds. */
-  const formData = () =>
-    JSON.parse(
-      screen.getByTestId('create-issue-data').textContent ?? '',
-    ) as Record<string, unknown>
-
   it('locks a normal Team member to assigning themselves', async () => {
-    memberRole.value = 'member'
+    mockApiObj.getTeam.mockResolvedValue({ id: 'team-1', can_manage: false })
     const { queryClient } = renderIssueDetail()
     // The form is also locked while the Team loads, so wait for the Team.
     await waitFor(() =>
       expect(
         queryClient.getQueryData(teamKeys.detail('ws-1', 'team-1')),
-      ).toMatchObject({ owner_user_id: 'user-2' }),
+      ).toMatchObject({ can_manage: false }),
     )
 
     expect(await openSubTask()).toMatchObject({
@@ -1141,8 +1141,7 @@ describe('IssueDetail new sub-task', () => {
     })
   })
 
-  it('unlocks the open form once the Team shows the user owns it', async () => {
-    memberRole.value = 'member'
+  it('unlocks the open form once the Team shows the user can manage it', async () => {
     let resolveTeam: (team: unknown) => void = () => {}
     mockApiObj.getTeam.mockReturnValue(
       new Promise((resolve) => {
@@ -1152,7 +1151,7 @@ describe('IssueDetail new sub-task', () => {
     renderIssueDetail()
 
     expect(await openSubTask()).toHaveProperty('lock_assignee_user_id')
-    resolveTeam({ id: 'team-1', owner_user_id: 'user-1' })
+    resolveTeam({ id: 'team-1', can_manage: true })
 
     await waitFor(() =>
       expect(formData()).not.toHaveProperty('lock_assignee_user_id'),
@@ -1161,12 +1160,7 @@ describe('IssueDetail new sub-task', () => {
   })
 
   it('loads the Team again when it failed before the form opened', async () => {
-    memberRole.value = 'member'
     mockApiObj.getTeam.mockRejectedValueOnce(new Error('offline'))
-    mockApiObj.getTeam.mockResolvedValue({
-      id: 'team-1',
-      owner_user_id: 'user-1',
-    })
     const { queryClient } = renderIssueDetail()
     await waitFor(() =>
       expect(

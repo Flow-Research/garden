@@ -15,6 +15,7 @@ import {
   memberListOptions,
 } from '@/lib/workspace/queries'
 import { teamMemberListOptions } from '@/features/teams/queries'
+import { useTeamAssignRights } from '@/features/teams/use-team-assign-rights'
 import { ActorAvatar } from '../../../common/actor-avatar'
 import {
   PickerEmpty,
@@ -54,13 +55,15 @@ interface AssigneeAgentOption {
 }
 
 /**
- * Who an issue can be assigned to. A Team issue offers only that Team's
- * members and active agents, because the API rejects anyone else.
+ * The assignees the API accepts from this user. A Team issue offers that Team's
+ * members and active agents, or only the user themselves, with no way to clear
+ * the assignee, when they may not assign others.
  */
 export function useAssigneeOptions(teamId: string | null) {
   const workspaceId = useWorkspaceId()
   const user = useAuthStore((state) => state.user)
   const teamScoped = Boolean(teamId)
+  const { canAssignOthers } = useTeamAssignRights(teamId)
 
   // Workspace-wide sources stay disabled for Team-scoped pickers: the Team
   // member list is the only valid assignee set there.
@@ -126,7 +129,16 @@ export function useAssigneeOptions(teamId: string | null) {
     [memberRole, teamMembers, teamScoped, user?.id, workspaceAgents],
   )
 
-  return { memberOptions, agentOptions }
+  if (teamScoped && !canAssignOthers) {
+    return {
+      memberOptions: memberOptions.filter(
+        (member) => member.user_id === user?.id,
+      ),
+      agentOptions: [],
+      canUnassign: false,
+    }
+  }
+  return { memberOptions, agentOptions, canUnassign: true }
 }
 
 /** Member and agent picker ranked by recent assignment frequency. */
@@ -151,8 +163,7 @@ export function AssigneePicker({
   align?: 'start' | 'center' | 'end'
   /**
    * Team scope for the assignee list. When set, only that Team's members are
-   * offered (the API rejects non-member assignees). Team issues may be
-   * unassigned, so "Unassigned" stays available.
+   * offered (the API rejects non-member assignees).
    */
   teamId?: string | null
 }) {
@@ -161,7 +172,8 @@ export function AssigneePicker({
   const workspaceId = useWorkspaceId()
   const { getActorName } = useActorName()
   const teamScoped = Boolean(teamId)
-  const { memberOptions, agentOptions } = useAssigneeOptions(teamId)
+  const { memberOptions, agentOptions, canUnassign } =
+    useAssigneeOptions(teamId)
 
   const { data: frequencies = [] } = useQuery(
     assigneeFrequencyOptions(workspaceId),
@@ -237,7 +249,7 @@ export function AssigneePicker({
         ))
       }
     >
-      {!normalizedQuery ? (
+      {canUnassign && !normalizedQuery ? (
         <PickerItem selected={!assigneeId} onClick={() => choose(null)}>
           <UserMinus className="size-3.5 text-muted-foreground" />
           <span className="text-muted-foreground">Unassigned</span>

@@ -140,10 +140,10 @@ assignee, project, parent task, creation details, and debug usage information.
 sub-task holds work taken from the parent, and an issue without a Team is
 visible to the whole workspace. A normal Team member can only assign it to
 themselves, as on a [Team page](teams.md#team-members-work-the-whole-team-board).
-The form locks the assignee until the person's role and the Team have loaded, and
-unlocks by itself if they may assign others. The actions menu follows the same
-rule: on a Team issue it offers a normal member only themselves, and offers the
-Team's people and active agents to anyone who may assign others.
+The form locks the assignee until the Team has loaded, and unlocks by itself if
+the person may assign others. The issue page and the board cards follow the same
+rule: a normal member is offered only themselves, and anyone who may assign
+others is offered the Team's people and active agents.
 
 A sub-task of a Team issue must be on that Team, and the person must be able to
 view the parent. `POST /api/issues` puts the sub-task on the parent's Team when

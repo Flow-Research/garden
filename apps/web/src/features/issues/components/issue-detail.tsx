@@ -196,8 +196,7 @@ export function IssueDetail({
     workspace,
     members,
     agents,
-    canAssignOthers,
-    retryAssignRights,
+    assignRights,
     getActorName,
     uploadWithToast,
     issue,
@@ -269,7 +268,7 @@ export function IssueDetail({
   const [childPickerOpen, setChildPickerOpen] = useState(false)
   const [createIssueOpen, setCreateIssueOpen] = useState(false)
   const openCreateSubIssue = () => {
-    retryAssignRights()
+    assignRights.retryIfFailed()
     setCreateIssueOpen(true)
   }
 
@@ -522,8 +521,6 @@ export function IssueDetail({
                 </Button>
                 <IssueActionsMenu
                   issue={issue}
-                  currentUserId={user?.id}
-                  canAssignOthers={canAssignOthers}
                   onUpdate={handleUpdateField}
                   onOpenChat={handleOpenChat}
                   openChatPending={openChatPending}
@@ -1139,14 +1136,14 @@ export function IssueDetail({
       {createIssueOpen && issue ? (
         // An issue without a Team is visible to the whole workspace, so a
         // sub-task starts on its parent's Team. The assignee lock is read on
-        // every render because the role and Team can load after the form opens.
+        // every render because the Team can load after the form opens.
         <CreateIssueModal
           onClose={() => setCreateIssueOpen(false)}
           data={{
             parent_issue_id: issue.id,
             parent_issue_identifier: issue.identifier,
             ...(issue.team_id ? { team_id: issue.team_id } : {}),
-            ...(issue.team_id && !canAssignOthers
+            ...(issue.team_id && !assignRights.canAssignOthers
               ? { lock_assignee_user_id: user?.id }
               : {}),
           }}
