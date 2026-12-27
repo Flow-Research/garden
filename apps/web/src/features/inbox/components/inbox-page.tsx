@@ -8,12 +8,12 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import {
-  inboxKeys,
   inboxListOptions,
   meetingApprovalOptions,
   meetingApprovalSummariesOptions,
   decisionProposalSummariesOptions,
   needsYouCountsOptions,
+  refreshInboxAndCount,
   groupInboxItems,
   type InboxThread,
 } from '@/lib/inbox/queries'
@@ -53,6 +53,7 @@ import {
   type InboxView,
 } from '../inbox-view'
 import { InboxFooter } from './inbox-footer'
+import { InboxComposeDialog } from './inbox-compose-dialog'
 import { GmailDetail, GmailErrorState, GmailListItem } from './gmail-views'
 import { InboxNotificationDetailV2 } from './inbox-details/inbox-notification-detail'
 
@@ -565,12 +566,19 @@ export function InboxPage() {
     if (!open) setEditingDraftId(null)
   }
 
-  const footer = (
-    <InboxFooter
-      composeOpen={composeOpen}
-      onComposeOpenChange={handleComposeOpenChange}
+  // Starting an email belongs to the Email tab. The composer stays mounted so
+  // a draft survives a tab switch.
+  const footer =
+    gmailView !== null ? (
+      <div className="bg-background/30 px-3 py-2">
+        <InboxFooter onNewEmail={() => openComposer(null)} />
+      </div>
+    ) : null
+  const composer = (
+    <InboxComposeDialog
+      open={composeOpen}
+      onOpenChange={handleComposeOpenChange}
       draftId={editingDraftId}
-      onNewEmail={() => openComposer(null)}
     />
   )
 
@@ -581,10 +589,7 @@ export function InboxPage() {
     mutationFn: ({ issueId, content }: { issueId: string; content: string }) =>
       api.createComment(issueId, content),
     onSuccess: (_comment, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: inboxKeys.list(wsId),
-        exact: true,
-      })
+      void refreshInboxAndCount(queryClient, wsId)
       queryClient.invalidateQueries({
         queryKey: issueKeys.detail(wsId, variables.issueId),
         exact: true,
@@ -846,8 +851,8 @@ export function InboxPage() {
     ) : (
       <div className="flex min-h-[calc(100dvh-120px)] w-full items-center justify-center">
         <InboxEmptyState
-          title="No messages"
-          body="Once any new message is sent it'll be documented"
+          title="Nothing open"
+          body="Pick something from the list to see it here"
           icon={
             <div className="bg-muted size-20 flex items-center justify-center rounded-full text-muted-foreground shrink-0">
               <MailOpen strokeWidth={0.5} size={35} />
@@ -877,12 +882,14 @@ export function InboxPage() {
           </Button>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto">{detailContent}</div>
+        {composer}
       </div>
     ) : (
       <div className="flex flex-1 flex-col min-h-0">
         {listHeader}
         <div className="flex-1 min-h-0 overflow-y-auto">{listBody}</div>
-        <div className="bg-background/30 px-3 py-2">{footer}</div>
+        {footer}
+        {composer}
       </div>
     )
   }
@@ -895,7 +902,8 @@ export function InboxPage() {
         <div className="flex min-w-0 flex-1 flex-col">
           {listHeader}
           <div className="flex-1 min-h-0 overflow-y-auto">{listBody}</div>
-          <div className="bg-background/30 px-3 py-2">{footer}</div>
+          {footer}
+          {composer}
         </div>
 
         {/* Sheet, not a hand-built overlay: it traps focus, closes on
@@ -944,7 +952,8 @@ export function InboxPage() {
         <div className="flex h-full w-full flex-col">
           {listHeader}
           <div className="flex-1 min-h-0 overflow-y-auto">{listBody}</div>
-          <div className="bg-background/30 px-3 py-2">{footer}</div>
+          {footer}
+          {composer}
         </div>
       </div>
       <div className="flex flex-1 min-w-0 min-h-0 flex-col">

@@ -669,7 +669,6 @@ describe('Inbox sorted by what needs you', () => {
         questions: 1,
         approvals: 0,
         decisions: 139,
-        knowledge: 0,
         work: 0,
         notes: 0,
       },
@@ -734,6 +733,39 @@ describe('Inbox sorted by what needs you', () => {
       screen.getByText('Garden is waiting on you on Fix the form'),
     ).toBeVisible()
     expect(screen.getByText('Tobi mentioned you in Fix the list')).toBeVisible()
+  })
+
+  it('offers Start Email and email wording only on the Email tab', async () => {
+    // The empty right-hand pane exists only at desktop width.
+    const matchMedia = vi
+      .spyOn(window, 'matchMedia')
+      .mockImplementation(
+        (query) =>
+          ({
+            matches: query === '(min-width: 1024px)',
+            media: query,
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined,
+          }) as Partial<MediaQueryList> as MediaQueryList,
+      )
+    renderInbox([question, mention])
+    expect(screen.queryByRole('button', { name: '+ Start Email' })).toBeNull()
+    expect(
+      screen.getByText('Pick something from the list to see it here'),
+    ).toBeVisible()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Updates' }))
+    expect(screen.queryByRole('button', { name: '+ Start Email' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Email' }))
+    expect(
+      await screen.findByRole('button', { name: '+ Start Email' }),
+    ).toBeVisible()
+    expect(screen.getByText('Select an email to read it here')).toBeVisible()
+    expect(
+      screen.queryByText('Pick something from the list to see it here'),
+    ).toBeNull()
+    matchMedia.mockRestore()
   })
 
   it('shows only unread items with the toggle', () => {
