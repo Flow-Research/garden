@@ -1320,13 +1320,10 @@ export async function computeNeedsYouCounts(args: {
   userId: string
 }): Promise<NeedsYouCounts> {
   const { db, itemFilter } = await loadInboxScope(args)
-  const { type, details, issueId, id, archived } = schema.inboxItem
+  const { type, issueId, id, archived } = schema.inboxItem
   const rankOf = (place: InboxPlace) =>
     place === 'updates' ? UPDATES_RANK : NEEDS_YOU_GROUPS.indexOf(place)
   const rank = sql<number>`case
-    when ${type} = 'brain_proposal'
-      and coalesce(${details}->>'proposal_type', '') <> 'decision'
-      then ${rankOf('knowledge')}
     ${sql.join(
       Object.entries(INBOX_ITEM_PLACES).map(
         ([itemType, place]) =>

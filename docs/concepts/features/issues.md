@@ -128,16 +128,15 @@ The Inbox has three tabs. **Needs you** opens first and holds every item that wa
 | --- | --- |
 | Questions for you | `waiting_for_input`, `agent_blocked` |
 | Actions to approve | `review_requested` |
-| Decisions to check | `brain_proposal` with `proposal_type` `decision` |
-| Knowledge to check | other `brain_proposal` items |
+| Decisions to check | `brain_proposal`, decisions and other knowledge alike |
 | Work to review | `wp_review` |
 | Notes to share | `meeting_approval` |
 
 Groups appear in that order, oldest first inside each, and an empty group is hidden. An issue thread goes to the first group any of its items belongs to, so a comment after a question leaves the question in Needs you.
 
-The Needs you number counts the whole Inbox, not the rows the list loaded. `GET /api/inbox/needs-you` runs `computeNeedsYouCounts`, which ranks each active item by the same map, takes each thread's best rank and counts threads per group. The tab, the sidebar badge and the Home page all show this number. The list still reads the newest 100 sharing cards and the newest 100 other cards, so a group can say "Showing the 100 newest of 4400." Archiving refreshes the count; marking as read does not change it.
+The Needs you number counts the whole Inbox, not the rows the list loaded. `GET /api/inbox/needs-you` runs `computeNeedsYouCounts`, which ranks each active item by the same map, takes each thread's best rank and counts threads per group. The tab, the sidebar badge and the Home page all show this number. The list still reads the newest 100 sharing cards and the newest 100 other cards, so a group can say "Showing the 100 newest of 4400." Anything that answers or removes an item (approving, rejecting, replying, archiving) refreshes the list first and the count second, through `refreshInboxAndCount`. The list read archives items answered elsewhere, so reading the count after it keeps the two in step. Marking an item as read does not change the count.
 
-The URL keeps the view: `?tab=updates` or `?tab=email`. Old links still work: `?filter=drafts` and `?filter=sent` open Email, and `?filter=unread` turns on **Unread only**. An `?item=` link opens the tab that holds the item. Search looks across Needs you and Updates together.
+The URL keeps the view: `?tab=updates` or `?tab=email`. Old links still work: `?filter=drafts` and `?filter=sent` open Email, and `?filter=unread` turns on **Unread only**. An `?item=` link opens the tab that holds the item. Search looks across Needs you and Updates together. **+ Start Email** appears only on the Email tab, and with nothing open the right side reads "Pick something from the list to see it here".
 
 ## The UI polls active runs and listens for issue events
 

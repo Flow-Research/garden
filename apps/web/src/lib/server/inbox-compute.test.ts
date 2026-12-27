@@ -367,7 +367,7 @@ describe('inbox recipient scoping (integration)', () => {
     })
   })
 
-  it('counts Needs you by thread, read or unread, and splits decisions from knowledge', async () => {
+  it('counts Needs you by thread, read or unread, not by severity', async () => {
     const workspaceId = randomUUID()
     await testDb.db
       .insert(schema.organization)
@@ -410,7 +410,6 @@ describe('inbox recipient scoping (integration)', () => {
         questions: 0,
         approvals: 2,
         decisions: 0,
-        knowledge: 0,
         work: 0,
         notes: 0,
       },
@@ -917,6 +916,10 @@ describe('inbox recipient scoping (integration)', () => {
         `brain_proposal:${missingId}`,
         `brain_proposal:${knowledgeId}`,
       ]),
+    )
+    // Knowledge shares the decisions group, and the count goes past the list.
+    expect(await computeNeedsYouCounts({ workspaceId, userId })).toMatchObject(
+      { total: 103, groups: { decisions: 103 } },
     )
   })
 

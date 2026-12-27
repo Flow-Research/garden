@@ -64,7 +64,7 @@ describe('where each Inbox item goes', () => {
     expect(Object.keys(INBOX_ITEM_PLACES)).toHaveLength(19)
   })
 
-  it('splits Brain proposals into decisions and knowledge', () => {
+  it('puts decisions and other Brain knowledge in one group', () => {
     const decision = item('brain_proposal', {
       details: { proposal_type: 'decision' },
     })
@@ -72,7 +72,7 @@ describe('where each Inbox item goes', () => {
       details: { proposal_type: 'knowledge' },
     })
     expect(placeOfItem(decision)).toBe('decisions')
-    expect(placeOfItem(knowledge)).toBe('knowledge')
+    expect(placeOfItem(knowledge)).toBe('decisions')
   })
 
   it('ignores severity: an action_required mention is an update', () => {

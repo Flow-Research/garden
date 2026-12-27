@@ -6,7 +6,6 @@ export const NEEDS_YOU_GROUPS = [
   'questions',
   'approvals',
   'decisions',
-  'knowledge',
   'work',
   'notes',
 ] as const
@@ -16,7 +15,6 @@ export const NEEDS_YOU_GROUP_LABELS: Record<NeedsYouGroup, string> = {
   questions: 'Questions for you',
   approvals: 'Actions to approve',
   decisions: 'Decisions to check',
-  knowledge: 'Knowledge to check',
   work: 'Work to review',
   notes: 'Notes to share',
 }
@@ -51,12 +49,9 @@ export const INBOX_ITEM_PLACES = {
   reaction_added: 'updates',
 } as const satisfies Record<InboxItemType, InboxPlace>
 
-/** A Brain proposal that is not a decision is knowledge to check. */
+/** Decisions and other Brain knowledge share one group: both ask the person to check a claim. */
 export function placeOfItem(item: InboxItem): InboxPlace {
-  const place = INBOX_ITEM_PLACES[item.type]
-  if (place === 'decisions' && item.details?.proposal_type !== 'decision')
-    return 'knowledge'
-  return place
+  return INBOX_ITEM_PLACES[item.type]
 }
 
 /**
@@ -128,7 +123,6 @@ export const emptyNeedsYouGroups = (): Record<NeedsYouGroup, number> => ({
   questions: 0,
   approvals: 0,
   decisions: 0,
-  knowledge: 0,
   work: 0,
   notes: 0,
 })
