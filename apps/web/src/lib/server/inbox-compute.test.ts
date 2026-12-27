@@ -918,9 +918,10 @@ describe('inbox recipient scoping (integration)', () => {
       ]),
     )
     // Knowledge shares the decisions group, and the count goes past the list.
-    expect(await computeNeedsYouCounts({ workspaceId, userId })).toMatchObject(
-      { total: 103, groups: { decisions: 103 } },
-    )
+    expect(await computeNeedsYouCounts({ workspaceId, userId })).toMatchObject({
+      total: 103,
+      groups: { decisions: 103 },
+    })
   })
 
   it('keeps decision cards in the visible list even when source access is unavailable', async () => {
