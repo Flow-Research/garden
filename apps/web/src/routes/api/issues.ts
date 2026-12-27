@@ -1,5 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { requireAppRequestContext } from '@/lib/server/context'
+import {
+  requireAppRequestContext,
+  type AppRequestContext,
+} from '@/lib/server/context'
+import type { Db } from '@/lib/server/db'
+import { requireIssueAccess } from '@/lib/server/issue-access'
 import { appEnv } from '@/lib/server/env'
 import {
   authorizeTeamIssueCreate,
@@ -63,6 +68,33 @@ function teamCreateErrorResponse(error: IssueServiceError) {
     return teamError(404, 'TEAM_NOT_FOUND', error.message)
   }
   return serviceErrorResponse(error)
+}
+
+/**
+ * Picks the Team for a new issue. An issue without a Team is visible to the
+ * whole workspace, so a sub-task of a Team issue joins that Team, and the
+ * caller must be able to view the parent. A sub-task of an issue without a
+ * Team may still name one, because that only narrows who sees it.
+ */
+async function resolveCreateTeam(args: {
+  appContext: AppRequestContext
+  db: Db
+  workspaceId: string
+  teamId: string | null
+  parentIssueId: string | null
+}): Promise<{ teamId: string | null } | Response> {
+  const { appContext, db, workspaceId, teamId, parentIssueId } = args
+  if (!parentIssueId) return { teamId }
+  if (!(await isWorkspaceIssue(db, workspaceId, parentIssueId))) {
+    return badRequest('Parent issue is not in this workspace')
+  }
+  const parentAccess = await requireIssueAccess(appContext, parentIssueId)
+  if (parentAccess instanceof Response) return parentAccess
+  const parentTeamId = parentAccess.issue.teamId
+  if (parentTeamId && teamId && teamId !== parentTeamId) {
+    return badRequest("A sub-task must be on its parent issue's Team")
+  }
+  return { teamId: parentTeamId ?? teamId }
 }
 
 export const Route = createFileRoute('/api/issues')({
@@ -135,19 +167,29 @@ export const Route = createFileRoute('/api/issues')({
         const body = bodyResult.value
         const db = await appContext.db()
 
-        if (typeof body.team_id === 'string') {
+        const teamResult = await resolveCreateTeam({
+          appContext,
+          db,
+          workspaceId,
+          teamId: body.team_id ?? null,
+          parentIssueId: body.parent_issue_id ?? null,
+        })
+        if (teamResult instanceof Response) return teamResult
+        const { teamId } = teamResult
+
+        if (teamId) {
           // Team-scoped create: normal Team members may create issues without
           // workspace issueManage. requireTeamAccess keeps the HTTP access
           // envelope (401/404/TEAM_ACCESS_DENIED); the Team create rules
           // themselves live in the issue service, and run here first so they
-          // win over the generic assignee/parent checks below.
-          const teamAccess = await requireTeamAccess(appContext, body.team_id)
+          // win over the generic assignee check below.
+          const teamAccess = await requireTeamAccess(appContext, teamId)
           if (teamAccess instanceof Response) return teamAccess
           // Team create rules live in the issue service (`authorizeTeamIssueCreate`);
-          // run them here first so they win over the generic assignee/parent checks below.
+          // run them here first so they win over the generic assignee check below.
           const teamRules = await authorizeTeamIssueCreate(db, {
             workspaceId,
-            teamId: body.team_id,
+            teamId,
             createdBy: session.user.id,
             assigneeType:
               typeof body.assignee_id === 'string'
@@ -182,13 +224,6 @@ export const Route = createFileRoute('/api/issues')({
           }
         }
         if (
-          body.parent_issue_id &&
-          !(await isWorkspaceIssue(db, workspaceId, body.parent_issue_id))
-        ) {
-          return badRequest('Parent issue is not in this workspace')
-        }
-
-        if (
           body.project_id &&
           !(await isWorkspaceProject(db, workspaceId, body.project_id))
         ) {
@@ -211,7 +246,7 @@ export const Route = createFileRoute('/api/issues')({
                 : 'user'
               : null,
           assigneeId: body.assignee_id ?? null,
-          teamId: body.team_id ?? null,
+          teamId,
           parentId: body.parent_issue_id ?? null,
           projectId: body.project_id ?? null,
           dueDate: body.due_date ? new Date(body.due_date) : null,

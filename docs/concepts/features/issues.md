@@ -143,6 +143,11 @@ themselves, as on a [Team page](teams.md#team-members-work-the-whole-team-board)
 The form locks the assignee until the person's role and the Team have loaded, and
 unlocks by itself if they may assign others.
 
+`POST /api/issues` enforces the Team for every caller. The creator must be able
+to view the parent. A sub-task of a Team issue joins that Team when the request
+names none, and a request that names another Team is rejected. A sub-task of an
+issue without a Team may name any Team the creator can file issues on.
+
 **Activity** shows work-product cards, then system activity such as status
 changes and run failures. Each agent reply also appears there as one
 "<agent> replied" row; selecting it opens **Comments** and highlights the reply.
