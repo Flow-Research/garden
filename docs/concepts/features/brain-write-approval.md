@@ -52,6 +52,7 @@ Out of scope:
 5. If a linked person or project was deleted, Garden archives the old card and creates a draft for the same reviewer. It clears only deleted links. The original text, links, reviewer and approval time stay in the history. The draft needs fresh approval before it can publish.
 6. A failed publish shows `Couldn't save` and offers retry for the same approved version. Active Decision cards cannot be archived by a single-item or bulk archive, and a refresh restores one archived by an older client. Successful publication archives the card. If the source revision changes first, the superseded decision leaves the Inbox.
 7. If no eligible reviewer exists, the proposal remains unpublished and does not become an actionable Inbox item.
+8. A published Decision is found by its meeting as well as by its own words. When `brain_search` returns a Meeting, or a notes Document linked to one by `HAS_NOTES`, the result adds `linkedDecisions`: the Decisions linked to that Meeting by `DECIDED_IN`, each with the Meeting's current title and date. Every item on the way, including the Meeting, passes the reader's access check, and a hidden Meeting is not followed. The direct hits are unchanged. Linked Decisions come in a separate list, capped at 8 and taken from the top 4 Meetings or notes, and a failed lookup is logged and leaves the hits as they were. The lookup lives in `packages/agent-runtime/src/agent-tools/linked-decisions.ts`.
 
 ## Where it lives
 

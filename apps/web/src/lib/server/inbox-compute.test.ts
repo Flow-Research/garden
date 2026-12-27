@@ -220,7 +220,7 @@ describe('inbox recipient scoping (integration)', () => {
       expect(items.find((item) => item.id === key)).toMatchObject({
         type: 'meeting_approval',
         severity: 'action_required',
-        title: 'Meeting notes ready to share',
+        title: 'Share meeting notes',
         body: null,
         details: { approval_id: approvalId },
       })
@@ -239,8 +239,7 @@ describe('inbox recipient scoping (integration)', () => {
     for (const card of cards) {
       expect(card.details).toEqual({ approval_id: approvalId })
       expect(card.body).toBeNull()
-      if (card.recipientId !== otherUserId)
-        expect(card.title).toBe('Meeting notes ready to share')
+      expect(card.title).toBe('Share meeting notes')
     }
 
     expect(await archiveInboxThread({ ...admin, itemKey: key })).toBe(
@@ -408,7 +407,7 @@ describe('inbox recipient scoping (integration)', () => {
       (await computeInboxItems(reviewer)).find(
         (item) => item.type === 'meeting_approval',
       ),
-    ).toMatchObject({ title: 'Meeting notes ready to share' })
+    ).toMatchObject({ title: 'Share meeting notes' })
     await reconcileInboxItems(reviewer)
     expect(await cards()).toEqual(first)
   })
