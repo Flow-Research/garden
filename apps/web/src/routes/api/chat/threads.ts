@@ -136,8 +136,6 @@ export const Route = createFileRoute('/api/chat/threads')({
         if (bodyResult.isErr()) return badRequest(bodyResult.error.message)
         const body = bodyResult.value
 
-        const requestedTitle = body.title ?? ''
-        const title = requestedTitle || NEW_CHAT_TITLE
         const primaryIssueId = body.primary_issue_id ?? null
         const id = body.id ?? crypto.randomUUID()
         const runtimeKind = primaryIssueId ? 'issue_run' : 'chat'
@@ -172,6 +170,12 @@ export const Route = createFileRoute('/api/chat/threads')({
             status: issue.status,
           }
         }
+
+        // Web clients loaded before titles were derived still send the issue's
+        // title. Saving it would keep it after the owner loses access.
+        const requestedTitle =
+          body.title === primaryIssue?.title.trim() ? '' : (body.title ?? '')
+        const title = requestedTitle || NEW_CHAT_TITLE
 
         let issueRuntimeAgentId: string | null = null
         if (primaryIssueId) {
@@ -246,6 +250,9 @@ export const Route = createFileRoute('/api/chat/threads')({
               )
               .orderBy(desc(schema.chatThread.updatedAt))
               .limit(1)
+              // Relinking the chat to another issue does not take the advisory
+              // lock, so hold the row until the reopen commits.
+              .for('update')
 
             if (existingIssueThread) {
               const [reopenedThread] = await tx

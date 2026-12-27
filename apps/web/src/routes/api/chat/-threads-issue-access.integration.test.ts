@@ -318,6 +318,76 @@ describe('issue access in chat thread routes', () => {
       ])
     })
 
+    it('does not save an issue title sent by an older web client', async () => {
+      const scenario = await seedScenario()
+      const response = await call({
+        workspaceId: scenario.workspaceId,
+        userId: scenario.memberId,
+        body: {
+          primary_issue_id: scenario.teamIssueId,
+          agent_id: scenario.activeAgentId,
+          title: TEAM_TITLE,
+        },
+      })
+      expect(response.status).toBe(201)
+      expect(((await response.json()) as ThreadBody).title).toBe(TEAM_TITLE)
+
+      await scenario.leaveTeam(scenario.memberId)
+      const { text } = await listThreads(scenario, scenario.memberId)
+      expect(text).not.toContain(TEAM_TITLE)
+    })
+
+    it('does not reopen a chat that is being linked to another issue', async () => {
+      const scenario = await seedScenario()
+      const id = await seedLinkedThread(
+        scenario,
+        scenario.memberId,
+        scenario.teamIssueId,
+      )
+      const relink = await testDb.pool.connect()
+      await relink.query('begin')
+      await relink.query(
+        'update chat_thread set primary_issue_id = $1 where id = $2',
+        [scenario.workspaceIssueId, id],
+      )
+      const opening = call({
+        workspaceId: scenario.workspaceId,
+        userId: scenario.memberId,
+        body: { primary_issue_id: scenario.teamIssueId },
+      })
+      // Commit only once the reopen is waiting on the relinked row.
+      await vi.waitFor(async () => {
+        const waiting = await testDb.pool.query(
+          `select 1 from pg_locks
+           where not granted and pid in (
+             select pid from pg_stat_activity
+             where datname = current_database()
+           )`,
+        )
+        expect(waiting.rowCount).toBeGreaterThan(0)
+      })
+      await relink.query('commit')
+      relink.release()
+
+      const opened = (await (await opening).json()) as ThreadBody
+      expect(opened.id).not.toBe(id)
+      expect(opened.primaryIssue?.id).toBe(scenario.teamIssueId)
+      const threads = await testDb.db
+        .select({
+          id: schema.chatThread.id,
+          primaryIssueId: schema.chatThread.primaryIssueId,
+        })
+        .from(schema.chatThread)
+        .where(eq(schema.chatThread.workspaceId, scenario.workspaceId))
+      expect(threads).toHaveLength(2)
+      expect(threads).toEqual(
+        expect.arrayContaining([
+          { id, primaryIssueId: scenario.workspaceIssueId },
+          { id: opened.id, primaryIssueId: scenario.teamIssueId },
+        ]),
+      )
+    })
+
     it('keeps a renamed chat title when the issue is opened again', async () => {
       const scenario = await seedScenario()
       const id = await seedLinkedThread(
