@@ -1,10 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router'
+import { requireAppRequestContext } from '@/lib/server/context'
 import {
-  requireAppRequestContext,
-  type AppRequestContext,
-} from '@/lib/server/context'
-import type { Db } from '@/lib/server/db'
-import { requireIssueAccess } from '@/lib/server/issue-access'
+  parentTeamMismatch,
+  requireParentIssue,
+} from '@/lib/server/issue-access'
 import { appEnv } from '@/lib/server/env'
 import {
   authorizeTeamIssueCreate,
@@ -31,7 +30,6 @@ import {
 import {
   isProjectReferenceError,
   isWorkspaceProject,
-  isWorkspaceIssue,
   isWorkspaceParticipant,
 } from '@/lib/server/workspace-refs'
 import { serviceErrorResponse } from '@/lib/server/service-error-response'
@@ -68,33 +66,6 @@ function teamCreateErrorResponse(error: IssueServiceError) {
     return teamError(404, 'TEAM_NOT_FOUND', error.message)
   }
   return serviceErrorResponse(error)
-}
-
-/**
- * Picks the Team for a new issue. An issue without a Team is visible to the
- * whole workspace, so a sub-task of a Team issue joins that Team, and the
- * caller must be able to view the parent. A sub-task of an issue without a
- * Team may still name one, because that only narrows who sees it.
- */
-async function resolveCreateTeam(args: {
-  appContext: AppRequestContext
-  db: Db
-  workspaceId: string
-  teamId: string | null
-  parentIssueId: string | null
-}): Promise<{ teamId: string | null } | Response> {
-  const { appContext, db, workspaceId, teamId, parentIssueId } = args
-  if (!parentIssueId) return { teamId }
-  if (!(await isWorkspaceIssue(db, workspaceId, parentIssueId))) {
-    return badRequest('Parent issue is not in this workspace')
-  }
-  const parentAccess = await requireIssueAccess(appContext, parentIssueId)
-  if (parentAccess instanceof Response) return parentAccess
-  const parentTeamId = parentAccess.issue.teamId
-  if (parentTeamId && teamId && teamId !== parentTeamId) {
-    return badRequest("A sub-task must be on its parent issue's Team")
-  }
-  return { teamId: parentTeamId ?? teamId }
 }
 
 export const Route = createFileRoute('/api/issues')({
@@ -167,15 +138,17 @@ export const Route = createFileRoute('/api/issues')({
         const body = bodyResult.value
         const db = await appContext.db()
 
-        const teamResult = await resolveCreateTeam({
-          appContext,
-          db,
-          workspaceId,
-          teamId: body.team_id ?? null,
-          parentIssueId: body.parent_issue_id ?? null,
-        })
-        if (teamResult instanceof Response) return teamResult
-        const { teamId } = teamResult
+        const parent = body.parent_issue_id
+          ? await requireParentIssue(
+              appContext,
+              workspaceId,
+              body.parent_issue_id,
+            )
+          : null
+        if (parent instanceof Response) return parent
+        const teamId = body.team_id ?? parent?.teamId ?? null
+        const mismatch = parent && parentTeamMismatch(parent.teamId, teamId)
+        if (mismatch) return mismatch
 
         if (teamId) {
           // Team-scoped create: normal Team members may create issues without

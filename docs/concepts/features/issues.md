@@ -145,10 +145,12 @@ unlocks by itself if they may assign others. The actions menu follows the same
 rule: on a Team issue it offers a normal member only themselves, and offers the
 Team's people and active agents to anyone who may assign others.
 
-`POST /api/issues` enforces the Team for every caller. The creator must be able
-to view the parent. A sub-task of a Team issue joins that Team when the request
-names none, and a request that names another Team is rejected. A sub-task of an
-issue without a Team may name any Team the creator can file issues on.
+A sub-task of a Team issue must be on that Team, and the person must be able to
+view the parent. `POST /api/issues` puts the sub-task on the parent's Team when
+the request names none. It rejects another Team, and so does
+`PUT /api/issues/:id` when it sets a new parent. An issue without a Team accepts
+any sub-task. **Set parent issue** and **Add sub-issue** leave out issues that cannot
+be linked. Moving a sub-task to another Team later keeps its parent.
 
 **Activity** shows work-product cards, then system activity such as status
 changes and run failures. Each agent reply also appears there as one

@@ -54,7 +54,7 @@ import {
   TooltipContent,
 } from '@garden/ui/components/ui/tooltip'
 import { ActorAvatar } from '../../common/actor-avatar'
-import type { UpdateIssueRequest } from '@garden/core/types'
+import type { Issue, UpdateIssueRequest } from '@garden/core/types'
 import { useSurfaceTabsStore } from '@garden/app-state/surface-tabs'
 import { buildIssueDeepLinkPath } from '@garden/core/issues/deep-link'
 import { ContextualComposer } from './contextual-composer'
@@ -122,6 +122,11 @@ interface IssueDetailProps {
    * derived from the workspace sidebar).
    */
   contextRailOpen?: boolean
+}
+
+/** The server refuses a sub-task on a different Team from its parent's. */
+function canBeSubTaskOf(child: Issue, parent: Issue) {
+  return !parent.team_id || child.team_id === parent.team_id
 }
 
 /**
@@ -600,6 +605,7 @@ export function IssueDetail({
               title="Set parent issue"
               description="Search for an issue to set as the parent of this issue"
               excludeIds={[id, ...childIssues.map((c) => c.id)]}
+              canSelect={(parent) => canBeSubTaskOf(issue, parent)}
               onSelect={(selected) => {
                 // The success toast waits for the request; it used to show
                 // before it, even when the update then failed.
@@ -627,6 +633,7 @@ export function IssueDetail({
                 ...(parentIssueId ? [parentIssueId] : []),
                 ...childIssues.map((c) => c.id),
               ]}
+              canSelect={(child) => canBeSubTaskOf(child, issue)}
               onSelect={(selected) => {
                 updateIssueMutation.mutate(
                   { id: selected.id, parent_issue_id: id },
