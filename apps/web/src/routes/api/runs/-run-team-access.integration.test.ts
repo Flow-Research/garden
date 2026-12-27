@@ -259,14 +259,7 @@ describe('run read access (integration)', () => {
     expect(agentMocks.getRunPlan).toHaveBeenCalledWith({ runId, issueId })
   })
 
-  const teamDenied = {
-    status: 403,
-    body: { error: 'Issue access denied', code: 'ISSUE_TEAM_ACCESS_DENIED' },
-  }
-  const workspaceDenied = {
-    status: 403,
-    body: { error: 'Workspace access denied' },
-  }
+  const runNotFound = { status: 404, body: { error: 'Run not found' } }
 
   async function leaveTeam({ teamId, fixture }: Scenario) {
     await testDb.db
@@ -301,7 +294,7 @@ describe('run read access (integration)', () => {
       'a workspace member outside the Team',
       {
         caller: (s) => ({ userId: s.fixture.otherId, role: 'member' }),
-        ...teamDenied,
+        ...runNotFound,
       },
     ],
     [
@@ -309,14 +302,14 @@ describe('run read access (integration)', () => {
       {
         arrange: leaveTeam,
         caller: (s) => ({ userId: s.fixture.memberId, role: 'member' }),
-        ...teamDenied,
+        ...runNotFound,
       },
     ],
     [
       'a member of another workspace',
       {
         caller: (s) => ({ userId: s.otherWorkspace.memberId, role: 'member' }),
-        ...workspaceDenied,
+        ...runNotFound,
       },
     ],
     [
@@ -324,7 +317,7 @@ describe('run read access (integration)', () => {
       {
         arrange: leaveWorkspace,
         caller: (s) => ({ userId: s.fixture.memberId, role: 'member' }),
-        ...workspaceDenied,
+        ...runNotFound,
       },
     ],
     [
@@ -359,4 +352,74 @@ describe('run read access (integration)', () => {
       expect.soft(agentMocks.getRunPlan).not.toHaveBeenCalled()
     },
   )
+
+  it.each<[name: string, runId: string, signedIn: boolean, expected: object]>([
+    ['a missing run', randomUUID(), true, runNotFound],
+    [
+      'a malformed run ID',
+      'abc',
+      true,
+      { status: 400, body: { error: 'Invalid run ID' } },
+    ],
+    [
+      'a missing run when signed out',
+      randomUUID(),
+      false,
+      { status: 401, body: { error: 'Unauthorized' } },
+    ],
+    [
+      'a malformed run ID when signed out',
+      'abc',
+      false,
+      { status: 401, body: { error: 'Unauthorized' } },
+    ],
+  ])('returns an error for %s', async (_name, runId, signedIn, expected) => {
+    const scenario = await seedScenario()
+    const caller: Caller = signedIn
+      ? { userId: scenario.fixture.memberId, role: 'member' }
+      : null
+    for (const read of [readRun, readPlan]) {
+      const response = await read(scenario, runId, caller)
+      expect
+        .soft({ status: response.status, body: await response.json() })
+        .toEqual(expected)
+    }
+  })
+
+  it('hides a run whose workspace differs from its issue', async () => {
+    const scenario = await seedScenario()
+    const runId = await seedRun({
+      workspaceId: scenario.otherWorkspace.workspaceId,
+      issueId: scenario.workspaceIssueId,
+      agentId: scenario.otherWorkspace.activeAgentId,
+    })
+    const caller: Caller = {
+      userId: scenario.fixture.memberId,
+      role: 'member',
+    }
+    for (const read of [readRun, readPlan]) {
+      const response = await read(scenario, runId, caller)
+      expect
+        .soft({ status: response.status, body: await response.json() })
+        .toEqual(runNotFound)
+    }
+    expect(agentMocks.getAgentByName).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the agent host is unreachable', agentMocks.getAgentByName],
+    ['the plan RPC fails', agentMocks.getRunPlan],
+  ])('returns a generic 502 when %s', async (_name, failing) => {
+    const scenario = await seedScenario()
+    failing.mockRejectedValue(new Error('internal host detail'))
+
+    const plan = await readPlan(scenario, scenario.teamRunId, {
+      userId: scenario.fixture.memberId,
+      role: 'member',
+    })
+    expect(plan.status).toBe(502)
+    expect(await plan.json()).toEqual({
+      error: 'The service could not complete the request.',
+    })
+  })
 })
