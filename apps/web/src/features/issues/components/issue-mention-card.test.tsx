@@ -39,6 +39,7 @@ function renderMention(seed?: (queryClient: QueryClient) => void) {
       </WorkspaceIdProvider>
     </QueryClientProvider>,
   )
+  return queryClient
 }
 
 describe('IssueMentionCard', () => {
@@ -58,8 +59,13 @@ describe('IssueMentionCard', () => {
 
   it('shows a plain reference when the viewer cannot read the issue', async () => {
     api.getIssue.mockRejectedValue(new Error('Issue access denied'))
-    renderMention()
-    await waitFor(() => expect(api.getIssue).toHaveBeenCalled())
+    const queryClient = renderMention()
+    // The card looks the same while loading, so wait for the denial itself.
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(issueKeys.detail('ws-1', 'issue-1'))?.status,
+      ).toBe('error'),
+    )
     expect(screen.getByRole('button')).toHaveTextContent('issue-1')
     expect(screen.queryByText(/Fix login/)).not.toBeInTheDocument()
   })

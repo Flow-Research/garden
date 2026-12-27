@@ -3,7 +3,7 @@ title: Issues are the shared ledger of work for people and agents
 description: How an issue becomes an agent run, where that run's events and outputs live, and how issues connect to chat and the Inbox.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-27
 ---
 
 An issue is a unit of work that a person or an agent owns. The UI calls issues Tasks and shows them at `/tasks`. Assigning an issue to an agent turns it into a run: the agent works on the issue in the background, records what it did, and returns reviewable outputs to the same issue.
@@ -106,7 +106,7 @@ Each time the agent lists or reads issues, Garden checks the [chat owner's curre
 
 `read_run` checks the same access before returning run details. An issue identifier selects the latest run, and a run UUID selects that specific run. Both lookups return `Issue not found.` if the target is missing or the owner cannot see the issue.
 
-A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores the link, `/api/chat/threads/:id/primary-issue` sets it, and the chat title bar shows the issue as a pill. Linking a chat needs [access to the issue](teams.md#team-members-work-the-whole-team-board), and the chat list checks that access again each time it loads. If the owner can no longer see the issue, the chat stays in the list without the issue's identifier, title, or status. A linked chat does not copy the issue's run messages. Open the issue to read its run timeline. From an issue's detail header you can open an agent chat about that issue. Issue mentions in chat messages render as links through `MentionAwareAnchor` in `apps/web/src/components/ai-elements/message.tsx`.
+A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores the link, `/api/chat/threads/:id/primary-issue` sets it, and the chat title bar shows the issue as a pill. Linking a chat needs [access to the issue](teams.md#team-members-work-the-whole-team-board), and the chat list checks that access again each time it loads. If the owner can no longer see the issue, the chat stays in the list without the issue's identifier, title, or status, and its title bar shows no pill. A chat opened from an issue takes its title from the issue each time the list loads, so losing access changes it to "Issue chat". A title the owner typed stays, and so does an issue title saved by an [older chat](../../reference/known-gaps.md). Linking to an issue that is missing, hidden, or in another workspace returns the same `Issue not found` from `POST /api/chat/threads`. A linked chat does not copy the issue's run messages. Open the issue to read its run timeline. From an issue's detail header you can open an agent chat about that issue. Issue mentions in chat messages render as links through `MentionAwareAnchor` in `apps/web/src/components/ai-elements/message.tsx`.
 
 ## How Inbox refreshes saved notifications
 

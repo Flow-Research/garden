@@ -13,6 +13,7 @@ import { isWorkspaceManager } from '@/lib/server/team-access'
 import {
   badRequest,
   forbidden,
+  notFound,
   requireSession,
   requireWorkspaceAccess,
   resolveWorkspaceId,
@@ -24,6 +25,24 @@ import { GARDEN_ANALYTICS_EVENTS } from '@garden/observability/analytics/events'
 import { capturePostHogEvent } from '@/lib/posthog-server'
 
 const NEW_CHAT_TITLE = 'New Chat'
+
+/**
+ * The title to show for a chat. A linked chat without a title of its own takes
+ * its issue's title from the access-checked issue, so the title is not stored
+ * on the chat, where it would outlive the owner's access.
+ */
+function chatDisplayTitle(
+  thread: ReturnType<typeof toChatThread>,
+  visibleIssue: { title: string } | null,
+) {
+  const untitled =
+    thread.title.trim().toLowerCase() === NEW_CHAT_TITLE.toLowerCase()
+  const linked =
+    thread.primary_issue_id !== null || thread.runtime_kind !== 'chat'
+  return untitled && linked
+    ? (visibleIssue?.title ?? 'Issue chat')
+    : thread.title
+}
 
 export const Route = createFileRoute('/api/chat/threads')({
   server: {
@@ -87,19 +106,8 @@ export const Route = createFileRoute('/api/chat/threads')({
               row.hostName,
               row.primaryIssue ? { ...row.primaryIssue, issuePrefix } : null,
             )
-            if (
-              thread.title.trim().toLowerCase() !== NEW_CHAT_TITLE.toLowerCase()
-            ) {
-              return [thread]
-            }
-            if (!thread.primary_issue_id && thread.runtime_kind === 'chat') {
-              return [thread]
-            }
             return [
-              {
-                ...thread,
-                title: row.primaryIssue?.title ?? 'Issue chat',
-              },
+              { ...thread, title: chatDisplayTitle(thread, row.primaryIssue) },
             ]
           }),
         )
@@ -148,11 +156,15 @@ export const Route = createFileRoute('/api/chat/threads')({
             appContext,
             primaryIssueId,
           )
-          if (issueAccess instanceof Response) return issueAccess
-          const issue = issueAccess.issue
-          if (issue.workspaceId !== workspaceId) {
-            return forbidden('Issue access denied')
+          // One answer for a missing, foreign or hidden issue, so the caller
+          // cannot learn that an issue they cannot see exists.
+          if (
+            issueAccess instanceof Response ||
+            issueAccess.issue.workspaceId !== workspaceId
+          ) {
+            return notFound('Issue not found')
           }
+          const issue = issueAccess.issue
           primaryIssue = {
             id: issue.id,
             number: issue.number,
@@ -240,7 +252,7 @@ export const Route = createFileRoute('/api/chat/threads')({
                 .update(schema.chatThread)
                 .set({
                   agentId: agentRow.id,
-                  title,
+                  ...(requestedTitle ? { title: requestedTitle } : {}),
                   archivedAt: null,
                   runtimeKind,
                   runtimeKey,
@@ -294,20 +306,19 @@ export const Route = createFileRoute('/api/chat/threads')({
             has_primary_issue: !!primaryIssueId,
           },
         })
+        const thread = toChatThread(
+          threadResult.thread,
+          agentRuntimeName,
+          primaryIssue
+            ? {
+                ...primaryIssue,
+                issuePrefix: await getWorkspaceIssuePrefix(db, workspaceId),
+              }
+            : null,
+        )
         return Response.json(
-          toChatThread(
-            threadResult.thread,
-            agentRuntimeName,
-            primaryIssue
-              ? {
-                  ...primaryIssue,
-                  issuePrefix: await getWorkspaceIssuePrefix(db, workspaceId),
-                }
-              : null,
-          ),
-          {
-            status: 201,
-          },
+          { ...thread, title: chatDisplayTitle(thread, primaryIssue) },
+          { status: 201 },
         )
       },
     },

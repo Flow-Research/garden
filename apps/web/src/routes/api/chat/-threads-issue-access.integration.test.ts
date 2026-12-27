@@ -196,6 +196,10 @@ describe('issue access in chat thread routes', () => {
     expect(text).not.toContain(WORKSPACE_TITLE)
     expect(text).not.toContain(TEAM_STATUS)
     expect(response.status).toBe(status)
+    // Missing, foreign and hidden issues must be indistinguishable.
+    if (status === 404 && !text.includes('Workspace not found')) {
+      expect(JSON.parse(text)).toEqual({ error: 'Issue not found' })
+    }
     expect(await writes(scenario)).toEqual(before)
   }
 
@@ -221,7 +225,7 @@ describe('issue access in chat thread routes', () => {
         scenario,
         scenario.otherId,
         scenario.teamIssueId,
-        403,
+        404,
       )
     })
 
@@ -238,7 +242,7 @@ describe('issue access in chat thread routes', () => {
         scenario,
         scenario.memberId,
         scenario.teamIssueId,
-        403,
+        404,
       )
     })
 
@@ -258,7 +262,7 @@ describe('issue access in chat thread routes', () => {
           scenario,
           elsewhere.ownerId,
           issueId,
-          403,
+          404,
           elsewhere.workspaceId,
         )
       }
@@ -276,9 +280,58 @@ describe('issue access in chat thread routes', () => {
         scenario,
         scenario.memberId,
         scenario.teamIssueId,
-        403,
+        404,
         elsewhere.workspaceId,
       )
+    })
+
+    it('answers the same for an issue that does not exist', async () => {
+      const scenario = await seedScenario()
+      await expectDeniedLink(scenario, scenario.memberId, randomUUID(), 404)
+    })
+
+    it('titles an issue chat from the issue without saving the title', async () => {
+      const scenario = await seedScenario()
+      const open = () =>
+        call({
+          workspaceId: scenario.workspaceId,
+          userId: scenario.memberId,
+          body: {
+            primary_issue_id: scenario.teamIssueId,
+            agent_id: scenario.activeAgentId,
+          },
+        })
+      const response = await open()
+      expect(response.status).toBe(201)
+      const created = (await response.json()) as ThreadBody
+      expect(created.title).toBe(TEAM_TITLE)
+
+      await scenario.leaveTeam(scenario.memberId)
+      const { text, threads } = await listThreads(scenario, scenario.memberId)
+      expect(text).not.toContain(TEAM_TITLE)
+      expect(threads).toEqual([
+        expect.objectContaining({
+          id: created.id,
+          title: 'Issue chat',
+          primaryIssue: null,
+        }),
+      ])
+    })
+
+    it('keeps a renamed chat title when the issue is opened again', async () => {
+      const scenario = await seedScenario()
+      const id = await seedLinkedThread(
+        scenario,
+        scenario.memberId,
+        scenario.teamIssueId,
+        'My own title',
+      )
+      const response = await call({
+        workspaceId: scenario.workspaceId,
+        userId: scenario.memberId,
+        body: { primary_issue_id: scenario.teamIssueId },
+      })
+      expect(await response.json()).toMatchObject({ id, title: 'My own title' })
     })
 
     it('requires a session', async () => {
