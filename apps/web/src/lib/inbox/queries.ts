@@ -1,3 +1,4 @@
+import type { QueryClient } from '@tanstack/react-query'
 import { queryOptions } from '@tanstack/react-query'
 import type { InboxItem } from '@garden/core/types'
 import { api } from '@/lib/api'
@@ -8,6 +9,26 @@ export const inboxKeys = {
   all: (wsId: string) => ['inbox', wsId] as const,
   list: (wsId: string) => [...inboxKeys.all(wsId), 'list'] as const,
   needsYou: (wsId: string) => [...inboxKeys.all(wsId), 'needs-you'] as const,
+}
+
+/**
+ * Refetches the Inbox list, then the Needs you count. Call it after anything
+ * answers or removes an item. Reading the list archives items that were
+ * answered elsewhere, so the count waits for that read to finish.
+ */
+export async function refreshInboxAndCount(
+  qc: QueryClient,
+  wsId: string,
+): Promise<void> {
+  await qc.invalidateQueries({
+    queryKey: inboxKeys.list(wsId),
+    exact: true,
+    refetchType: 'all',
+  })
+  await qc.invalidateQueries({
+    queryKey: inboxKeys.needsYou(wsId),
+    exact: true,
+  })
 }
 
 // Pure thread helpers live in ./threads so server code can use them without

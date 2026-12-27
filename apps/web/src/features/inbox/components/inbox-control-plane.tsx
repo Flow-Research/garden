@@ -40,7 +40,10 @@ import {
   useReviewWorkProduct,
   type WorkProductReviewAction,
 } from '@/lib/issues/mutations'
-import { decisionProposalOptions, inboxKeys } from '@/lib/inbox/queries'
+import {
+  decisionProposalOptions,
+  refreshInboxAndCount,
+} from '@/lib/inbox/queries'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import {
   ApprovalCard,
@@ -264,9 +267,7 @@ function BrainProposalInboxAction({ item }: { item: InboxItem }) {
       void queryClient.invalidateQueries({
         queryKey: decisionProposalOptions(item, proposalId).queryKey,
       })
-      void queryClient.invalidateQueries({
-        queryKey: inboxKeys.list(item.workspace_id),
-      })
+      void refreshInboxAndCount(queryClient, item.workspace_id)
     }
   }
   const [draft, setDraft] = useState<{

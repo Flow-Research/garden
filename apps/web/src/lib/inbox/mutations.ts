@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
-import { inboxKeys } from './queries'
+import { inboxKeys, refreshInboxAndCount } from './queries'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import type { InboxItem } from '@garden/core/types'
 
@@ -72,14 +72,7 @@ export function useArchiveInbox() {
     onError: (_err, _id, ctx) => {
       qc.setQueryData<InboxItem[]>(listKey, restore(ctx?.prev, 'archived'))
     },
-    onSuccess: () => {
-      qc.invalidateQueries({
-        queryKey: listKey,
-        exact: true,
-      })
-      // Archiving answers nothing, but it removes the card from Needs you.
-      qc.invalidateQueries({ queryKey: inboxKeys.needsYou(wsId), exact: true })
-    },
+    onSuccess: () => refreshInboxAndCount(qc, wsId),
   })
 }
 
@@ -115,10 +108,7 @@ export function useArchiveAllInbox() {
   const wsId = useWorkspaceId()
   return useMutation({
     mutationFn: () => api.archiveAllInbox(),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: inboxKeys.list(wsId), exact: true })
-      qc.invalidateQueries({ queryKey: inboxKeys.needsYou(wsId), exact: true })
-    },
+    onSuccess: () => refreshInboxAndCount(qc, wsId),
   })
 }
 
@@ -127,10 +117,7 @@ export function useArchiveAllReadInbox() {
   const wsId = useWorkspaceId()
   return useMutation({
     mutationFn: () => api.archiveAllReadInbox(),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: inboxKeys.list(wsId), exact: true })
-      qc.invalidateQueries({ queryKey: inboxKeys.needsYou(wsId), exact: true })
-    },
+    onSuccess: () => refreshInboxAndCount(qc, wsId),
   })
 }
 
@@ -139,9 +126,6 @@ export function useArchiveCompletedInbox() {
   const wsId = useWorkspaceId()
   return useMutation({
     mutationFn: () => api.archiveCompletedInbox(),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: inboxKeys.list(wsId), exact: true })
-      qc.invalidateQueries({ queryKey: inboxKeys.needsYou(wsId), exact: true })
-    },
+    onSuccess: () => refreshInboxAndCount(qc, wsId),
   })
 }
