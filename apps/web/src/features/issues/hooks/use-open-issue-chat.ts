@@ -83,6 +83,8 @@ export function useOpenIssueChat({
         queryClient.fetchQuery({
           queryKey,
           queryFn: () => api.listChatThreads(issue.workspace_id),
+          // The app default is Infinity, which would return the cached list.
+          staleTime: 0,
         }),
       ).then((refreshed) => {
         if (refreshed.isErr()) return

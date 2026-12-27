@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createQueryClient } from '@garden/app-state/platform/query-client'
 import type { AgentChatSession, Issue } from '@garden/core/types'
 import { chatThreadKeys } from '@/features/chat/queries'
 import { useOpenIssueChat } from './use-open-issue-chat'
@@ -47,9 +48,8 @@ const SESSION = {
 const LIST_KEY = chatThreadKeys.list('ws-1', 'u1')
 
 function setup(cached?: AgentChatSession[]) {
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false } },
-  })
+  // The app's defaults keep cached lists fresh forever, which can hide a deletion.
+  const queryClient = createQueryClient()
   if (cached) queryClient.setQueryData(LIST_KEY, cached)
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
@@ -118,8 +118,11 @@ describe('useOpenIssueChat', () => {
     const { queryClient, open } = setup([SESSION])
 
     open()
-    await waitFor(() => expect(api.listChatThreads).toHaveBeenCalled())
-    await act(async () => {})
+    // The app's defaults retry once, after a second.
+    await waitFor(
+      () => expect(queryClient.getQueryState(LIST_KEY)?.status).toBe('error'),
+      { timeout: 3_000 },
+    )
 
     expect(api.openChatForIssue).not.toHaveBeenCalled()
     expect(queryClient.getQueryData(LIST_KEY)).toEqual([SESSION])
