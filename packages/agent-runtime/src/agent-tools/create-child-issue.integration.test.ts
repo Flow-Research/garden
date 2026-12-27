@@ -42,9 +42,7 @@ let testDb: TestDb
 
 /**
  * A child issue holds work taken from its parent, so it must follow the
- * parent's Team rules. Before, the tool saved every child without a Team,
- * which showed private Team work to the whole workspace, and it saved any
- * agent ID the model passed as the assignee.
+ * parent's Team rules.
  */
 describe('create_child_issue (integration)', () => {
   beforeAll(async () => {
@@ -183,6 +181,7 @@ describe('create_child_issue (integration)', () => {
     return {
       ...people,
       teamId,
+      parentId,
       teamAgentId,
       recordResolution,
       createChild: (assigneeAgentId?: string) =>
@@ -245,7 +244,7 @@ describe('create_child_issue (integration)', () => {
     expect(endsTurn(await refused.createChild())).toBe(false)
   })
 
-  it('ends the turn when a step after saving the child fails', async () => {
+  it('resolves the run with the saved child when its event write fails', async () => {
     const run = await seedRun({ owner: 'memberId', onTeam: true })
     await testDb.pool.query(
       'alter table issue_run_event rename to issue_run_event_hidden',
@@ -256,9 +255,65 @@ describe('create_child_issue (integration)', () => {
       ),
     )
 
-    expect(output).toMatchObject({ ok: false, code: 'database_failed' })
-    expect(await run.children()).toHaveLength(1)
+    const [child] = await run.children()
+    expect(output).toMatchObject({ ok: true, issue_id: child?.id })
+    expect(run.recordResolution).toHaveBeenCalledWith('create_child_issue')
     expect(endsTurn(output)).toBe(true)
+  })
+
+  it('lets the agent retry after a database failure before the insert', async () => {
+    const run = await seedRun({ owner: 'adminId', onTeam: true })
+    await testDb.pool.query('alter table agent rename to agent_hidden')
+    const output = await Promise.resolve(
+      run.createChild(run.teamAgentId),
+    ).finally(() =>
+      testDb.pool.query('alter table agent_hidden rename to agent'),
+    )
+
+    expect(output).toMatchObject({ ok: false, code: 'database_failed' })
+    expect(endsTurn(output)).toBe(false)
+    await expectNothingCreated(run)
+  })
+
+  it('ends the turn when the insert fails, because the child may exist', async () => {
+    const run = await seedRun({ owner: 'memberId', onTeam: true })
+    await testDb.pool.query(
+      `alter table issue add constraint reject_child check (title <> 'Private child') not valid`,
+    )
+    const output = await Promise.resolve(run.createChild()).finally(() =>
+      testDb.pool.query('alter table issue drop constraint reject_child'),
+    )
+
+    expect(output).toMatchObject({
+      ok: false,
+      code: 'database_failed',
+      child_may_exist: true,
+    })
+    expect(endsTurn(output)).toBe(true)
+  })
+
+  it('saves nothing when the parent moves to a Team during the call', async () => {
+    const run = await seedRun({ owner: 'adminId', onTeam: false })
+    const mover = await testDb.pool.connect()
+    await mover.query('begin')
+    await mover.query('update issue set team_id = $1 where id = $2', [
+      run.teamId,
+      run.parentId,
+    ])
+    const creating = Promise.resolve(run.createChild())
+    await vi.waitFor(async () => {
+      const { rows } = await testDb.pool.query(
+        `select 1 from pg_stat_activity where wait_event_type = 'Lock'`,
+      )
+      expect(rows).toHaveLength(1)
+    })
+    await mover.query('commit')
+    mover.release()
+
+    const output = await creating
+    expect(output).toMatchObject({ ok: false, code: 'invalid_input' })
+    expect(endsTurn(output)).toBe(false)
+    await expectNothingCreated(run)
   })
 
   it('creates a workspace child when the parent has no Team', async () => {

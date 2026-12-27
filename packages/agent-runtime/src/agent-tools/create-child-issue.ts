@@ -5,6 +5,7 @@ import { z } from 'zod'
 import * as schema from '@garden/db/schema'
 import { createIssue as createIssueService } from '@garden/server/issues/server'
 import { startIssueRun } from '@garden/server/issues/run-service'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import {
   appendIssueRunEvent,
   dbError,
@@ -20,6 +21,11 @@ import {
 
 const MAX_CHILD_DEPTH = 5
 const SOFT_WARN_DEPTH = 3
+
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'create-child-issue',
+})
 
 export const createChildIssueInputSchema = z
   .object({
@@ -117,10 +123,11 @@ async function loadChildPlacement(args: {
 }
 
 /**
- * Ends the turn unless the child was refused. A refusal saves nothing and
- * leaves the run unresolved, so the model must get to read the reason and
- * choose another step. After a database failure the child may already be
- * saved, so the turn ends: a retry could create it twice.
+ * Ends the turn unless the tool saved nothing. A refusal, or a database failure
+ * before the insert, leaves the run unresolved, so the model must get to read
+ * the reason and choose another step. When the insert itself fails, its commit
+ * may still have reached the database, so the turn ends: a retry could create
+ * the child twice.
  */
 export function childIssueMayExist({
   steps,
@@ -132,26 +139,25 @@ export function childIssueMayExist({
       .at(-1)
       ?.toolResults.some(
         ({ toolName, output }) =>
-          toolName === 'create_child_issue' && !isRefusal(output),
+          toolName === 'create_child_issue' && !savedNothing(output),
       ) ?? false
   )
 }
 
-function isRefusal(output: unknown) {
+function savedNothing(output: unknown) {
   return (
     typeof output === 'object' &&
     output !== null &&
     'ok' in output &&
     output.ok === false &&
-    'code' in output &&
-    output.code !== 'database_failed'
+    !('child_may_exist' in output && output.child_may_exist === true)
   )
 }
 
 export function createCreateChildIssueTool(context: IssueRunToolContext) {
   return tool({
     description:
-      'Create a child issue for work that needs its own owner or conversation. Optional assignee_agent_id starts that child immediately. The child joins the same Team as this issue, so an assignee must be an active agent on that Team. If the assignment is refused, create the child without assignee_agent_id.',
+      'Create a child issue for work that needs its own owner or conversation. Optional assignee_agent_id starts that child immediately. The child joins the same Team as this issue, so an assignee must be an active agent on that Team. If the assignment is refused, create the child without assignee_agent_id. If the reason is "Team membership required", the owner of this agent is not on the Team, so no child can be created here: do not retry, and resolve the run another way.',
     inputSchema: createChildIssueInputSchema,
     execute: async (input) => {
       const runResult = requireRunState(context)
@@ -189,21 +195,29 @@ export function createCreateChildIssueTool(context: IssueRunToolContext) {
         assigneeId: input.assignee_agent_id ?? null,
         parentId: run.issueId,
         teamId: placementResult.value.teamId,
+        requireParentTeam: true,
       })
       if (issueResult.isErr()) {
-        return toolErrorResult(
-          new IssueRunToolError({
-            code:
-              issueResult.error.code === 'db_error'
-                ? 'database_failed'
-                : 'invalid_input',
-            message: issueResult.error.message,
-            cause: issueResult.error,
-          }),
-        )
+        const mayExist = issueResult.error.code === 'db_error'
+        return {
+          ...toolErrorResult(
+            new IssueRunToolError({
+              code: mayExist ? 'database_failed' : 'invalid_input',
+              message: mayExist
+                ? `${issueResult.error.message}. The child issue may already exist, so do not create it again.`
+                : issueResult.error.message,
+              cause: issueResult.error,
+            }),
+          ),
+          child_may_exist: mayExist,
+        }
       }
 
       const childIssue = issueResult.value
+      // The run is resolved from here on: a later failure must not make the
+      // resolution guard ask for the same work again.
+      context.recordResolution('create_child_issue')
+
       let childRun:
         | { kind: 'not_started' }
         | { kind: 'started'; run_id: string }
@@ -248,9 +262,14 @@ export function createCreateChildIssueTool(context: IssueRunToolContext) {
           warning,
         },
       })
-      if (eventResult.isErr()) return toolErrorResult(eventResult.error)
+      if (eventResult.isErr()) {
+        logger.warn('child_issue_event_failed', {
+          runId: run.runId,
+          childIssueId: childIssue.id,
+          ...errorFields(eventResult.error),
+        })
+      }
 
-      context.recordResolution('create_child_issue')
       return toolOkResult({
         issue_id: childIssue.id,
         identifier: childIssue.identifier,

@@ -1,5 +1,5 @@
 import { Result } from 'better-result'
-import { and, asc, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import type { Db } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
 
@@ -143,15 +143,16 @@ export async function resetIssueAgentContext(
 }
 
 /**
- * Child issues listed in the context of a run on `issue`. A child can sit on
- * another Team after a move, and what the run writes is visible to everyone
- * who can open the parent, so only children that audience can see are listed.
+ * Child issues for the context of a run on `issue`. A child can sit on another
+ * Team after a move, and what the run writes is visible to everyone who can
+ * open the parent, so only children that audience can see are listed. The rest
+ * are only counted, so the agent does not take the work for never split.
  */
 export async function loadContextChildIssues(
   db: Pick<Db, 'select'>,
   issue: { id: string; teamId: string | null },
 ) {
-  return await db
+  const children = await db
     .select({
       id: schema.issue.id,
       number: schema.issue.number,
@@ -159,18 +160,54 @@ export async function loadContextChildIssues(
       status: schema.issue.status,
       assigneeType: schema.issue.assigneeType,
       assigneeId: schema.issue.assigneeId,
+      teamId: schema.issue.teamId,
     })
     .from(schema.issue)
+    .where(eq(schema.issue.parentId, issue.id))
+    .orderBy(asc(schema.issue.number))
+  const visible = children.filter(
+    (child) => child.teamId === null || child.teamId === issue.teamId,
+  )
+  return { visible, hiddenCount: children.length - visible.length }
+}
+
+/** Tells the agent that children are missing from its list, and nothing else. */
+export function hiddenChildIssuesNote(hiddenCount: number) {
+  if (hiddenCount === 0) return ''
+  const subject =
+    hiddenCount === 1 ? '1 child issue is' : `${hiddenCount} child issues are`
+  return `${subject} not visible here. Do not create the same work again.`
+}
+
+/**
+ * Agents that `create_child_issue` can accept as the assignee of a child of
+ * `issue`: active, and on the issue's Team when it has one.
+ */
+export async function loadAssignableAgents(
+  db: Pick<Db, 'select'>,
+  issue: { workspaceId: string; teamId: string | null },
+) {
+  return await db
+    .select({
+      id: schema.agent.id,
+      name: schema.agent.name,
+      roleTitle: schema.agent.roleTitle,
+    })
+    .from(schema.agent)
     .where(
       and(
-        eq(schema.issue.parentId, issue.id),
+        eq(schema.agent.workspaceId, issue.workspaceId),
+        eq(schema.agent.status, 'active'),
         issue.teamId
-          ? or(
-              isNull(schema.issue.teamId),
-              eq(schema.issue.teamId, issue.teamId),
+          ? inArray(
+              schema.agent.id,
+              db
+                .select({ id: schema.teamMember.agentId })
+                .from(schema.teamMember)
+                .where(eq(schema.teamMember.teamId, issue.teamId)),
             )
-          : isNull(schema.issue.teamId),
+          : undefined,
       ),
     )
-    .orderBy(asc(schema.issue.number))
+    .orderBy(asc(schema.agent.name))
 }

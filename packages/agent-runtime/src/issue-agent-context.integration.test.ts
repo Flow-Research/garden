@@ -4,9 +4,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import {
+  hiddenChildIssuesNote,
   ISSUE_CONTEXT_RESET_MESSAGE,
   issueIdFromFacetName,
   issueRunFacetName,
+  loadAssignableAgents,
   loadContextChildIssues,
   readIssueAgentContextGeneration,
   resetIssueAgentContext,
@@ -75,7 +77,7 @@ describe('resetIssueAgentContext (integration)', () => {
     return { workspaceId, userId, agentId, issueId, runIds }
   }
 
-  it('lists only child issues that the parent issue’s audience can see', async () => {
+  it('lists the child issues the parent’s audience can see and counts the rest', async () => {
     const { workspaceId, userId, issueId } = await seedIssueWithRuns(0)
     const [teamId, otherTeamId] = [randomUUID(), randomUUID()]
     await testDb.db.insert(schema.team).values(
@@ -101,16 +103,68 @@ describe('resetIssueAgentContext (integration)', () => {
         parentId: issueId,
       })),
     )
-    const titles = async (parentTeamId: string | null) =>
-      (
-        await loadContextChildIssues(testDb.db, {
-          id: issueId,
-          teamId: parentTeamId,
-        })
-      ).map((child) => child.title)
+    const load = async (parentTeamId: string | null) => {
+      const { visible, hiddenCount } = await loadContextChildIssues(testDb.db, {
+        id: issueId,
+        teamId: parentTeamId,
+      })
+      return { titles: visible.map((child) => child.title), hiddenCount }
+    }
 
-    expect(await titles(teamId)).toEqual(['No Team', 'Same Team'])
-    expect(await titles(null)).toEqual(['No Team'])
+    expect(await load(teamId)).toEqual({
+      titles: ['No Team', 'Same Team'],
+      hiddenCount: 1,
+    })
+    expect(await load(null)).toEqual({ titles: ['No Team'], hiddenCount: 2 })
+  })
+
+  it('mentions hidden child issues only when there are some', () => {
+    expect(hiddenChildIssuesNote(0)).toBe('')
+    expect(hiddenChildIssuesNote(1)).toContain('1 child issue is not visible')
+    expect(hiddenChildIssuesNote(2)).toContain('2 child issues are not visible')
+  })
+
+  it('offers only active agents, from the issue’s Team when it has one', async () => {
+    const { workspaceId, userId, agentId } = await seedIssueWithRuns(0)
+    const teamId = randomUUID()
+    const [onTeam, pendingOnTeam] = [randomUUID(), randomUUID()]
+    await testDb.db.insert(schema.team).values({
+      id: teamId,
+      workspaceId,
+      name: 'Team',
+      ownerUserId: userId,
+      createdBy: userId,
+    })
+    await testDb.db.insert(schema.agent).values(
+      [
+        { id: onTeam, name: 'On Team', status: 'active' },
+        { id: pendingOnTeam, name: 'Pending', status: 'pending_approval' },
+      ].map((agent) => ({
+        ...agent,
+        workspaceId,
+        ownerUserId: userId,
+        hostName: agent.id,
+      })),
+    )
+    await testDb.db.insert(schema.teamMember).values(
+      [onTeam, pendingOnTeam].map((id) => ({
+        id: randomUUID(),
+        teamId,
+        workspaceId,
+        agentId: id,
+        createdBy: userId,
+      })),
+    )
+    const ids = async (issueTeamId: string | null) =>
+      (
+        await loadAssignableAgents(testDb.db, {
+          workspaceId,
+          teamId: issueTeamId,
+        })
+      ).map((agent) => agent.id)
+
+    expect(await ids(teamId)).toEqual([onTeam])
+    expect(await ids(null)).toEqual([agentId, onTeam])
   })
 
   async function seedSecondAgentRun(seeded: {

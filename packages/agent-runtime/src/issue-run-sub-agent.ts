@@ -8,7 +8,9 @@ import {
 } from './brain-run-authority'
 import { ensureIssueBrainAudience } from './issue-brain-audience'
 import {
+  hiddenChildIssuesNote,
   issueIdFromFacetName,
+  loadAssignableAgents,
   loadContextChildIssues,
 } from './issue-agent-context'
 import type {
@@ -993,20 +995,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
             .where(eq(schema.issueSourceBinding.issueId, runRow.issue.id))
             .orderBy(desc(schema.issueSourceBinding.updatedAt)),
           loadContextChildIssues(db, runRow.issue),
-          db
-            .select({
-              id: schema.agent.id,
-              name: schema.agent.name,
-              roleTitle: schema.agent.roleTitle,
-            })
-            .from(schema.agent)
-            .where(
-              and(
-                eq(schema.agent.workspaceId, runRow.issue.workspaceId),
-                inArray(schema.agent.status, ['active', 'pending_approval']),
-              ),
-            )
-            .orderBy(asc(schema.agent.name)),
+          loadAssignableAgents(db, runRow.issue),
         ])
 
         const authorIds = [
@@ -1208,14 +1197,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
     runs: Array<typeof schema.issueRun.$inferSelect>
     workProducts: Array<typeof schema.issueWorkProduct.$inferSelect>
     sourceBindings: Array<typeof schema.issueSourceBinding.$inferSelect>
-    childIssues: Array<{
-      id: string
-      number: number
-      title: string
-      status: string | null
-      assigneeType: string | null
-      assigneeId: string | null
-    }>
+    childIssues: Awaited<ReturnType<typeof loadContextChildIssues>>
     availableAgents: Array<{
       id: string
       name: string
@@ -1284,7 +1266,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       title_snapshot: binding.titleSnapshot ?? null,
     }))
 
-    const children = input.childIssues.map((child) => ({
+    const children = input.childIssues.visible.map((child) => ({
       id: child.id,
       identifier: issueIdentifier(child.number),
       title: child.title,
@@ -1294,6 +1276,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
     }))
 
     const availableAgents = input.availableAgents.map((agent) => ({
+      id: agent.id,
       name: agent.name,
       role: agent.roleTitle ?? 'Workspace agent',
     }))
@@ -1320,7 +1303,13 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       renderSection('Work products', renderJson(workProducts)),
       renderSection('Previous live plan', renderJson(previousPlan ?? [])),
       renderSection('Source bindings', renderJson(sourceBindings)),
-      renderSection('Child issues', renderJson(children)),
+      renderSection(
+        'Child issues',
+        [
+          renderJson(children),
+          hiddenChildIssuesNote(input.childIssues.hiddenCount),
+        ].join('\n\n'),
+      ),
       renderSection('Available agents', renderJson(availableAgents)),
     ].join('\n\n')
   }
