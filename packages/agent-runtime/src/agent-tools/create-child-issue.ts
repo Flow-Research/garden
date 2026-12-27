@@ -123,11 +123,11 @@ async function loadChildPlacement(args: {
 }
 
 /**
- * Ends the turn unless the tool saved nothing. A refusal, or a database failure
- * before the insert, leaves the run unresolved, so the model must get to read
- * the reason and choose another step. When the insert itself fails, its commit
- * may still have reached the database, so the turn ends: a retry could create
- * the child twice.
+ * Ends the turn unless the tool surely saved nothing. A refusal, or a database
+ * failure while this tool reads the parent and assignee, leaves the run
+ * unresolved, so the model must get to read the reason and choose another step.
+ * Any database failure inside `createIssue` ends the turn: its error does not
+ * say whether the insert was committed.
  */
 export function childIssueMayExist({
   steps,
@@ -163,6 +163,15 @@ export function createCreateChildIssueTool(context: IssueRunToolContext) {
       const runResult = requireRunState(context)
       if (runResult.isErr()) return toolErrorResult(runResult.error)
       const run = runResult.value
+      if (context.hasUncertainChild()) {
+        return toolErrorResult(
+          new IssueRunToolError({
+            code: 'invalid_state',
+            message:
+              'An earlier call in this run may already have created a child issue, so this run cannot create another. Resolve the run another way.',
+          }),
+        )
+      }
       const db = getIssueRunDb(context.env.HYPERDRIVE.connectionString)
 
       const depthResult = await loadIssueDepth({ db, issueId: run.issueId })
@@ -199,6 +208,7 @@ export function createCreateChildIssueTool(context: IssueRunToolContext) {
       })
       if (issueResult.isErr()) {
         const mayExist = issueResult.error.code === 'db_error'
+        if (mayExist) context.recordUncertainChild()
         return {
           ...toolErrorResult(
             new IssueRunToolError({

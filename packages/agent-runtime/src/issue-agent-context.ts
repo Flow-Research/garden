@@ -2,6 +2,7 @@ import { Result } from 'better-result'
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import type { Db } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
+import { isWorkspaceManagerRole } from '@garden/db/team-issue-visibility'
 
 const GENERATION_SEPARATOR = ':ctx'
 
@@ -181,12 +182,37 @@ export function hiddenChildIssuesNote(hiddenCount: number) {
 
 /**
  * Agents that `create_child_issue` can accept as the assignee of a child of
- * `issue`: active, and on the issue's Team when it has one.
+ * `issue`: active, and on the issue's Team when it has one. The child's creator
+ * is the running agent's owner, and `authorizeTeamIssueCreate` lets only the
+ * Team owner and workspace managers assign others, so for anyone else a Team
+ * issue has no assignable agents.
  */
 export async function loadAssignableAgents(
   db: Pick<Db, 'select'>,
   issue: { workspaceId: string; teamId: string | null },
+  creatorUserId: string,
 ) {
+  if (issue.teamId) {
+    const [creator] = await db
+      .select({
+        role: schema.member.role,
+        teamOwnerUserId: schema.team.ownerUserId,
+      })
+      .from(schema.team)
+      .innerJoin(
+        schema.member,
+        and(
+          eq(schema.member.organizationId, schema.team.workspaceId),
+          eq(schema.member.userId, creatorUserId),
+        ),
+      )
+      .where(eq(schema.team.id, issue.teamId))
+    const canAssignOthers =
+      creator &&
+      (isWorkspaceManagerRole(creator.role) ||
+        creator.teamOwnerUserId === creatorUserId)
+    if (!canAssignOthers) return []
+  }
   return await db
     .select({
       id: schema.agent.id,

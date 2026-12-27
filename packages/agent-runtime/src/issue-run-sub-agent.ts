@@ -192,6 +192,8 @@ export class IssueRunSubAgent extends RunSubAgentBase<
   private currentRunState: IssueRunToolState | null = null
   private currentTriggerReason = ''
   private resolutionActions = new Set<IssueRunResolutionAction>()
+  /** Outlives a turn, because the resolution guard can start another one. */
+  private uncertainChildRunId: string | null = null
 
   private brainInjectionAllowed = false
 
@@ -842,6 +844,12 @@ export class IssueRunSubAgent extends RunSubAgentBase<
           this.resolutionActions.add(action)
         }
       },
+      recordUncertainChild: () => {
+        this.uncertainChildRunId = this.currentRunState?.runId ?? null
+      },
+      hasUncertainChild: () =>
+        this.uncertainChildRunId !== null &&
+        this.uncertainChildRunId === this.currentRunState?.runId,
       mcp: {
         ensureConnections: async () => await this.ensureMcpConnectionsForTool(),
         listTools: (filter) => this.mcp.listTools(filter),
@@ -995,7 +1003,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
             .where(eq(schema.issueSourceBinding.issueId, runRow.issue.id))
             .orderBy(desc(schema.issueSourceBinding.updatedAt)),
           loadContextChildIssues(db, runRow.issue),
-          loadAssignableAgents(db, runRow.issue),
+          loadAssignableAgents(db, runRow.issue, runRow.agent.ownerUserId),
         ])
 
         const authorIds = [

@@ -124,7 +124,7 @@ describe('resetIssueAgentContext (integration)', () => {
     expect(hiddenChildIssuesNote(2)).toContain('2 child issues are not visible')
   })
 
-  it('offers only active agents, from the issue’s Team when it has one', async () => {
+  it('offers only agents that the creator may assign to a child', async () => {
     const { workspaceId, userId, agentId } = await seedIssueWithRuns(0)
     const teamId = randomUUID()
     const [onTeam, pendingOnTeam] = [randomUUID(), randomUUID()]
@@ -155,16 +155,41 @@ describe('resetIssueAgentContext (integration)', () => {
         createdBy: userId,
       })),
     )
-    const ids = async (issueTeamId: string | null) =>
+    const [adminId, memberId] = [randomUUID(), randomUUID()]
+    await testDb.db.insert(schema.user).values(
+      [adminId, memberId].map((id) => ({
+        id,
+        email: `${id}@example.com`,
+        name: 'User',
+      })),
+    )
+    await testDb.db.insert(schema.member).values(
+      [
+        { userId, role: 'member' },
+        { userId: adminId, role: 'admin' },
+        { userId: memberId, role: 'member' },
+      ].map((row) => ({ ...row, organizationId: workspaceId })),
+    )
+    await testDb.db.insert(schema.teamMember).values({
+      id: randomUUID(),
+      teamId,
+      workspaceId,
+      userId: memberId,
+      createdBy: userId,
+    })
+    const ids = async (issueTeamId: string | null, creatorUserId: string) =>
       (
-        await loadAssignableAgents(testDb.db, {
-          workspaceId,
-          teamId: issueTeamId,
-        })
+        await loadAssignableAgents(
+          testDb.db,
+          { workspaceId, teamId: issueTeamId },
+          creatorUserId,
+        )
       ).map((agent) => agent.id)
 
-    expect(await ids(teamId)).toEqual([onTeam])
-    expect(await ids(null)).toEqual([agentId, onTeam])
+    expect(await ids(teamId, userId), 'Team owner').toEqual([onTeam])
+    expect(await ids(teamId, adminId), 'workspace admin').toEqual([onTeam])
+    expect(await ids(teamId, memberId), 'normal Team member').toEqual([])
+    expect(await ids(null, memberId), 'no Team').toEqual([agentId, onTeam])
   })
 
   async function seedSecondAgentRun(seeded: {

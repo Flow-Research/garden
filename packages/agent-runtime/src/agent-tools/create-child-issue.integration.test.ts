@@ -161,6 +161,7 @@ describe('create_child_issue (integration)', () => {
       workflowInstanceId: runId,
     })
     const recordResolution = vi.fn<IssueRunToolContext['recordResolution']>()
+    let uncertainChild = false
     const context: IssueRunToolContext = {
       env: {
         HYPERDRIVE: { connectionString: testDb.databaseUrl },
@@ -175,6 +176,10 @@ describe('create_child_issue (integration)', () => {
         hostName: agentId,
       }),
       recordResolution,
+      recordUncertainChild: () => {
+        uncertainChild = true
+      },
+      hasUncertainChild: () => uncertainChild,
       captureAnalytics: () => {},
     }
 
@@ -290,6 +295,12 @@ describe('create_child_issue (integration)', () => {
       child_may_exist: true,
     })
     expect(endsTurn(output)).toBe(true)
+
+    // The resolution guard starts another turn, which must not try again.
+    const retried = await run.createChild()
+    expect(retried).toMatchObject({ ok: false, code: 'invalid_state' })
+    expect(endsTurn(retried)).toBe(false)
+    await expectNothingCreated(run)
   })
 
   it('saves nothing when the parent moves to a Team during the call', async () => {
@@ -301,14 +312,19 @@ describe('create_child_issue (integration)', () => {
       run.parentId,
     ])
     const creating = Promise.resolve(run.createChild())
-    await vi.waitFor(async () => {
-      const { rows } = await testDb.pool.query(
-        `select 1 from pg_stat_activity where wait_event_type = 'Lock'`,
-      )
-      expect(rows).toHaveLength(1)
-    })
-    await mover.query('commit')
-    mover.release()
+    await vi
+      .waitFor(async () => {
+        const { rows } = await testDb.pool.query(
+          `select 1 from pg_stat_activity where wait_event_type = 'Lock'`,
+        )
+        expect(rows).toHaveLength(1)
+      })
+      .then(() => mover.query('commit'))
+      .finally(async () => {
+        // Closing the connection also rolls back a move that did not commit.
+        mover.release(true)
+        await creating
+      })
 
     const output = await creating
     expect(output).toMatchObject({ ok: false, code: 'invalid_input' })

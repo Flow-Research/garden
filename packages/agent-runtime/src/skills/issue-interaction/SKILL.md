@@ -164,6 +164,6 @@ The runtime injects per-run context as the last layer of the prompt:
 - Your previous plan from the last run (if any) — don't re-do completed items.
 - Source binding if any.
 - Children with `id`, `identifier`, `title`, `status`, `assignee`. A note counts any children you can't see; that work is already split, so don't create it again.
-- Available agents you could assign children to (`id`, `name`, `role`). Pass the `id` as `assignee_agent_id`; never guess one.
+- Available agents you could assign children to (`id`, `name`, `role`). Pass the `id` as `assignee_agent_id`; never guess one. An empty list means you can't assign children here: create them unassigned.
 
 You don't need to fetch any of this. It's already in your context.
