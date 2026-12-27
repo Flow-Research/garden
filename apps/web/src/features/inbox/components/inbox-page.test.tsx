@@ -721,6 +721,41 @@ describe('Inbox sorted by what needs you', () => {
     expect(screen.queryByText(/Showing the/)).toBeNull()
   })
 
+  it('does not show a half-loaded thread in two groups', async () => {
+    // The server places this thread in Questions by an item the list did not
+    // load; the list sees only its work review.
+    const review = inboxItem({
+      id: 'item-review',
+      issue_id: 'issue-q',
+      type: 'wp_review',
+      severity: 'action_required',
+      title: 'Review the plan',
+    })
+    vi.mocked(api.getNeedsYouCounts).mockResolvedValue(counts({ questions: 1 }))
+    renderInbox([review])
+    expect(await screen.findByText('Work to review · 1')).toBeVisible()
+    expect(screen.queryByText(/Questions for you/)).toBeNull()
+  })
+
+  it('does not count read rows in the note under Unread only', async () => {
+    const readDecision = inboxItem({
+      ...decision,
+      id: 'brain_proposal:proposal-3',
+      read: true,
+      details: { proposal_id: 'proposal-3', proposal_type: 'decision' },
+    })
+    vi.mocked(api.getNeedsYouCounts).mockResolvedValue(counts({ decisions: 5 }))
+    renderInbox([decision, readDecision])
+    expect(await screen.findByText('Decisions to check · 5')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Unread only' }))
+    expect(
+      screen.getByText(
+        'More waiting items are older than what the Inbox has loaded.',
+      ),
+    ).toBeVisible()
+    expect(screen.queryByText(/Showing the/)).toBeNull()
+  })
+
   it('says nothing needs you when only updates are waiting', () => {
     renderInbox([mention])
     expect(screen.getByText('Nothing needs you right now')).toBeVisible()

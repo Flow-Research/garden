@@ -495,6 +495,10 @@ export function InboxPage() {
       ),
     [allThreads],
   )
+  // The server places a thread by all its items, the list only by the ones it
+  // loaded, so one thread can count in different groups. A group with no
+  // loaded rows shows only when whole threads are missing from the list.
+  const unloadedWaiting = needsYou - needsYouCount(allThreads)
   const needsYouGroups = NEEDS_YOU_GROUPS.map((group) => {
     const loaded = loadedByGroup.get(group) ?? 0
     return {
@@ -508,7 +512,7 @@ export function InboxPage() {
   }).filter(
     (group) =>
       group.threads.length > 0 ||
-      (!view.unreadOnly && group.total > group.loaded),
+      (!view.unreadOnly && unloadedWaiting > 0 && group.total > group.loaded),
   )
 
   const isDesktop = useIsDesktop()
@@ -823,9 +827,11 @@ export function InboxPage() {
             {section.threads.map(renderRow)}
             {section.total > section.loaded && (
               <p className="px-3 py-2 text-xs text-muted-foreground">
-                {section.loaded === 0
-                  ? `${section.total} waiting, older than what the Inbox has loaded.`
-                  : `Showing the ${section.loaded} newest of ${section.total}.`}
+                {view.unreadOnly
+                  ? 'More waiting items are older than what the Inbox has loaded.'
+                  : section.loaded === 0
+                    ? `${section.total} waiting, older than what the Inbox has loaded.`
+                    : `Showing the ${section.loaded} newest of ${section.total}.`}
               </p>
             )}
           </ListSection>
