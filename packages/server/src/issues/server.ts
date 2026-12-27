@@ -80,6 +80,8 @@ const createIssueInputSchema = z
     assigneeId: issueInsertSchema.shape.assigneeId.optional().nullable(),
     teamId: issueInsertSchema.shape.teamId.optional().nullable(),
     parentId: issueInsertSchema.shape.parentId.optional().nullable(),
+    // Saves the issue only if its parent is still on `teamId` at the insert.
+    requireParentTeam: z.boolean().optional(),
     projectId: issueInsertSchema.shape.projectId.optional().nullable(),
     dueDate: z.date().optional().nullable(),
     source: sourceInputSchema.optional(),
@@ -1011,9 +1013,19 @@ export async function authorizeTeamIssueCreate(
   })
 }
 
+type SaveIssueResult = ResultValue<
+  typeof schema.issue.$inferSelect,
+  IssueServiceError
+>
+
 /**
  * Creates an issue. When `teamId` is set, `authorizeTeamIssueCreate` runs
  * first so every caller (web route, agent chat tool) gets the same Team rules.
+ *
+ * `requireParentTeam` is for a caller that copies the parent's Team: the parent
+ * can move between that read and the insert, which would leave the child
+ * visible to the wrong people. The parent row stays locked until the insert
+ * commits, so a move waits, and an earlier move refuses the child.
  */
 export async function createIssue(
   input: CreateIssueInput,
@@ -1036,14 +1048,45 @@ export async function createIssue(
     })
     if (teamResult.isErr()) return Result.err(teamResult.error)
   }
-  const result = await Result.tryPromise({
+
+  // Read before the insert: a failure here must not report a saved issue as
+  // an error.
+  const prefixResult = await Result.tryPromise({
+    try: async () => await loadIssuePrefix(db, parsed.data.workspaceId),
+    catch: (cause) => serviceDbError('load issue prefix', cause),
+  })
+  if (prefixResult.isErr()) return Result.err(prefixResult.error)
+
+  const transactionResult = await Result.tryPromise({
     try: async () =>
-      await db.transaction(async (tx) => {
+      // Returning `Result.err` commits; only a throw rolls back. Return errors
+      // before the first write, and throw after it.
+      await db.transaction(async (tx): Promise<SaveIssueResult> => {
         const status = parsed.data.status ?? 'todo'
         const slot = await allocateIssueSlot(tx, {
           workspaceId: parsed.data.workspaceId,
           status,
         })
+
+        if (parsed.data.requireParentTeam && parsed.data.parentId) {
+          const [parent] = await tx
+            .select({ teamId: schema.issue.teamId })
+            .from(schema.issue)
+            .where(
+              and(
+                eq(schema.issue.id, parsed.data.parentId),
+                eq(schema.issue.workspaceId, parsed.data.workspaceId),
+              ),
+            )
+            .for('share')
+          if (!parent || parent.teamId !== (parsed.data.teamId ?? null)) {
+            return Result.err(
+              validationError(
+                'The parent issue was moved or deleted while its child was being created. Try again.',
+              ),
+            )
+          }
+        }
 
         const [insertedIssue] = await tx
           .insert(schema.issue)
@@ -1093,10 +1136,11 @@ export async function createIssue(
           uploaderId: parsed.data.createdBy,
         })
 
-        return issue
+        return Result.ok(issue)
       }),
     catch: (cause) => serviceDbError('create issue', cause),
   })
+  const result = Result.flatten(transactionResult)
   if (result.isErr()) return Result.err(result.error)
 
   // Durably record the issue's initial participants so the creator (and any
@@ -1129,11 +1173,6 @@ export async function createIssue(
   if (subscribeResult.isErr())
     logger.error('addIssueSubscribers failed', subscribeResult.error.message)
 
-  const prefixResult = await Result.tryPromise({
-    try: async () => await loadIssuePrefix(db, parsed.data.workspaceId),
-    catch: (cause) => serviceDbError('load issue prefix', cause),
-  })
-  if (prefixResult.isErr()) return Result.err(prefixResult.error)
   return Result.ok(toIssue(result.value, { issuePrefix: prefixResult.value }))
 }
 
