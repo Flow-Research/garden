@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { and, eq } from 'drizzle-orm'
 import { Effect } from 'effect'

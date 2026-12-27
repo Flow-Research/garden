@@ -111,6 +111,7 @@ const rawGetAuthBootstrap = createServerFn({ method: 'GET' })
             email: userRow.email,
             name: userRow.name,
             image: userRow.avatarUrl ?? null,
+            productTourCompletedAt: userRow.productTourCompletedAt,
             createdAt: userRow.createdAt,
             updatedAt: userRow.updatedAt,
           }),

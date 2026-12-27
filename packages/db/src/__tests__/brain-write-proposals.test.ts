@@ -39,8 +39,15 @@ describe('brain write proposal idempotency (integration)', () => {
           claimHash: hash,
           claim: 'Use D1 for durable workflow state.',
           kind: 'decision',
+          proposalType: 'decision',
           confidence: 0.4,
           scope: { kind: 'org' },
+          sourceMeetingItemId: 'meeting-1',
+          sourceDocumentKey: 'gdrive:file-1',
+          sourceDocumentRevision: 'revision-1',
+          supportingPassage: 'The team agreed during the meeting.',
+          links: { decidedByItemId: null, aboutProjectItemId: null },
+          reviewVersion: 0,
         })
         .onConflictDoNothing()
         .returning({ id: schema.brainWriteProposal.id })

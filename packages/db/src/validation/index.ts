@@ -8,13 +8,16 @@ import {
   account,
   agent,
   agentProposalRequest,
+  calendarSyncState,
   chatThread,
   invitation,
   issue,
   issueAttachment,
   issueComment,
   member,
+  meetingExtraction,
   organization,
+  project,
   skill,
   skillFile,
   user,
@@ -25,6 +28,8 @@ import {
   issuePriorityValues,
   issueStatusValues,
 } from '../schema/issue-values.js'
+import { meetingExtractionSchema } from './meeting-extraction.js'
+export { meetingExtractionSchema } from './meeting-extraction.js'
 
 export {
   issueCommentAuthorTypeValues,
@@ -32,6 +37,8 @@ export {
   issuePriorityValues,
   issueStatusValues,
 } from '../schema/issue-values.js'
+
+export const projectInsertSchema = createInsertSchema(project)
 
 export const uuidSchema = z.string().uuid()
 export const jsonObjectSchema = z.record(z.string(), z.unknown())
@@ -385,3 +392,14 @@ export const accountUpdateSchema = createUpdateSchema(account, {
 })
 
 export * from './issue-runs.js'
+export * from './brain-write-proposal.js'
+
+export const calendarSyncStateSelectSchema =
+  createSelectSchema(calendarSyncState)
+
+export const meetingExtractionSelectSchema = createSelectSchema(
+  meetingExtraction,
+  {
+    findings: () => meetingExtractionSchema.nullable(),
+  },
+)

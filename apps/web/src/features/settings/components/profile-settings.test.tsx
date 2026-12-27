@@ -48,6 +48,7 @@ const USER: User = {
   name: 'Ada',
   email: 'ada@example.com',
   avatar_url: null,
+  product_tour_completed_at: null,
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 }
@@ -122,6 +123,13 @@ describe('ProfileSettings', () => {
     expect(screen.getByText('Admin')).toBeInTheDocument()
     expect(screen.getByText('ada@example.com')).toBeInTheDocument()
     expect(screen.getByText('Verified')).toBeInTheDocument()
+  })
+
+  it('names the avatar button', () => {
+    renderProfile()
+    expect(
+      screen.getByRole('button', { name: 'Change avatar' }),
+    ).toBeInTheDocument()
   })
 
   it('edits the name in a dialog and saves only a changed name', async () => {

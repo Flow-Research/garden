@@ -23,9 +23,10 @@ const GOOGLE_CLIENT_SLUG = OAuthClientSlug.make('garden-google')
 /** Pins the hosted resource used by Workstream's installation and OAuth policy. */
 export const WORKSTREAM_MCP_RESOURCE =
   'https://workstream.flowresearch.tech/mcp'
-const WORKSTREAM_ISSUER = 'https://identity.flowresearch.tech/realms/flow'
-const WORKSTREAM_AUTHORIZATION_URL = `${WORKSTREAM_ISSUER}/protocol/openid-connect/auth`
-const WORKSTREAM_TOKEN_URL = `${WORKSTREAM_ISSUER}/protocol/openid-connect/token`
+const WORKSTREAM_ISSUER = 'https://identity.flowresearch.tech'
+const WORKSTREAM_AUTHORIZATION_URL =
+  'https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/auth'
+const WORKSTREAM_TOKEN_URL = `${WORKSTREAM_ISSUER}/v1/tokens/exchange`
 const WORKSTREAM_CLIENT_SLUG = OAuthClientSlug.make('garden-workstream')
 
 /** Identifies the resource whose invited accounts require personal credentials. */

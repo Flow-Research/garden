@@ -7,6 +7,7 @@ export function toCoreUser(input: {
   email: string
   name?: string | null
   image?: string | null
+  productTourCompletedAt: Date | null
   createdAt?: string | Date | null
   updatedAt?: string | Date | null
 }) {
@@ -15,6 +16,8 @@ export function toCoreUser(input: {
     email: input.email,
     name: input.name ?? '',
     avatar_url: input.image ?? null,
+    product_tour_completed_at:
+      input.productTourCompletedAt?.toISOString() ?? null,
     created_at: input.createdAt
       ? new Date(input.createdAt).toISOString()
       : new Date().toISOString(),

@@ -1,7 +1,7 @@
 import type { StopCondition, ToolSet } from 'ai'
-import { z } from 'zod'
 import {
   DECIDE_ANALYZE_TOOL_KEY,
+  decideAnalysisStartedOutputSchema,
   decideErrorMessage,
 } from './decide-analysis-chat'
 import {
@@ -9,18 +9,12 @@ import {
   decideResultTexts,
 } from './decide-analysis-result'
 
-const startedOutputSchema = z.object({
-  isError: z.literal(false).optional(),
-  structuredContent: z.object({ run_id: z.string().min(1) }),
-})
-
 /**
- * Ends an automation turn in the step where Decide accepted a run. Before,
- * an automation's `decide_analyze` call blocked on the MCP request, and a
- * quiet minute failed it. Now the run waits in `RunWorkflow` instead, so the
- * turn must end right after the start. Unlike chat, a refused start (input
- * too large, no data) keeps the turn going: the agent can still explain the
- * error in its output instead of ending with nothing.
+ * Ends an automation turn in the step where Decide accepted a run. The run
+ * waits in `RunWorkflow` instead of blocking the MCP request, so the turn must
+ * end right after the start. A refused start (input too large, no data) keeps
+ * the turn going: the agent can still explain the error in its output instead
+ * of ending with nothing.
  */
 export const stopAfterAutomationDecideAnalysisStarts: StopCondition<
   ToolSet
@@ -29,7 +23,7 @@ export const stopAfterAutomationDecideAnalysisStarts: StopCondition<
     step.toolResults.some(
       (result) =>
         result.toolName === DECIDE_ANALYZE_TOOL_KEY &&
-        startedOutputSchema.safeParse(result.output).success,
+        decideAnalysisStartedOutputSchema.safeParse(result.output).success,
     ),
   )
 

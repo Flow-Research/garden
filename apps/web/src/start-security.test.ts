@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { serverFunctionCsrf } from './start'
 import { calls } from './test/start-security/resolver'

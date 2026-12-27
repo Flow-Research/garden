@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { fileURLToPath } from 'node:url'
 import type { Image, Link, Root } from 'mdast'
 import type { VFile } from 'vfile'

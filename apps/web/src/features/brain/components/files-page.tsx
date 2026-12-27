@@ -656,6 +656,7 @@ export function BrainFilesPage() {
                 render={
                   <button
                     type="button"
+                    data-tour="files-upload"
                     disabled={uploadMutation.isPending}
                     onDragOver={(event) => event.preventDefault()}
                     onDrop={handleDrop}

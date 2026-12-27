@@ -1,11 +1,10 @@
-import { Effect, Result as EffectResult } from 'effect'
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
-import { Result, matchError } from 'better-result'
-import { eq } from 'drizzle-orm'
+import { matchError } from 'better-result'
 import { GARDEN_ANALYTICS_EVENTS } from '@garden/observability/analytics/events'
 import {
   badRequest,
+  json,
   requireSession,
   unauthorized,
 } from '@/lib/server/control-plane'
@@ -13,28 +12,15 @@ import {
   githubSetupQuerySchema,
   parseSearchParams,
 } from '@/lib/server/validation/github'
-import {
-  syncCapabilities,
-  type CapabilitySyncError,
-} from '@/lib/server/capability-sync'
-import { schema, type Db } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import {
   requireVerifiedWorkspaceActorPermission,
   workspacePermissions,
 } from '@/lib/server/workspace-permissions'
-import { captureApiFailure } from '@/lib/server/api-logging'
 import { capturePostHogEvent } from '@/lib/posthog-server'
-import {
-  ConnectorCallbackDatabaseError,
-  connectorCallbackSearchParams,
-  recordConnectorCallbackEvent,
-  type ConnectorCallbackStatus,
-} from '@/lib/server/connector-callback-events'
-import {
-  completeGitHubAppInstallation,
-  resolveGitHubSetupState,
-} from '@/lib/server/github-app'
+import { connectorCallbackSearchParams } from '@/lib/server/connector-callback-events'
+import { resolveGitHubSetupState } from '@/lib/server/github-app'
+import { finishGitHubSetupCallback } from '@/lib/server/github/setup-service'
 
 function isDevelopmentEnv() {
   return appEnv.ENVIRONMENT === 'development'
@@ -58,173 +44,7 @@ function redirectToConnections(request: Request, flowId?: string | null) {
   })
 }
 
-type GitHubSetupDb = Db
-
-type GitHubSetupOutcome = {
-  status: ConnectorCallbackStatus
-  stage: string
-  message: string
-  errorCode?: string | null
-  accountLogin?: string | null
-}
-
-function gitHubInstallErrorToOutcome(error: {
-  code: string
-  message: string
-}): GitHubSetupOutcome {
-  return {
-    status: 'error',
-    stage: error.code,
-    message: error.message,
-    errorCode: error.code,
-  }
-}
-
-function syncResultToGitHubOutcome(args: {
-  accountLogin: string
-  syncError?: CapabilitySyncError
-}): GitHubSetupOutcome {
-  if (args.syncError === undefined) {
-    return {
-      status: 'success',
-      stage: 'connected',
-      message: 'GitHub connected.',
-      accountLogin: args.accountLogin,
-    }
-  }
-
-  return {
-    status: 'degraded',
-    stage: args.syncError.code,
-    message: 'GitHub connected. Tool sync needs attention.',
-    errorCode: args.syncError.code,
-    accountLogin: args.accountLogin,
-  }
-}
-
-async function markGitHubInstallDegraded(args: {
-  db: GitHubSetupDb
-  workspaceId: string
-}) {
-  return Result.tryPromise({
-    try: async () => {
-      await args.db
-        .update(schema.githubAppInstallation)
-        .set({ status: 'degraded', updatedAt: new Date() })
-        .where(eq(schema.githubAppInstallation.workspaceId, args.workspaceId))
-    },
-    catch: (cause) =>
-      new ConnectorCallbackDatabaseError({
-        operation: 'update',
-        cause,
-        message:
-          cause instanceof Error
-            ? cause.message
-            : 'Failed to mark GitHub installation as degraded',
-      }),
-  })
-}
-
-async function recordGitHubSetupEvent(args: {
-  db: GitHubSetupDb
-  userId: string
-  workspaceId: string
-  flowId?: string | null
-  outcome: GitHubSetupOutcome
-}) {
-  return await recordConnectorCallbackEvent({
-    db: args.db,
-    userId: args.userId,
-    workspaceId: args.workspaceId,
-    connectorId: 'github',
-    flowId: args.flowId,
-    source: 'github_app',
-    status: args.outcome.status,
-    stage: args.outcome.stage,
-    message: args.outcome.message,
-    errorCode: args.outcome.errorCode,
-    accountLogin: args.outcome.accountLogin,
-  })
-}
-
-/**
- * Completes the GitHub App callback as a typed callback workflow. Provider
- * install failures and capability sync failures are `Ok(error/degraded)`
- * product outcomes because the browser should show them from the callback
- * ledger. Only critical persistence failures stay `Err`. This follows the
- * better-result v2.9.2 source guidance on rich Ok outcomes plus boundary match.
- */
-async function finishGitHubSetupCallback(args: {
-  db: GitHubSetupDb
-  userId: string
-  workspaceId: string
-  flowId?: string | null
-  installationId: string
-}) {
-  return Result.gen(async function* () {
-    const installResult = await completeGitHubAppInstallation({
-      db: args.db,
-      env: appEnv,
-      userId: args.userId,
-      workspaceId: args.workspaceId,
-      installationId: args.installationId,
-    })
-
-    const outcome = yield* Result.await(
-      Result.match(installResult, {
-        ok: async ({ accountLogin }) => {
-          const syncResult = await Effect.runPromise(
-            Effect.result(
-              syncCapabilities('github', args.userId, args.workspaceId),
-            ),
-          )
-          if (EffectResult.isFailure(syncResult)) {
-            await captureApiFailure({
-              event: 'github.installation.capability_sync_failed',
-              error: syncResult.failure,
-              level: 'warn',
-            })
-          }
-          const nextOutcome = syncResultToGitHubOutcome({
-            accountLogin,
-            syncError: EffectResult.isFailure(syncResult)
-              ? syncResult.failure
-              : undefined,
-          })
-
-          return nextOutcome.status === 'degraded'
-            ? (
-                await markGitHubInstallDegraded({
-                  db: args.db,
-                  workspaceId: args.workspaceId,
-                })
-              ).map(() => nextOutcome)
-            : Result.ok(nextOutcome)
-        },
-        err: async (error) => {
-          await captureApiFailure({
-            event: 'github.installation.callback_failed',
-            error,
-          })
-          return Result.ok(gitHubInstallErrorToOutcome(error))
-        },
-      }),
-    )
-
-    const event = yield* Result.await(
-      recordGitHubSetupEvent({
-        db: args.db,
-        userId: args.userId,
-        workspaceId: args.workspaceId,
-        flowId: args.flowId,
-        outcome,
-      }),
-    )
-
-    return Result.ok({ outcome, event })
-  })
-}
-
+/** Completes the GitHub App setup callback for a workspace. */
 export const Route = createFileRoute('/api/github/setup')({
   server: {
     handlers: {
@@ -256,7 +76,6 @@ export const Route = createFileRoute('/api/github/setup')({
           if (session.user.id !== userId) return unauthorized()
         }
 
-        const db = await appContext.db()
         const denied = await requireVerifiedWorkspaceActorPermission({
           appContext,
           userId,
@@ -266,7 +85,8 @@ export const Route = createFileRoute('/api/github/setup')({
         if (denied) return denied
 
         const result = await finishGitHubSetupCallback({
-          db,
+          db: await appContext.db(),
+          env: appEnv,
           userId,
           workspaceId,
           flowId,
@@ -296,10 +116,7 @@ export const Route = createFileRoute('/api/github/setup')({
           err: (error) =>
             matchError(error, {
               ConnectorCallbackDatabaseError: (databaseError) =>
-                Response.json(
-                  { error: databaseError.message },
-                  { status: 500 },
-                ),
+                json({ error: databaseError.message }, 500),
             }),
         })
       },

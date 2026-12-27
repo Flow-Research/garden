@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { DatabaseSync } from 'node:sqlite'
 import { collectTables } from '@executor-js/sdk/core'
 import { Effect, Result } from 'effect'

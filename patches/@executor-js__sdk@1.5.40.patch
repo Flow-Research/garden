@@ -184,7 +184,7 @@ index 34cf72783eabf91bab4ff90a9028c8b51689546e..cfc8a8bb664353cd9669c8d42ae643b2
    { state: OAuthState }
  ) {
 diff --git a/dist/chunk-VWFZ6OPE.js b/dist/chunk-VWFZ6OPE.js
-index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdba650b72d 100644
+index 6cf936862fbea4d8f6a106fe9282aa7571336c76..ea4625b59de9d4d9c9ef2de7ce625878ae7700ee 100644
 --- a/dist/chunk-VWFZ6OPE.js
 +++ b/dist/chunk-VWFZ6OPE.js
 @@ -4177,6 +4177,8 @@ var discoverProtectedResourceMetadata = (resourceUrl, options = {}) => Effect6.g
@@ -196,20 +196,120 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
    return issuerPath && issuerPath !== "/" ? `${issuerOrigin2}/.well-known/${suffix}${issuerPath}` : `${issuerOrigin2}/.well-known/${suffix}`;
  };
  var discoverAuthorizationServerMetadata = (issuer, options = {}) => Effect6.gen(function* () {
-@@ -4873,6 +4875,12 @@ var makeOAuthService = (deps) => {
+@@ -4591,36 +4593,70 @@ var makeOAuthService = (deps) => {
+       clientSecretItemIdValue = clientSecretItemId(input.owner, input.slug);
+       yield* provider.set(ProviderItemId.make(clientSecretItemIdValue), input.clientSecret);
+     }
+-    yield* deps.fuma.use(
+-      "oauth_client.deleteExisting",
+-      (db) => looseDb(db).deleteMany("oauth_client", {
+-        where: (b) => b.and(b("owner", "=", input.owner), b("slug", "=", String(input.slug)))
+-      })
+-    ).pipe(Effect7.catch(() => Effect7.void));
+-    yield* deps.fuma.use(
+-      "oauth_client.create",
+-      (db) => looseDb(db).create("oauth_client", {
+-        tenant: keys.tenant,
+-        owner: keys.owner,
+-        subject: keys.subject,
+-        slug: String(input.slug),
+-        authorization_url: input.authorizationUrl,
+-        token_url: input.tokenUrl,
+-        grant: input.grant,
+-        client_id: input.clientId,
+-        client_secret_item_id: clientSecretItemIdValue,
+-        resource: input.resource ?? null,
+-        origin_kind: input.origin?.kind ?? "manual",
+-        // Recorded intent, kept for BOTH origins: a manual app registered from
+-        // an integration's dialog stamps its integration so the picker can
+-        // match it exactly, the same way a DCR client records the integration
+-        // that requested it.
+-        origin_integration: input.origin?.integration == null ? null : String(input.origin.integration),
+-        origin_issuer: input.origin?.kind === "dynamic_client_registration" ? canonicalIssuerUrl(input.originIssuer) ?? null : null,
+-        origin_redirect_uri: input.origin?.kind === "dynamic_client_registration" ? input.originRedirectUri ?? null : null,
+-        created_at: now
+-      })
++    const clientValues = {
++      authorization_url: input.authorizationUrl,
++      token_url: input.tokenUrl,
++      grant: input.grant,
++      client_id: input.clientId,
++      client_secret_item_id: clientSecretItemIdValue,
++      resource: input.resource ?? null,
++      origin_kind: input.origin?.kind ?? "manual",
++      // Recorded intent, kept for BOTH origins: a manual app registered from
++      // an integration's dialog stamps its integration so the picker can
++      // match it exactly, the same way a DCR client records the integration
++      // that requested it.
++      origin_integration: input.origin?.integration == null ? null : String(input.origin.integration),
++      origin_issuer: input.origin?.kind === "dynamic_client_registration" ? canonicalIssuerUrl(input.originIssuer) ?? null : null,
++      origin_redirect_uri: input.origin?.kind === "dynamic_client_registration" ? input.originRedirectUri ?? null : null,
++      created_at: now
++    };
++    const matchClient = (b) => b.and(
++      b("owner", "=", keys.owner),
++      b("subject", "=", keys.subject),
++      b("slug", "=", String(input.slug))
++    );
++    const existingClient = yield* deps.fuma.use(
++      "oauth_client.findExisting",
++      (db) => looseDb(db).findFirst("oauth_client", { where: matchClient })
+     );
++    if (existingClient) {
++      yield* deps.fuma.use(
++        "oauth_client.updateExisting",
++        (db) => looseDb(db).updateMany("oauth_client", {
++          where: matchClient,
++          set: clientValues
++        })
++      );
++    } else {
++      yield* deps.fuma.use(
++        "oauth_client.create",
++        (db) => looseDb(db).create("oauth_client", {
++          tenant: keys.tenant,
++          owner: keys.owner,
++          subject: keys.subject,
++          slug: String(input.slug),
++          ...clientValues
++        })
++      ).pipe(
++        Effect7.catch((createError) => Effect7.gen(function* () {
++          const concurrent = yield* deps.fuma.use(
++            "oauth_client.findOnConflict",
++            (db) => looseDb(db).findFirst("oauth_client", { where: matchClient })
++          );
++          if (
++            !concurrent ||
++            String(concurrent.client_id) !== input.clientId ||
++            String(concurrent.authorization_url) !== input.authorizationUrl ||
++            String(concurrent.token_url) !== input.tokenUrl ||
++            String(concurrent.grant) !== input.grant ||
++            (concurrent.resource == null ? null : String(concurrent.resource)) !== (input.resource ?? null) ||
++            (concurrent.client_secret_item_id == null ? null : String(concurrent.client_secret_item_id)) !== clientSecretItemIdValue
++          ) {
++            return yield* Effect7.fail(createError);
++          }
++        }))
++      );
++    }
+     return input.slug;
+   });
+   const removeClient = (owner, slug) => Effect7.gen(function* () {
+@@ -4873,6 +4909,12 @@ var makeOAuthService = (deps) => {
          })
        )
      ) : dedupeScopes(scopePolicy.scopes);
 +    if (client.resource === "https://workstream.flowresearch.tech/mcp" &&
 +        client.authorizationUrl === "https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/auth" &&
-+        client.tokenUrl === "https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/token" &&
++        client.tokenUrl === "https://identity.flowresearch.tech/v1/tokens/exchange" &&
 +        client.grant === "authorization_code" && client.clientId.startsWith("garden-")) {
 +      if (!requestedScopes.includes("offline_access")) requestedScopes.push("offline_access");
 +    }
      if (client.grant === "client_credentials") {
        const token = yield* exchangeClientCredentials({
          tokenUrl: client.tokenUrl,
-@@ -5028,7 +5036,8 @@ var makeOAuthService = (deps) => {
+@@ -5028,8 +5070,19 @@ var makeOAuthService = (deps) => {
      }
      const tokenUrl = rebindTokenEndpointHostToCallbackDomain(
        client.tokenUrl,
@@ -217,9 +317,20 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
 +      // Workstream's resource credential must stay on its configured issuer.
 +      client.resource === "https://workstream.flowresearch.tech/mcp" ? void 0 : input.callbackDomain
      );
++    if (
++      client.resource === "https://workstream.flowresearch.tech/mcp" &&
++      tokenUrl !== "https://identity.flowresearch.tech/v1/tokens/exchange"
++    ) {
++      yield* deleteSession(input.state);
++      return yield* new OAuthCompleteError({
++        message: "Workstream identity endpoint changed; restart authorization.",
++        restartRequired: true
++      });
++    }
      const token = yield* exchangeAuthorizationCode({
        tokenUrl,
-@@ -5065,7 +5074,8 @@ var makeOAuthService = (deps) => {
+       clientId: client.clientId,
+@@ -5065,7 +5118,8 @@ var makeOAuthService = (deps) => {
        session.clientOwner,
        // Persist the regional token endpoint ONLY when it differs from the
        // client's configured one, so refresh redeems against the same region.
@@ -229,7 +340,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
      ).pipe(
        Effect7.mapError(
          (cause) => new OAuthCompleteError({
-@@ -5078,7 +5088,7 @@ var makeOAuthService = (deps) => {
+@@ -5078,7 +5132,7 @@ var makeOAuthService = (deps) => {
      yield* Effect7.annotateCurrentSpan({
        "executor.oauth.token_host_rebound": tokenUrl !== client.tokenUrl
      });
@@ -238,7 +349,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
      return connection;
    }).pipe(
      Effect7.withSpan("executor.oauth.complete", {
-@@ -5091,7 +5101,7 @@ var makeOAuthService = (deps) => {
+@@ -5091,7 +5145,7 @@ var makeOAuthService = (deps) => {
        }
      })
    );
@@ -247,7 +358,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
      const provider = deps.defaultWritableProvider();
      if (!provider || !provider.set) {
        return yield* new StorageError({
-@@ -5099,12 +5109,24 @@ var makeOAuthService = (deps) => {
+@@ -5099,12 +5153,24 @@ var makeOAuthService = (deps) => {
          cause: void 0
        });
      }
@@ -278,7 +389,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
      }
      const oauthScope = recordedOAuthScope(token, requestedScopes);
      const missingScopes = client.grant === "authorization_code" ? missingGrantedOAuthScopes(requestedScopes, oauthScope) : [];
-@@ -5124,6 +5146,7 @@ var makeOAuthService = (deps) => {
+@@ -5124,6 +5190,7 @@ var makeOAuthService = (deps) => {
        // empty label, never replace a user-curated one on reconnect.
        derivedIdentityLabel: token.idTokenIdentityLabel ?? null,
        provider: String(provider.key),
@@ -286,7 +397,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
        itemId,
        oauthClient: OAuthClientSlug.make(client.slug),
        oauthClientOwner: clientOwner,
-@@ -5307,6 +5330,7 @@ var decodeOAuthReauthRequiredProviderState = Schema6.decodeUnknownOption(
+@@ -5307,6 +5374,7 @@ var decodeOAuthReauthRequiredProviderState = Schema6.decodeUnknownOption(
  );
  var oauthReauthRequiredFromProviderState = (value) => Option4.getOrNull(decodeOAuthReauthRequiredProviderState(decodeJsonColumn(value)));
  var rowToConnection = (row) => {
@@ -294,7 +405,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
    const owner = row.owner;
    const integration = IntegrationSlug.make(row.integration);
    const name = ConnectionName.make(row.name);
-@@ -5324,7 +5348,11 @@ var rowToConnection = (row) => {
+@@ -5324,7 +5392,11 @@ var rowToConnection = (row) => {
      oauthClientOwner: row.oauth_client_owner == null ? null : String(row.oauth_client_owner),
      oauthScope: row.oauth_scope == null ? null : String(row.oauth_scope),
      missingOAuthScopes: missingOAuthScopesFromProviderState(row.provider_state),
@@ -307,7 +418,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
    };
  };
  var grantedScopesFromRow = (row) => {
-@@ -5793,6 +5821,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -5793,6 +5865,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
    });
    const rootDbUntyped = "db" in dbInput ? dbInput.db : dbInput;
    const closeDb = "db" in dbInput ? dbInput.close : void 0;
@@ -315,7 +426,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
    yield* Effect8.try({
      try: () => {
        validateExecutorDbTables(tables, rootDbUntyped.internal.tables);
-@@ -5883,10 +5912,21 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -5883,10 +5956,21 @@ var createExecutor = (config) => Effect8.gen(function* () {
      )
    });
    const refreshInFlight = /* @__PURE__ */ new Map();
@@ -338,7 +449,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
    const markRefreshGrantDead = (row, detail) => {
      const existingState = decodeJsonColumn(row.provider_state);
      const mergedState = existingState != null && typeof existingState === "object" && !Array.isArray(existingState) ? existingState : {};
-@@ -5899,7 +5939,8 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -5899,7 +5983,8 @@ var createExecutor = (config) => Effect8.gen(function* () {
        where: (b) => b.and(
          byOwner(row.owner)(b),
          b("integration", "=", String(row.integration)),
@@ -348,7 +459,29 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
        ),
        set: {
          provider_state: {
-@@ -6006,6 +6047,25 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -5936,7 +6021,20 @@ var createExecutor = (config) => Effect8.gen(function* () {
+     }
+     const clientSecret = clientRow.client_secret_item_id ? (yield* provider.get(ProviderItemId.make(String(clientRow.client_secret_item_id)))) ?? "" : "";
+     const grantedScopes = row.oauth_scope ? String(row.oauth_scope).split(/\s+/).filter(Boolean) : [];
+-    const tokenUrl = row.oauth_token_url ? String(row.oauth_token_url) : String(clientRow.token_url);
++    const rawTokenUrl = row.oauth_token_url ? String(row.oauth_token_url) : String(clientRow.token_url);
++    let tokenUrl = rawTokenUrl;
++    if (clientRow.resource === "https://workstream.flowresearch.tech/mcp") {
++      if (
++        rawTokenUrl === "https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/token" &&
++        String(clientRow.client_id).startsWith("garden-")
++      ) {
++        tokenUrl = "https://identity.flowresearch.tech/v1/tokens/exchange";
++      } else if (rawTokenUrl !== "https://identity.flowresearch.tech/v1/tokens/exchange") {
++        const detail = "Workstream identity endpoint changed. Reconnect to continue.";
++        yield* markRefreshGrantDead(row, detail);
++        return yield* reauth(detail);
++      }
++    }
+     const token = String(clientRow.grant) === "client_credentials" ? yield* exchangeClientCredentials({
+       tokenUrl,
+       clientId: String(clientRow.client_id),
+@@ -6006,6 +6104,25 @@ var createExecutor = (config) => Effect8.gen(function* () {
          )
        );
      });
@@ -374,7 +507,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
      if (provider.set) {
        const tokenItemId = connectionItemIds(row)[PRIMARY_INPUT_VARIABLE] ?? `connection:${row.owner}:${row.integration}:${row.name}:${PRIMARY_INPUT_VARIABLE}`;
        yield* provider.set(ProviderItemId.make(tokenItemId), token.access_token);
-@@ -6013,7 +6073,6 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6013,7 +6130,6 @@ var createExecutor = (config) => Effect8.gen(function* () {
          yield* provider.set(ProviderItemId.make(row.refresh_item_id), token.refresh_token);
        }
      }
@@ -382,7 +515,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
      const set = {
        expires_at: nextExpiresAt,
        updated_at: /* @__PURE__ */ new Date()
-@@ -6023,7 +6082,8 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6023,7 +6139,8 @@ var createExecutor = (config) => Effect8.gen(function* () {
        where: (b) => b.and(
          byOwner(owner)(b),
          b("integration", "=", String(row.integration)),
@@ -392,7 +525,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
        ),
        set
      });
-@@ -6677,6 +6737,40 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6677,6 +6794,40 @@ var createExecutor = (config) => Effect8.gen(function* () {
        integration: input.integration,
        name
      };
@@ -433,7 +566,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
      let identityLabel = null;
      yield* transaction(
        Effect8.gen(function* () {
-@@ -6807,7 +6901,39 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6807,7 +6958,39 @@ var createExecutor = (config) => Effect8.gen(function* () {
      const updated = yield* findConnectionRow(ref);
      return rowToConnection(updated ?? row);
    });
@@ -448,7 +581,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
 +    }
 +    if (!row.refresh_item_id) return row;
 +    if (!client || client.resource !== "https://workstream.flowresearch.tech/mcp" ||
-+        client.token_url !== "https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/token" ||
++        (client.token_url !== "https://identity.flowresearch.tech/v1/tokens/exchange" && client.token_url !== "https://identity.flowresearch.tech/realms/flow/protocol/openid-connect/token") ||
 +        !String(client.client_id).startsWith("garden-")) {
 +      return yield* new StorageError({ message: "Workstream client binding must be repaired before disconnect." });
 +    }
@@ -474,7 +607,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
      Effect8.gen(function* () {
        const row = yield* findConnectionRow(ref);
        if (!row) {
-@@ -6846,6 +6972,15 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6846,6 +7029,15 @@ var createExecutor = (config) => Effect8.gen(function* () {
        });
      })
    );
@@ -490,7 +623,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
    const connectionsRefresh = (ref) => Effect8.gen(function* () {
      const row = yield* findConnectionRow(ref);
      if (!row) {
-@@ -6862,11 +6997,12 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6862,11 +7054,12 @@ var createExecutor = (config) => Effect8.gen(function* () {
      return yield* produceConnectionTools(integrationRow, ref);
    });
    const unknownHealth = () => ({ status: "unknown", checkedAt: Date.now() });
@@ -505,7 +638,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
      ),
      set: { last_health: result, updated_at: /* @__PURE__ */ new Date() }
    }).pipe(Effect8.ignore);
-@@ -6958,7 +7094,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6958,7 +7151,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
      if (spec === void 0 && connectionRow.oauth_client != null) {
        const result2 = yield* oauthCredentialHealthWithoutProbe(connectionRow);
        yield* annotateHealthVerdict("credential_only", result2);
@@ -514,7 +647,7 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
        return result2;
      }
      const result = yield* Effect8.gen(function* () {
-@@ -6984,7 +7120,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
+@@ -6984,7 +7177,7 @@ var createExecutor = (config) => Effect8.gen(function* () {
        );
      }).pipe(Effect8.catchTag("CredentialResolutionError", healthFromCredentialResolutionError));
      yield* annotateHealthVerdict("probe", result);
@@ -523,15 +656,8 @@ index 6cf936862fbea4d8f6a106fe9282aa7571336c76..c11570b791aa6146b079ac302ff3ccdb
      return result;
    }).pipe(
      Effect8.withSpan("executor.connection.health.check", {
-@@ -8105,4 +8241,4 @@ export {
-   collectTables,
-   createExecutor
- };
--//# sourceMappingURL=chunk-VWFZ6OPE.js.map
-\ No newline at end of file
-+//# sourceMappingURL=chunk-VWFZ6OPE.js.map
 diff --git a/dist/executor.d.ts b/dist/executor.d.ts
-index bbdf3a72c3d1fd991e434f2b5ab64555bfd2f6af..079e650566fbf27476e8d4559e7fccb3de9e6736 100644
+index bbdf3a72c3d1fd991e434f2b5ab64555bfd2f6af..ca434841d0d56b3f0f362409e99b646db6c7197d 100644
 --- a/dist/executor.d.ts
 +++ b/dist/executor.d.ts
 @@ -226,9 +226,48 @@ export interface ExecutorAdmin {
@@ -583,13 +709,27 @@ index bbdf3a72c3d1fd991e434f2b5ab64555bfd2f6af..079e650566fbf27476e8d4559e7fccb3
  }
  export type ExecutorDbInput = FumaDb<any> | ExecutorDb;
  export type ExecutorDbFactory = (config: {
-@@ -326,4 +365,4 @@ export interface ExecutorConfig<TPlugins extends readonly AnyPlugin[] = readonly
- export declare const DEFAULT_TOOLS_SYNC_TTL_MS: number;
- export declare const collectTables: () => FumaTables;
- export declare const createExecutor: <const TPlugins extends readonly AnyPlugin[] = readonly []>(config: ExecutorConfig<TPlugins>) => Effect.Effect<Executor<TPlugins>, StorageFailure>;
--//# sourceMappingURL=executor.d.ts.map
-\ No newline at end of file
-+//# sourceMappingURL=executor.d.ts.map
+diff --git a/dist/host-internal.js b/dist/host-internal.js
+index c7bab565f4f3c3f833ddf1237dc0ccbd44f1eab5..7e1b13b66bafd7a12c6f70b8ac88b0ddf3e506d1 100644
+--- a/dist/host-internal.js
++++ b/dist/host-internal.js
+@@ -13,7 +13,7 @@ import "./chunk-7D4SUZUM.js";
+ // src/hosted-http-client.ts
+ import { Effect, Layer, Schema } from "effect";
+ import { FetchHttpClient } from "effect/unstable/http";
+-var HostedOutboundRequestBlocked = class extends Schema.TaggedErrorClass()(
++var HostedOutboundRequestBlocked = class extends Schema.TaggedError()(
+   "HostedOutboundRequestBlocked",
+   {
+     url: Schema.String,
+@@ -158,6 +158,7 @@ var guardFetch = (underlying, options) => (async (input, init) => {
+       ...currentInit,
+       redirect: "manual"
+     });
++    if ((currentInit?.redirect ?? (current instanceof Request ? current.redirect : undefined)) === "manual") return response;
+     if (response.status >= 300 && response.status < 400 && response.headers.has("location") && redirects < maxRedirects) {
+       const next = new URL(response.headers.get("location"), url);
+       if (next.origin !== new URL(url).origin) {
 diff --git a/dist/provider.d.ts b/dist/provider.d.ts
 index d9355ee66bd61e22668e259ffb7866f1eb9c7642..3ce4dafc55faf469fdd540447bab4cf8c53321d9 100644
 --- a/dist/provider.d.ts
@@ -603,24 +743,3 @@ index d9355ee66bd61e22668e259ffb7866f1eb9c7642..3ce4dafc55faf469fdd540447bab4cf8
      /** Resolve a value by opaque id. The single hop a credential goes through
       *  before its template is applied. The provider interprets the id. */
      readonly get: (id: ProviderItemId) => Effect.Effect<string | null, StorageFailure>;
-diff --git a/dist/host-internal.js b/dist/host-internal.js
-index c7bab565f4f3c3f833ddf1237dc0ccbd44f1eab5..ef2a81cee2376670cff978e70649ba5da5937789 100644
---- a/dist/host-internal.js
-+++ b/dist/host-internal.js
-@@ -13,7 +13,7 @@ import "./chunk-7D4SUZUM.js";
- // src/hosted-http-client.ts
- import { Effect, Layer, Schema } from "effect";
- import { FetchHttpClient } from "effect/unstable/http";
--var HostedOutboundRequestBlocked = class extends Schema.TaggedErrorClass()(
-+var HostedOutboundRequestBlocked = class extends Schema.TaggedError()(
-   "HostedOutboundRequestBlocked",
-   {
-     url: Schema.String,
-@@ -155,6 +155,7 @@ var guardFetch = (underlying, options) => (async (input, init) => {
-       ...currentInit,
-       redirect: "manual"
-     });
-+    if ((currentInit?.redirect ?? (current instanceof Request ? current.redirect : undefined)) === "manual") return response;
-     if (response.status >= 300 && response.status < 400 && response.headers.has("location") && redirects < maxRedirects) {
-       const next = new URL(response.headers.get("location"), url);
-       if (next.origin !== new URL(url).origin) {

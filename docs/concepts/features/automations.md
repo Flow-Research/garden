@@ -3,7 +3,7 @@ title: Automations are their own product surface with their own run ledger
 description: How automations are modeled, how a trigger becomes a durable run, which concurrency policies work, and the rules that keep automations apart from issues.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-03
+last_reviewed: 2026-12-25
 ---
 
 An automation is a standing instruction for an agent: a prompt, an assignee agent, and one or more triggers. Each time a trigger fires, Garden records an `automation_run` and runs the agent through the same durable engine that issue runs use. The UI calls automations Workflows and shows them at `/workflows`.
@@ -30,7 +30,7 @@ automation_run.status: pending | queued | running | completed | failed | cancell
 
 ## Every trigger converges on one run path
 
-Runs start in two ways. `AutomationTriggerDO` (`packages/agent-runtime/src/automation-trigger-do.ts`) owns scheduled triggers. Its `scheduleAutomationTrigger` method uses Agents SDK schedules to set one-time alarms for timezone-aware cron expressions, then schedules the next one. Manual, webhook, and API starts call the run service directly.
+Runs start in two ways. `AutomationTriggerDO` (`packages/agent-runtime/src/automation-trigger-do.ts`) owns scheduled triggers. Its `scheduleAutomationTrigger` method uses Agents SDK schedules to set one-time alarms for timezone-aware cron expressions, then schedules the next one. Manual and API starts go through `POST /api/automations/$id/trigger`, which calls `dispatchAutomation` in `apps/web/src/lib/server/automations.ts`. It applies the same concurrency policy, then calls the run service. No route receives webhook triggers yet.
 
 Both paths reach the same engine:
 
@@ -41,9 +41,38 @@ Both paths reach the same engine:
 
 The [run engine](../architecture/run-engine.md) page explains resume, cancel, and the shared status model.
 
+Each run saves a timeline in `result_json.observability.trace`. It records turn starts, tool starts and finishes, step summaries, usage snapshots, and terminal status. A successful tool finish also saves `resultChars`, the length of its result as JSON. Entries hold no tool input, tool output or model text because workspace members can read `result_json`, and it outlives a revoked Brain grant. A failed tool saves only the error type; the message is in the Worker logs. The automation page shows the timeline when debug mode is on.
+
+![Automation run](../../diagrams/automation-run.drawio.svg)
+
+Every trigger, scheduled or manual, becomes one `automation_run` row and one `RunWorkflow` instance that runs the agent in `AutomationRunSubAgent`. No issue or `issue_run` is created.
+
+## A crashed run ends as failed
+
+A run's Workflow can fail, for example when the Agent Durable Object runs out of memory on every try, or cannot be reached at all. `RunWorkflow` then marks the run `failed` directly in Postgres, without calling that Durable Object, and throws the original error again so the Workflow instance shows as errored. The run shows why it stopped, and the next **Run now** is not skipped. A run that had already ended is left as it is.
+
+## The list shows each workflow's health from saved data
+
+`apps/web/src/lib/api/automations-contract.ts` holds one Zod schema for each automations API response. Every route checks its value with `automationOk(schema, value)` before sending it, and the browser parses every response with the same schema. A response that does not match is shown as an error, not as missing fields.
+
+The Workflows list row shows the title, the first line of the saved prompt (or of the system prompt when the prompt is empty), the agent it runs as, the next run in the schedule's time zone, and the last seven runs as squares. Each square has an icon and a text label as well as a colour. `apps/web/src/lib/server/automation-list.ts` loads triggers, the last seven runs, the newest finished run, and the newest scheduled run for the whole page in four queries.
+
+Two filters come from saved data only:
+
+- **Failing**: the newest run that reached `completed`, `failed`, or `cancelled` is `failed`.
+- **Gone quiet**: the workflow is `active`, has an enabled schedule, and the schedule's most recent fire time passed with no scheduled run at or after it. Fire times from before the schedule's own `updated_at` do not count. Turning the workflow off or on and editing the schedule touch that field; runs and schedule fires never write the trigger row, so a manual run cannot hide a missed scheduled run. The rule follows each schedule's cron expression, so a weekly workflow is not quiet midweek.
+
+Garden does not record whether a run did its job, so the list shows only the saved run status.
+
+## One workflow's page shows its runs and setup
+
+The workflow page has the on/off switch, **Edit** and **Run now** at the top. Below them is the run list, newest first. Each failed run names one reason, taken from its saved error type through `describeRunFailure`, followed by the suggested next step. Each run also shows its source, step count and token count from its saved usage. Side panels show when it runs, with each schedule and the concurrency rule; the instructions; and the token budget, which is `RUN_TOKEN_BUDGET`, with the share the last run used.
+
+The page has no "What it can do" panel. A run's tool gate combines the agent's permissions (`evaluateToolPermission`), the tools that live connectors and Executor sources expose at run time, the GitHub closure controls in the execution config, and approval rules that #624 is still settling. The page cannot reproduce that from saved data without risking a panel that disagrees with the run.
+
 ## Only `skip` and `replace` concurrency work today
 
-`AutomationTriggerDO` applies the automation's concurrency policy before it starts the next scheduled run. `skip` is the safe default: a new run is skipped while one is active. `replace` is also accepted. The schema allows `queue`, but `parseConcurrencyPolicy` rejects it with the `unsupported_policy` error "Automation queue concurrency policy is not implemented." Do not expose `queue` in the product until the runtime implements it end to end.
+`AutomationTriggerDO` applies the automation's concurrency policy before it starts the next scheduled run, and `dispatchAutomation` applies it before a manual or API run. `skip` is the safe default: a new run is skipped while one is active. `replace` is also accepted. The schema allows `queue`, but `parseConcurrencyPolicy` rejects it with the `unsupported_policy` error "Automation queue concurrency policy is not implemented." Do not expose `queue` in the product until the runtime implements it end to end.
 
 ## The code is spread across four packages
 

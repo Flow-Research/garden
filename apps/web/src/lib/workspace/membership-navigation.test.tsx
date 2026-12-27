@@ -75,6 +75,7 @@ const user: User = {
   name: 'Workspace member',
   email: 'member@example.test',
   avatar_url: null,
+  product_tour_completed_at: null,
   created_at: oldWorkspace.created_at,
   updated_at: oldWorkspace.updated_at,
 }

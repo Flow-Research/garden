@@ -877,7 +877,10 @@ function LibraryEmptyState({
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <div className="flex flex-col gap-2 sm:flex-row sm:justify-center">
+        <div
+          data-tour="skills-add"
+          className="flex flex-col gap-2 sm:flex-row sm:justify-center"
+        >
           <Button size="sm" onClick={onBrowse}>
             Browse skills
           </Button>

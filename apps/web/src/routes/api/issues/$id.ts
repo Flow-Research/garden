@@ -26,6 +26,8 @@ import {
   teamError,
 } from '@/lib/server/team-access'
 import {
+  isProjectReferenceError,
+  isWorkspaceProject,
   isWorkspaceIssue,
   isWorkspaceParticipant,
 } from '@/lib/server/workspace-refs'
@@ -243,12 +245,35 @@ export const Route = createFileRoute('/api/issues/$id')({
           }
         }
 
-        const issue = await updateIssueRow(db, {
-          workspaceId: existingIssue.workspaceId,
-          issueId: params.id,
-          values: { ...updateValues, updatedAt: new Date() },
+        if (
+          updateValues.projectId &&
+          !(await isWorkspaceProject(
+            db,
+            existingIssue.workspaceId,
+            updateValues.projectId,
+          ))
+        ) {
+          return badRequest('Project not found in this workspace')
+        }
+        const updateResult = await Result.tryPromise({
+          try: () =>
+            updateIssueRow(db, {
+              workspaceId: existingIssue.workspaceId,
+              issueId: params.id,
+              values: { ...updateValues, updatedAt: new Date() },
+            }),
+          catch: (cause) => cause,
         })
-
+        if (updateResult.isErr()) {
+          if (isProjectReferenceError(updateResult.error))
+            return badRequest('Project not found in this workspace')
+          logger.error('issue.update.failed', errorFields(updateResult.error))
+          return Response.json(
+            { error: 'Issue update failed' },
+            { status: 500 },
+          )
+        }
+        const issue = updateResult.value
         if (!issue) return notFound('Issue not found')
 
         // Assigning (member or agent) durably joins them to the issue so they

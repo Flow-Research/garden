@@ -3,7 +3,7 @@ title: Decide analysis runs as a durable background job
 description: How a chat or automation request to Decide becomes a Workflow-owned run, how the status card tracks it, and how the answer returns to its owner.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-05
+last_reviewed: 2026-12-16
 ---
 
 Decide is an external analysis service that Garden reaches through Executor. When a chat agent or an automation agent asks Decide to analyze data, the analysis can take many minutes. Garden runs it as a background job that outlives the request, shows its progress in a status card, and delivers the answer to whoever started it. In chat, you can leave the thread while it runs. An automation run pauses and resumes when Decide finishes.
@@ -68,6 +68,8 @@ decide_analyze({ question, source: { kind: "brain_file", fileId } })
 The service reads the source before it opens the run transaction. `readBrainFileSource` (`apps/web/src/lib/server/decide-analysis/brain-source.ts`) calls `Brain.readFileItem`, the same read behind `brain_read_file`, with the run's user as viewer. It returns the full extracted body; Brain stores an XLSX as tab-separated sheet text. A missing, hidden, empty, or unextracted file returns `source_unavailable` and creates no run.
 
 Decide accepts inputs up to 100 MB (confirmed with Decide on 2026-11-03). The service measures `data` or the read source in UTF-8 bytes against `DECIDE_ANALYSIS_INPUT_LIMIT_BYTES` (100,000,000). An input over the limit returns `input_too_large`, so no run row exists and no paid analysis starts.
+
+A `decide_analyze` error before the analysis starts creates no `decide_analysis_run`. The agent stays in the current turn and can explain the refusal. Failures after a run starts follow the status-card flow below. See [chat tool failures](./chat.md#tool-failures-name-the-action-not-the-exception) for the plain-language output and diagnostic rules for integration failures.
 
 ## Garden owns the Decide session
 

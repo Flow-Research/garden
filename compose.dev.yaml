@@ -30,7 +30,9 @@ services:
       retries: 15
 
   helix:
-    image: ghcr.io/helixdb/helixdb:v0.0.4
+    # The first `pnpm dev` on v0.0.21 converts `garden-helix-data` one-way.
+    # Delete that volume before you switch back to a Helix version that cannot read it.
+    image: ghcr.io/helixdb/helixdb:v0.0.21
     ports:
       - '6968:8080'
     environment:

@@ -32,6 +32,7 @@ export const Route = createFileRoute('/api/me')({
             email: user.email,
             name: user.name,
             image: user.avatarUrl ?? null,
+            productTourCompletedAt: user.productTourCompletedAt,
             createdAt: user.createdAt,
             updatedAt: user.updatedAt,
           }),
@@ -60,6 +61,10 @@ export const Route = createFileRoute('/api/me')({
           updateValues.avatarUrl = body.avatar_url ?? null
         }
 
+        if (body.product_tour_completed) {
+          updateValues.productTourCompletedAt = new Date()
+        }
+
         if (Object.keys(updateValues).length === 0) {
           return badRequest('No valid changes submitted')
         }
@@ -75,18 +80,17 @@ export const Route = createFileRoute('/api/me')({
 
         if (!updated) return unauthorized()
 
-        return Response.json({
-          id: updated.id,
-          name: updated.name,
-          email: updated.email,
-          avatar_url: updated.avatarUrl ?? null,
-          created_at: updated.createdAt
-            ? new Date(updated.createdAt).toISOString()
-            : new Date().toISOString(),
-          updated_at: updated.updatedAt
-            ? new Date(updated.updatedAt).toISOString()
-            : new Date().toISOString(),
-        })
+        return Response.json(
+          toCoreUser({
+            id: updated.id,
+            email: updated.email,
+            name: updated.name,
+            image: updated.avatarUrl ?? null,
+            productTourCompletedAt: updated.productTourCompletedAt,
+            createdAt: updated.createdAt,
+            updatedAt: updated.updatedAt,
+          }),
+        )
       },
     },
   },

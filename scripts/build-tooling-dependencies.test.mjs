@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { PassThrough, Readable } from 'node:stream'
 import { test } from 'node:test'
 import { crc32, deflateSync } from 'node:zlib'
 
@@ -16,6 +24,11 @@ const archiverRequire = createRequire(exceljsRequire.resolve('archiver'))
 const archiverUtilsRequire = createRequire(
   archiverRequire.resolve('archiver-utils'),
 )
+const testcontainersArchiveUtilsRequire = createRequire(
+  createRequire(
+    createRequire(import.meta.resolve('testcontainers')).resolve('archiver'),
+  ).resolve('archiver-utils'),
+)
 const typeormRequire = createRequire(
   createRequire(
     createRequire(import.meta.resolve('@executor-js/fumadb')).resolve(
@@ -23,10 +36,8 @@ const typeormRequire = createRequire(
     ),
   ).resolve('typeorm'),
 )
-const justBashRequire = createRequire(
-  createRequire(import.meta.resolve('@cloudflare/think')).resolve('just-bash'),
-)
 const postcssRequire = createRequire(import.meta.resolve('postcss'))
+const promptfooRequire = createRequire(import.meta.resolve('promptfoo'))
 const babelRequire = createRequire(
   createRequire(
     createRequire(
@@ -47,7 +58,18 @@ const minimatchOwners = [
     createRequire(archiverRequire.resolve('readdir-glob'))('minimatch'),
   ],
   ['TypeORM glob', createRequire(typeormRequire.resolve('glob'))('minimatch')],
-  ['just-bash', justBashRequire('minimatch')],
+  ['Promptfoo', promptfooRequire('minimatch')],
+  [
+    'Promptfoo glob',
+    createRequire(promptfooRequire.resolve('glob'))('minimatch'),
+  ],
+]
+
+const globOwners = [
+  ['ExcelJS archive', archiverUtilsRequire('glob')],
+  ['Testcontainers archive', testcontainersArchiveUtilsRequire('glob')],
+  ['TypeORM', typeormRequire('glob')],
+  ['Promptfoo', promptfooRequire('glob')],
 ]
 
 // Input sizes come from the brace-expansion advisories GHSA-qhr7-859c-m2p7 and
@@ -82,20 +104,167 @@ for (const [owner, loaded] of minimatchOwners) {
 
 test('the glob owners still read files and return from nested brace patterns', () => {
   const root = fileURLToPath(new URL('..', import.meta.url))
-  const archiveGlob = archiverUtilsRequire('glob')
-  const typeormGlob = typeormRequire('glob')
-  assert.deepEqual(archiveGlob.sync('{package,turbo}.json', { cwd: root }), [
-    'package.json',
-    'turbo.json',
-  ])
-  assert.deepEqual(
-    typeormGlob.globSync('{package,turbo}.json', { cwd: root }).sort(),
-    ['package.json', 'turbo.json'],
-  )
   const [, pattern] = nestedPatterns[1]
-  assert.deepEqual(typeormGlob.globSync(pattern, { cwd: root }), [])
-  // glob 7 returns an unmatched pattern that has no glob characters left.
-  assert.ok(archiveGlob.sync(pattern, { cwd: root }).length <= 1)
+  for (const [owner, glob] of globOwners) {
+    assert.deepEqual(
+      glob.sync('{package,turbo}.json', { cwd: root }).sort(),
+      ['package.json', 'turbo.json'],
+      owner,
+    )
+    assert.deepEqual(glob.globSync(pattern, { cwd: root }), [], owner)
+  }
+})
+
+for (const [owner, glob] of globOwners) {
+  test(`${owner} respects absolute ignores below a directory with braces`, async (context) => {
+    const directory = await mkdtemp(join(tmpdir(), 'garden-glob-'))
+    context.after(() => rm(directory, { recursive: true, force: true }))
+    const root = join(directory, 'root{7,8}')
+    await mkdir(root)
+    await writeFile(join(root, 'keep.txt'), 'keep')
+    await writeFile(join(root, 'skip.log'), 'private')
+    assert.deepEqual(
+      glob.globSync('*', {
+        cwd: root,
+        root,
+        ignore: ['/skip.log'],
+        platform: 'posix',
+      }),
+      ['keep.txt'],
+    )
+  })
+
+  test(`${owner} bounds amplified ignore patterns like search patterns`, () => {
+    // GHSA-qxr8-q827-836c: 14 groups generate 16,384 rows, beyond glob's 10,000 limit.
+    const pattern = Array.from(
+      { length: 14 },
+      (_, i) => `**/../x${i}/y${i}`,
+    ).join('/')
+    const cwd = fileURLToPath(new URL('..', import.meta.url))
+    assert.throws(
+      () => glob.globSync(pattern, { cwd, platform: 'posix' }),
+      RangeError,
+    )
+    assert.throws(
+      () => glob.globSync('*', { cwd, ignore: [pattern], platform: 'posix' }),
+      RangeError,
+    )
+  })
+}
+
+test('Promptfoo minimatch escapes literal names without widening matches', () => {
+  const matcher = promptfooRequire('minimatch')
+  for (const options of [
+    {},
+    { windowsPathsNoEscape: true, magicalBraces: true },
+  ]) {
+    for (const [literal, unrelated] of [
+      ['!secret.txt', 'passwd'],
+      ['#notes.md', 'notes.md'],
+      ['x{a,b}', 'xa'],
+    ]) {
+      const pattern = matcher.escape(literal, {
+        ...options,
+        magicalBraces: true,
+      })
+      assert.equal(matcher.minimatch(literal, pattern, options), true)
+      assert.equal(matcher.minimatch(unrelated, pattern, options), false)
+    }
+  }
+  const pattern = `${matcher.escape('x\\*')}.{js,ts}`
+  assert.equal(matcher.minimatch('x\\*.js', pattern), true)
+  assert.equal(matcher.minimatch('x\\anything.js', pattern), false)
+})
+
+// Preserve the raw entry name: ZIP libraries may sanitize traversal paths before writing.
+function storedZip(name, content) {
+  const filename = Buffer.from(name)
+  const data = Buffer.from(content)
+  const local = Buffer.alloc(30)
+  local.writeUInt32LE(0x04034b50, 0)
+  local.writeUInt16LE(20, 4)
+  local.writeUInt32LE(crc32(data), 14)
+  local.writeUInt32LE(data.length, 18)
+  local.writeUInt32LE(data.length, 22)
+  local.writeUInt16LE(filename.length, 26)
+  const central = Buffer.alloc(46)
+  central.writeUInt32LE(0x02014b50, 0)
+  central.writeUInt16LE(20, 4)
+  central.writeUInt16LE(20, 6)
+  central.writeUInt32LE(crc32(data), 16)
+  central.writeUInt32LE(data.length, 20)
+  central.writeUInt32LE(data.length, 24)
+  central.writeUInt16LE(filename.length, 28)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(1, 8)
+  end.writeUInt16LE(1, 10)
+  end.writeUInt32LE(central.length + filename.length, 12)
+  end.writeUInt32LE(local.length + filename.length + data.length, 16)
+  return Buffer.concat([local, filename, data, central, filename, end])
+}
+
+for (const mode of ['stream', 'directory']) {
+  test(`ExcelJS unzipper ${mode} extraction refuses sibling-prefix traversal`, async (context) => {
+    const unzipper = exceljsRequire('unzipper')
+    const directory = await mkdtemp(join(tmpdir(), 'garden-unzip-'))
+    context.after(() => rm(directory, { recursive: true, force: true }))
+    const root = join(directory, 'dest')
+    await mkdir(root)
+    const extract = async (bytes) => {
+      if (mode === 'directory') {
+        const archive = await unzipper.Open.buffer(bytes)
+        await archive.extract({ path: root })
+      } else {
+        const extractor = unzipper.Extract({ path: root })
+        Readable.from([bytes]).pipe(extractor)
+        await extractor.promise()
+      }
+    }
+    for (const name of [
+      '../dest-evil/escaped.txt',
+      '..\\dest-evil\\escaped.txt',
+    ]) {
+      await extract(storedZip(name, 'escaped'))
+      assert.deepEqual(await readdir(directory), ['dest'])
+    }
+    await extract(storedZip('subdir/file.txt', 'allowed'))
+    assert.equal(
+      await readFile(join(root, 'subdir/file.txt'), 'utf8'),
+      'allowed',
+    )
+  })
+}
+
+test('ExcelJS streams rows through its installed ZIP reader', async () => {
+  const ExcelJS = exceljsRequire('exceljs')
+  const stream = new PassThrough()
+  const chunks = []
+  stream.on('data', (chunk) => chunks.push(chunk))
+  const writer = new ExcelJS.stream.xlsx.WorkbookWriter({ stream })
+  writer.addWorksheet('Example').addRow(['name', 42]).commit()
+  await writer.commit()
+  const bytes = Buffer.concat(chunks)
+  const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([bytes]))
+  const rows = []
+  for await (const sheet of reader) {
+    for await (const row of sheet) rows.push(row.values.slice(1))
+  }
+  assert.deepEqual(rows, [['name', 42]])
+})
+
+test('the Think skill runner resolves its Bash peer for workspace globs', async () => {
+  const thinkRequire = createRequire(import.meta.resolve('@cloudflare/think'))
+  const skillRunnerRequire = createRequire(
+    thinkRequire.resolve('agents/skills/runner'),
+  )
+  const { Bash } = skillRunnerRequire('just-bash')
+  const bash = new Bash({
+    files: { '/src/a.ts': '', '/src/b.tsx': '', '/src/notes.md': '' },
+  })
+  const result = await bash.exec('echo /src/*.{ts,tsx}')
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.stdout, '/src/a.ts /src/b.tsx\n')
 })
 
 test('Babel resolves browser targets through its installed Browserslist', () => {

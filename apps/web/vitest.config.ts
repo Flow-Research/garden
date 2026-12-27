@@ -54,9 +54,7 @@ export default defineConfig({
     server: {
       deps: { inline: [/@tanstack\/(react-start|start-server-core)/] },
     },
-    environment: 'jsdom',
     globals: true,
-    setupFiles: ['./vitest.setup.ts'],
     css: false,
     // Large development hosts otherwise start enough jsdom forks to starve
     // Vitest's worker handshake and report unrelated suite timeouts.
@@ -64,5 +62,23 @@ export default defineConfig({
     testTimeout: 120_000,
     hookTimeout: 120_000,
     exclude: ['**/node_modules/**', '**/dist/**'],
+    // jsdom adds setup time to every file it runs, so only component tests
+    // (.tsx) get it. A .ts file that needs browser globals opts in with a
+    // `// @vitest-environment jsdom` comment.
+    projects: [
+      {
+        extends: true,
+        test: { name: 'node', environment: 'node', include: ['**/*.test.ts'] },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'jsdom',
+          environment: 'jsdom',
+          include: ['**/*.test.tsx'],
+          setupFiles: ['./vitest.setup.ts'],
+        },
+      },
+    ],
   },
 })

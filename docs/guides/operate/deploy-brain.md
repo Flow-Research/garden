@@ -3,7 +3,7 @@ title: Deploy Brain
 description: Deploy the Brain HelixDB stack with Docker Compose, connect Garden to it with HELIX_URL and HELIX_API_KEY, and fix common gateway failures.
 status: current
 owner: "@Flow-Research/security"
-last_reviewed: 2026-11-03
+last_reviewed: 2026-12-08
 ---
 
 This guide deploys `compose.brain.yaml`, which runs HelixDB behind a Caddy gateway, and connects Garden to it. For why the stack is shaped this way, see [Brain architecture](../../concepts/architecture/brain.md).
@@ -95,6 +95,27 @@ HelixDB uses either `HELIX_DATA_DIR` or `S3_BUCKET`, never both. Switching does 
 4. Redeploy and run the checks above.
 
 Do not delete the `helix-data` volume while it holds data you need.
+
+## Upgrade the Helix server
+
+The deployed Brain moved from Helix v0.0.4 to `ghcr.io/helixdb/helixdb:v0.0.21` on 8 Dec 2026, with no version in between. Garden uses SDK `@helix-db/helix-db` 4.1.0.
+
+An upgrade is one-way. Helix rewrites its storage format when a newer server opens the data. v0.0.10 moves it past what v0.0.9 reads, v0.0.17 converts stored date strings to datetimes, and v0.0.19 moves it to version 8, which v0.0.18 and earlier refuse ([release notes](https://docs.helix-db.com/database/helix-db/start-here/release-notes), [local server guide](https://docs.helix-db.com/database/helix-db/start-here/local-development/local-server)). Rollback means restoring a backup.
+
+The 8 Dec upgrade followed these steps. Repeat them for the next version change.
+
+1. Pause new agent runs and wait for in-flight Brain writes to finish, so no write reaches Helix while it is down. Then stop the `helix` service. The server closes storage cleanly on `SIGTERM` ([image README](https://github.com/HelixDB/helix-db/blob/main/docker-image/README.md)).
+2. Back up the `helix-data` volume with `tar`.
+3. Copy the backup off the server and check its sha256.
+4. Rehearse locally. Restore the backup into a new volume, run the old version and record node, Note and edge counts. Restore it into a second volume, run the new version directly, and record its migration counts. Check that the data counts match, search works, and a Note deletes.
+5. Take a final backup as `helix-data-final.tar.gz` with `helix` stopped.
+6. Check the final backup with `tar tzf helix-data-final.tar.gz`. Record `sha256sum helix-data-final.tar.gz` with the off-server backup.
+7. Change the `helix` image in Coolify and in `compose.brain.yaml`.
+8. Restart the stack.
+9. Check the running image and the Helix startup logs for migration errors. Confirm that the migration counts match the rehearsal.
+10. Test `brain_search` from Garden chat.
+
+To roll back, stop `helix`, restore the final backup into `helix-data`, set the image back to the old version, and redeploy. Writes made after the backup are lost.
 
 ## Rotate the secret
 
