@@ -14,7 +14,7 @@ The server creates every chat ID, because the ID also names the facet that store
 
 Several members can each have a chat about the same issue with the same agent. Their messages, files and tools stay separate. Opening a chat for an issue again with the same agent returns your existing one, even if you archived it. If the issue has moved to another agent, you get a new chat with that agent, and the earlier chat stays in your list. A chat never changes agent, because its messages live under that agent's `AgentDO`. The web app opens a chat it already has in its cache without waiting for the server. It then refreshes the list, and replaces the chat if you deleted it in another window.
 
-Migration `0089_chat_runtime_isolation` gave every older issue chat an empty facet, because the old ones could hold several members' messages. The chats and their issue links remain. Chats that used the issue ID as their own ID got a new one, so old links to them no longer open. The [decision record](../../decisions/2026-12-chat-runtime-isolation.md) explains the choice and what to check after the deploy.
+Migration `0089_chat_runtime_isolation` gave an empty facet to every older chat that ran on an issue's facet, because those could hold several members' messages. The chats and their issue links remain. Chats that used the issue ID as their own ID got a new one, so old links to them no longer open. A chat that already had its own facet keeps its messages, even if it was later linked to an issue it created. The [decision record](../../decisions/2026-12-chat-runtime-isolation.md) explains the choice and what to check after the deploy.
 
 ## The router decides which chat is visible
 

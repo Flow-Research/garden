@@ -21,9 +21,9 @@ A chat's messages live in a `ChatSubAgent` facet named by `chat_thread.runtime_k
 
 ## What migration 0089 does to older chats
 
-- Every issue chat gets an empty facet, because the old one could hold several members' messages. Titles and issue links remain. The old messages stay in Durable Object storage, as [known gaps](../reference/known-gaps.md) records.
+- Every chat that ran on an issue's facet gets an empty one, because the old one could hold several members' messages. A plain chat that was later linked to an issue already had its own facet and keeps it. Titles and issue links remain. The old messages stay in Durable Object storage, as [known gaps](../reference/known-gaps.md) records.
 - Chats whose own ID named an issue facet get a new ID. Their documents, approvals, ratings and Decide runs move with them.
-- A Decide run that is active during the migration still delivers its answer, because delivery reads the current chat from the run.
+- A Decide run that finishes after the new Worker is live delivers its answer to the chat's new facet, because delivery reads the current chat from the run. An answer the old Worker delivers before or during the migration stays in the old facet with the rest of that history. Between the migration and the deploy, the old Worker cannot deliver to a chat that got a new ID. If its retries run out before the deploy, the answer is not posted. The result stays on the run's row.
 
 ## The old Worker can still accept a chosen ID
 
