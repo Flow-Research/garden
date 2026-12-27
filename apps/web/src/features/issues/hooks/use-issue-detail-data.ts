@@ -121,7 +121,6 @@ export function useIssueDetailData(issueId: string) {
     wsId,
     members,
     agents,
-    currentMemberRole,
     canAssignOthers,
     retryAssignRights,
     getActorName,

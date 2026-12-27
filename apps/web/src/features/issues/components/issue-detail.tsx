@@ -191,7 +191,6 @@ export function IssueDetail({
     workspace,
     members,
     agents,
-    currentMemberRole,
     canAssignOthers,
     retryAssignRights,
     getActorName,
@@ -518,10 +517,8 @@ export function IssueDetail({
                 </Button>
                 <IssueActionsMenu
                   issue={issue}
-                  members={members}
-                  agents={agents}
                   currentUserId={user?.id}
-                  currentMemberRole={currentMemberRole}
+                  canAssignOthers={canAssignOthers}
                   onUpdate={handleUpdateField}
                   onOpenChat={handleOpenChat}
                   openChatPending={openChatPending}

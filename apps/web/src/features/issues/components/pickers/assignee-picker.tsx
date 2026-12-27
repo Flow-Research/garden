@@ -24,7 +24,7 @@ import {
 } from './property-picker'
 import { usePickerOpen } from './picker-state'
 
-export function canAssignAgent(
+function canAssignAgent(
   agent: Agent,
   userId: string | undefined,
   memberRole: string | undefined,
@@ -53,38 +53,13 @@ interface AssigneeAgentOption {
   isPrivate: boolean
 }
 
-/** Member and agent picker ranked by recent assignment frequency. */
-export function AssigneePicker({
-  assigneeType,
-  assigneeId,
-  onUpdate,
-  trigger,
-  triggerRender,
-  open: controlledOpen,
-  onOpenChange,
-  align,
-  teamId = null,
-}: {
-  assigneeType: IssueAssigneeType | null
-  assigneeId: string | null
-  onUpdate: (updates: Partial<UpdateIssueRequest>) => void
-  trigger?: React.ReactNode
-  triggerRender?: React.ReactElement
-  open?: boolean
-  onOpenChange?: (open: boolean) => void
-  align?: 'start' | 'center' | 'end'
-  /**
-   * Team scope for the assignee list. When set, only that Team's members are
-   * offered (the API rejects non-member assignees). Team issues may be
-   * unassigned, so "Unassigned" stays available.
-   */
-  teamId?: string | null
-}) {
-  const [open, setOpen] = usePickerOpen(controlledOpen, onOpenChange)
-  const [query, setQuery] = useState('')
+/**
+ * Who an issue can be assigned to. A Team issue offers only that Team's
+ * members and active agents, because the API rejects anyone else.
+ */
+export function useAssigneeOptions(teamId: string | null) {
   const workspaceId = useWorkspaceId()
   const user = useAuthStore((state) => state.user)
-  const { getActorName } = useActorName()
   const teamScoped = Boolean(teamId)
 
   // Workspace-wide sources stay disabled for Team-scoped pickers: the Team
@@ -101,21 +76,6 @@ export function AssigneePicker({
     ...teamMemberListOptions(workspaceId, teamId ?? ''),
     enabled: teamScoped,
   })
-  const { data: frequencies = [] } = useQuery(
-    assigneeFrequencyOptions(workspaceId),
-  )
-
-  const rank = useMemo(
-    () =>
-      new Map(
-        frequencies.map((entry) => [
-          `${entry.assignee_type}:${entry.assignee_id}`,
-          entry.frequency,
-        ]),
-      ),
-    [frequencies],
-  )
-  const normalizedQuery = query.trim().toLocaleLowerCase()
 
   // The current user's workspace role gates private-agent assignment in the
   // workspace list; in Team scope, membership itself is the boundary.
@@ -165,6 +125,59 @@ export function AssigneePicker({
             })),
     [memberRole, teamMembers, teamScoped, user?.id, workspaceAgents],
   )
+
+  return { memberOptions, agentOptions }
+}
+
+/** Member and agent picker ranked by recent assignment frequency. */
+export function AssigneePicker({
+  assigneeType,
+  assigneeId,
+  onUpdate,
+  trigger,
+  triggerRender,
+  open: controlledOpen,
+  onOpenChange,
+  align,
+  teamId = null,
+}: {
+  assigneeType: IssueAssigneeType | null
+  assigneeId: string | null
+  onUpdate: (updates: Partial<UpdateIssueRequest>) => void
+  trigger?: React.ReactNode
+  triggerRender?: React.ReactElement
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  align?: 'start' | 'center' | 'end'
+  /**
+   * Team scope for the assignee list. When set, only that Team's members are
+   * offered (the API rejects non-member assignees). Team issues may be
+   * unassigned, so "Unassigned" stays available.
+   */
+  teamId?: string | null
+}) {
+  const [open, setOpen] = usePickerOpen(controlledOpen, onOpenChange)
+  const [query, setQuery] = useState('')
+  const workspaceId = useWorkspaceId()
+  const { getActorName } = useActorName()
+  const teamScoped = Boolean(teamId)
+  const { memberOptions, agentOptions } = useAssigneeOptions(teamId)
+
+  const { data: frequencies = [] } = useQuery(
+    assigneeFrequencyOptions(workspaceId),
+  )
+
+  const rank = useMemo(
+    () =>
+      new Map(
+        frequencies.map((entry) => [
+          `${entry.assignee_type}:${entry.assignee_id}`,
+          entry.frequency,
+        ]),
+      ),
+    [frequencies],
+  )
+  const normalizedQuery = query.trim().toLocaleLowerCase()
 
   const visibleMembers = [...memberOptions]
     .filter((member) =>

@@ -28,21 +28,84 @@ import {
   DropdownMenuTrigger,
 } from '@garden/ui/components/ui/dropdown-menu'
 import { ActorAvatar } from '../../common/actor-avatar'
-import type { useIssueDetailData } from '../hooks/use-issue-detail-data'
-import { canAssignAgent } from './pickers'
+import { useAssigneeOptions } from './pickers'
 import { PriorityIcon } from './priority-icon'
 import { StatusIcon } from './status-icon'
 import { dueDateInDays } from '@/lib/issues/due-date'
 
-type IssueDetailData = ReturnType<typeof useIssueDetailData>
+/**
+ * Assignees the server accepts from this user. On a Team issue, a normal Team
+ * member can only pick themselves and cannot clear the assignee.
+ */
+function AssigneeMenuItems({
+  issue,
+  currentUserId,
+  canAssignOthers,
+  onUpdate,
+}: {
+  issue: Issue
+  currentUserId: string | undefined
+  canAssignOthers: boolean
+  onUpdate: (updates: Partial<UpdateIssueRequest>) => void
+}) {
+  const { memberOptions, agentOptions } = useAssigneeOptions(issue.team_id)
+  const selfOnly = Boolean(issue.team_id) && !canAssignOthers
+  const members = selfOnly
+    ? memberOptions.filter((member) => member.user_id === currentUserId)
+    : memberOptions
+  const agents = selfOnly ? [] : agentOptions.filter((agent) => agent.allowed)
+  return (
+    <>
+      {selfOnly ? null : (
+        <DropdownMenuItem
+          onClick={() => onUpdate({ assignee_type: null, assignee_id: null })}
+        >
+          <UserMinus className="size-3.5 text-muted-foreground" />
+          Unassigned
+          {!issue.assignee_type && (
+            <span className="ml-auto text-xs text-muted-foreground">✓</span>
+          )}
+        </DropdownMenuItem>
+      )}
+      {members.map((member) => (
+        <DropdownMenuItem
+          key={member.user_id}
+          onClick={() =>
+            onUpdate({ assignee_type: 'member', assignee_id: member.user_id })
+          }
+        >
+          <ActorAvatar actorType="member" actorId={member.user_id} size={16} />
+          {member.name}
+          {issue.assignee_type === 'member' &&
+            issue.assignee_id === member.user_id && (
+              <span className="ml-auto text-xs text-muted-foreground">✓</span>
+            )}
+        </DropdownMenuItem>
+      ))}
+      {agents.map((agent) => (
+        <DropdownMenuItem
+          key={agent.id}
+          onClick={() =>
+            onUpdate({ assignee_type: 'agent', assignee_id: agent.id })
+          }
+        >
+          <ActorAvatar actorType="agent" actorId={agent.id} size={16} />
+          {agent.name}
+          {issue.assignee_type === 'agent' &&
+            issue.assignee_id === agent.id && (
+              <span className="ml-auto text-xs text-muted-foreground">✓</span>
+            )}
+        </DropdownMenuItem>
+      ))}
+    </>
+  )
+}
 
 /** The issue header's "…" menu: quick property edits and issue actions. */
 export function IssueActionsMenu({
   issue,
-  members,
-  agents,
   currentUserId,
-  currentMemberRole,
+  canAssignOthers,
   onUpdate,
   onOpenChat,
   openChatPending,
@@ -53,10 +116,9 @@ export function IssueActionsMenu({
   onDelete,
 }: {
   issue: Issue
-  members: IssueDetailData['members']
-  agents: IssueDetailData['agents']
   currentUserId: string | undefined
-  currentMemberRole: IssueDetailData['currentMemberRole']
+  /** Whether the user may assign a Team issue to someone else. */
+  canAssignOthers: boolean
   onUpdate: (updates: Partial<UpdateIssueRequest>) => void
   onOpenChat: () => void
   openChatPending: boolean
@@ -137,66 +199,12 @@ export function IssueActionsMenu({
             Assignee
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent>
-            <DropdownMenuItem
-              onClick={() =>
-                onUpdate({
-                  assignee_type: null,
-                  assignee_id: null,
-                })
-              }
-            >
-              <UserMinus className="size-3.5 text-muted-foreground" />
-              Unassigned
-              {!issue.assignee_type && (
-                <span className="ml-auto text-xs text-muted-foreground">✓</span>
-              )}
-            </DropdownMenuItem>
-            {members.map((m) => (
-              <DropdownMenuItem
-                key={m.user_id}
-                onClick={() =>
-                  onUpdate({
-                    assignee_type: 'member',
-                    assignee_id: m.user_id,
-                  })
-                }
-              >
-                <ActorAvatar actorType="member" actorId={m.user_id} size={16} />
-                {m.name}
-                {issue.assignee_type === 'member' &&
-                  issue.assignee_id === m.user_id && (
-                    <span className="ml-auto text-xs text-muted-foreground">
-                      ✓
-                    </span>
-                  )}
-              </DropdownMenuItem>
-            ))}
-            {agents
-              .filter(
-                (a) =>
-                  !a.archived_at &&
-                  canAssignAgent(a, currentUserId, currentMemberRole),
-              )
-              .map((a) => (
-                <DropdownMenuItem
-                  key={a.id}
-                  onClick={() =>
-                    onUpdate({
-                      assignee_type: 'agent',
-                      assignee_id: a.id,
-                    })
-                  }
-                >
-                  <ActorAvatar actorType="agent" actorId={a.id} size={16} />
-                  {a.name}
-                  {issue.assignee_type === 'agent' &&
-                    issue.assignee_id === a.id && (
-                      <span className="ml-auto text-xs text-muted-foreground">
-                        ✓
-                      </span>
-                    )}
-                </DropdownMenuItem>
-              ))}
+            <AssigneeMenuItems
+              issue={issue}
+              currentUserId={currentUserId}
+              canAssignOthers={canAssignOthers}
+              onUpdate={onUpdate}
+            />
           </DropdownMenuSubContent>
         </DropdownMenuSub>
 
