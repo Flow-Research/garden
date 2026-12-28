@@ -14,7 +14,7 @@ Garden deploys with Alchemy. `alchemy.run.ts` declares the resources. `deploy-ta
 | --------- | ----------- | ------------------- | ------------- | ---------------- | ---------------------- | ------------- | --------------- |
 | `staging` | `main`      | `garden-production` | `production`  | `garden-staging` | `garden-staging-tail`  | `production`  | Yes             |
 | `dev`     | `dev`       | `garden-dev`        | `dev`         | `garden-dev`     | `garden-dev-tail`      | `development` | Yes             |
-| `preview` | Manual only | `garden-preview`    | `preview`     | `garden-preview` | `garden-preview-tail`  | `development` | No              |
+| `preview` | Manual only | `garden-preview`    | `preview`     | `garden-preview` | `garden-preview-tail`  | `development` | Yes             |
 | `eval`    | Manual only (GitHub Actions) | `garden-eval` | `eval` | `garden-eval` | `garden-eval-tail` | `development` | Yes |
 
 Each target also sets `brainSyncCron`, the Brain sync drain schedule ([Brain sync](../concepts/features/brain-sync.md)). The field is required; `null` means no drain cron. `scripts/verify-deploy-config.mjs` enforces it. The Worker receives the target key as `DEPLOY_TARGET`.
@@ -44,7 +44,7 @@ The `staging` target keeps the `garden-production` stack and `production` stage 
 | AI Gateway               | `garden-staging`                          | `garden-dev`                          | `garden-preview`                          | `garden-eval` |
 | Empty buckets on destroy | No                                        | No                                    | Yes                                       | Yes |
 
-The `staging` and `preview` targets read their Postgres origin from `DATABASE_URL`. The `dev` target reads `DEV_DATABASE_URL`, which points at its own Neon branch, and `scripts/deploy-dev.mjs` fails if that variable is unset instead of falling back to the shared database. The `preview` target shares the staging Postgres origin. Its Cloudflare resources and Executor storage stay separate.
+The `staging` target reads its Postgres origin from `DATABASE_URL`. The `dev` target reads `DEV_DATABASE_URL`, the `preview` target reads `PREVIEW_DATABASE_URL`, and the `eval` target reads `EVAL_DATABASE_URL`. Each target's script fails if its variable is unset instead of falling back to another target's database. `databaseEnvForTarget` in `deploy-targets.mjs` also refuses a preview URL that names the same Postgres server as `DATABASE_URL`, `DEV_DATABASE_URL`, or `EVAL_DATABASE_URL`, and `alchemy.run.ts` runs the same check before declaring resources. Preview has its own disposable Postgres database and credentials as well as its own Cloudflare resources and Executor storage.
 
 The `eval` target reads `EVAL_DATABASE_URL`, `EVAL_HELIX_URL` and `EVAL_HELIX_API_KEY`. It shares no database, Helix stack or Cloudflare resource with another target. `deploy-targets.mjs` pins its database identity: the direct and pooled host names of Neon endpoint `ep-billowing-mode-abiagx2w` (`eu-west-2`) and the database name `garden-eval`. It pins the eval Helix host by SHA-256 only (`helixHostSha256`), so the address stays out of the repo. `scripts/deploy-eval.mjs` refuses any other database before it migrates. See [Eval environment](../concepts/features/eval-environment.md).
 
@@ -59,7 +59,7 @@ These scripts are in the root `package.json`.
 | `deploy:alchemy`         | `alchemy deploy --stage production --yes` with `GARDEN_DEPLOY_TARGET=staging`.               |
 | `deploy:dev`             | `pnpm typecheck`, then `scripts/deploy-dev.mjs`: requires `DEV_DATABASE_URL`, runs `deploy:migrate` against it, then `deploy:dev:alchemy`. |
 | `deploy:dev:alchemy`     | `alchemy deploy --stage dev --yes` with `GARDEN_DEPLOY_TARGET=dev`.                           |
-| `deploy:preview`         | `pnpm typecheck`, then `deploy:preview:alchemy`.                                               |
+| `deploy:preview`         | `pnpm typecheck`, then `scripts/deploy-preview.mjs`: requires `PREVIEW_DATABASE_URL`, refuses a server shared with staging, dev, or eval, runs `deploy:migrate` against it, then `deploy:preview:alchemy`. |
 | `deploy:preview:alchemy` | `alchemy deploy --stage preview --yes` with `GARDEN_DEPLOY_TARGET=preview`.                   |
 | `deploy:eval`            | `pnpm typecheck`, then `scripts/deploy-eval.mjs`: requires the eval database and Helix values, runs the eval database checks, checks `EVAL_HELIX_URL` against the pinned host hash, then `deploy:migrate` and `deploy:eval:alchemy`. |
 | `deploy:eval:alchemy`    | `alchemy deploy --stage eval --yes` with `GARDEN_DEPLOY_TARGET=eval`.                         |

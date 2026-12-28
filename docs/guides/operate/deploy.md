@@ -45,9 +45,9 @@ Never print secret values or write them to tracked files. If a variable is missi
    NODE_OPTIONS=--max-old-space-size=8192 pnpm run deploy:preview
    ```
 
-   The script typechecks, then deploys `garden-preview`. Alchemy prints the Worker URL when it finishes.
+   Set `PREVIEW_DATABASE_URL` to a disposable preview Postgres database first. The script typechecks, refuses a URL that shares a Postgres server with staging, dev, or eval, applies pending migrations to that database, and then deploys `garden-preview`. Alchemy prints the Worker URL when it finishes.
 
-2. Open the Worker URL and test the change. The preview target shares the live Postgres origin, so use a test workspace and avoid destructive actions.
+2. Open the Worker URL and test the change. Preview has its own database and credentials, so its data and migrations do not touch staging, dev, or eval. GitHub App setup on preview still requires a signed-in user matching the signed setup state.
 3. Tear down the preview:
 
    ```bash
@@ -95,7 +95,7 @@ NODE_OPTIONS=--max-old-space-size=8192 pnpm run deploy
 
 The script typechecks, applies pending Postgres migrations with `deploy:migrate`, and then deploys `garden-staging`. If a migration fails, the script stops before Alchemy deploys code.
 
-Dev and staging each migrate their own database. Preview does not run migrations because it shares the staging database.
+Dev, preview, and staging each migrate their own database. Preview requires `PREVIEW_DATABASE_URL` and refuses a Postgres server shared with staging, dev, or eval.
 
 ## Configure an automatic deploy
 

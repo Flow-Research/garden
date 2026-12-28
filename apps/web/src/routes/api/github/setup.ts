@@ -70,11 +70,11 @@ export const Route = createFileRoute('/api/github/setup')({
         const { userId, workspaceId, flowId } = stateResult.value
         if (!workspaceId) return badRequest('Workspace not found')
 
-        if (!isDevelopmentEnv()) {
-          const session = await requireSession(appContext)
-          if (!session) return unauthorized()
-          if (session.user.id !== userId) return unauthorized()
-        }
+        // Every environment, including deployed preview and dev Workers,
+        // requires the signed-in user to match the signed setup state.
+        const session = await requireSession(appContext)
+        if (!session) return unauthorized()
+        if (session.user.id !== userId) return unauthorized()
 
         const denied = await requireVerifiedWorkspaceActorPermission({
           appContext,

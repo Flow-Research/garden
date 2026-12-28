@@ -147,18 +147,22 @@ describe('connector callback authority (Postgres + Better Auth)', () => {
       eq(schema.member.userId, actor.userId),
     )
 
-  it('requires a matching browser session outside development', async () => {
-    const actor = await seedActor('owner')
-    const other = await seedActor('owner')
-    const query = await callbackQuery('github', actor)
-    const before = await writes()
-    expect(
-      (await invoke('github', { ...actor, cookie: '' }, query)).status,
-    ).toBe(401)
-    expect((await invoke('github', other, query)).status).toBe(401)
-    expect(await writes()).toEqual(before)
-    expect(http).not.toHaveBeenCalled()
-  })
+  it.each(['test', 'development'] as const)(
+    'requires a matching browser session in %s (including deployed preview)',
+    async (environment) => {
+      env.ENVIRONMENT = environment
+      const actor = await seedActor('owner')
+      const other = await seedActor('owner')
+      const query = await callbackQuery('github', actor)
+      const before = await writes()
+      expect(
+        (await invoke('github', { ...actor, cookie: '' }, query)).status,
+      ).toBe(401)
+      expect((await invoke('github', other, query)).status).toBe(401)
+      expect(await writes()).toEqual(before)
+      expect(http).not.toHaveBeenCalled()
+    },
+  )
 
   describe.each(providers)('%s', (provider) => {
     it.each(['test', 'development'] as const)(

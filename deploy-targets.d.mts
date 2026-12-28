@@ -62,6 +62,11 @@ export function deploymentTargetFromEnv(value?: string): DeploymentTarget
 
 export function deploymentTargetFromBranch(branch?: string): DeploymentTarget
 
+export function databaseEnvForTarget(
+  target: DeploymentTarget,
+  env?: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv
+
 export function helixUrlRefusal(
   url: string,
   expectedHostSha256: string | undefined,

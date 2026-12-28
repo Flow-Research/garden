@@ -59,7 +59,12 @@ assert.equal(deploymentTargets.staging.workerName, 'garden-staging')
 assert.equal(deploymentTargets.preview.workerName, 'garden-preview')
 assert.equal(deploymentTargets.staging.emptyBucketsOnDestroy, false)
 assert.equal(deploymentTargets.preview.emptyBucketsOnDestroy, true)
-assert.equal(deploymentTargets.preview.databaseUrlEnv, 'DATABASE_URL')
+assert.equal(deploymentTargets.preview.databaseUrlEnv, 'PREVIEW_DATABASE_URL')
+assert.notEqual(
+  deploymentTargets.preview.databaseUrlEnv,
+  deploymentTargets.staging.databaseUrlEnv,
+  'preview must not read the staging database URL variable',
+)
 
 for (const [key, target] of Object.entries(deploymentTargets)) {
   assert.equal(
@@ -558,7 +563,26 @@ assert.match(
 )
 assert.doesNotMatch(packageJson.scripts['deploy:alchemy'], /--adopt/)
 assert.doesNotMatch(packageJson.scripts['deploy:alchemy'], /ALCHEMY_STAGE/)
-assert.doesNotMatch(packageJson.scripts['deploy:preview'], /deploy:migrate/)
+assert.equal(
+  packageJson.scripts['deploy:preview'],
+  'pnpm typecheck && node scripts/deploy-preview.mjs',
+)
+const previewDeploySource = readFileSync(
+  resolve(root, 'scripts/deploy-preview.mjs'),
+  'utf8',
+)
+assert.match(
+  previewDeploySource,
+  /databaseEnvForTarget\(deploymentTargets\.preview\)/,
+  'preview deploys must validate the target database binding',
+)
+assert.match(previewDeploySource, /'deploy:migrate'/)
+assert.match(previewDeploySource, /'deploy:preview:alchemy'/)
+assert.match(
+  alchemySource,
+  /databaseEnvForTarget\(deployTarget,\s*process\.env\)/,
+  'Alchemy must reject a preview database that shares another target server',
+)
 assert.match(
   packageJson.scripts['deploy:preview:alchemy'],
   /GARDEN_DEPLOY_TARGET=preview.*alchemy deploy --stage preview --yes/,
@@ -618,6 +642,55 @@ assert.throws(
 assert.match(
   packageJson.scripts['deploy:dev:alchemy'],
   /GARDEN_DEPLOY_TARGET=dev.*alchemy deploy --stage dev --yes/,
+)
+
+// Preview owns a disposable database. The deploy helpers refuse a missing
+// PREVIEW_DATABASE_URL and a server shared with staging, dev, or eval.
+assert.equal(
+  databaseEnvForTarget(deploymentTargets.preview, {
+    DATABASE_URL: 'postgres://shared/db',
+    PREVIEW_DATABASE_URL: 'postgres://preview/db',
+  }).DATABASE_URL,
+  'postgres://preview/db',
+)
+assert.throws(
+  () => databaseEnvForTarget(deploymentTargets.preview, {}),
+  /PREVIEW_DATABASE_URL must be set to deploy garden-preview/,
+)
+for (const sharedEnv of ['DATABASE_URL', 'DEV_DATABASE_URL', 'EVAL_DATABASE_URL']) {
+  assert.throws(
+    () =>
+      databaseEnvForTarget(deploymentTargets.preview, {
+        [sharedEnv]: 'postgres://shared.example/db',
+        PREVIEW_DATABASE_URL: 'postgres://SHARED.example:5432/other',
+      }),
+    new RegExp(
+      `PREVIEW_DATABASE_URL must not share a Postgres server with ${sharedEnv}`,
+    ),
+  )
+}
+assert.throws(
+  () =>
+    databaseEnvForTarget(deploymentTargets.preview, {
+      PREVIEW_DATABASE_URL: 'https://not-postgres.example/db',
+    }),
+  /PREVIEW_DATABASE_URL must be a postgres connection string/,
+)
+
+// GitHub App setup no longer skips the session/user check in development or
+// preview. Deployed preview sets ENVIRONMENT=development, so ENVIRONMENT must
+// not relax authentication anywhere on that callback.
+const githubSetupSource = readFileSync(
+  resolve(root, 'apps/web/src/routes/api/github/setup.ts'),
+  'utf8',
+)
+assert.match(
+  githubSetupSource,
+  /const session = await requireSession\(appContext\)\s+if \(!session\) return unauthorized\(\)\s+if \(session\.user\.id !== userId\) return unauthorized\(\)/,
+)
+assert.doesNotMatch(
+  githubSetupSource,
+  /if \(!isDevelopmentEnv\(\)\)/,
 )
 assert.match(alchemySource, /Alchemy.Stack\(\s*deployTarget.stackName/)
 
