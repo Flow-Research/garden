@@ -22,6 +22,7 @@
   "secrets": {
     "required": [
       "BETTER_AUTH_SECRET",
+      "GARDEN_INTERNAL_SECRET",
       "BETTER_AUTH_URL",
       "DATABASE_URL",
       "ENVIRONMENT",

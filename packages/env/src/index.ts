@@ -11,6 +11,11 @@ const serverSchema = {
       'DATABASE_URL must be a postgres connection string',
     ),
   BETTER_AUTH_SECRET: z.string().min(1),
+  // Worker-to-Worker internal route credential. Optional in this shared schema
+  // so Node tooling (migrations, Better Auth CLI) does not require it; the
+  // deployed Worker binds it as a required secret and the internal routes
+  // reject unset values.
+  GARDEN_INTERNAL_SECRET: z.string().min(1).optional(),
   BETTER_AUTH_URL: z.string().url(),
   GITHUB_CLIENT_ID: z.string().min(1).optional(),
   GITHUB_CLIENT_SECRET: z.string().min(1).optional(),

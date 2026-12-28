@@ -3,39 +3,13 @@ import { createFileRoute } from '@tanstack/react-router'
 import { syncCapabilities } from '@/lib/server/capability-sync'
 import { appEnv } from '@/lib/server/env'
 import { captureApiFailure, logApiFailure } from '@/lib/server/api-logging'
+import { isAuthorizedInternalRequest } from '@/lib/server/internal-auth'
 
 const CapabilitySyncBody = Schema.Struct({
   connectorId: Schema.String,
   userId: Schema.String,
   workspaceId: Schema.String,
 })
-
-async function sha256(value: string) {
-  return new Uint8Array(
-    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)),
-  )
-}
-
-/**
- * Compares digests rather than the raw strings so the check takes the same time
- * whatever the header holds. An unset secret (wrangler defaults secrets to "")
- * never authorizes.
- */
-async function isAuthorized(request: Request) {
-  const expected = appEnv.BETTER_AUTH_SECRET
-  const provided = request.headers.get('x-garden-internal-secret')
-  if (!expected || !provided) return false
-
-  const [expectedDigest, providedDigest] = await Promise.all([
-    sha256(expected),
-    sha256(provided),
-  ])
-  let difference = 0
-  expectedDigest.forEach((byte, index) => {
-    difference |= byte ^ (providedDigest.at(index) ?? 0)
-  })
-  return difference === 0
-}
 
 const capabilitySyncErrorStatus = (code: string) => {
   switch (code) {
@@ -53,7 +27,12 @@ export const Route = createFileRoute('/api/internal/capability-sync')({
   server: {
     handlers: {
       POST: async ({ request }) => {
-        if (!(await isAuthorized(request))) {
+        if (
+          !(await isAuthorizedInternalRequest(
+            request,
+            appEnv.GARDEN_INTERNAL_SECRET,
+          ))
+        ) {
           return Response.json({ error: 'Unauthorized' }, { status: 401 })
         }
 

@@ -80,17 +80,18 @@ pnpm install --frozen-lockfile
 cp .env.example .env
 ```
 
-Then fill in the two required secrets in `.env`. Generate each one separately
-(run the command twice; don't reuse one value):
+Then fill in the three required secrets in `.env`. Generate each one separately
+(run the command three times; don't reuse one value):
 
 ```bash
 openssl rand -base64 32
 ```
 
-| Variable              | What to use                                          |
-| --------------------- | ---------------------------------------------------- |
-| `BETTER_AUTH_SECRET`  | First generated value                                |
-| `EXECUTOR_SECRET_KEY` | Second generated value                               |
+| Variable                 | What to use                                          |
+| ------------------------ | ---------------------------------------------------- |
+| `BETTER_AUTH_SECRET`     | First generated value                                |
+| `GARDEN_INTERNAL_SECRET` | Second generated value; Worker-to-Worker internal routes |
+| `EXECUTOR_SECRET_KEY`    | Third generated value                                |
 
 Everything else already has a working local default: `DATABASE_URL` points at
 the local Docker Postgres from step 3, and `BETTER_AUTH_URL` /

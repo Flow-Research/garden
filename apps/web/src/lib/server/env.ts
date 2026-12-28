@@ -17,6 +17,7 @@ export type AppEnv = AgentModelEnv & {
   DATABASE_URL: RequiredEnvBinding<'DATABASE_URL'>
   HYPERDRIVE: RequiredEnvBinding<'HYPERDRIVE'>
   BETTER_AUTH_SECRET: RequiredEnvBinding<'BETTER_AUTH_SECRET'>
+  GARDEN_INTERNAL_SECRET: RequiredEnvBinding<'GARDEN_INTERNAL_SECRET'>
   BETTER_AUTH_URL?: string
   AI: RequiredEnvBinding<'AI'>
   AI_GATEWAY_ID?: string

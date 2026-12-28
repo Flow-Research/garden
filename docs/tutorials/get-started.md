@@ -47,7 +47,7 @@ openssl rand -base64 32
 openssl rand -base64 32
 ```
 
-You should see two different base64 strings. Put the first one in `BETTER_AUTH_SECRET` and the second one in `EXECUTOR_SECRET_KEY` in `.env`. Leave the other values as they are. Connector and PostHog values are optional for local work.
+Run the command three times and confirm the base64 strings are all different. Put them in `BETTER_AUTH_SECRET`, `GARDEN_INTERNAL_SECRET`, and `EXECUTOR_SECRET_KEY` in `.env`. Leave the other values as they are. Connector and PostHog values are optional for local work.
 
 Never commit `.env` or paste its values into an issue, a pull request, or a chat.
 

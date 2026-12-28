@@ -235,6 +235,7 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     // DEV_DATABASE_URL even when deploy:dev:alchemy runs without deploy-dev.mjs).
     DATABASE_URL: Config.redacted(deployTarget.databaseUrlEnv),
     BETTER_AUTH_SECRET: Config.redacted('BETTER_AUTH_SECRET'),
+    GARDEN_INTERNAL_SECRET: Config.redacted('GARDEN_INTERNAL_SECRET'),
     RESEND_API_KEY: Config.redacted('RESEND_API_KEY'),
     // Cloudflare does not expose existing Worker secret values. Omitting EXA
     // when the deploy environment lacks its plaintext value lets Workers retain

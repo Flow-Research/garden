@@ -76,7 +76,8 @@ The Required column means the Worker fails to deploy or validate without the val
 | `EVAL_DATABASE_URL`           | Build secret | Eval deploys only | Eval Neon branch connection string. Must name a pinned eval host, the `garden-eval` database and `sslmode=require` or stronger. `scripts/deploy-eval.mjs` copies it into `DATABASE_URL` after the checks pass. | `deploy-targets.mjs`, `scripts/deploy-eval.mjs`, `packages/eval-fixtures/src/database-identity.ts` |
 | `EVAL_HELIX_URL`              | Build secret | Eval deploys only | The eval Helix gateway. Copied into `HELIX_URL`. Must be https on port 443, and its host must match `helixHostSha256`. | `deploy-targets.mjs` (`helixEnvForTarget`) |
 | `EVAL_HELIX_API_KEY`          | Build secret | Eval deploys only | The eval Helix gateway secret. Copied into `HELIX_API_KEY`. | `deploy-targets.mjs` (`helixEnvForTarget`) |
-| `BETTER_AUTH_SECRET`          | Secret | Yes                  | Better Auth signing secret.                                         | `apps/web/src/auth.ts`                                   |
+| `BETTER_AUTH_SECRET`          | Secret | Yes                  | Better Auth signing secret. Never used for internal route authentication. | `apps/web/src/auth.ts`                                   |
+| `GARDEN_INTERNAL_SECRET`      | Secret | Yes                  | Dedicated Worker-to-Worker credential for `/api/internal/capability-sync` and `/api/internal/executor/catalog`. Internal routes reject missing, blank, or mismatched values with a constant-time digest check. Independent of `BETTER_AUTH_SECRET`, so rotating it does not invalidate sessions. Set the same value for the routes and their senders in the same Worker deploy, and roll back by redeploying the previous value. | `apps/web/src/lib/server/internal-auth.ts`, `apps/web/src/routes/api/internal/`, `packages/agent-runtime/src/agent-do.ts`, `packages/agent-runtime/src/runtime-mcp-controller.ts` |
 | `BETTER_AUTH_URL`             | Var    | Yes                  | Public origin. Alchemy sets it to the Worker URL.                   | `apps/web/src/auth.ts`                                   |
 | `ENVIRONMENT`                 | Var    | Yes                  | `development`, `test`, `staging`, or `production`.                  | `packages/env/src/index.ts`, `packages/agent-runtime/src/model.ts` |
 | `EXECUTOR_SECRET_KEY`         | Secret | Yes                  | Executor encryption key.                                            | `apps/web/src/lib/server/executor-runtime.ts`            |
@@ -168,7 +169,7 @@ These variables are read by deploy tooling, not by the Worker at runtime.
 - `HELIX_URL=http://localhost:6968`, the HelixDB container from `pnpm offline:up`
 - `ENVIRONMENT=development`
 
-Generate `BETTER_AUTH_SECRET` and `EXECUTOR_SECRET_KEY` with `openssl rand -base64 32`.
+Generate `BETTER_AUTH_SECRET`, `GARDEN_INTERNAL_SECRET`, and `EXECUTOR_SECRET_KEY` separately with `openssl rand -base64 32`.
 
 ## Structured log correlation
 

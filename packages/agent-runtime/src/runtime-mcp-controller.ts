@@ -365,6 +365,7 @@ type StoredConnectorServerRowRecord = {
 
 export type McpHostEnv = {
   BETTER_AUTH_SECRET: string
+  GARDEN_INTERNAL_SECRET: string
   BETTER_AUTH_URL: string
   HYPERDRIVE: Hyperdrive
   DISCORD_BOT_TOKEN?: string
@@ -2035,6 +2036,17 @@ export class RuntimeMcpController {
       return Result.ok(undefined)
     }
 
+    const internalSecret = this.host.env.GARDEN_INTERNAL_SECRET
+    if (!internalSecret) {
+      return Result.err(
+        new RuntimeMcpError({
+          code: 'database_failed',
+          message:
+            'GARDEN_INTERNAL_SECRET is not configured; capability sync was not requested',
+        }),
+      )
+    }
+
     const identityResult = await this.resolveRuntimeIdentity()
     if (identityResult.isErr()) return identityResult
 
@@ -2052,7 +2064,7 @@ export class RuntimeMcpController {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
-                'x-garden-internal-secret': this.host.env.BETTER_AUTH_SECRET,
+                'x-garden-internal-secret': internalSecret,
               },
               body: JSON.stringify({
                 connectorId,

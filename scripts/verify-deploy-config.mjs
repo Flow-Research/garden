@@ -312,6 +312,27 @@ assert.match(
 )
 assert.doesNotMatch(alchemySource, /GOOGLE_AUTH_CLIENT_SECRET:\s*plainEnv/)
 assert.match(alchemySource, /BETTER_AUTH_URL:\s*Cloudflare\.Worker\.URL/)
+assert.match(
+  alchemySource,
+  /GARDEN_INTERNAL_SECRET:\s*Config\.redacted\('GARDEN_INTERNAL_SECRET'\)/,
+  'The web Worker must bind the dedicated internal-route credential',
+)
+for (const internalRoute of [
+  'apps/web/src/routes/api/internal/capability-sync.ts',
+  'apps/web/src/routes/api/internal/executor/catalog.ts',
+]) {
+  const source = readFileSync(resolve(root, internalRoute), 'utf8')
+  assert.match(
+    source,
+    /isAuthorizedInternalRequest\(\s*request,\s*appEnv\.GARDEN_INTERNAL_SECRET/s,
+    `${internalRoute} must authorize with the dedicated internal secret`,
+  )
+  assert.doesNotMatch(
+    source,
+    /BETTER_AUTH_SECRET/,
+    `${internalRoute} must not reuse the session signing secret`,
+  )
+}
 
 const discordValidationCall = alchemySource.match(
   /^validateOptionalDiscordCredentials\(process\.env\)$/m,
@@ -361,6 +382,11 @@ assert.equal(
   optionalSecretBindingNames.includes('DISCORD_CLIENT_ID'),
   false,
   'DISCORD_CLIENT_ID must not be bound as a secret',
+)
+assert.equal(
+  optionalSecretBindingNames.includes('GARDEN_INTERNAL_SECRET'),
+  false,
+  'GARDEN_INTERNAL_SECRET must be a required secret, not an optional binding',
 )
 for (const secret of ['DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN']) {
   assert.equal(

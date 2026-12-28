@@ -23,7 +23,7 @@ export async function callAgentRuntimeFixture(input: {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      'x-garden-internal-secret': requiredEnv('BETTER_AUTH_SECRET'),
+      'x-garden-internal-secret': requiredEnv('GARDEN_INTERNAL_SECRET'),
     },
     body: JSON.stringify(input),
   })

@@ -28,7 +28,7 @@ Run the manual commands below only when the automatic deploy is not enough.
 ## Prepare your shell
 
 1. Set Cloudflare credentials in the environment: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-2. Set every variable that `alchemy.run.ts` reads, including `DATABASE_URL`, `BETTER_AUTH_SECRET`, `EXECUTOR_SECRET_KEY`, `HELIX_URL`, `HELIX_API_KEY`, `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `VITE_PUBLIC_POSTHOG_PROJECT_TOKEN`, and `VITE_PUBLIC_POSTHOG_HOST`. [Environment variables and Worker bindings](../../reference/environment-and-bindings.md) lists them all.
+2. Set every variable that `alchemy.run.ts` reads, including `DATABASE_URL`, `BETTER_AUTH_SECRET`, `GARDEN_INTERNAL_SECRET`, `EXECUTOR_SECRET_KEY`, `HELIX_URL`, `HELIX_API_KEY`, `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `VITE_PUBLIC_POSTHOG_PROJECT_TOKEN`, and `VITE_PUBLIC_POSTHOG_HOST`. [Environment variables and Worker bindings](../../reference/environment-and-bindings.md) lists them all.
 3. If you changed deploy metadata, bindings, or deploy scripts, check the configuration:
 
    ```bash
