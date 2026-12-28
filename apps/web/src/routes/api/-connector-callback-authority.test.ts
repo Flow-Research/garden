@@ -28,6 +28,11 @@ import {
 } from './-callback-auth-fixture'
 import { invokeRouteHandler } from '@/test/route-handler'
 
+/** Sign-up sends a confirmation mail; this test has no Resend key. */
+vi.mock('@/lib/server/email/verification', () => ({
+  sendAccountVerificationEmail: vi.fn(async () => undefined),
+}))
+
 const providers = ['github', 'discord'] as const
 type Provider = (typeof providers)[number]
 const routes = {

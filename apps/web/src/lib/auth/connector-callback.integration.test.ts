@@ -35,6 +35,11 @@ function required<T>(value: T | undefined): T {
   return value
 }
 
+/** Sign-up and rejected unverified sign-in send mail; this test has no Resend key. */
+vi.mock('@/lib/server/email/verification', () => ({
+  sendAccountVerificationEmail: vi.fn(async () => undefined),
+}))
+
 const origin = 'https://garden.example'
 const env = {
   BETTER_AUTH_SECRET: 'test-secret-that-is-at-least-32-characters-long',
@@ -160,10 +165,23 @@ async function browser(rememberMe?: boolean): Promise<Browser> {
       ...(rememberMe === undefined ? {} : { rememberMe }),
     },
   )
+  // Better Auth returns `{ token: null }` and no session cookie at sign-up
+  // under `requireEmailVerification`; confirm the row, then sign in like the UI.
   expect(response.status).toBe(200)
+  expect(cookies.size).toBe(0)
   const actor = required(
     (await database.db.select().from(user).where(eq(user.email, email)))[0],
   )
+  await database.db
+    .update(user)
+    .set({ emailVerified: true })
+    .where(eq(user.id, actor.id))
+  const signedIn = await call('/sign-in/email', { cookies }, {
+    email,
+    password: 'test-password-12345',
+    ...(rememberMe === undefined ? {} : { rememberMe }),
+  })
+  expect(signedIn.status).toBe(200)
   const workspace = required(
     (
       await database.db

@@ -36,7 +36,7 @@ export const Route = createFileRoute('/_authenticated/workspace')({
     if (!session) {
       throw redirect({
         to: '/login',
-        search: { redirect: sanitizeRedirectTarget(location.href, '/home') },
+        search: { redirect: sanitizeRedirectTarget(location.href, '/home'), verified: undefined },
       })
     }
     if (search.issue) {

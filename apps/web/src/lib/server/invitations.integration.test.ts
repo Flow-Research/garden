@@ -23,26 +23,68 @@ type SessionContext = {
 }
 
 /**
- * Signs a user up through the real Better Auth instance and captures the
- * session cookies exactly as a browser would send them back. Invitation
- * acceptance depends on those cookies (session lookup + refreshed
- * session_data), so tests must not fabricate session rows by hand.
+ * Signs a user up through the real Better Auth instance, then captures the
+ * session cookies of a verified sign-in. Better Auth no longer mints a session
+ * at sign-up (`requireEmailVerification`), so invite acceptance — which needs
+ * the cookies for session lookup and refreshed `session_data` — must come from
+ * a confirmed account.
  */
-async function signUpUser(auth: Auth, email: string): Promise<SessionContext> {
+async function signUpUser(
+  auth: Auth,
+  db: TestDb['db'],
+  email: string,
+): Promise<SessionContext> {
   const result = (await auth.api.signUpEmail({
     body: { name: 'Invitee', email, password: 'correct-horse-9' },
     returnHeaders: true,
-  })) as { headers: Headers }
+  })) as { headers: Headers; response: { user: { id: string } } }
 
-  const cookie = result.headers
+  expect(
+    result.headers.getSetCookie().filter((entry) =>
+      entry.startsWith('better-auth.session_token='),
+    ),
+  ).toHaveLength(0)
+
+  await db
+    .update(schema.user)
+    .set({ emailVerified: true })
+    .where(eq(schema.user.email, email))
+
+  const signedIn = (await auth.api.signInEmail({
+    body: { email, password: 'correct-horse-9' },
+    returnHeaders: true,
+  })) as { headers: Headers }
+  const cookie = signedIn.headers
     .getSetCookie()
     .map((entry) => entry.split(';')[0])
     .join('; ')
   const requestHeaders = new Headers({ cookie })
   const session = await auth.api.getSession({ headers: requestHeaders })
-  if (!session) throw new Error('expected a session immediately after sign-up')
+  if (!session) throw new Error('expected a session after verified sign-in')
+  if (!session.user.emailVerified) {
+    throw new Error('expected the signed-in test account to be verified')
+  }
 
   return { requestHeaders, session }
+}
+
+/**
+ * Creates an unconfirmed password account and returns its id without a session.
+ * Sign-up deliberately returns no cookie now, so the unverified invite test
+ * reaches acceptance through a manually created session row instead.
+ */
+async function signUpUnverifiedUser(auth: Auth, email: string) {
+  const result = (await auth.api.signUpEmail({
+    body: { name: 'Unconfirmed', email, password: 'correct-horse-9' },
+    returnHeaders: true,
+  })) as { headers: Headers; response: { user: { id: string } } }
+  expect(
+    result.headers.getSetCookie().filter((entry) =>
+      entry.startsWith('better-auth.session_token='),
+    ),
+  ).toHaveLength(0)
+
+  return result.response.user
 }
 
 async function seedOrganization(testDb: TestDb, suffix: string) {
@@ -129,7 +171,7 @@ describe('invitation acceptance (integration)', () => {
     await testDb?.cleanup()
   }, TEST_DB_HOOK_TIMEOUT_MS)
 
-  it('lets a fresh unverified password user accept a valid invite', async () => {
+  it('rejects an unconfirmed password account with a matching invite', async () => {
     const suffix = randomUUID()
     const { org, inviter } = await seedOrganization(testDb, suffix)
     const inviteeEmail = `invitee-${suffix}@example.com`
@@ -138,11 +180,60 @@ describe('invitation acceptance (integration)', () => {
       inviterId: inviter.id,
       email: inviteeEmail,
     })
-    const { requestHeaders, session } = await signUpUser(auth, inviteeEmail)
+    const unverifiedUser = await signUpUnverifiedUser(auth, inviteeEmail)
 
-    // Regression precondition: Garden has no email verification flow, so this
-    // is exactly the account state that used to be rejected.
-    expect(session.user.emailVerified).toBe(false)
+    // Sign-up no longer issues a session under `requireEmailVerification`, so
+    // this mirrors a pre-registered address presented to the invite: the row
+    // itself is what the gate must reject.
+    const [sessionRow] = await testDb.db
+      .insert(schema.session)
+      .values({
+        userId: unverifiedUser.id,
+        token: randomUUID(),
+        expiresAt: FUTURE(),
+      })
+      .returning()
+    const requestHeaders = new Headers({
+      cookie: `better-auth.session_token=${sessionRow!.token}`,
+    })
+    const session = await auth.api.getSession({ headers: requestHeaders })
+    expect(session?.user.emailVerified).toBe(false)
+
+    const result = await acceptInvitationWithSession({
+      auth,
+      db: testDb.db,
+      requestHeaders,
+      session: session!,
+      invitationId: invitation.id,
+    })
+
+    expect(result.status).toBe('unavailable')
+    if (result.status === 'unavailable') {
+      expect(result.reason).toBe('email_unverified')
+    }
+    expect(
+      await readMemberships(testDb, {
+        organizationId: org.id,
+        userId: unverifiedUser.id,
+      }),
+    ).toHaveLength(0)
+    expect((await readInvitation(testDb, invitation.id))?.status).toBe(
+      'pending',
+    )
+  })
+
+  it('lets a verified password user accept a valid invite', async () => {
+    const suffix = randomUUID()
+    const { org, inviter } = await seedOrganization(testDb, suffix)
+    const inviteeEmail = `invitee-${suffix}@example.com`
+    const invitation = await seedInvitation(testDb, {
+      organizationId: org.id,
+      inviterId: inviter.id,
+      email: inviteeEmail,
+    })
+    const { requestHeaders, session } = await signUpUser(auth, testDb.db, inviteeEmail)
+
+    expect(session.user.emailVerified).toBe(true)
 
     const result = await acceptInvitationWithSession({
       auth,
@@ -173,7 +264,7 @@ describe('invitation acceptance (integration)', () => {
       inviterId: inviter.id,
       email: inviteeEmail,
     })
-    const { requestHeaders, session } = await signUpUser(auth, inviteeEmail)
+    const { requestHeaders, session } = await signUpUser(auth, testDb.db, inviteeEmail)
 
     const first = await acceptInvitationWithSession({
       auth,
@@ -216,7 +307,7 @@ describe('invitation acceptance (integration)', () => {
       email: `invitee-${suffix}@example.com`,
     })
     const otherEmail = `other-${suffix}@example.com`
-    const { requestHeaders, session } = await signUpUser(auth, otherEmail)
+    const { requestHeaders, session } = await signUpUser(auth, testDb.db, otherEmail)
 
     const result = await acceptInvitationWithSession({
       auth,
@@ -252,7 +343,7 @@ describe('invitation acceptance (integration)', () => {
       email: `invitee-${suffix}@example.com`,
     })
     const otherEmail = `member-${suffix}@example.com`
-    const { requestHeaders, session } = await signUpUser(auth, otherEmail)
+    const { requestHeaders, session } = await signUpUser(auth, testDb.db, otherEmail)
     await testDb.db.insert(schema.member).values({
       organizationId: org.id,
       userId: session.user.id,
@@ -306,7 +397,7 @@ describe('invitation acceptance (integration)', () => {
         email: inviteeEmail,
         ...seed,
       })
-      const { requestHeaders, session } = await signUpUser(auth, inviteeEmail)
+      const { requestHeaders, session } = await signUpUser(auth, testDb.db, inviteeEmail)
 
       const result = await acceptInvitationWithSession({
         auth,
@@ -331,6 +422,7 @@ describe('invitation acceptance (integration)', () => {
     const suffix = randomUUID()
     const { requestHeaders, session } = await signUpUser(
       auth,
+      testDb.db,
       `invitee-${suffix}@example.com`,
     )
 
@@ -374,7 +466,7 @@ describe('invitation acceptance (integration)', () => {
       inviterId: inviter.id,
       email: inviteeEmail,
     })
-    const { requestHeaders, session } = await signUpUser(auth, inviteeEmail)
+    const { requestHeaders, session } = await signUpUser(auth, testDb.db, inviteeEmail)
 
     const result = await acceptInvitationWithSession({
       auth,
@@ -394,7 +486,7 @@ describe('invitation acceptance (integration)', () => {
     const suffix = randomUUID()
     const { org, inviter } = await seedOrganization(testDb, suffix)
     const inviteeEmail = `invitee-${suffix}@example.com`
-    const { requestHeaders, session } = await signUpUser(auth, inviteeEmail)
+    const { requestHeaders, session } = await signUpUser(auth, testDb.db, inviteeEmail)
 
     // Race fixture: membership exists (accept landed) but a cancel already
     // flipped the invite out of pending before the recovery path ran.

@@ -21,9 +21,10 @@ export type SignupInvitationPreview = {
 
 /**
  * Why an invite cannot complete, split so the route can show actionable copy
- * instead of one generic failure. `configuration` covers Better Auth setup
- * drift (for example the email-verification gate tripping again); `temporary`
- * covers transient accept failures worth a retry.
+ * instead of one generic failure. `email_unverified` means the signed-in
+ * matching address has not confirmed its email; `configuration` covers other
+ * Better Auth setup drift; `temporary` covers transient accept failures worth
+ * a retry.
  */
 export type InvitationUnavailableReason =
   | 'malformed'
@@ -33,6 +34,7 @@ export type InvitationUnavailableReason =
   | 'rejected'
   | 'expired'
   | 'workspace_full'
+  | 'email_unverified'
   | 'configuration'
   | 'temporary'
 
@@ -67,6 +69,8 @@ export const invitationUnavailableMessages: Record<
     'This invitation has expired. Ask an admin for a fresh invite — resending extends the same invite.',
   workspace_full:
     'This workspace has reached its member limit. Ask an admin to make room before inviting you again.',
+  email_unverified:
+    'Confirm your email address before accepting this invitation. Sign in to send a fresh confirmation link, then reopen this invite.',
   configuration:
     'This workspace cannot accept invitations right now because of a configuration problem. Ask an admin to contact Garden support.',
   temporary:

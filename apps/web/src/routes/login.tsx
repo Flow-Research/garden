@@ -9,6 +9,7 @@ import {
 } from '@/lib/invitation-flow'
 import { getSignupInvitationPreview } from '@/lib/server/invitations'
 import { oauthErrorMessage } from '@/lib/auth/oauth-error'
+import { verificationErrorMessage } from '@/lib/auth/verification-error'
 
 export const Route = createFileRoute('/login')({
   validateSearch: (search) => ({
@@ -17,6 +18,7 @@ export const Route = createFileRoute('/login')({
       typeof search.redirect === 'string'
         ? sanitizeRedirectTarget(search.redirect)
         : undefined,
+    verified: search.verified === '1' ? '1' : undefined,
   }),
   beforeLoad: async ({ search }) => {
     const session = await getRouteSession()
@@ -38,7 +40,7 @@ export const Route = createFileRoute('/login')({
     if (invitation?.status === 'pending' && !invitation.userExists) {
       throw redirect({
         to: '/signup',
-        search: { redirect: deps.redirect },
+        search: { redirect: deps.redirect, verified: undefined },
       })
     }
 
@@ -57,7 +59,9 @@ function LoginRoute() {
   return (
     <LoginPage
       googleAuthEnabled={authProviders.google}
-      initialError={oauthErrorMessage(search.error)}
+      initialError={
+        verificationErrorMessage(search.error) ?? oauthErrorMessage(search.error)
+      }
       initialEmail={invitationIsPending ? invitation.email : undefined}
       lockedEmail={invitationIsPending}
       invitationStatusMessage={invitationStatusMessage}
@@ -65,6 +69,11 @@ function LoginRoute() {
         invitationIsPending ? invitation.organizationName : undefined
       }
       redirectTarget={search.redirect}
+      verifiedMessage={
+        search.verified === '1'
+          ? 'Email confirmed. Sign in to continue.'
+          : undefined
+      }
       onSuccess={() =>
         void navigate({ href: search.redirect ?? '/home', replace: true })
       }

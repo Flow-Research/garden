@@ -30,6 +30,11 @@ import {
 } from '../-callback-auth-fixture'
 import { invokeRouteHandler } from '@/test/route-handler'
 
+/** Sign-up sends a confirmation mail; this test has no Resend key. */
+vi.mock('@/lib/server/email/verification', () => ({
+  sendAccountVerificationEmail: vi.fn(async () => undefined),
+}))
+
 const gardenDevOrigin = 'https://garden-dev.flow-research.workers.dev'
 const discordClientId = 'garden-discord-client'
 const discordClientSecret = 'garden-discord-client-secret'

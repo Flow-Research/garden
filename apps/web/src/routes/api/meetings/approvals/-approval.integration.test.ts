@@ -5,7 +5,7 @@ import { inboxItem, meetingApproval, member } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq } from 'drizzle-orm'
 import { DateTime, Effect } from 'effect'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createAppRequestContext } from '@/lib/server/context'
 import type { AppEnv } from '@/lib/server/env'
 import {
@@ -32,6 +32,11 @@ import { Route as SummariesRoute } from './summaries'
 import { bindAppEnv } from '@/lib/server/env'
 import { reconcileInboxItems } from '@/lib/server/inbox-compute'
 import { previewGeminiNotes } from '@/lib/server/meeting-source/gemini-notes'
+
+/** Sign-up sends a confirmation mail; this test has no Resend key. */
+vi.mock('@/lib/server/email/verification', () => ({
+  sendAccountVerificationEmail: vi.fn(async () => undefined),
+}))
 
 type Actor = Awaited<ReturnType<typeof seedWorkspaceActor>>
 const modifiedTime = new Date(firstModifiedTime).toISOString()

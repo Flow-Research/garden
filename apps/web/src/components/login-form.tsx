@@ -39,12 +39,15 @@ export function LoginForm({
   modeLocked = false,
   invitationStatusMessage,
   invitationWorkspaceName,
+  verifiedMessage,
   password,
   error,
   loading,
   googleAuthEnabled = false,
   googleLoading = false,
   redirectTarget,
+  checkEmail,
+  checkingEmail = false,
   onGoogleSignIn,
   onSubmit,
   onNameChange,
@@ -64,12 +67,22 @@ export function LoginForm({
   modeLocked?: boolean
   invitationStatusMessage?: string
   invitationWorkspaceName?: string
+  /** Success line shown after the emailed verification link returns here. */
+  verifiedMessage?: string
   password: string
   error?: string
   loading?: boolean
   googleAuthEnabled?: boolean
   googleLoading?: boolean
   redirectTarget?: string
+  /** Actions for the post-sign-up / unverified-sign-in state. */
+  checkEmail?: {
+    email: string
+    resending: boolean
+    onResend: () => void
+    onBack: () => void
+  }
+  checkingEmail?: boolean
   onGoogleSignIn?: () => void
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
   onNameChange: (value: string) => void
@@ -79,7 +92,11 @@ export function LoginForm({
 }) {
   const [showPassword, setShowPassword] = useState(false)
   const isSignup = mode === 'signup'
-  const title = isSignup ? 'Welcome in.' : 'Welcome back.'
+  const title = checkingEmail
+    ? 'Check your email'
+    : isSignup
+      ? 'Welcome in.'
+      : 'Welcome back.'
   const invitationLine = invitationWorkspaceName
     ? isSignup
       ? `Use this invite email to join ${invitationWorkspaceName}.`
@@ -95,6 +112,59 @@ export function LoginForm({
     const query = params.toString()
     return query ? `/forgot-password?${query}` : '/forgot-password'
   })()
+
+  if (checkingEmail && checkEmail) {
+    return (
+      <div className={cn('flex flex-col', className)}>
+        <div className="login-panel-enter vellum-heavy rounded-t-[7rem] rounded-b-2xl px-7 pt-14 pb-8 shadow-5 sm:px-9">
+          <div className="flex flex-col items-center gap-3 text-center">
+            <span className="inline-flex size-12 items-center justify-center rounded-full bg-brand/10 text-brand">
+              <BrandIcon className="size-6" animate noSpin />
+            </span>
+            <h1 className="font-prose text-[1.65rem] leading-tight font-semibold tracking-tight">
+              {title}
+            </h1>
+            <p className="text-sm text-muted-foreground">
+              We sent a confirmation link to {checkEmail.email}. Open it, then
+              come back and sign in.
+            </p>
+            {invitationLine ? (
+              <p className="text-sm text-muted-foreground">{invitationLine}</p>
+            ) : null}
+          </div>
+
+          <FieldGroup className="mt-8 gap-5">
+            <Field>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-10 w-full"
+                disabled={checkEmail.resending}
+                onClick={checkEmail.onResend}
+              >
+                {checkEmail.resending ? (
+                  <Spinner aria-hidden="true" />
+                ) : null}
+                {checkEmail.resending
+                  ? 'Sending...'
+                  : 'Resend confirmation email'}
+              </Button>
+            </Field>
+            <FieldDescription className="text-center">
+              Wrong address or ready to sign in?{' '}
+              <button
+                type="button"
+                onClick={checkEmail.onBack}
+                className="font-medium text-foreground underline underline-offset-4"
+              >
+                Back to sign in
+              </button>
+            </FieldDescription>
+          </FieldGroup>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className={cn('flex flex-col', className)}>
@@ -117,6 +187,16 @@ export function LoginForm({
               className="text-sm font-medium text-destructive"
             >
               {invitationStatusMessage}
+            </p>
+          ) : null}
+          {verifiedMessage ? (
+            <p
+              aria-atomic="true"
+              aria-live="polite"
+              role="status"
+              className="text-sm font-medium text-brand"
+            >
+              {verifiedMessage}
             </p>
           ) : null}
         </div>

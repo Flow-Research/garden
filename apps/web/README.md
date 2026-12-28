@@ -53,7 +53,9 @@ avoids the remote binding entirely — no Cloudflare account or
 OpenAI-compatible endpoint (see the root README's "Offline mode" section).
 
 `RESEND_API_KEY`, `EXA_API_KEY`, and connector credentials are optional until
-their corresponding email, search, or connector feature is used.
+their corresponding email, search, or connector feature is used. One exception:
+password sign-up sends a confirmation link, so registration fails without
+`RESEND_API_KEY`. See [account verification](../../docs/concepts/features/account-verification.md).
 
 ## Commands
 

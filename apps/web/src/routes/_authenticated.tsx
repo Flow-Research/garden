@@ -53,6 +53,7 @@ export const Route = createFileRoute('/_authenticated')({
         to: '/login',
         search: {
           redirect: sanitizeRedirectTarget(location.href, '/home'),
+          verified: undefined,
         },
       })
     }
