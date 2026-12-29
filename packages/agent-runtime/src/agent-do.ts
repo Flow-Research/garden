@@ -2132,6 +2132,7 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     return { accepted: submission.accepted, status: submission.status }
   }
 
+  @callable()
   async continueAfterGardenApproval(input: {
     approved: boolean
     permissionRequestId: string

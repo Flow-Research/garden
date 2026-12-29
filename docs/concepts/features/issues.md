@@ -41,6 +41,8 @@ If the runtime start fails after the row is written, `markStartFailed` marks the
 
 If the run's Workflow crashes later, for example because the agent's Durable Object runs out of memory on every try or cannot be reached, `RunWorkflow` fails the run through `failIssueRun` in `packages/server/src/issues/run-service.ts`. The agent uses the same function when it fails a run. It writes Postgres without calling the agent, marks the run `failed` with the classified cause, clears `issue.active_run_id` and appends `issue_run:failed`. The issue's own status does not change, and the Inbox shows the failed run like any other. A run that had already ended is left as it is.
 
+A turn ends as soon as the agent calls `ask_question`, `create_work_product`, `revise_work_product`, or `mark_blocked`. Calling `create_child_issue` does not end the turn, so an agent can split the work into child issues and still deliver a work product in the same run. A run that only creates child issues ends when the model stops calling tools, and it then succeeds with resolution `create_child_issue`.
+
 ## Failed runs show a cause and a next step
 
 `@garden/core/runs/failure` defines each issue run failure cause, its title, and its next step. `issue_run.error` stores only the cause code. A failed event stores `{ failure: PublicRunFailure }`. The active-run API returns `failure` instead of the row's `error` text. Runtime diagnostics stay in server logs.
