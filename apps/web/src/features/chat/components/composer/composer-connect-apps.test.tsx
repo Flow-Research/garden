@@ -24,7 +24,9 @@ vi.mock('@/lib/api/executor', async (importActual) => ({
   ...(await importActual<Record<string, unknown>>()),
   connectIntegration: vi.fn(),
 }))
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('sonner', () => ({
+  toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+}))
 
 const entry = (providerId: string, name: string) => ({
   providerId,
@@ -228,11 +230,11 @@ describe('ComposerConnectApps', () => {
     expect(mockNavigate).not.toHaveBeenCalled()
   })
 
-  function replyFromPopup(ok: boolean) {
+  function replyFromPopup(ok: boolean, warning?: string) {
     window.dispatchEvent(
       new MessageEvent('message', {
         origin: window.location.origin,
-        data: { type: 'executor-oauth', ok },
+        data: { type: 'executor-oauth', ok, warning },
       }),
     )
   }
@@ -265,6 +267,18 @@ describe('ComposerConnectApps', () => {
     expect(toast.success).toHaveBeenCalledWith('Linear connected')
     replyFromPopup(true)
     expect(toast.success).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a warning in place of success when the connection needs attention', async () => {
+    vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window)
+    renderTray([])
+    openPopover()
+    await startOAuth('Linear', 'linear')
+    replyFromPopup(true, 'The first sync could not start.')
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+      'The first sync could not start.',
+    )
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it('stops listening for OAuth replies once the tray unmounts', async () => {

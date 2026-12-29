@@ -14,6 +14,7 @@ import { requireAppRequestContext } from '@/lib/server/context'
 import { capturePostHogEvent } from '@/lib/posthog-server'
 import { syncCapabilities } from '@/lib/server/capability-sync'
 import {
+  isConnectionBroken,
   markMirrorDegraded,
   mirrorExecutorConnection,
   unmirrorExecutorConnection,
@@ -635,7 +636,7 @@ export const Route = createFileRoute('/api/connections/$connectorId')({
                         connection.owner !== 'org',
                     )
                     .map((connection) =>
-                      connection.lastHealth?.status === 'healthy'
+                      !isConnectionBroken(connection.lastHealth)
                         ? mirrorExecutorConnection({
                             executorSlug: String(connection.integration),
                             connectionName: String(connection.name),

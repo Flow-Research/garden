@@ -1,5 +1,5 @@
 export interface DeploymentTarget {
-  readonly key: 'staging' | 'dev' | 'preview'
+  readonly key: 'staging' | 'dev' | 'preview' | 'eval'
   readonly branch: 'main' | 'dev' | null
   readonly stackName: string
   readonly stage: string
@@ -27,18 +27,51 @@ export interface DeploymentTarget {
   readonly decideAnalysisWorkflowName: string
   readonly githubRepoImportWorkflowId: string
   readonly githubRepoImportWorkflowName: string
+  readonly calendarSyncWorkflowId: string
+  readonly calendarSyncWorkflowName: string
   readonly sandboxId: string
   readonly sandboxName: string
   readonly aiGatewayId: string
+  readonly aiGatewayAuthentication: boolean
   readonly environment: 'production' | 'development'
   readonly bindConfiguredBetterAuthUrl: boolean
   readonly emptyBucketsOnDestroy: boolean
+  /** Brain sync drain cron, or null for no drain cron on this target. */
+  readonly brainSyncCron: string | null
+  /**
+   * Seconds the Brain sync ticker waits between drains, or null for no
+   * ticker. A target with a ticker needs a cron to arm it.
+   */
+  readonly brainSyncTickSeconds: number | null
+  readonly helixUrlEnv?: string
+  readonly helixApiKeyEnv?: string
+  readonly helixHostSha256?: string
+  readonly neonEndpointId?: string
+  readonly neonHosts?: readonly string[]
+  readonly neonDatabaseName?: string
 }
 
 export const deploymentTargets: Readonly<
-  Record<'staging' | 'dev' | 'preview', DeploymentTarget>
+  Record<'staging' | 'dev' | 'preview' | 'eval', DeploymentTarget>
 >
+
+/** Every distinct non-null `brainSyncCron`. */
+export const brainSyncCrons: readonly string[]
 
 export function deploymentTargetFromEnv(value?: string): DeploymentTarget
 
 export function deploymentTargetFromBranch(branch?: string): DeploymentTarget
+
+export function helixUrlRefusal(
+  url: string,
+  expectedHostSha256: string | undefined,
+): string | null
+
+export function helixEnvForTarget(
+  target: DeploymentTarget,
+  env?: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv
+
+export const EVAL_WORKSPACE_SLUG: string
+export const EVAL_WORKSPACE_SLUG_PREFIX: string
+export function isEvalWorkspaceSlug(slug: string): boolean

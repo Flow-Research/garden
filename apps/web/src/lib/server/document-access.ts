@@ -28,16 +28,28 @@ export async function getChatDocumentAccess(
           filename: schema.document.filename,
           fileType: schema.document.fileType,
           hostName: schema.agent.hostName,
-          ownerUserId: schema.document.ownerUserId,
           threadId: schema.document.threadId,
+          threadOwnerUserId: schema.chatThread.ownerUserId,
           workspaceId: schema.document.workspaceId,
         })
         .from(schema.document)
+        // Match the workspace on every join, as the live document API does, so
+        // a document recorded under another workspace never passes the
+        // membership check below.
         .innerJoin(
           schema.chatThread,
-          eq(schema.document.threadId, schema.chatThread.id),
+          and(
+            eq(schema.document.threadId, schema.chatThread.id),
+            eq(schema.document.workspaceId, schema.chatThread.workspaceId),
+          ),
         )
-        .innerJoin(schema.agent, eq(schema.chatThread.agentId, schema.agent.id))
+        .innerJoin(
+          schema.agent,
+          and(
+            eq(schema.chatThread.agentId, schema.agent.id),
+            eq(schema.chatThread.workspaceId, schema.agent.workspaceId),
+          ),
+        )
         .where(eq(schema.document.id, documentId))
         .limit(1)
       return row ?? null
@@ -51,6 +63,12 @@ export async function getChatDocumentAccess(
     return Response.json({ error: rowResult.error.message }, { status: 500 })
   }
   if (!rowResult.value) return notFound('Document not found')
+  // A chat document belongs to its chat. Like getThreadAccess, someone who
+  // does not own the chat gets a 404, and an owner who left the workspace
+  // gets a 403. Both checks must pass.
+  if (rowResult.value.threadOwnerUserId !== session.user.id) {
+    return notFound('Document not found')
+  }
 
   const membership = await db
     .select({ id: schema.member.id })
@@ -62,9 +80,7 @@ export async function getChatDocumentAccess(
       ),
     )
     .limit(1)
-  if (!membership[0] && rowResult.value.ownerUserId !== session.user.id) {
-    return forbidden('Document access denied')
-  }
+  if (!membership[0]) return forbidden('Document access denied')
 
   if (!rowResult.value.threadId || !rowResult.value.hostName) {
     return notFound('Document agent workspace not found')

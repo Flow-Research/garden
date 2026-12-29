@@ -17,6 +17,7 @@ export const PROPS = {
   canonicalValue: 'canonical_value',
   taskStatus: 'task_status',
   assigneeAgentId: 'assignee_agent_id',
+  attendeeUserIds: 'attendee_user_ids',
   indexed: 'indexed',
   indexStatus: 'index_status',
   indexError: 'index_error',
@@ -26,6 +27,7 @@ export const PROPS = {
   scopeId: 'scope_id',
   scopeUserIds: 'scope_user_ids',
   occurredAt: 'occurred_at',
+  revision: 'revision',
 } as const
 
 export const MENTION_PROPS = {
@@ -64,6 +66,9 @@ export const QUERY = {
   updateIndexStatus: 'brain.update_index_status',
   replaceFileContent: 'brain.replace_file_content',
   deleteFile: 'brain.delete_file',
+  deleteMeeting: 'brain.delete_meeting',
+  deleteItemByKey: 'brain.delete_item_by_key',
+  deleteMeetingNotes: 'brain.delete_meeting_notes',
   neighborhood: 'brain.neighborhood',
   countNodes: 'brain.count_nodes',
 } as const

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { Option } from 'effect'
 import type { StructuredQuestion } from '@garden/app-state/chat'
@@ -10,11 +10,26 @@ import type {
 } from '@garden/core/types'
 import { describeRunFailure } from '@garden/core/runs/failure'
 import { getConnectorById } from '@garden/connectors'
-import { api } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
 import { executorOAuthStartUrl } from '@/lib/api/executor'
 import type { ExecutorIntegrationItem } from '@/lib/executor-contract'
 import { connectionListOptions } from '@/lib/workspace/queries'
+import { Badge } from '@garden/ui/components/ui/badge'
 import { Button } from '@garden/ui/components/ui/button'
+import {
+  Command,
+  CommandInput,
+  CommandList,
+  CommandItem,
+} from '@garden/ui/components/ui/command'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@garden/ui/components/ui/popover'
+import { useDebouncedValue } from '@/lib/hooks/use-debounced-value'
+import { ChevronsUpDown, X } from 'lucide-react'
+import { Textarea } from '@garden/ui/components/ui/textarea'
 import {
   issueActiveRunOptions,
   issueDetailOptions,
@@ -25,6 +40,7 @@ import {
   useReviewWorkProduct,
   type WorkProductReviewAction,
 } from '@/lib/issues/mutations'
+import { decisionProposalOptions, inboxKeys } from '@/lib/inbox/queries'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import {
   ApprovalCard,
@@ -119,38 +135,430 @@ function workProductForItem(item: InboxItem, workProducts: IssueWorkProduct[]) {
   )
 }
 
+type LinkChoice = { id: string; label: string }
+
+function DecisionLinkPicker({
+  proposalId,
+  type,
+  value,
+  onChange,
+  disabled,
+}: {
+  proposalId: string
+  type: 'person' | 'project'
+  value: LinkChoice | null
+  onChange: (choice: LinkChoice | null) => void
+  disabled: boolean
+}) {
+  const workspaceId = useWorkspaceId()
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const q = useDebouncedValue(query.trim(), 300)
+  const label = type === 'person' ? 'Decision-maker' : 'Project'
+  const results = useQuery({
+    queryKey: ['decision-links', workspaceId, proposalId, type, q],
+    queryFn: ({ signal }) =>
+      api.searchDecisionLinks({ id: proposalId, type, q, signal }),
+    enabled: open && q.length > 0 && q === query.trim(),
+    retry: false,
+  })
+  const status = !query.trim()
+    ? 'Type a name to search'
+    : query.trim() !== q || results.isPending
+      ? 'Searching…'
+      : results.isError
+        ? 'Search unavailable. Try again.'
+        : !results.data.length
+          ? 'No matches'
+          : null
+  const changeOpen = (next: boolean) => {
+    setOpen(next)
+    if (!next) setQuery('')
+  }
+  return (
+    <div className="space-y-1">
+      <p className="text-xs font-medium">
+        {label}{' '}
+        <span className="font-normal text-muted-foreground">(optional)</span>
+      </p>
+      <div className="flex gap-1">
+        <Popover open={open} onOpenChange={changeOpen}>
+          <PopoverTrigger
+            disabled={disabled}
+            aria-label={label}
+            className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm"
+          >
+            <span className="truncate">
+              {value?.label ?? `Choose a ${type}`}
+            </span>
+            <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            className="w-(--anchor-width) min-w-52 p-0"
+          >
+            <Command shouldFilter={false}>
+              <CommandInput
+                aria-label={`Search ${label}`}
+                placeholder={
+                  type === 'person' ? 'Search people…' : 'Search projects…'
+                }
+                value={query}
+                onValueChange={setQuery}
+                maxLength={200}
+              />
+              <CommandList>
+                {status ? (
+                  <p
+                    role="status"
+                    className="p-3 text-sm text-muted-foreground"
+                  >
+                    {status}
+                  </p>
+                ) : (
+                  results.data?.map((choice) => (
+                    <CommandItem
+                      key={choice.id}
+                      value={choice.id}
+                      onSelect={() => {
+                        onChange(choice)
+                        changeOpen(false)
+                      }}
+                    >
+                      {choice.label}
+                    </CommandItem>
+                  ))
+                )}
+              </CommandList>
+            </Command>
+          </PopoverContent>
+        </Popover>
+        {value && (
+          <Button
+            size="icon"
+            variant="ghost"
+            disabled={disabled}
+            aria-label={`Clear ${label}`}
+            onClick={() => onChange(null)}
+          >
+            <X className="size-4" />
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function BrainProposalInboxAction({ item }: { item: InboxItem }) {
+  const queryClient = useQueryClient()
   const invalidate = useIssueActionInvalidation(item.issue_id)
   const proposalId = item.details?.proposal_id
+  const proposalType = item.details?.proposal_type
+  const detail = useQuery({
+    ...decisionProposalOptions(item, proposalId ?? ''),
+    enabled: proposalType === 'decision' && Boolean(proposalId),
+  })
+  const invalidateDecision = () => {
+    invalidate()
+    if (proposalId) {
+      void queryClient.invalidateQueries({
+        queryKey: decisionProposalOptions(item, proposalId).queryKey,
+      })
+      void queryClient.invalidateQueries({
+        queryKey: inboxKeys.list(item.workspace_id),
+      })
+    }
+  }
+  const [draft, setDraft] = useState<{
+    claim: string
+    person: LinkChoice | null
+    project: LinkChoice | null
+    reviewVersion: number
+  } | null>(null)
+  const [saved, setSaved] =
+    useState<Awaited<ReturnType<typeof api.editBrainProposal>>['proposal']>()
+  const serverVersion =
+    detail.data?.reviewVersion ?? Number(item.details?.review_version ?? '0')
+  const latest =
+    saved && saved.reviewVersion > serverVersion ? saved : undefined
+  const claim =
+    latest?.claim ??
+    detail.data?.claim ??
+    (proposalType === 'decision' ? '' : item.body) ??
+    ''
+  const decidedByItemId = latest
+    ? (latest.links?.decidedByItemId ?? '')
+    : (detail.data?.links.decidedByItemId ??
+      (proposalType === 'decision' ? '' : item.details?.decided_by_item_id) ??
+      '')
+  const aboutProjectItemId = latest
+    ? (latest.links?.aboutProjectItemId ?? '')
+    : (detail.data?.links.aboutProjectItemId ??
+      (proposalType === 'decision'
+        ? ''
+        : item.details?.about_project_item_id) ??
+      '')
+  const person = decidedByItemId
+    ? {
+        id: decidedByItemId,
+        label:
+          (latest?.decidedByLabel ??
+            detail.data?.links.decidedByLabel ??
+            (proposalType === 'decision'
+              ? undefined
+              : item.details?.decided_by_label)) ||
+          'Unavailable person',
+      }
+    : null
+  const project = aboutProjectItemId
+    ? {
+        id: aboutProjectItemId,
+        label:
+          (latest?.aboutProjectLabel ??
+            detail.data?.links.aboutProjectLabel ??
+            (proposalType === 'decision'
+              ? undefined
+              : item.details?.about_project_label)) ||
+          'Unavailable project',
+      }
+    : null
+  const reviewVersion = latest?.reviewVersion ?? serverVersion
+  const beginEditing = () => setDraft({ claim, person, project, reviewVersion })
+  const isPublishing =
+    proposalType === 'decision' && detail.data?.publishStatus === 'pending'
+  const publishFailed =
+    proposalType === 'decision' && detail.data?.publishStatus === 'failed'
+  const approvedAt = detail.data?.approvedAt
+  const approvedBy = detail.data?.approvedBy
+  const editMutation = useMutation({
+    mutationFn: (edit: NonNullable<typeof draft>) =>
+      api.editBrainProposal({
+        id: proposalId ?? '',
+        claim: edit.claim,
+        reviewVersion: edit.reviewVersion,
+        links: {
+          decidedByItemId: edit.person?.id ?? null,
+          aboutProjectItemId: edit.project?.id ?? null,
+        },
+      }),
+    onSuccess: ({ proposal }) => {
+      setSaved(proposal)
+      setDraft(null)
+      invalidateDecision()
+    },
+    onError: () => invalidateDecision(),
+  })
   const resolveMutation = useMutation({
     mutationFn: (action: 'approve' | 'reject') =>
-      api.resolveBrainProposal({ id: proposalId ?? '', action }),
-    onSuccess: invalidate,
-    onError: () => toast.error('Failed to update knowledge proposal'),
+      api.resolveBrainProposal({
+        id: proposalId ?? '',
+        action,
+        ...(proposalType === 'decision' ? { reviewVersion } : {}),
+      }),
+    onSuccess: invalidateDecision,
+    onError: (error) => {
+      invalidateDecision()
+      toast.error(
+        error instanceof ApiError
+          ? error.message
+          : 'Could not update this proposal. Check the latest version and try again.',
+      )
+    },
   })
 
   if (!proposalId) return null
 
+  if (proposalType === 'decision') {
+    if (detail.isPending)
+      return (
+        <p
+          role="status"
+          className="rounded-lg border bg-card px-3 py-3 text-sm text-muted-foreground"
+        >
+          Loading decision…
+        </p>
+      )
+    if (detail.error instanceof ApiError && detail.error.status === 409)
+      return (
+        <p role="alert" className="text-sm">
+          This decision is no longer available to review.
+        </p>
+      )
+    if (detail.isError)
+      return (
+        <div className="space-y-2 text-sm">
+          <p role="alert">Could not load this decision.</p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={detail.isFetching}
+            onClick={() => void detail.refetch()}
+          >
+            Retry
+          </Button>
+        </div>
+      )
+  }
+
   return (
     <div className="space-y-3 rounded-lg border bg-card px-3 py-3">
-      <p className="whitespace-pre-wrap text-sm text-foreground">{item.body}</p>
-      <div className="flex items-center gap-2">
-        <Button
-          size="sm"
-          onClick={() => resolveMutation.mutate('approve')}
-          disabled={resolveMutation.isPending}
-        >
-          Approve
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => resolveMutation.mutate('reject')}
-          disabled={resolveMutation.isPending}
-        >
-          Reject
-        </Button>
-      </div>
+      {(isPublishing || publishFailed) && approvedAt && approvedBy && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <Badge variant="secondary">Approved</Badge>
+          <span className="break-words">by {approvedBy}</span>
+          <time dateTime={approvedAt}>
+            {new Date(approvedAt).toLocaleString(undefined, {
+              dateStyle: 'medium',
+              timeStyle: 'short',
+            })}
+          </time>
+        </div>
+      )}
+      {isPublishing && (
+        <p className="text-sm text-muted-foreground">Saving decision…</p>
+      )}
+      {publishFailed && (
+        <p className="text-sm text-destructive">
+          Couldn&apos;t save decision. Retry with the same approved version.
+        </p>
+      )}
+      {proposalType === 'decision' && (
+        <dl className="space-y-1 text-sm">
+          <div>
+            <dt className="inline font-medium">Meeting </dt>
+            <dd className="inline">
+              {detail.data?.sourceMeetingTitle ||
+                detail.data?.sourceMeetingItemId}
+            </dd>
+          </div>
+          <div>
+            <dt className="inline font-medium">Visible to </dt>
+            <dd className="inline">{detail.data?.visibility}</dd>
+          </div>
+          {!draft && person && (
+            <div>
+              <dt className="inline font-medium">Decision-maker </dt>
+              <dd className="inline break-all">{person.label}</dd>
+            </div>
+          )}
+          {!draft && project && (
+            <div>
+              <dt className="inline font-medium">Project </dt>
+              <dd className="inline break-all">{project.label}</dd>
+            </div>
+          )}
+        </dl>
+      )}
+      {(proposalType === 'decision'
+        ? detail.data?.supportingPassage
+        : item.details?.supporting_passage) && (
+        <div className="rounded-md bg-muted/50 px-3 py-2 text-sm">
+          <p className="mb-1 font-medium">Supporting passage</p>
+          <p className="whitespace-pre-wrap text-muted-foreground">
+            {proposalType === 'decision'
+              ? detail.data?.supportingPassage
+              : item.details?.supporting_passage}
+          </p>
+        </div>
+      )}
+      {draft ? (
+        <div className="space-y-2">
+          <Textarea
+            aria-label="Decision text"
+            maxLength={2000}
+            disabled={editMutation.isPending}
+            value={draft.claim}
+            onChange={(event) =>
+              setDraft({ ...draft, claim: event.target.value })
+            }
+          />
+          <DecisionLinkPicker
+            proposalId={proposalId}
+            type="person"
+            value={draft.person}
+            onChange={(person) => setDraft({ ...draft, person })}
+            disabled={editMutation.isPending}
+          />
+          <DecisionLinkPicker
+            proposalId={proposalId}
+            type="project"
+            value={draft.project}
+            onChange={(project) => setDraft({ ...draft, project })}
+            disabled={editMutation.isPending}
+          />
+          {!draft.claim.trim() ? (
+            <p className="text-sm text-destructive" role="alert">
+              Enter a decision before saving.
+            </p>
+          ) : (
+            editMutation.isError && (
+              <p className="text-sm text-destructive" role="alert">
+                {editMutation.error instanceof ApiError
+                  ? editMutation.error.message
+                  : "Couldn't save the edit. Try again."}
+              </p>
+            )
+          )}
+        </div>
+      ) : (
+        <p className="whitespace-pre-wrap text-sm text-foreground">{claim}</p>
+      )}
+      {!isPublishing && (
+        <div className="flex flex-wrap items-center gap-2">
+          {proposalType === 'decision' && !draft && !publishFailed && (
+            <Button size="sm" variant="outline" onClick={beginEditing}>
+              Edit
+            </Button>
+          )}
+          {draft && (
+            <>
+              <Button
+                size="sm"
+                onClick={() => editMutation.mutate(draft)}
+                disabled={editMutation.isPending || !draft.claim.trim()}
+              >
+                {editMutation.isPending ? 'Saving' : 'Save edit'}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  editMutation.reset()
+                  setDraft(null)
+                }}
+                disabled={editMutation.isPending}
+              >
+                Cancel
+              </Button>
+            </>
+          )}
+          <Button
+            size="sm"
+            onClick={() => resolveMutation.mutate('approve')}
+            disabled={
+              resolveMutation.isPending ||
+              editMutation.isPending ||
+              draft !== null
+            }
+          >
+            {publishFailed ? 'Retry' : 'Approve'}
+          </Button>
+          {!publishFailed && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => resolveMutation.mutate('reject')}
+              disabled={
+                resolveMutation.isPending ||
+                editMutation.isPending ||
+                draft !== null
+              }
+            >
+              Reject
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -436,7 +844,10 @@ export function InboxControlPlane({ item }: { item: InboxItem }) {
       )}
 
       {item.type === 'brain_proposal' && (
-        <BrainProposalInboxAction item={item} />
+        <BrainProposalInboxAction
+          key={`${item.id}:${item.details?.publish_status}`}
+          item={item}
+        />
       )}
 
       {item.type === 'connector_needed' && (

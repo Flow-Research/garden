@@ -88,6 +88,11 @@ export const brainWriteProposal = pgTable(
     claimHash: text('claim_hash').notNull(),
     claim: text('claim').notNull(),
     kind: text('kind').notNull(),
+    proposalType: text('proposal_type', {
+      enum: ['knowledge', 'decision'],
+    })
+      .notNull()
+      .default('knowledge'),
     confidence: doublePrecision('confidence').notNull(),
     scope: jsonb('scope')
       .$type<
@@ -97,8 +102,24 @@ export const brainWriteProposal = pgTable(
       >()
       .notNull(),
     evidence: jsonb('evidence').$type<readonly string[]>(),
+    sourceMeetingItemId: text('source_meeting_item_id'),
+    sourceDocumentKey: text('source_document_key'),
+    sourceDocumentRevision: text('source_document_revision'),
+    supportingPassage: text('supporting_passage'),
+    links: jsonb('links').$type<{
+      decidedByItemId: string | null
+      aboutProjectItemId: string | null
+    }>(),
+    assignedReviewerId: uuid('assigned_reviewer_id').references(() => user.id),
+    reviewVersion: integer('review_version').notNull().default(0),
+    approvedVersion: integer('approved_version'),
+    publishStatus: text('publish_status', {
+      enum: ['not_required', 'pending', 'published', 'failed'],
+    })
+      .notNull()
+      .default('not_required'),
     status: text('status', {
-      enum: ['pending', 'approved', 'rejected'],
+      enum: ['pending', 'approved', 'rejected', 'superseded'],
     })
       .notNull()
       .default('pending'),
@@ -121,11 +142,23 @@ export const brainWriteProposal = pgTable(
     ),
     check(
       'brain_write_proposal_status_check',
-      sql`${table.status} in ('pending', 'approved', 'rejected')`,
+      sql`${table.status} in ('pending', 'approved', 'rejected', 'superseded')`,
     ),
     check(
       'brain_write_proposal_confidence_check',
       sql`${table.confidence} >= 0 and ${table.confidence} <= 1`,
+    ),
+    check(
+      'brain_write_proposal_type_check',
+      sql`${table.proposalType} in ('knowledge', 'decision')`,
+    ),
+    check(
+      'brain_write_proposal_publish_status_check',
+      sql`${table.publishStatus} in ('not_required', 'pending', 'published', 'failed')`,
+    ),
+    check(
+      'brain_write_proposal_review_version_check',
+      sql`${table.reviewVersion} >= 0 and (${table.approvedVersion} is null or ${table.approvedVersion} >= 0)`,
     ),
   ],
 )

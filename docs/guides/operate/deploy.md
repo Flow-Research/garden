@@ -1,18 +1,27 @@
 ---
 title: Deploy Garden
-description: Deploy Garden to preview, dev, or staging with the repository scripts, and tear down a preview when you finish.
+description: Deploy Garden to preview, dev, staging, or eval with the repository scripts, and tear down a preview when you finish.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-10
+last_reviewed: 2026-12-07
 ---
 
 Garden deploys through Alchemy package scripts. Do not run `wrangler deploy` and do not write an ad hoc Wrangler config. For the full list of targets, resources, and triggers, see [Deploy targets](../../reference/deploy-targets.md).
+
+## Keep the Worker entry small
+
+The server build uses minification and ASCII output because the Worker keeps its source text in memory. V8 uses two-byte storage for text with characters above U+00FF, and the isolate has a 128 MB memory limit. Minification also reduces the source text held by the Worker. Class names stay in the output because the Agents SDK resolves sub-agents by `constructor.name`.
+
+CI checks the static import closure of `dist/server/index.js`. It reports each character above U+00FF with its file, line, column, code point, and context. If a character remains, change it in the source file. `charset: 'ascii'` does not escape tagged templates such as `String.raw`. The check also fails when an exported Worker class loses its name.
+
+Alchemy deploys build with the Vite config. Alchemy does not run this check, so CI is the gate.
 
 ## Choose a target
 
 - To test a change on a remote Worker, deploy `preview`. Use it unless you were asked to deploy dev or staging.
 - To update `garden-dev`, merge to `dev`. Workers Builds deploys it.
 - To update `garden-staging`, merge `dev` into `main`. Workers Builds deploys it and runs migrations.
+- To update `garden-eval`, run the **Evals** workflow in GitHub Actions. Workers Builds never deploys eval.
 
 Run the manual commands below only when the automatic deploy is not enough.
 
@@ -57,6 +66,25 @@ NODE_OPTIONS=--max-old-space-size=8192 pnpm run deploy:dev
 
 Set `DEV_DATABASE_URL` to the dev Neon branch first. The script typechecks, applies pending migrations to that database, and then deploys `garden-dev`. If `DEV_DATABASE_URL` is unset or a migration fails, the script stops before Alchemy deploys code. Leave dev running.
 
+## Deploy eval
+
+The **Evals** GitHub Actions workflow deploys the current `dev` commit to `garden-eval` from the `eval` environment, which holds every eval secret. Start it from the Actions tab with **Run workflow**. Set `reset` to `false` to deploy and check health only.
+
+To deploy eval from a shell instead, set `EVAL_DATABASE_URL`, `EVAL_HELIX_URL` and `EVAL_HELIX_API_KEY`, then run:
+
+```bash
+NODE_OPTIONS=--max-old-space-size=8192 pnpm run deploy:eval
+```
+
+Before it migrates anything, `scripts/deploy-eval.mjs` refuses to continue when:
+
+- any of the three eval values is unset;
+- `EVAL_HELIX_URL` is not an https URL on port 443 with no credentials, path, query or fragment, or its host does not match the SHA-256 pinned in `deploy-targets.mjs` (`helixHostSha256`);
+- `EVAL_DATABASE_URL` is not one of the pinned eval Neon hosts with database `garden-eval` and `sslmode=require` or stronger, or it carries a query option such as `host` or `options`, or a `PG*` variable such as `PGHOST` is set;
+- the database holds a workspace whose slug does not start with `garden-eval`.
+
+The database checks run in `packages/eval-fixtures/src/check-database.ts`, which the deploy script starts with `node --import tsx`. See [Eval environment](../../concepts/features/eval-environment.md).
+
 ## Deploy staging manually
 
 Run:
@@ -74,6 +102,8 @@ Dev and staging each migrate their own database. Preview does not run migrations
 Workers Builds reads `DATABASE_URL` and the other secrets from build secrets on each Git trigger, not from Worker runtime secrets. Set build secrets on the production trigger and the non-production trigger separately. Turning on non-production builds copies plain variables only.
 
 The `dev` branch builds on the non-production trigger and needs `DEV_DATABASE_URL`. In the Cloudflare dashboard, open Workers & Pages, select the `garden-staging` Worker, go to Settings > Build > Variables and secrets, and add `DEV_DATABASE_URL` as a secret for non-production branches, with the dev Neon branch connection string as its value.
+
+Discord installation needs `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` from the same Discord application. A partial or blank set fails the deploy before upload; leave all three unset (or empty) to keep Discord disabled in the new deployment. Omitting them does not revoke credentials already on the Worker: Cloudflare preserves Worker secrets omitted from a deployment, so delete `DISCORD_CLIENT_SECRET` and `DISCORD_BOT_TOKEN` in the Worker's Settings > Variables and Secrets to remove them (the bot token also authorizes Discord tool calls in agent runs). `DISCORD_CLIENT_SECRET` and `DISCORD_BOT_TOKEN` must be saved as **build secrets** on each Workers Builds trigger (not plain variables). `DISCORD_CLIENT_ID` is a plain variable — it is visible to anyone who can read build settings, while secrets are obfuscated. That Discord application must also register `https://<host>/api/discord/setup` as an OAuth2 redirect URI; for `garden-dev` it is `https://garden-dev.flow-research.workers.dev/api/discord/setup`.
 
 ## If the deploy fails
 

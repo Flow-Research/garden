@@ -6,6 +6,39 @@ import { fromJSON, toJSON, toJSONAsync, createPlugin } from 'seroval'
 const require = createRequire(import.meta.url)
 const proxyaddr = require('proxy-addr')
 const { quote } = require('shell-quote')
+const protobuf = createRequire(require.resolve('onnx-proto'))('protobufjs')
+
+test('the ONNX Protobuf runtime refuses reads beyond a nested message boundary', () => {
+  const Outer = protobuf
+    .parse(
+      'syntax="proto3"; message Outer { Inner inner=1; } message Inner { string text=1; }',
+    )
+    .root.lookupType('Outer')
+  const valid = Outer.encode({ inner: { text: 'abc' } }).finish()
+  assert.equal(Outer.decode(valid).inner.text, 'abc')
+  assert.throws(
+    () => Outer.decode([0x0a, 0x02, 0x0a, 0x03, 0x61, 0x62, 0x63]),
+    RangeError,
+  )
+})
+
+test('the ONNX Protobuf runtime bounds recursive Any conversion', () => {
+  const Any = protobuf.Root.fromJSON(
+    protobuf.common['google/protobuf/any.proto'],
+  ).lookupType('google.protobuf.Any')
+  let reads = 0
+  const recursive = {
+    get '@type'() {
+      // Stop a vulnerable runtime before it exhausts the JavaScript stack.
+      assert.ok(++reads <= 10, 'Any wrapper exceeded bounded probe')
+      return 'type.googleapis.com/google.protobuf.Any'
+    },
+  }
+  assert.throws(
+    () => Any.fromObject(recursive, protobuf.util.recursionLimit),
+    /max depth exceeded/,
+  )
+})
 
 test('ONNX model schemas round-trip through their installed Protobuf runtime', () => {
   const transformersRequire = createRequire(

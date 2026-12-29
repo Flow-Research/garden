@@ -37,6 +37,40 @@ describe('Brain item types', () => {
     ).toBe(true)
   })
 
+  it('allows attendees only on meetings, up to 50', () => {
+    const decodes = (item: object) =>
+      Option.isSome(
+        Schema.decodeUnknownOption(NewBrainItemForWrite)({
+          ...baseItem,
+          ...item,
+        }),
+      )
+    expect(decodes({ type: 'meeting', attendeeUserIds: ['user-1'] })).toBe(true)
+    expect(decodes({ type: 'document', attendeeUserIds: ['user-1'] })).toBe(
+      false,
+    )
+    const attendees = (length: number) =>
+      Array.from({ length }, (_, i) => `user-${i}`)
+    expect(decodes({ type: 'meeting', attendeeUserIds: attendees(50) })).toBe(
+      true,
+    )
+    expect(decodes({ type: 'meeting', attendeeUserIds: attendees(51) })).toBe(
+      false,
+    )
+  })
+
+  it('reads attendees only from meetings', () => {
+    expect(
+      readBrainItemTypeFields({ type: 'meeting', attendeeUserIds: ['user-1'] }),
+    ).toEqual({ type: 'meeting', attendeeUserIds: ['user-1'] })
+    expect(
+      readBrainItemTypeFields({
+        type: 'document',
+        attendeeUserIds: ['user-1'],
+      }),
+    ).toEqual({ type: 'document' })
+  })
+
   it('rejects unknown semantic types on write', () => {
     expect(
       Option.isSome(

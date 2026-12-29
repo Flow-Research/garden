@@ -2,8 +2,8 @@
 title: One permission story covers direct tools, codemode, and connectors
 description: How agent permissions, capability risk classes, and trust levels decide whether a tool call runs, asks for approval, or is blocked, and the rules that keep approvals out of codemode.
 status: current
-owner: "@Flow-Research/security"
-last_reviewed: 2026-11-28
+owner: '@Flow-Research/security'
+last_reviewed: 2026-12-18
 ---
 
 An agent can act through direct tools, through codemode, and through connector tools that Executor serves over MCP. Approval behavior should not depend on which of those paths a call took. Garden is not fully there yet, but every path already reads the same two inputs: the agent's permissions and the capability's trust level.
@@ -64,6 +64,8 @@ An approval surfaces in the chat timeline through `apps/web/src/features/chat/us
 
 Garden runs a connector call only when the tool gate allows it and the trust level or a person's approval clears it.
 
+Executor failures and approval requests are separate outcomes. When a connector returns a failure, Garden gives the model a plain-language result, such as a permission or reconnect message. Garden keeps provider details in Debug mode and server logs. See [chat tool failures](./chat.md#tool-failures-name-the-action-not-the-exception) for the failure copy and diagnostic rules.
+
 ## Codemode and the container sandbox are separate surfaces
 
 Garden has two ways to run code. They do not share files.
@@ -91,7 +93,13 @@ Open policy gaps are tracked in [known gaps](../../reference/known-gaps.md).
 
 ## Issue tools see the workspace as the chat owner does
 
-A chat agent's issue tools act for the person who owns the chat. `list_issues`, `read_issue`, `post_issue_comment`, `assign_issue`, and `update_issue_status` apply the Team issue rule to that person, so the agent reaches workspace issues and the boards of Teams the owner belongs to, and every Team issue when the owner is a workspace owner or admin. A Team issue outside the owner's reach returns `Issue not found.`, so the agent cannot confirm that it exists. `issueVisibilityFor` in `packages/server/src/issues/server.ts` reads the owner's workspace role and builds `teamIssueVisibilityCondition`; `listIssues`, `readIssue`, and `resolveVisibleIssue` apply it. See [Teams](teams.md#team-members-work-the-whole-team-board) for the rule. `read_run` does not apply it yet. [Known gaps](../../reference/known-gaps.md) tracks that.
+The chat agent uses the chat owner's [Team issue access](teams.md#team-members-work-the-whole-team-board) for `list_issues`, `read_issue`, `read_run`, `post_issue_comment`, `assign_issue`, and `update_issue_status`. Workspace members can see workspace issues and the boards of Teams they belong to. Workspace owners and admins can see every Team issue.
+
+Once the chat owner leaves the workspace, these tools can no longer see any of its issues, even if a Team membership remains. This applies to new calls in chats that are already open.
+
+`read_run` checks the owner's access to the underlying issue on every call. An issue identifier selects the latest run. A run UUID selects that specific run. Both lookups return `Issue not found.` for a hidden or missing target, including after the owner leaves the Team or workspace.
+
+`issueVisibilityFor` in `packages/server/src/issues/server.ts` reads the owner's workspace role and builds `teamIssueVisibilityCondition`. The issue tools apply it through `listIssues`, `readIssue`, and `resolveVisibleIssue`.
 
 ## Rules for permission changes
 
@@ -106,6 +114,8 @@ A chat agent's issue tools act for the person who owns the chat. `list_issues`, 
 Issue and automation runs read the current agent permissions and issue override before each Brain operation. The check binds the run to its workspace, agent, owner, and originating runtime object. An exact agent ID takes precedence over a hostname. A hostname must identify one agent.
 
 The runtime stores a record of the Brain tools exposed to a run in the run facet configuration. Before it resumes retained history or sends a summary to a separate write-back model, it checks that record against current permissions. Missing or invalid records cannot authorize retained history. Permission removal can therefore block a resume even when the next action does not call a Brain tool. The runtime retains the history for review; it does not rewrite it.
+
+The record also stores the run owner's Teams at each Brain exposure. Every check loads the owner's current Teams once and refuses the history with `history_unverified` if the owner has left a recorded Team. The run stops instead of resuming with items from that Team, and the next trigger starts a new run that reads with the owner's current Teams. Leaving any recorded Team blocks the resume, even if the run read nothing from it. A record without Teams, saved before this check existed, cannot authorize retained history. Issue runs read with the organization audience, so their record always has no Teams. Chat threads have no such record yet ([#540](https://github.com/Flow-Research/garden/issues/540)).
 
 An issue run can start with retained history that current permissions cannot verify. This happens when the facet has no audience stamp or provenance record, when its record belongs to another principal, or when a grant it records was removed. History from issue runs before the provenance record existed is the common case. The runtime does not resume that history. Instead, `AgentDO.executeRunTurn` moves that agent to its next context generation on the issue (the `issue_agent_context` row keyed by issue and agent) and starts the run once on a new, empty facet. The old facet keeps its history for review. Other agents on the same issue keep their own generation and facets, because each `AgentDO` holds its own facets. The run timeline shows an `issue_run:context_reset` event: "Started a fresh agent context. Earlier agent history on this issue could not be verified under current Brain permissions and is kept for review." The fresh context still receives the issue's description, comments, and work products from Postgres.
 

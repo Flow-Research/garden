@@ -1,0 +1,26 @@
+diff --git a/dist/graph.js b/dist/graph.js
+index 546f1c18adea9e487cee0065beba46e5fecac677..434d63c017ea9fbcd93193a597f453e63368b94b 100644
+--- a/dist/graph.js
++++ b/dist/graph.js
+@@ -232,7 +232,7 @@ export async function loadGraph(client, selection) {
+     return new NativeGraph(response instanceof Uint8Array ? native.graph_from_query_response(spec, response) : response, native);
+ }
+ const DEFAULT_NATIVE_PACKAGE = "@helix-db/helix-db-embedded";
+-const dynamicImport = new Function("specifier", "return import(specifier)");
++const dynamicImport = (specifier) => import(specifier);
+ async function loadNativeGraphModule() {
+     const packageName = process.env.HELIXDB_EMBEDDED_NODE_PACKAGE ?? process.env.HELIXDB_UNIFFI_NODE_PACKAGE ?? DEFAULT_NATIVE_PACKAGE;
+     let native;
+diff --git a/dist/index.js b/dist/index.js
+index 8c7f415d1cca7b9ccf54492e50c07e3d04321d92..eff0ded8b7232acbd7f42beec83ffd41d5a0bf4e 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -174,7 +174,7 @@ function remoteError(body, fallback, statusCode) {
+     return HelixError.remote(statusCode, body, fallback);
+ }
+ const DEFAULT_NATIVE_PACKAGE = "@helix-db/helix-db-embedded";
+-const dynamicImport = new Function("specifier", "return import(specifier)");
++const dynamicImport = (specifier) => import(specifier);
+ /**
+  * Async HTTP client for running queries against a Helix instance.
+  *

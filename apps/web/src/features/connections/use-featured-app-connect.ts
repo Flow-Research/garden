@@ -132,7 +132,10 @@ export function useFeaturedAppConnect({
         return
       }
       dispose()
-      if (event.data.ok === true) {
+      // An OAuth grant can succeed while the connector still needs attention.
+      if (event.data.ok === true && typeof event.data.warning === 'string') {
+        toast.warning(event.data.warning)
+      } else if (event.data.ok === true) {
         toast.success(`${name} connected`)
       } else {
         toast.error(

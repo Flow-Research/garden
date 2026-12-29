@@ -1,5 +1,5 @@
 import type { QueryRequest } from '@helix-db/helix-db'
-import { DateTime, Effect } from 'effect'
+import { DateTime, Effect, Exit } from 'effect'
 import { expect, it } from '@effect/vitest'
 import {
   g,
@@ -19,7 +19,7 @@ import {
 } from '../src/domain/items.ts'
 import { CORE_RELATIONSHIPS } from '../src/domain/relationships.ts'
 import { membersScope, orgScope } from '../src/domain/scope.ts'
-import { HelixError } from '../src/errors.ts'
+import { HelixError, MeetingNotesTooLarge } from '../src/errors.ts'
 import { Brain, makeBrain } from '../src/services/Brain.ts'
 import type { BrainShape } from '../src/services/Brain.ts'
 import { Chunker, type Chunk } from '../src/services/Chunker.ts'
@@ -178,6 +178,216 @@ const testBrain = (
     indexFixture,
     duringEmbed,
   )
+
+for (const character of ['\n', 'é']) {
+  it.effect(
+    'rejects oversized serialized Drive notes before writing to Helix',
+    () =>
+      Effect.gen(function* () {
+        const calls: HelixCall[] = []
+        const brain = yield* testBrain(() => ({}), calls)
+        const body = character.repeat(9 * 1024 * 1024)
+        expect(body.length).toBeLessThan(16 * 1024 * 1024)
+        const error = yield* Effect.flip(
+          brain.addItem(
+            {
+              tenantId,
+              kind: Kind.make('note'),
+              type: 'document',
+              label: 'Notes',
+              body,
+              canonical: { type: 'gdrive', value: 'gdrive:oversized' },
+              scope: membersScope(['reader']),
+              origin: {
+                actor: { _tag: 'Human', userId: 'reader' },
+                at: yield* DateTime.now,
+              },
+            },
+            { ifRevision: 'last-saved' },
+          ),
+        )
+        expect(error).toBeInstanceOf(MeetingNotesTooLarge)
+        if (!(error instanceof MeetingNotesTooLarge)) return
+        expect(error.limitBytes).toBe(16 * 1024 * 1024)
+        expect(error.requestBytes).toBeGreaterThan(error.limitBytes)
+        expect(calls).toEqual([])
+      }),
+  )
+}
+
+it.effect.skipIf(skipHelixIntegration)(
+  'reads and deletes only workspace Drive notes at the current revision',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-notes-${crypto.randomUUID()}`)
+      const at = yield* DateTime.now
+      const input = {
+        tenantId,
+        kind: Kind.make('note'),
+        type: 'document' as const,
+        label: 'Meeting notes',
+        body: 'Line one\nLine two',
+        canonical: { type: 'gdrive', value: `gdrive:${crypto.randomUUID()}` },
+        scope: membersScope(['reader', 'guest']),
+        origin: { actor: { _tag: 'Human' as const, userId: 'reader' }, at },
+      }
+      const created = yield* brain.addItem(input, { ifRevision: null })
+      expect(created.revision).toBeDefined()
+      expect(
+        yield* brain.readNoteByCanonicalKey({
+          tenantId: tenantId,
+          key: input.canonical.value,
+          type: 'document',
+          canonicalType: 'gdrive',
+        }),
+      ).toEqual(created)
+      expect(
+        yield* brain.readNoteByCanonicalKey({
+          tenantId: WorkspaceId.make('another-workspace'),
+          key: input.canonical.value,
+          type: 'document',
+          canonicalType: 'gdrive',
+        }),
+      ).toBeNull()
+      expect(
+        yield* brain.readNoteByCanonicalKey({
+          tenantId: tenantId,
+          key: 'user:reader',
+          type: 'document',
+          canonicalType: 'gdrive',
+        }),
+      ).toBeNull()
+
+      const uploaded = yield* brain.addItem(
+        { ...input, kind: Kind.make('file'), r2Key: 'brain/uploaded.txt' },
+        { ifRevision: null },
+      )
+      const otherDocument = yield* brain.addItem(
+        { ...input, canonical: { type: 'file', value: 'upload:notes' } },
+        { ifRevision: null },
+      )
+      const person = yield* brain.addItem(
+        {
+          ...input,
+          type: 'person',
+          canonical: { type: 'gdrive', value: `gdrive:${crypto.randomUUID()}` },
+        },
+        { ifRevision: null },
+      )
+      const differentSource = yield* brain.addItem(
+        {
+          ...input,
+          canonical: { type: 'file', value: `gdrive:${crypto.randomUUID()}` },
+        },
+        { ifRevision: null },
+      )
+      const conflict = expect.objectContaining({ _tag: 'WriteConflict' })
+      for (const item of [uploaded, otherDocument, person, differentSource]) {
+        expect(
+          yield* Effect.flip(
+            brain.deleteMeetingNotes({
+              tenantId,
+              itemId: item.id,
+              ifRevision: item.revision ?? '',
+            }),
+          ),
+        ).toEqual(conflict)
+        expect(yield* brain.read(item.id, tenantId, null)).toEqual(item)
+      }
+      expect(
+        yield* brain.readNoteByCanonicalKey({
+          tenantId,
+          key: differentSource.canonical?.value ?? '',
+          type: 'document',
+        }),
+      ).toEqual(differentSource)
+      for (const item of [otherDocument, person, differentSource]) {
+        expect(
+          yield* brain.readNoteByCanonicalKey({
+            tenantId: tenantId,
+            key: item.canonical?.value ?? '',
+            type: 'document',
+            canonicalType: 'gdrive',
+          }),
+        ).toBeNull()
+      }
+      const meeting = yield* brain.addItem({
+        ...input,
+        type: 'meeting',
+        canonical: { type: 'gcal', value: `gcal:${crypto.randomUUID()}` },
+      })
+      yield* brain.linkItems({
+        tenantId,
+        from: meeting.id,
+        to: created.id,
+        edge: 'HAS_NOTES',
+        actor: { _tag: 'Human', userId: 'reader' },
+      })
+      // neighborhood() drops edges to missing items, so read the raw edges.
+      const notesEdges = () =>
+        helix
+          .run(
+            readBatch()
+              .varAs(
+                'edges',
+                g()
+                  .n([Number(meeting.id)])
+                  .outE('HAS_NOTES')
+                  .project([PropertyProjection.renamed('$id', 'id')]),
+              )
+              .returning(['edges'])
+              .toQueryRequest(),
+          )
+          .pipe(Effect.map((result) => result.edges))
+      expect(yield* notesEdges()).toHaveLength(1)
+      const updated = yield* brain.addItem(
+        { ...input, body: 'Edited notes', scope: membersScope(['reader']) },
+        { ifRevision: created.revision ?? '' },
+      )
+      expect(updated.id).toBe(created.id)
+      const deletion = { tenantId, itemId: created.id }
+      expect(
+        yield* Effect.flip(
+          brain.deleteMeetingNotes({
+            ...deletion,
+            ifRevision: created.revision ?? '',
+          }),
+        ),
+      ).toEqual(conflict)
+      expect(
+        yield* Effect.flip(
+          brain.deleteMeetingNotes({
+            ...deletion,
+            tenantId: WorkspaceId.make('another-workspace'),
+            ifRevision: updated.revision ?? '',
+          }),
+        ),
+      ).toEqual(conflict)
+      yield* brain.deleteMeetingNotes({
+        ...deletion,
+        ifRevision: updated.revision ?? '',
+      })
+      expect(yield* brain.read(created.id, tenantId, null)).toBeNull()
+      expect(
+        yield* brain.readNoteByCanonicalKey({
+          tenantId: tenantId,
+          key: input.canonical.value,
+          type: 'document',
+          canonicalType: 'gdrive',
+        }),
+      ).toBeNull()
+      expect(yield* notesEdges()).toEqual([])
+      expect(yield* brain.read(uploaded.id, tenantId, null)).toEqual(uploaded)
+      yield* brain.deleteFile(uploaded.id, tenantId)
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
 
 it.effect('indexes extracted fields without rewriting item metadata', () =>
   Effect.gen(function* () {
@@ -432,7 +642,7 @@ it.effect(
     }),
 )
 
-it.effect('replaces task-only properties on typed canonical updates', () =>
+it.effect('replaces type-specific properties on typed canonical updates', () =>
   Effect.gen(function* () {
     const calls: HelixCall[] = []
     const updatedRow = {
@@ -465,7 +675,8 @@ it.effect('replaces task-only properties on typed canonical updates', () =>
     expect(updated.taskStatus).toBe('done')
     expect(updated.assigneeAgentId).toBeUndefined()
     const request = calls[0]?.request.toJsonString() ?? ''
-    expect(request.match(/"remove_property"/g)).toHaveLength(2)
+    expect(request.match(/"remove_property"/g)).toHaveLength(3)
+    expect(request).toContain('"name":"attendee_user_ids"')
     expect(request).toContain('"name":"task_status"')
     expect(request).toContain('"name":"assignee_agent_id"')
   }),
@@ -586,6 +797,31 @@ it.effect(
       expect(calls).toEqual([])
       expect(embeddingCalls).toBe(0)
     }),
+)
+
+it.effect('rejects Meetings outside Note storage before writing to Helix', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(() => ({}), calls)
+    const at = yield* DateTime.now
+    for (const kind of ['file', 'section']) {
+      const error = yield* Effect.flip(
+        brain.addItem({
+          tenantId,
+          kind: Kind.make(kind),
+          type: 'meeting',
+          label: 'Meeting',
+          canonical: { type: 'gcal', value: 'gcal:meeting' },
+          origin: { actor: { _tag: 'Human', userId: 'test-user' }, at },
+        }),
+      )
+      expect(error).toMatchObject({
+        _tag: 'HelixError',
+        message: 'Meeting items require Note storage',
+      })
+    }
+    expect(calls).toEqual([])
+  }),
 )
 
 it.effect(
@@ -1377,6 +1613,109 @@ it.live.skipIf(skipHelixIntegration)(
 )
 
 it.effect.skipIf(skipHelixIntegration)(
+  'saves and deletes a Meeting only at the revision the writer read',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      const tenantId = WorkspaceId.make(`ws-revision-${crypto.randomUUID()}`)
+      const at = yield* DateTime.now
+      const key = `gcal:${crypto.randomUUID()}`
+      const save = (label: string, ifRevision: string | null) =>
+        brain.addItem(
+          {
+            tenantId,
+            kind: Kind.make('note'),
+            type: 'meeting',
+            label,
+            body: label,
+            canonical: { type: 'gcal', value: key },
+            origin: { actor: { _tag: 'Human', userId: 'itest' }, at },
+          },
+          { ifRevision },
+        )
+      const stored = brain.readNoteByCanonicalKey({
+        tenantId,
+        key,
+        type: 'meeting',
+      })
+      const conflict = expect.objectContaining({ _tag: 'WriteConflict' })
+      const race = (label: string, ifRevision: string | null) =>
+        Effect.forEach(
+          [1, 2, 3, 4, 5, 6, 7, 8],
+          (n) => Effect.exit(save(`${label} ${n}`, ifRevision)),
+          { concurrency: 'unbounded' },
+        ).pipe(
+          Effect.map((exits) =>
+            exits.flatMap((exit) => (Exit.isSuccess(exit) ? [exit.value] : [])),
+          ),
+          Effect.flatMap(([winner, ...others]) =>
+            winner?.revision === undefined || others.length > 0
+              ? Effect.die(`expected one winner, got ${others.length + 1}`)
+              : Effect.succeed({ ...winner, revision: winner.revision }),
+          ),
+        )
+
+      expect(yield* Effect.flip(save('Never saved', 'unknown'))).toEqual(
+        conflict,
+      )
+      expect(yield* stored).toBeNull()
+
+      const created = yield* race('Created', null)
+      expect(yield* stored).toEqual(created)
+      const updated = yield* race('Updated', created.revision)
+      expect(updated.id).toBe(created.id)
+      expect(updated.revision).not.toBe(created.revision)
+      expect(yield* stored).toEqual(updated)
+
+      const deletion = { tenantId, itemId: created.id }
+      expect(
+        yield* Effect.flip(
+          brain.deleteMeeting({ ...deletion, ifRevision: created.revision }),
+        ),
+      ).toEqual(conflict)
+      expect(yield* stored).toEqual(updated)
+      yield* brain.deleteMeeting({ ...deletion, ifRevision: updated.revision })
+      expect(yield* stored).toBeNull()
+      expect(yield* Effect.flip(save('Restored', updated.revision))).toEqual(
+        conflict,
+      )
+      expect(yield* stored).toBeNull()
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.effect.skipIf(skipHelixIntegration)(
+  'deletes a file that was never indexed through local Helix',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-delete-${crypto.randomUUID()}`)
+      const file = yield* brain.addItem({
+        tenantId,
+        kind: Kind.make('file'),
+        label: 'Unindexed file',
+        body: 'Never embedded',
+        origin: {
+          actor: { _tag: 'Human', userId: 'itest' },
+          at: yield* DateTime.now,
+        },
+      })
+      yield* brain.deleteFile(file.id, tenantId)
+      expect(yield* brain.read(file.id, tenantId, null)).toBeNull()
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.effect.skipIf(skipHelixIntegration)(
   'unlinks only the requested edge in its tenant through local Helix',
   () =>
     Effect.gen(function* () {
@@ -2118,4 +2457,359 @@ it.effect('decodes an occurred_at timestamp from a stored row', () =>
     expect(item?.occurredAt).toBeDefined()
     expect(item?.occurredAt?.pipe(String)).toContain('2026-03-01')
   }),
+)
+
+const syncedNote = (
+  tenantId: WorkspaceId,
+  type: BrainItemType,
+  canonicalType: string,
+  value: string,
+) => ({
+  tenantId,
+  kind: Kind.make('note'),
+  type,
+  label: value,
+  canonical: { type: canonicalType, value },
+  scope: orgScope(),
+  origin: {
+    at: DateTime.makeUnsafe(new Date('2026-12-07T00:00:00Z')),
+    actor: { _tag: 'Human' as const, userId: 'sync-test' },
+  },
+})
+
+it.live.skipIf(skipHelixIntegration)(
+  'deleteItemByKey removes the Note with its incoming and outgoing links',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-delete-${crypto.randomUUID()}`)
+      const actor = { _tag: 'Human' as const, userId: 'sync-test' }
+      const team = yield* brain.addItem(
+        syncedNote(tenantId, 'team', 'team', 'team:payments'),
+      )
+      const task = yield* brain.addItem(
+        syncedNote(tenantId, 'task', 'task', 'task:parent'),
+      )
+      const child = yield* brain.addItem(
+        syncedNote(tenantId, 'task', 'task', 'task:child'),
+      )
+      yield* brain.linkItems({
+        tenantId,
+        from: task.id,
+        to: team.id,
+        edge: 'BELONGS_TO',
+        actor,
+      })
+      yield* brain.linkItems({
+        tenantId,
+        from: child.id,
+        to: task.id,
+        edge: 'SUBTASK_OF',
+        actor,
+      })
+
+      expect(
+        yield* brain.deleteItemByKey({
+          tenantId,
+          canonicalValue: 'task:parent',
+        }),
+      ).toEqual({ deleted: 1 })
+
+      expect(yield* brain.read(task.id, tenantId)).toBeNull()
+      const teamLinks = yield* brain.neighborhood({
+        tenantId,
+        itemId: team.id,
+        edge: 'BELONGS_TO',
+        direction: 'incoming',
+      })
+      const childLinks = yield* brain.neighborhood({
+        tenantId,
+        itemId: child.id,
+        edge: 'SUBTASK_OF',
+        direction: 'outgoing',
+      })
+      expect(teamLinks.edges).toEqual([])
+      expect(childLinks.edges).toEqual([])
+      const strayEdges = yield* helix.run(
+        readBatch()
+          .varAs(
+            'belongs_to',
+            g()
+              .n([Number(team.id)])
+              .in('BELONGS_TO')
+              .valueMap(['$id']),
+          )
+          .varAs(
+            'subtask_of',
+            g()
+              .n([Number(child.id)])
+              .out('SUBTASK_OF')
+              .valueMap(['$id']),
+          )
+          .returning(['belongs_to', 'subtask_of'])
+          .toQueryRequest(),
+      )
+      expect(strayEdges.belongs_to).toEqual([])
+      expect(strayEdges.subtask_of).toEqual([])
+      expect(yield* brain.read(team.id, tenantId)).not.toBeNull()
+      expect(yield* brain.read(child.id, tenantId)).not.toBeNull()
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.live.skipIf(skipHelixIntegration)(
+  'deleteItemByKey returns 0 when the key is already gone',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-delete-${crypto.randomUUID()}`)
+      yield* brain.addItem(syncedNote(tenantId, 'task', 'task', 'task:once'))
+
+      const input = { tenantId, canonicalValue: 'task:once' }
+      expect(yield* brain.deleteItemByKey(input)).toEqual({ deleted: 1 })
+      expect(yield* brain.deleteItemByKey(input)).toEqual({ deleted: 0 })
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.live.skipIf(skipHelixIntegration)(
+  'deleteItemByKey leaves Files and other workspaces untouched',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-delete-${crypto.randomUUID()}`)
+      const otherTenantId = WorkspaceId.make(
+        `ws-delete-other-${crypto.randomUUID()}`,
+      )
+      const key = 'task:shared-key'
+      const note = yield* brain.addItem(
+        syncedNote(tenantId, 'task', 'task', key),
+      )
+      const otherNote = yield* brain.addItem(
+        syncedNote(otherTenantId, 'task', 'task', key),
+      )
+      const file = yield* brain.addItem({
+        tenantId,
+        kind: Kind.make('file'),
+        label: key,
+        canonical: { type: 'file', value: key },
+        origin: {
+          at: DateTime.makeUnsafe(new Date('2026-12-07T00:00:00Z')),
+          actor: { _tag: 'Human' as const, userId: 'sync-test' },
+        },
+      })
+
+      expect(
+        yield* brain.deleteItemByKey({ tenantId, canonicalValue: key }),
+      ).toEqual({ deleted: 1 })
+
+      expect(yield* brain.read(note.id, tenantId)).toBeNull()
+      expect(yield* brain.read(otherNote.id, otherTenantId)).not.toBeNull()
+      expect(yield* brain.readFileItem(file.id, tenantId)).not.toBeNull()
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.effect('rejects a reserved Note key with another canonical type', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(() => ({}), calls)
+
+    const error = yield* Effect.flip(
+      brain.addItem(syncedNote(tenantId, 'meeting', 'gcal', 'task:not-mine')),
+    )
+    expect(error).toMatchObject({
+      _tag: 'HelixError',
+      message: 'invalid brain item',
+    })
+    expect(String(error.cause)).toContain(
+      'canonical value prefix task: is reserved for canonical type task',
+    )
+    expect(calls).toEqual([])
+  }),
+)
+
+it.effect('rejects a reserved key passed to addText', () =>
+  Effect.gen(function* () {
+    const calls: HelixCall[] = []
+    const brain = yield* testBrain(() => ({}), calls)
+
+    const error = yield* Effect.flip(
+      brain.addText({
+        tenantId,
+        label: 'not mine',
+        body: 'not mine',
+        canonical: { type: 'gcal', value: 'task:x' },
+        actor: { _tag: 'Human', userId: 'sync-test' },
+      }),
+    )
+    expect(error).toMatchObject({
+      _tag: 'HelixError',
+      message: 'invalid brain item',
+    })
+    expect(String(error.cause)).toContain(
+      'canonical value prefix task: is reserved for canonical type task',
+    )
+    expect(calls).toEqual([])
+  }),
+)
+
+it.live.skipIf(skipHelixIntegration)(
+  'writes a reserved Note key with its own canonical type',
+  () =>
+    Effect.gen(function* () {
+      const helix = yield* HelixClient
+      const brain = yield* testBrainWithClient(helix)
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(`ws-reserved-${crypto.randomUUID()}`)
+
+      const written = yield* brain.addItem(
+        syncedNote(tenantId, 'task', 'task', 'task:mine'),
+      )
+      const read = yield* brain.read(written.id, tenantId)
+      expect(read?.canonical).toEqual({ type: 'task', value: 'task:mine' })
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
+)
+
+it.live.skipIf(skipHelixIntegration)(
+  'only indexes a linked decision against the current Meeting and notes revisions',
+  () =>
+    Effect.gen(function* () {
+      const brain = yield* testBrainWithClient(yield* HelixClient, {
+        title: 'test',
+        body: 'test',
+      })
+      yield* brain.ensureIndexes()
+      const tenantId = WorkspaceId.make(crypto.randomUUID())
+      const actor = { _tag: 'Human' as const, userId: 'reviewer' }
+      const approvedAt = new Date('2026-11-02T00:00:00Z')
+      const origin = { actor, at: DateTime.makeUnsafe(approvedAt) }
+      const scope = membersScope(['reviewer', 'guest'])
+      const viewer = { userId: 'reviewer', teamIds: new Set<string>() }
+      const base = { tenantId, origin, scope, kind: Kind.make('note') }
+      const meeting = yield* brain.addItem(
+        {
+          ...base,
+          type: 'meeting',
+          label: 'Meeting',
+          canonical: { type: 'gcal', value: 'gcal:m' },
+        },
+        { ifRevision: null },
+      )
+      const notes = {
+        ...base,
+        type: 'document' as const,
+        label: 'Notes',
+        body: 'test',
+        canonical: { type: 'gdrive', value: 'gdrive:file' },
+      }
+      const document = yield* brain.addItem(notes, { ifRevision: null })
+      yield* brain.linkItems({
+        tenantId,
+        from: meeting.id,
+        to: document.id,
+        edge: 'HAS_NOTES',
+        actor,
+      })
+      const canonical = {
+        type: 'brain_write_proposal',
+        value: crypto.randomUUID(),
+      }
+      const draft = yield* brain.addItem(
+        { ...base, type: 'decision', label: '', canonical },
+        'return',
+      )
+      const publish = (revision: string, audience = scope) =>
+        brain.addText({
+          tenantId,
+          actor,
+          scope: audience,
+          type: 'decision',
+          kind: Kind.make('decision'),
+          canonical,
+          label: 'Relaunch',
+          body: 'Relaunch in May',
+          publishDecision: {
+            id: draft.id,
+            approvedAt,
+            meetingId: meeting.id,
+            meetingRevision: meeting.revision ?? '',
+            documentId: document.id,
+            documentRevision: revision,
+            decidedByItemId: null,
+            aboutProjectItemId: null,
+          },
+        })
+      const revision = document.revision ?? ''
+      expect(yield* Effect.flip(publish(revision))).toMatchObject({
+        _tag: 'WriteConflict',
+      })
+      yield* brain.linkItems({
+        tenantId,
+        from: draft.id,
+        to: meeting.id,
+        edge: 'DECIDED_IN',
+        actor,
+      })
+      const restricted = membersScope(['reviewer'])
+      const current = yield* brain.addItem(
+        { ...notes, scope: restricted },
+        { ifRevision: revision },
+      )
+      expect(yield* Effect.flip(publish(revision))).toMatchObject({
+        _tag: 'WriteConflict',
+      })
+      expect(yield* brain.read(draft.id, tenantId, viewer)).toBeNull()
+      expect(
+        yield* brain.search({ tenantId, query: 'Relaunch', k: 5, viewer }),
+      ).not.toContainEqual(
+        expect.objectContaining({
+          item: expect.objectContaining({ id: draft.id }),
+        }),
+      )
+      const saved = yield* publish(current.revision ?? '', restricted)
+      expect(saved).toMatchObject({
+        id: draft.id,
+        scope: restricted,
+        indexed: true,
+        type: 'decision',
+        body: 'Relaunch in May',
+        origin: { actor },
+      })
+      expect(DateTime.toEpochMillis(saved.origin.at)).toBe(approvedAt.getTime())
+      expect(
+        yield* brain.read(saved.id, tenantId, { ...viewer, userId: 'guest' }),
+      ).toBeNull()
+      expect(
+        (yield* brain.search({
+          tenantId,
+          query: 'Relaunch',
+          k: 5,
+          viewer,
+        })).map((hit) => hit.item.id),
+      ).toContain(saved.id)
+    }).pipe(
+      Effect.provide(
+        makeHelixClientLayer({ baseUrl: 'http://localhost:6968' }),
+      ),
+    ),
 )

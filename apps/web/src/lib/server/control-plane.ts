@@ -85,6 +85,7 @@ export async function resolveWorkspaceId(
         ),
       )
     if (membership) return explicitCandidate
+    return null
   }
 
   const session = await requireSession(input)
@@ -117,7 +118,13 @@ export async function requireWorkspaceContext(
   const session = await requireSession(input)
   if (!session) return unauthorized()
 
+  const request = requestFrom(input)
+  const explicitWorkspace =
+    request.headers.get('X-Workspace-ID') ??
+    new URL(request.url).searchParams.get('workspace_id')
   const workspaceId = await resolveWorkspaceId(input, session.user.id)
+  if (!workspaceId && explicitWorkspace)
+    return forbidden('Workspace access denied')
   if (!workspaceId) {
     return options.missingWorkspaceResponse
       ? options.missingWorkspaceResponse()

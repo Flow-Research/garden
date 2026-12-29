@@ -34,6 +34,11 @@ export const RUNTIME_FAILURE_MATCHERS: readonly RunFailureMatcher[] = [
       /too many subrequests/i.test(messageFromError(signal.error)),
   },
   {
+    cause: 'memory_limit',
+    matches: (signal) =>
+      /exceeded its memory limit/i.test(messageFromError(signal.error)),
+  },
+  {
     cause: 'model_unavailable',
     matches: (signal) => {
       const message = messageFromError(signal.error).toLowerCase()

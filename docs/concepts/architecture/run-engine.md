@@ -3,7 +3,7 @@ title: The run engine pairs Think submissions with Cloudflare Workflows
 description: How Garden turns an issue_run or automation_run row into a durable, resumable, cancellable Think agent loop, and which work does not belong there.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-24
 ---
 
 Garden runs two product surfaces, issues and automations, through one durable executor. The engine turns an `issue_run` or `automation_run` row into a Think agent loop that survives Durable Object eviction, waits for people, and stops when cancelled.
@@ -13,7 +13,7 @@ Garden runs two product surfaces, issues and automations, through one durable ex
 The engine has three parts:
 
 - **Think** (`@cloudflare/think`) is the agent loop. It owns messages, tool calls, streaming, and a durable submission ledger: `submitMessages()`, `inspectSubmission()`, `onSubmissionStatus()`, and `cancelSubmission()`.
-- **`RunWorkflow`** in `packages/agent-runtime/src/run-workflow.ts` extends `AgentWorkflow` from `agents/workflows`. There is one Workflow instance per run, and the instance id is the run id.
+- **`RunWorkflow`** in `packages/agent-runtime/src/run-workflow.ts` is the Workflow that Cloudflare starts. It runs `RunTurnsWorkflow`, which extends `AgentWorkflow` from `agents/workflows` and holds the turn loop. There is one Workflow instance per run, and the instance id is the run id.
 - **`AgentDO`** in `packages/agent-runtime/src/agent-do.ts` is the parent Durable Object. It hosts one Think facet per run (`IssueRunSubAgent` or `AutomationRunSubAgent`) and exposes the RPC methods the Workflow calls.
 
 The Workflow owns durability: retries, durable waits, resume, cancel, and terminal bookkeeping. The facet owns live state: tools, MCP connections, and streaming. Neither owns both. That split is the main design choice, and every rule on this page protects it.
@@ -35,13 +35,20 @@ A run moves through these steps:
 5. **Wait durably.** If the submission is not already terminal, the Workflow calls `step.waitForEvent` on the event type `run-turn-complete-<submissionId>`, with every character outside `[a-zA-Z0-9_-]` replaced by `_`. Cloudflare Workflows rejects event types outside that set in production, and local miniflare does not check it. No timer or in-memory waiter exists in the DO. Each wait lasts at most 5 minutes, and after each one the Workflow reads Think's submission status. After 72 checks (6 hours) with no end, it fails the run with `turn_timed_out`.
 6. **Wake.** When a submission ends, Think calls the facet's `onSubmissionStatus` override. The facet reads the run id from metadata and sends the event to the Workflow instance.
 7. **Close the turn.** The Workflow calls `AgentDO.completeRunTurn` or `completeAutomationRunTurn`. The facet inspects the submission and writes the product status. An `error` or `skipped` submission fails the run. An `aborted` submission cancels the run if cancel was requested and fails it otherwise. A `completed` submission that leaves the run `queued` or `running`, with no Decide wait, fails the run with cause `turn_ended_without_resolution` and an `issue_run:failed` event. This covers a turn that stopped on a failed resolution tool, such as a `revise_work_product` database error (FLO-150).
-8. **Branch on the status.** A terminal status (`succeeded`, `completed`, `failed`, `cancelled`, `blocked`, or `skipped`) ends the Workflow. An awaiting status (`waiting_for_input`, or `waiting_for_approval`, which no code writes yet) makes the Workflow wait for a `run-control` event. An automation turn that returns `waitingOn: { kind: "decide_analysis", decideRunId }` makes the Workflow wait for `decide-analysis-finished:<decideRunId>`, bounded by `DECIDE_ANALYSIS_OWNER_WAIT_MS`, then run the next turn in resume mode. See [Decide](../features/decide.md#in-an-automation-the-run-pauses-and-resumes). Any other status means the run row is still live: the Workflow fails the run with cause `workflow_ended_with_live_run` before it ends, so an instance never completes while its run looks in progress.
+8. **Branch on the status.** A terminal status (`succeeded`, `completed`, `failed`, `cancelled`, `blocked`, or `skipped`) ends the Workflow. Before it ends, a run that finished `succeeded`, `blocked` or `completed` is written back to the Brain by a submitted write-back turn the Workflow waits for (see [When a run is written back](brain.md#when-a-run-is-written-back)). An awaiting status (`waiting_for_input`, or `waiting_for_approval`, which no code writes yet) makes the Workflow wait for a `run-control` event. An automation turn that returns `waitingOn: { kind: "decide_analysis", decideRunId }` makes the Workflow wait for `decide-analysis-finished:<decideRunId>`, bounded by `DECIDE_ANALYSIS_OWNER_WAIT_MS`, then run the next turn in resume mode. See [Decide](../features/decide.md#in-an-automation-the-run-pauses-and-resumes). Any other status means the run row is still live: the Workflow fails the run with cause `workflow_ended_with_live_run` before it ends, so an instance never completes while its run looks in progress.
 
 9. **Hit the cap.** After 200 turns with no end, the Workflow reports `max_turns_exceeded`.
+
+10. **Close a crash.** `RunWorkflow` wraps the turn loop, `RunTurnsWorkflow`. When a step uses up its retries, or the SDK cannot reach the agent before the loop starts, the Workflow marks the row `failed` in a last step, `run-failed`, through `failAutomationRun` for an automation run or `failIssueRun` for an issue run. That step writes to Postgres and does not call `AgentDO`, which may be what crashed. `failIssueRun` also clears `issue.active_run_id` and appends `issue_run:failed`, the same writes the issue run agent makes when it fails a run. The Workflow then throws the original error, so the instance ends as errored.
 
 ## Failure data stays typed at each boundary
 
 Issue-run callers pass a `RunFailure` to `forceCloseFailed` and `failRunTurn`. The issue ledger stores the cause code in `issue_run.error` and the public failure in the event payload as `{ failure: PublicRunFailure }`. Raw runtime text stays in server logs. `toIssueRun` parses legacy row values and returns `failure: PublicRunFailure | null`; old unknown text becomes `unknown` copy. A `mark_blocked` resolution returns its agent-authored `blocked_reason` separately and does not create a failure.
+
+Tool-finished timeline entries can record result size. Automation traces use
+`resultChars`; issue event payloads use `result_chars`. Each value is the
+serialized result's character count. The timeline stores no result content.
+When JSON serialization fails, the size field is omitted.
 
 ## Token budget
 

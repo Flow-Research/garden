@@ -1,9 +1,10 @@
 import {
   verifyBrainRunBinding,
-  authorizeBrainRunTool,
   ensureBrainRunHistory,
   loadBrainRunAuthority,
+  loadBrainRunTeamIds,
   type BrainRunOrigin,
+  isTransientBrainAuthorityFailure,
 } from './brain-run-authority'
 import type {
   ChatResponseResult,
@@ -16,8 +17,6 @@ import { createExecuteTool } from '@cloudflare/think/tools/execute'
 import { createBrowserTools } from 'agents/browser/ai'
 import { hasToolCall, tool, type ToolSet } from 'ai'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
-import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
-import { getPooledDb } from '@garden/db/runtime'
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
@@ -37,6 +36,11 @@ import {
   type GardenAnalyticsEventName,
 } from '@garden/observability/analytics/events'
 import { connectorRegistry } from '@garden/connectors'
+import {
+  appendAutomationTrace,
+  failAutomationRun,
+  type AutomationTraceEvent,
+} from '@garden/server/automations/run-service'
 import { connectorToolForName } from './chat-permissions'
 import {
   derivePermissions,
@@ -52,6 +56,7 @@ import { createSandboxTools } from './sandbox-tools'
 import { createWebTools, type WebToolsSqlValue } from './agent-tools/web'
 import { createBrainTools } from './agent-tools/brain'
 import type { RunUsageSnapshot } from './run-usage'
+import { toolResultChars } from './tool-result-size'
 import type { RunWorkflowWait } from './run-workflow'
 import {
   getDecideAnalysisFinishedEventType,
@@ -87,28 +92,6 @@ type AutomationRunEnv = RunSubAgentEnv & {
  * pause, naming the analysis whose outcome the turn hands to the agent.
  */
 type AutomationRunTurnInput = RunTurnInput & { decideRunId?: string }
-
-type AutomationTraceEvent = {
-  ts: string
-  kind:
-    | 'turn_started'
-    | 'tool_started'
-    | 'tool_finished'
-    | 'step_finished'
-    | 'run_completed'
-    | 'run_failed'
-  step?: number
-  toolName?: string
-  toolCallId?: string
-  durationMs?: number
-  ok?: boolean
-  finishReason?: string
-  textPreview?: string
-  inputPreview?: string
-  outputPreview?: string
-  error?: string
-  usage?: RunUsageSnapshot | null
-}
 
 type LoadedAutomationRunContext = {
   contextBlock: string
@@ -175,23 +158,6 @@ class AutomationRunSubAgentError extends TaggedError(
   'AutomationRunSubAgentError',
 )<RunSubAgentErrorFields>() {}
 
-function previewString(value: string, maxLength = 1200) {
-  const trimmed = value.trim()
-  return trimmed.length > maxLength
-    ? `${trimmed.slice(0, maxLength)}…`
-    : trimmed
-}
-
-function previewUnknown(value: unknown) {
-  if (typeof value === 'string') return previewString(value)
-  const result = Result.try({
-    try: () => JSON.stringify(value),
-    catch: () => null,
-  })
-  if (result.isErr() || result.value === null) return String(value)
-  return previewString(result.value)
-}
-
 function isActiveAutomationRunStatus(status: string) {
   return (ACTIVE_AUTOMATION_RUN_STATUSES as readonly string[]).includes(status)
 }
@@ -218,9 +184,9 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
   /** QA sweep closure controls for the current run; null for other automations. */
   private currentClosureControls: QaSweepClosureControls | null = null
   private currentLogContext: GardenLogFields | null = null
-  private currentTrace: AutomationTraceEvent[] = []
 
-  private brainInjectionAllowed = false
+  /** Teams recorded with the injection exposure; null withholds injection. */
+  private brainInjectionTeamIds: readonly string[] | null = null
   private currentBrainOrigin: BrainRunOrigin | null = null
 
   protected override async verifyRunEntry(runId: string) {
@@ -252,7 +218,9 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         )
         if (binding.isErr())
           throw this.runError({
-            code: 'runtime_failed',
+            code: isTransientBrainAuthorityFailure(binding.error)
+              ? 'database_failed'
+              : 'runtime_failed',
             message: binding.error.message,
           })
         const access = await this.ensureBrainGrantHistory({
@@ -266,7 +234,9 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         })
         if (access.isErr())
           throw this.runError({
-            code: 'runtime_failed',
+            code: isTransientBrainAuthorityFailure(access.error)
+              ? 'database_failed'
+              : 'runtime_failed',
             message: access.error.message,
           })
       },
@@ -355,7 +325,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       automationId: loaded.run.automationId,
       runId,
     }
-    this.currentTrace = []
   }
 
   protected observationIdentity(
@@ -379,7 +348,7 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     loaded: LoadedAutomationRunContext,
     _initializeEmpty: boolean,
   ): Promise<ResultValue<void, RunSubAgentError>> {
-    this.brainInjectionAllowed = false
+    this.brainInjectionTeamIds = null
     const origin: BrainRunOrigin = {
       runKind: 'automation',
       runId: loaded.run.id,
@@ -390,51 +359,29 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       ownerUserId: loaded.agent.ownerUserId,
     }
     const history = await this.ensureBrainGrantHistory(origin)
-    if (history.isErr()) return history
-    const read = await authorizeBrainRunTool(
-      this.env.HYPERDRIVE.connectionString,
-      origin,
-      'brain_search',
-    )
-    if (read.isErr()) return Result.ok(undefined)
+    if (history.isErr()) return Result.err(history.error)
     const exposed = await this.ensureBrainGrantHistory(origin, 'brain_search')
-    // A grant revoked after the check above only withholds injection; the
-    // retained history stays verified and the run keeps its context.
+    // A missing read grant only withholds injection. History read with a Team
+    // the owner has left fails as `history_unverified`, so the run stops.
     if (exposed.isErr())
       return exposed.error.code === 'history_unverified'
-        ? exposed
+        ? Result.err(exposed.error)
         : Result.ok(undefined)
-    this.brainInjectionAllowed = true
+    this.brainInjectionTeamIds = exposed.value.teamIds ?? []
     return Result.ok(undefined)
   }
 
   protected async brainInjectionIdentity(loaded: LoadedAutomationRunContext) {
-    if (!this.brainInjectionAllowed) return null
-    // MCP preparation can overlap revocation; injection requires fresh authority.
+    const teamIds = this.brainInjectionTeamIds
+    if (teamIds === null) return null
+    // MCP preparation can overlap revocation; injection requires fresh
+    // authority, which also refuses if the owner left a recorded Team.
     const authority = await this.ensureBrainOutputAuthority(loaded.run.id)
     if (authority.isErr()) return null
-    const teamIds = await Result.tryPromise(() =>
-      loadBrainViewerTeamIds(
-        getPooledDb(this.env.HYPERDRIVE.connectionString),
-        {
-          workspaceId: loaded.run.workspaceId,
-          userId: loaded.agent.ownerUserId,
-        },
-      ),
-    )
-    if (teamIds.isErr()) {
-      automationRunLogger.error('automation_run.brain_viewer_teams_failed', {
-        runId: loaded.run.id,
-        workspaceId: loaded.run.workspaceId,
-        userId: loaded.agent.ownerUserId,
-        errorMessage: String(teamIds.error),
-      })
-      return null
-    }
     return {
       workspaceId: loaded.run.workspaceId,
       userId: loaded.agent.ownerUserId,
-      teamIds: teamIds.value,
+      teamIds,
     }
   }
 
@@ -452,6 +399,12 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       catch: (cause) => cause,
     })
     if (grant.isErr()) {
+      // A failed query is retried by the Workflow step; a refusal is final.
+      if (
+        AutomationRunSubAgentError.is(grant.error) &&
+        grant.error.code === 'database_failed'
+      )
+        throw grant.error
       console.info('agent_runtime.brain_summary_denied', {
         runId,
         reason: 'brain_summary_authority_unavailable',
@@ -491,9 +444,7 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       },
       catch: (cause) => this.dbError('read automation run summary', cause),
     })
-    if (result.isErr()) {
-      return { workspaceId: null, ownerUserId: null, summary: '' }
-    }
+    if (result.isErr()) throw result.error
     return result.value
   }
 
@@ -520,8 +471,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       ts: new Date().toISOString(),
       kind: 'step_finished',
       finishReason: ctx.finishReason,
-      textPreview:
-        typeof ctx.text === 'string' ? previewString(ctx.text) : undefined,
       usage,
     })
   }
@@ -710,14 +659,8 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         getContext: async (toolName) => {
           const origin = this.currentBrainOrigin
           if (origin === null) return null
-          const allowed = await authorizeBrainRunTool(
-            this.env.HYPERDRIVE.connectionString,
-            origin,
-            toolName,
-          )
-          if (allowed.isErr()) return null
           const history = await this.ensureBrainGrantHistory(origin, toolName)
-          return history.isOk() ? allowed.value : null
+          return history.isOk() ? history.value : null
         },
       }),
       ...createBrowserTools({
@@ -753,7 +696,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       step: ctx.stepNumber,
       toolName: ctx.toolName,
       toolCallId: ctx.toolCallId,
-      inputPreview: previewUnknown(ctx.input),
     })
 
     return undefined
@@ -787,8 +729,12 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       toolCallId: ctx.toolCallId,
       durationMs: ctx.durationMs,
       ok: ctx.success,
-      outputPreview: ctx.success ? previewUnknown(ctx.output) : undefined,
-      error: ctx.success ? undefined : errorMessage(ctx.error),
+      resultChars: ctx.success ? toolResultChars(ctx.output) : undefined,
+      error: ctx.success
+        ? undefined
+        : ctx.error instanceof Error
+          ? ctx.error.name
+          : 'UnknownError',
     })
   }
 
@@ -1095,7 +1041,10 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     })
   }
 
-  /** Rejects revoked retained context before submission and before model use. */
+  /**
+   * Rejects revoked retained context before submission and before model use.
+   * Returns the tool context with the owner's current Teams, loaded once here.
+   */
   private async ensureBrainGrantHistory(
     origin: BrainRunOrigin,
     exposeTool?: string,
@@ -1112,10 +1061,28 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
           cause: authority.error,
         }),
       )
+    const teamIds = await loadBrainRunTeamIds(
+      this.env.HYPERDRIVE.connectionString,
+      authority.value.context,
+    )
+    if (teamIds.isErr())
+      return Result.err(
+        new AutomationRunSubAgentError({
+          code: 'runtime_failed',
+          message: teamIds.error.message,
+          cause: teamIds.error,
+        }),
+      )
+    // A membership change between this check and the Brain read can let that
+    // one read use these Teams. The record keeps these IDs, so the next check
+    // refuses and the run stops. Locking membership for every read is not
+    // worth that cost.
+    const context = { ...authority.value.context, teamIds: teamIds.value }
     return (
       await ensureBrainRunHistory({
         identity: `${origin.runKind}:${origin.workspaceId}:${origin.agentId}:${origin.ownerUserId}`,
         permissions: authority.value.permissions,
+        teamIds: teamIds.value,
         exposeTool,
         marker: this.getConfig<{ brainGrantHistory?: unknown }>()
           ?.brainGrantHistory,
@@ -1126,14 +1093,16 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
             brainGrantHistory,
           }),
       })
-    ).mapError(
-      (error) =>
-        new AutomationRunSubAgentError({
-          code: error.code ?? 'runtime_failed',
-          message: error.message,
-          cause: error,
-        }),
     )
+      .map(() => context)
+      .mapError(
+        (error) =>
+          new AutomationRunSubAgentError({
+            code: error.code ?? 'runtime_failed',
+            message: error.message,
+            cause: error,
+          }),
+      )
   }
 
   private renderContextBlock(input: {
@@ -1356,36 +1325,23 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
    * Cloudflare Think already saves chat messages and emits telemetry, but the
    * automation detail page needs a simple run-local timeline for QA evals: tool
    * starts/finishes, step summaries, usage snapshots, and terminal status.
-   * The trace is intentionally lossy to avoid storing huge tool outputs or
-   * secrets; full connector/tool audits remain in `tool_call_audit`.
+   * Entries never hold tool input, tool output or model text, because
+   * `result_json` is readable by the workspace and outlives a revoked Brain
+   * grant. A failed tool saves only the error type; its message can carry
+   * input and is in the Worker logs under the same toolCallId. Full
+   * connector/tool audits remain in `tool_call_audit`.
    * References consulted: Cloudflare Agents Think lifecycle hooks and AI SDK
    * onStepFinish/tool-call docs.
    */
   private async recordTrace(runId: string | null, event: AutomationTraceEvent) {
     if (!runId) return
-    const nextTrace = [...this.currentTrace, event].slice(-80)
-    this.currentTrace = nextTrace
-
     const db = this.getDb()
     const result = await Result.tryPromise({
       try: async () => {
         await db
           .update(schema.automationRun)
           .set({
-            resultJson: sql`jsonb_set(
-              jsonb_set(
-                coalesce(${schema.automationRun.resultJson}, '{}'::jsonb),
-                '{observability,trace}',
-                coalesce(
-                  ${schema.automationRun.resultJson}->'observability'->'trace',
-                  '[]'::jsonb
-                ) || jsonb_build_array(${JSON.stringify(event)}::jsonb),
-                true
-              ),
-              '{observability,traceUpdatedAt}',
-              to_jsonb(${event.ts}::text),
-              true
-            )`,
+            resultJson: appendAutomationTrace(event),
             updatedAt: new Date(),
           })
           .where(
@@ -1461,11 +1417,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         }),
       )
     }
-    await this.recordTrace(runId, {
-      ts: now.toISOString(),
-      kind: 'run_completed',
-      textPreview: previewString(output),
-    })
     const result = await Result.tryPromise({
       try: async () =>
         await db.transaction(async (tx) => {
@@ -1473,14 +1424,15 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
             .update(schema.automationRun)
             .set({
               status: 'completed',
-              resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || ${JSON.stringify(
-                {
-                  resolution: 'automation_completed',
-                  output,
-                  data: completion.data,
-                  source: completion.source,
-                },
-              )}::jsonb`,
+              resultJson: sql`${appendAutomationTrace({
+                ts: now.toISOString(),
+                kind: 'run_completed',
+              })} || ${JSON.stringify({
+                resolution: 'automation_completed',
+                output,
+                data: completion.data,
+                source: completion.source,
+              })}::jsonb`,
               completedAt: now,
               failureReason: null,
               error: null,
@@ -1596,66 +1548,20 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     failure: RunFailure,
     loaded?: LoadedAutomationRunContext,
   ): Promise<ResultValue<void, RunSubAgentError>> {
-    const db = this.getDb()
-    const now = new Date()
     this.logRunWarning('failed', {
       runId,
       cause: failure.cause,
       ...(failure.diagnostic ? { diagnostic: failure.diagnostic } : {}),
     })
-    await this.recordTrace(runId, {
-      ts: now.toISOString(),
-      kind: 'run_failed',
-      error: failure.cause,
-    })
-    const writeResult = await Result.tryPromise({
-      try: async () =>
-        await db.transaction(async (tx) => {
-          const [failedRun] = await tx
-            .update(schema.automationRun)
-            .set({
-              status: 'failed',
-              error: failure.cause,
-              resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || ${JSON.stringify(
-                {
-                  resolution: 'failed',
-                  reason: failure.cause,
-                },
-              )}::jsonb`,
-              completedAt: now,
-              failureReason: failure.cause,
-              updatedAt: now,
-            })
-            .where(
-              and(
-                eq(schema.automationRun.id, runId),
-                inArray(
-                  schema.automationRun.status,
-                  ACTIVE_AUTOMATION_RUN_STATUSES,
-                ),
-              ),
-            )
-            .returning({ automationId: schema.automationRun.automationId })
-          if (!failedRun) return false
-          await tx
-            .update(schema.automation)
-            .set({
-              lastRunAt: now,
-              updatedAt: now,
-              runCount: sql`${schema.automation.runCount} + 1`,
-              failureCount: sql`${schema.automation.failureCount} + 1`,
-            })
-            .where(eq(schema.automation.id, failedRun.automationId))
-          return true
-        }),
-      catch: (cause) =>
-        this.dbError('force close failed automation run', cause),
-    })
-    if (writeResult.isErr()) return Result.err(writeResult.error)
-    if (writeResult.value) {
+    const closeResult = await failAutomationRun(this.env, { runId, failure })
+    if (closeResult.isErr())
+      return Result.err(
+        this.dbError('force close failed automation run', closeResult.error),
+      )
+    if (closeResult.value.closed) {
       const properties = {
         cause: failure.cause,
-        completed_at: now.toISOString(),
+        completed_at: new Date().toISOString(),
       }
       if (loaded) {
         this.captureRunProduct(
@@ -1678,8 +1584,7 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     this.currentBrowserAllowed = false
     this.currentLogContext = null
     this.currentBrainOrigin = null
-    this.brainInjectionAllowed = false
-    this.currentTrace = []
+    this.brainInjectionTeamIds = null
   }
 
   protected async resolveMcpIdentity(): Promise<

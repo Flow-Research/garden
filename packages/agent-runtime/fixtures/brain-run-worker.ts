@@ -21,6 +21,8 @@ import { AutomationRunSubAgent } from '../src/automation-run-sub-agent'
 export { AutomationRunSubAgent }
 export { ChatSubAgent } from '../src/agent-do'
 import { BrainWriteBackSubAgent } from '../src/brain-write-back-sub-agent'
+import type { BrainWriteBackRunInput } from '../src/brain-write-back'
+import { isTerminalSubmissionStatus } from '../src/runtime-utils'
 export { BrainWriteBackSubAgent }
 // The application injects this exact export with @cloudflare/codemode/vite.
 export { CodemodeRuntime } from '@cloudflare/codemode'
@@ -39,6 +41,34 @@ const fixtureEnvironmentSchema = z.object({
 /** Validate test-only bindings before a synthetic endpoint or fault is used. */
 function fixtureEnvironment(host: object) {
   return fixtureEnvironmentSchema.parse(Reflect.get(host, 'env'))
+}
+
+/**
+ * Submits a write-back turn on a probe facet and waits for Think to settle it,
+ * failing like the old blocking call when the turn did not complete.
+ */
+async function runWriteBackToEnd(
+  facet: {
+    runWriteBack(
+      input: BrainWriteBackRunInput,
+    ): Promise<{ submissionId: string; status: string }>
+    readWriteBackStatus(
+      submissionId: string,
+    ): Promise<{ status: string | null }>
+  },
+  input: BrainWriteBackRunInput,
+): Promise<{ status: 'completed' }> {
+  const { submissionId } = await facet.runWriteBack(input)
+  for (let check = 0; check < 600; check++) {
+    const { status } = await facet.readWriteBackStatus(submissionId)
+    if (status !== null && isTerminalSubmissionStatus(status)) {
+      if (status !== 'completed')
+        throw new Error(`Brain write-back turn ${status}`)
+      return { status: 'completed' }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw new Error('Brain write-back turn did not settle')
 }
 
 // A deterministic local-only barrier between completed-origin handoff and the
@@ -239,6 +269,8 @@ export default {
         '/summary-probe',
         '/start',
         '/automation-start',
+        '/automation-crash',
+        '/issue-crash',
         '/automation-turn',
         '/issue-turn',
         '/writeback-origin',
@@ -460,7 +492,6 @@ export default {
         },
         runtimeFailure: (cause: unknown) => new Error(String(cause)),
         readRunStatus: async () => Result.ok('failed'),
-        readWorkflowTurnSummary: async () => ({ workspaceId: null, ownerUserId: null, summary: '' }),
         readWorkflowWait: async () => null,
         aiObservation: { finishTurn: () => {}, discardTurn: () => { discarded++ } },
         clearTurnState: () => {},
@@ -759,7 +790,7 @@ export default {
       )
       const result = await Result.tryPromise({
         try: () =>
-          facet.runWriteBack({
+          runWriteBackToEnd(facet, {
             ...input,
             originGeneration: input.originGeneration ?? 0,
             agentId: input.claimedAgentId,
@@ -811,7 +842,7 @@ export default {
         input.runId,
       )
       return Response.json(
-        await facet.runWriteBack({
+        await runWriteBackToEnd(facet, {
           ...input,
           runKind: 'automation',
           originObjectId: input.runId,
@@ -822,6 +853,7 @@ export default {
     }
     const input = await request.json<{
       agentId: string
+      agentBinding?: string
       issueId: string
       runId: string
       threadId?: string
@@ -868,6 +900,25 @@ export default {
     }
     if (url.pathname === '/automation-start') {
       await agent.startAutomationRunWorkflow({ runId: input.runId })
+      return Response.json({ started: input.runId })
+    }
+    if (
+      url.pathname === '/automation-crash' ||
+      url.pathname === '/issue-crash'
+    ) {
+      const run =
+        url.pathname === '/issue-crash'
+          ? { kind: 'issue' as const, runId: input.runId, issueId: input.issueId }
+          : { kind: 'automation' as const, runId: input.runId }
+      await env.RUN_WORKFLOW.create({
+        id: input.runId,
+        params: {
+          __agentName: input.agentId,
+          __agentBinding: input.agentBinding ?? 'AgentDO',
+          __workflowName: 'RUN_WORKFLOW',
+          ...run,
+        },
+      })
       return Response.json({ started: input.runId })
     }
     await agent.startIssueRunWorkflow({

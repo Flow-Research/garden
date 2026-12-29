@@ -1,5 +1,7 @@
 import { Option, Schema } from 'effect'
-import { BrainScope, orgScope } from './scope.ts'
+import { LABELS } from '../helix/constants.ts'
+import { reservedNoteKeyViolation } from './keys.ts'
+import { BrainScope, MAX_MEMBERS_SCOPE_USER_IDS, orgScope } from './scope.ts'
 
 export const WorkspaceId = Schema.String.pipe(Schema.brand('WorkspaceId'))
 export type WorkspaceId = typeof WorkspaceId.Type
@@ -34,6 +36,15 @@ export const MentionSpan = Schema.Struct({
   end: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 })
 export type MentionSpan = typeof MentionSpan.Type
+
+/**
+ * A Meeting's eligible workspace attendees. Kept apart from scope so an
+ * approved Meeting can be visible to the workspace without losing who
+ * attended.
+ */
+export const MeetingAttendeeUserIds = Schema.Array(
+  Schema.String.check(Schema.isMinLength(1)),
+).check(Schema.isMaxLength(MAX_MEMBERS_SCOPE_USER_IDS))
 
 export class AgentActor extends Schema.Class<AgentActor>('AgentActor')({
   _tag: Schema.tag('Agent'),
@@ -75,6 +86,7 @@ export class BrainItem extends Schema.Class<BrainItem>('BrainItem')({
   canonical: Schema.optional(Canonical),
   taskStatus: Schema.optional(Schema.String),
   assigneeAgentId: Schema.optional(Schema.String),
+  attendeeUserIds: Schema.optional(MeetingAttendeeUserIds),
   indexed: Schema.Boolean,
   indexStatus: Schema.optional(BrainIndexStatus),
   indexError: Schema.optional(Schema.String),
@@ -82,6 +94,8 @@ export class BrainItem extends Schema.Class<BrainItem>('BrainItem')({
   body: Schema.optional(Schema.String),
   scope: Schema.optional(BrainScope),
   occurredAt: Schema.optional(Schema.DateTimeUtc),
+  /** Identifies the last conditional save of an item that writers share. */
+  revision: Schema.optional(Schema.String),
 }) {}
 
 /** Decodes semantic type fields without making old or malformed rows unreadable. */
@@ -89,7 +103,11 @@ export const readBrainItemTypeFields = (raw: {
   readonly type?: unknown
   readonly taskStatus?: unknown
   readonly assigneeAgentId?: unknown
-}): Pick<BrainItem, 'type' | 'taskStatus' | 'assigneeAgentId'> => {
+  readonly attendeeUserIds?: unknown
+}): Pick<
+  BrainItem,
+  'type' | 'taskStatus' | 'assigneeAgentId' | 'attendeeUserIds'
+> => {
   const type = Option.getOrUndefined(
     Schema.decodeUnknownOption(BrainItemType)(raw.type),
   )
@@ -105,9 +123,18 @@ export const readBrainItemTypeFields = (raw: {
           Schema.decodeUnknownOption(Schema.String)(raw.assigneeAgentId),
         )
       : undefined
+  const attendeeUserIds =
+    type === 'meeting'
+      ? Option.getOrUndefined(
+          Schema.decodeUnknownOption(MeetingAttendeeUserIds)(
+            raw.attendeeUserIds,
+          ),
+        )
+      : undefined
 
   return {
     ...(type === undefined ? {} : { type }),
+    ...(attendeeUserIds === undefined ? {} : { attendeeUserIds }),
     ...(taskStatus === undefined ? {} : { taskStatus }),
     ...(assigneeAgentId === undefined ? {} : { assigneeAgentId }),
   }
@@ -125,6 +152,7 @@ export class NewBrainItem extends Schema.Class<NewBrainItem>('NewBrainItem')({
   canonical: Schema.optional(Canonical),
   taskStatus: Schema.optional(Schema.String),
   assigneeAgentId: Schema.optional(Schema.String),
+  attendeeUserIds: Schema.optional(MeetingAttendeeUserIds),
   indexStatus: Schema.optional(BrainIndexStatus),
   indexError: Schema.optional(Schema.String),
   origin: Origin,
@@ -133,13 +161,25 @@ export class NewBrainItem extends Schema.Class<NewBrainItem>('NewBrainItem')({
   occurredAt: Schema.optional(Schema.DateTimeUtc),
 }) {}
 
-/** Validates task-only properties before Garden writes an item. */
+/** Validates type-only properties and reserved Note key prefixes before Garden writes an item. */
 export const NewBrainItemForWrite = NewBrainItem.check(
   Schema.makeFilter((item) =>
     item.type === 'task' ||
     (item.taskStatus === undefined && item.assigneeAgentId === undefined)
       ? undefined
       : 'taskStatus and assigneeAgentId require type task',
+  ),
+  Schema.makeFilter((item) =>
+    item.type === 'meeting' || item.attendeeUserIds === undefined
+      ? undefined
+      : 'attendeeUserIds requires type meeting',
+  ),
+  Schema.makeFilter((item) =>
+    item.canonical === undefined ||
+    item.kind === LABELS.File ||
+    item.kind === LABELS.Section
+      ? undefined
+      : reservedNoteKeyViolation(item.canonical),
   ),
 )
 

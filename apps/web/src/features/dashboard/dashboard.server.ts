@@ -1,4 +1,8 @@
 import { and, desc, eq } from 'drizzle-orm'
+import {
+  isWorkspaceManagerRole,
+  teamIssueVisibilityCondition,
+} from '@garden/db/team-issue-visibility'
 import { schema } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import type { AppRequestContext } from '@/lib/server/context'
@@ -143,7 +147,7 @@ async function requireDashboardAccess(
 
   const db = await appContext.db()
   const [membership] = await db
-    .select({ organizationId: schema.member.organizationId })
+    .select({ role: schema.member.role })
     .from(schema.member)
     .where(
       and(
@@ -158,15 +162,19 @@ async function requireDashboardAccess(
 
   return {
     db,
-    session,
+    workspaceId,
+    userId: session.user.id,
+    manager: isWorkspaceManagerRole(membership.role),
   }
 }
 
-async function loadDashboardConnections(
-  appContext: AppRequestContext,
-  workspaceId: string,
-) {
-  const { db, session } = await requireDashboardAccess(appContext, workspaceId)
+type DashboardAccess = Awaited<ReturnType<typeof requireDashboardAccess>>
+
+async function loadDashboardConnections({
+  db,
+  workspaceId,
+  userId,
+}: DashboardAccess) {
   const [connections, availableConnectors, capabilities, toolCallAudits] =
     await Promise.all([
       db
@@ -179,7 +187,7 @@ async function loadDashboardConnections(
           const value = (appEnv as Record<string, unknown>)[name]
           return typeof value === 'string' ? value : undefined
         },
-        userId: session.user.id,
+        userId,
         workspaceId,
       }),
       db.select().from(schema.capability),
@@ -202,28 +210,31 @@ async function loadDashboardConnections(
   })
 }
 
-async function loadDashboardIssues(
-  appContext: AppRequestContext,
-  workspaceId: string,
-) {
-  const { db } = await requireDashboardAccess(appContext, workspaceId)
-
+function loadDashboardIssues({
+  db,
+  workspaceId,
+  userId,
+  manager,
+}: DashboardAccess) {
   return db
     .select()
     .from(schema.issue)
-    .where(eq(schema.issue.workspaceId, workspaceId))
+    .where(
+      and(
+        eq(schema.issue.workspaceId, workspaceId),
+        teamIssueVisibilityCondition({ viewerId: userId, manager }),
+      ),
+    )
 }
 
 export async function getDashboardOverviewSnapshot(
   appContext: AppRequestContext,
   workspaceId: string,
 ) {
-  const { db } = await requireDashboardAccess(appContext, workspaceId)
+  const access = await requireDashboardAccess(appContext, workspaceId)
+  const { db } = access
   const [issues, agents, skills, connectionSurface] = await Promise.all([
-    db
-      .select()
-      .from(schema.issue)
-      .where(eq(schema.issue.workspaceId, workspaceId)),
+    loadDashboardIssues(access),
     db
       .select()
       .from(schema.agent)
@@ -232,7 +243,7 @@ export async function getDashboardOverviewSnapshot(
       .select()
       .from(schema.skill)
       .where(eq(schema.skill.workspaceId, workspaceId)),
-    loadDashboardConnections(appContext, workspaceId),
+    loadDashboardConnections(access),
   ])
 
   return {
@@ -253,7 +264,8 @@ export async function getDashboardDistributionSnapshot(
   appContext: AppRequestContext,
   workspaceId: string,
 ) {
-  const issues = await loadDashboardIssues(appContext, workspaceId)
+  const access = await requireDashboardAccess(appContext, workspaceId)
+  const issues = await loadDashboardIssues(access)
   const issueCounts = summarizeIssueCounts(issues)
 
   const issueStatus = Array.from(
@@ -294,10 +306,10 @@ export async function getDashboardActivitySnapshot(
   appContext: AppRequestContext,
   workspaceId: string,
 ) {
-  const { db, session } = await requireDashboardAccess(appContext, workspaceId)
+  const access = await requireDashboardAccess(appContext, workspaceId)
   const [issues, inbox] = await Promise.all([
-    loadDashboardIssues(appContext, workspaceId),
-    computeInboxItems({ db, workspaceId, userId: session.user.id }),
+    loadDashboardIssues(access),
+    computeInboxItems(access),
   ])
 
   const recentIssues = sortIssuesByUpdatedAt(issues)
@@ -338,17 +350,15 @@ export async function getDashboardResourcesSnapshot(
   appContext: AppRequestContext,
   workspaceId: string,
 ) {
-  const { db } = await requireDashboardAccess(appContext, workspaceId)
+  const access = await requireDashboardAccess(appContext, workspaceId)
+  const { db } = access
   const [issues, agents, connectionSurface] = await Promise.all([
-    db
-      .select()
-      .from(schema.issue)
-      .where(eq(schema.issue.workspaceId, workspaceId)),
+    loadDashboardIssues(access),
     db
       .select()
       .from(schema.agent)
       .where(eq(schema.agent.workspaceId, workspaceId)),
-    loadDashboardConnections(appContext, workspaceId),
+    loadDashboardConnections(access),
   ])
 
   const activeIssueCountByAgentId = issues.reduce((map, issue) => {
