@@ -326,38 +326,40 @@ function DecisionList({ group }: { group: DecisionGroup }) {
       <h4 className="text-xs font-medium text-muted-foreground">
         {GROUP_HEADING[group.kind] ?? group.label}
       </h4>
-      <ul className="space-y-3">
-        {group.items.map((item, index) => (
-          <li key={index} className="flex gap-2.5">
-            {Icon ? (
-              <Icon
-                aria-hidden
-                className={cn(
-                  'mt-[0.2rem] size-3.5 shrink-0',
-                  group.kind === 'decided'
-                    ? 'text-text-success-default'
-                    : 'text-text-warning-default',
-                )}
-              />
-            ) : (
-              <span
-                aria-hidden
-                className="mt-2 size-1 shrink-0 rounded-full bg-muted-foreground"
-              />
-            )}
-            <div className="min-w-0 leading-relaxed break-words">
-              {item.title ? (
-                <>
-                  <p className="font-medium">{item.title}</p>
-                  <p className="text-muted-foreground">{item.text}</p>
-                </>
+      {group.items.length > 0 && (
+        <ul className="space-y-3">
+          {group.items.map((item, index) => (
+            <li key={index} className="flex gap-2.5">
+              {Icon ? (
+                <Icon
+                  aria-hidden
+                  className={cn(
+                    'mt-[0.2rem] size-3.5 shrink-0',
+                    group.kind === 'decided'
+                      ? 'text-text-success-default'
+                      : 'text-text-warning-default',
+                  )}
+                />
               ) : (
-                <p>{item.text}</p>
+                <span
+                  aria-hidden
+                  className="mt-2 size-1 shrink-0 rounded-full bg-muted-foreground"
+                />
               )}
-            </div>
-          </li>
-        ))}
-      </ul>
+              <div className="min-w-0 leading-relaxed break-words">
+                {item.title ? (
+                  <>
+                    <p className="font-medium">{item.title}</p>
+                    <p className="text-muted-foreground">{item.text}</p>
+                  </>
+                ) : (
+                  <p>{item.text}</p>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   )
 }

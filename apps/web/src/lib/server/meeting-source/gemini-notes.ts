@@ -93,16 +93,18 @@ export type GeminiNotesPreview = {
   decisions: DecisionGroup[]
 }
 
-const KNOWN_LABELS: Record<string, DecisionGroupKind> = {
-  aligned: 'decided',
-  'needs further discussion': 'discussing',
-}
+const KNOWN_LABELS = new Map<string, DecisionGroupKind>([
+  ['aligned', 'decided'],
+  ['needs further discussion', 'discussing'],
+])
 
 const labelKey = (line: string) => line.replace(/:$/, '').trim().toLowerCase()
 
-// Gemini starts an item's sentence with a subject such as "The team".
+// Gemini starts an item's sentence with a subject such as "The team". The
+// title is two to twelve words with no sentence punctuation; bounding it
+// keeps the match linear on long lines.
 const SENTENCE_START =
-  /^(.+?[a-z0-9)]) ((?:The|This|These|We|They|Everyone|Participants|Attendees|All|It) .+[.!?])$/
+  /^((?:[^\s.!?:;]+ ){1,11}[^\s.!?:;]*[a-z0-9)]) ((?:The|This|These|We|They|Everyone|Participants|Attendees|All|It) .*[.!?])$/
 
 /**
  * Splits "Title The team agreed..." or "Title: The team agreed..." into a
@@ -113,15 +115,8 @@ export function splitItem(line: string): NotesItem {
   if (colon?.[1] && colon[2] && colon[1].split(/\s+/).length <= 12)
     return { title: colon[1], text: colon[2] }
   const sentence = SENTENCE_START.exec(line)
-  const title = sentence?.[1]
-  if (
-    title &&
-    sentence[2] &&
-    !/[.!?:;]/.test(title) &&
-    title.split(/\s+/).length >= 2 &&
-    title.split(/\s+/).length <= 12
-  )
-    return { title, text: sentence[2] }
+  if (sentence?.[1] && sentence[2])
+    return { title: sentence[1], text: sentence[2] }
   return { title: null, text: line }
 }
 
@@ -148,7 +143,7 @@ function readDecisions(lines: readonly string[]): DecisionGroup[] {
   for (const [index, rawLine] of raw.entries()) {
     const line = rawLine.replace(BULLET, '').trim()
     if (!line) continue
-    const known = KNOWN_LABELS[labelKey(line)]
+    const known = KNOWN_LABELS.get(labelKey(line))
     if (known || unknownLabel(line, rawLine, raw[index + 1])) {
       groups.push({
         kind: known ?? 'other',
@@ -161,7 +156,10 @@ function readDecisions(lines: readonly string[]): DecisionGroup[] {
       groups.push({ kind: 'ungrouped', label: 'Decisions', items: [] })
     groups.at(-1)?.items.push(splitItem(line))
   }
-  return groups.filter((group) => group.items.length > 0)
+  // An unknown label with nothing under it is still text from the notes.
+  return groups.filter(
+    (group) => group.items.length > 0 || group.kind === 'other',
+  )
 }
 
 function readSummary(lines: readonly string[]) {
@@ -213,9 +211,11 @@ export function previewGeminiNotes(
   const summary = readSummary(section(lines, 'summary') ?? [])
   const decisions = readDecisions(section(lines, 'decisions') ?? [])
   if (summary) return { lead: summary, decisions }
-  const text = lines
+  const all = lines
     .map((line) => line.trim())
     .filter((line) => !heading(line) && !DATE_LINE.test(line))
+  // Blank lines at either end are not paragraph breaks.
+  const text = all.join('\n').trim().split('\n')
   // Notes without blank lines would be one paragraph holding everything.
   const opening = (
     text.some((line) => !line)

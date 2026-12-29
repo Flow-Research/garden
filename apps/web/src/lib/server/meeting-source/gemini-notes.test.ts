@@ -219,6 +219,39 @@ describe('previewGeminiNotes', () => {
       decisions: [],
     })
   })
+
+  it('keeps an unknown label even when another label follows it', () => {
+    const notes = [
+      'Summary',
+      'A short catch-up.',
+      'Decisions',
+      'Parked for Q2:',
+      'Aligned',
+      'Launch date The team agreed Friday.',
+    ].join('\n')
+    expect(previewGeminiNotes(notes).decisions).toEqual([
+      { kind: 'other', label: 'Parked for Q2', items: [] },
+      {
+        kind: 'decided',
+        label: 'Aligned',
+        items: [{ title: 'Launch date', text: 'The team agreed Friday.' }],
+      },
+    ])
+  })
+
+  it('does not treat built-in object keys as known labels', () => {
+    const notes = 'Summary\nA.\nDecisions\nconstructor\n__proto__'
+    expect(
+      previewGeminiNotes(notes).decisions.map((group) => group.kind),
+    ).toEqual(['ungrouped'])
+  })
+
+  it('ignores a trailing newline when choosing excerpt paragraphs', () => {
+    expect(previewGeminiNotes('One.\nTwo.\nThree.\nFour.\n').lead).toEqual({
+      kind: 'excerpt',
+      paragraphs: ['One.', 'Two.', 'Three.'],
+    })
+  })
 })
 
 describe('splitItem', () => {
@@ -233,6 +266,13 @@ describe('splitItem', () => {
     expect(title === null ? text : `${title} ${text}`).toBe(
       line.replace(/^([^:]+): /, '$1 '),
     )
+  })
+
+  it('stays fast on a very long line with no sentence end', () => {
+    const line = `Title ${'The x '.repeat(8000)}`
+    const started = performance.now()
+    expect(splitItem(line).title).toBeNull()
+    expect(performance.now() - started).toBeLessThan(250)
   })
 
   it('leaves a line whole when the title is not clear', () => {
