@@ -1,4 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useSyncExternalStore,
+  useState,
+  type ReactNode,
+} from 'react'
 import { cn } from '@garden/ui/lib/utils'
 import { CaretRightButtonIcon } from '@/features/onboarding/onboarding-icons'
 import {
@@ -74,17 +79,22 @@ function AuthPhotoPanel() {
   const step = (direction: -1 | 1) =>
     setIndex((current) => (current + direction + SLIDES.length) % SLIDES.length)
 
-  useEffect(() => {
-    if (paused || reducedMotion) return
-    const timer = window.setTimeout(
-      () => setIndex((current) => (current + 1) % SLIDES.length),
-      SLIDE_INTERVAL_MS,
-    )
-    return () => window.clearTimeout(timer)
-  }, [index, paused, reducedMotion])
+  // A new slide gets a full interval even when the user advances manually.
+  const carouselRef = useCallback(
+    (node: HTMLElement | null) => {
+      if (!node || paused || reducedMotion) return
+      const timer = window.setTimeout(
+        () => setIndex((index + 1) % SLIDES.length),
+        SLIDE_INTERVAL_MS,
+      )
+      return () => window.clearTimeout(timer)
+    },
+    [index, paused, reducedMotion],
+  )
 
   return (
     <aside
+      ref={carouselRef}
       aria-roledescription="carousel"
       aria-label="Garden highlights"
       className="sticky top-0 hidden h-dvh w-[629px] shrink-0 py-6 pl-6 lg:block"
@@ -150,16 +160,20 @@ function AuthPhotoPanel() {
   )
 }
 
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
+
+function subscribeToMotionPreference(onChange: () => void) {
+  const query = window.matchMedia(REDUCED_MOTION)
+  query.addEventListener('change', onChange)
+  return () => query.removeEventListener('change', onChange)
+}
+
 function usePrefersReducedMotion() {
-  const [reduced, setReduced] = useState(false)
-  useEffect(() => {
-    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
-    setReduced(query.matches)
-    const onChange = () => setReduced(query.matches)
-    query.addEventListener('change', onChange)
-    return () => query.removeEventListener('change', onChange)
-  }, [])
-  return reduced
+  return useSyncExternalStore(
+    subscribeToMotionPreference,
+    () => window.matchMedia(REDUCED_MOTION).matches,
+    () => true,
+  )
 }
 
 /** 120px track: a 20px brand segment marks the current slide. */

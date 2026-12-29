@@ -53,9 +53,8 @@ export const useWorkspaceSetupStore = create<WorkspaceSetupState>()(
     {
       name: 'garden-workspace-setup',
       storage: createJSONStorage(() => sessionStorage),
-      // Rehydrated after mount (see WorkspaceSetupHost) so the server render
-      // and the first client render agree.
-      skipHydration: true,
+      // Zustand uses getInitialState for SSR and reads the persisted client
+      // snapshot on subscription, even if the setup host initially renders null.
       partialize: ({ open, step, mode, workspaceId }) => ({
         open,
         step,

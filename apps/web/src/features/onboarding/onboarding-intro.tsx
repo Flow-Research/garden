@@ -151,7 +151,9 @@ function FeatureScreen({
             <div className="flex w-full items-center gap-(--space-3)">
               <Icon className="size-(--size-24) shrink-0 text-icon-default" />
               <DialogTitle className="text-text-default">
-                <span className="block heading-small tracking-[-0.04px]">{step.title}</span>
+                <span className="block heading-small tracking-[-0.04px]">
+                  {step.title}
+                </span>
               </DialogTitle>
             </div>
             <DialogDescription className="w-full text-text-secondary">
@@ -224,7 +226,9 @@ function UpdatesScreen({
               <EnvelopeSimpleIcon className="size-(--size-24) text-icon-default" />
             </span>
             <DialogTitle className="text-text-default">
-              <span className="block heading-small tracking-[-0.04px]">Never miss an update</span>
+              <span className="block heading-small tracking-[-0.04px]">
+                Never miss an update
+              </span>
             </DialogTitle>
           </div>
           <DialogDescription className="w-[482px] text-center text-text-secondary">

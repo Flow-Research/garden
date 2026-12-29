@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { LoginPage } from './login-page'
@@ -99,6 +99,47 @@ describe('LoginPage', () => {
       data: { status: true, token: 'session-token', user: ADA },
     })
     mockSendOtp.mockResolvedValue({ data: { success: true } })
+  })
+
+  it('pauses automatic slides on hover and when reduced motion is enabled', ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers()
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    let reduced = false
+    const listener = vi.fn()
+    vi.spyOn(window, 'matchMedia').mockReturnValue({
+      ...query,
+      get matches() {
+        return reduced
+      },
+      addEventListener: listener,
+      removeEventListener: vi.fn(),
+    })
+    onTestFinished(() => {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    })
+    renderLoginPage()
+    const panel = screen.getByLabelText('Garden highlights')
+    const advance = () =>
+      act(() => {
+        vi.advanceTimersByTime(6000)
+      })
+    advance()
+    expect(screen.getByRole('group', { name: '2 of 3' })).toBeVisible()
+    fireEvent.pointerEnter(panel)
+    advance()
+    expect(screen.getByRole('group', { name: '2 of 3' })).toBeVisible()
+    fireEvent.pointerLeave(panel)
+    reduced = true
+    act(() => {
+      listener.mock.calls.forEach(([, notify]) => notify())
+    })
+    advance()
+    expect(screen.getByRole('group', { name: '2 of 3' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Next slide' }))
+    expect(screen.getByRole('group', { name: '3 of 3' })).toBeVisible()
   })
 
   it('shows Google and GitHub without starting a sign-in the server lacks', async () => {

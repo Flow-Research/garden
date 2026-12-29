@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 import { Select } from '@base-ui/react/select'
 import { Result } from 'better-result'
 import { CheckIcon } from 'lucide-react'
@@ -90,9 +90,6 @@ export function WorkspaceSetupHost({
   restoring: boolean
 }) {
   const open = useWorkspaceSetupStore((state) => state.open)
-  useEffect(() => {
-    void useWorkspaceSetupStore.persist.rehydrate()
-  }, [])
   if (!open && (hasWorkspace || restoring)) return null
   return <WorkspaceSetupFlow hasWorkspace={hasWorkspace} />
 }
@@ -420,12 +417,16 @@ function slugFor(name: string) {
  */
 function LogoPicker() {
   const inputRef = useRef<HTMLInputElement>(null)
-  const [logoUrl, setLogoUrl] = useState<string | null>(null)
-  useEffect(
-    () => () => {
-      if (logoUrl) URL.revokeObjectURL(logoUrl)
+  const [logo, setLogo] = useState<File | null>(null)
+  // Each mounted preview owns its URL, including when React remounts the image.
+  const previewRef = useCallback(
+    (image: HTMLImageElement | null) => {
+      if (!image || !logo) return
+      const url = URL.createObjectURL(logo)
+      image.src = url
+      return () => URL.revokeObjectURL(url)
     },
-    [logoUrl],
+    [logo],
   )
   const choose = () => inputRef.current?.click()
 
@@ -434,18 +435,18 @@ function LogoPicker() {
       <p className="body-small text-text-default">Enterprise Logo</p>
       <div className="flex items-end gap-(--space-6)">
         <div className="flex size-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-(--ob-surface)">
-          {logoUrl ? (
-            <img src={logoUrl} alt="" className="size-full object-contain" />
+          {logo ? (
+            <img ref={previewRef} alt="" className="size-full object-contain" />
           ) : (
             <ImageIcon className="size-20 text-icon-tertiary" />
           )}
         </div>
         <div className="flex flex-col gap-(--space-1)">
-          {logoUrl ? (
+          {logo ? (
             <div className="flex gap-(--space-2)">
               <OutlineButton
                 className="px-(--space-3) shadow-1"
-                onClick={() => setLogoUrl(null)}
+                onClick={() => setLogo(null)}
               >
                 Remove logo
               </OutlineButton>
@@ -486,7 +487,7 @@ function LogoPicker() {
             toast.error('Image size must be less than 10 MB')
             return
           }
-          setLogoUrl(URL.createObjectURL(file))
+          setLogo(file)
         }}
       />
     </div>
@@ -505,7 +506,13 @@ function ConnectScreen({ onContinue }: { onContinue: () => void }) {
         ),
     })
   // Stop listening for a popup reply once this screen is gone.
-  useEffect(() => endOAuthAttempt, [endOAuthAttempt])
+  const continueRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      if (!node) return
+      return endOAuthAttempt
+    },
+    [endOAuthAttempt],
+  )
 
   return (
     <Screen
@@ -566,7 +573,9 @@ function ConnectScreen({ onContinue }: { onContinue: () => void }) {
             })}
           </ul>
         )}
-        <PrimaryButton onClick={onContinue}>Continue</PrimaryButton>
+        <PrimaryButton ref={continueRef} onClick={onContinue}>
+          Continue
+        </PrimaryButton>
       </SetupCard>
     </Screen>
   )
