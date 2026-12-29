@@ -1,118 +1,154 @@
-/**
- * Garden's paid plans as shown on /pricing. Figures come from the Garden
- * Pricing Model (December 2026); Max/Ultra and Business allowances are still
- * working drafts there, so change them here when the model is settled.
- * Allowances are Garden usage credits in US dollars, not cash.
- */
-
+/** Public plan copy only. Provider costs and dollar credit limits stay out of the browser bundle. */
 export type PlanAudience = 'individual' | 'team'
 
+/** Feature examples describe intended use, never permissions or billing enforcement. */
 export type PricingPlan = {
   id: string
   audience: PlanAudience
   name: string
   summary: string
-  /** Whole dollars; `null` means a custom quote. */
   price: number | null
   priceUnit: string
-  members: string
-  /** Monthly included usage in credits, written for the card. */
-  monthlyAllowance: string
-  limits: {
-    fiveHour: string
-    weekly: string
-    monthly: string
-  } | null
+  usage: string
+  features: readonly string[]
+  badge?: string
   highlighted?: boolean
+  seats?: { min: number; max: number; perSeat: boolean }
 }
 
+/** The estimator and cards share the same seat ranges and subscription prices. */
 export const PRICING_PLANS: readonly PricingPlan[] = [
+  {
+    id: 'free',
+    audience: 'individual',
+    name: 'Free',
+    summary: 'Try Garden with a document or a small task.',
+    price: 0,
+    priceUnit: 'per month',
+    usage: 'Limited AI usage',
+    features: [
+      'Chat with a workspace agent',
+      'Ask questions about files',
+      'Create and track tasks',
+      'Review proposed actions',
+      'Explore automation templates',
+    ],
+    badge: 'Proposed',
+  },
   {
     id: 'pro',
     audience: 'individual',
     name: 'Pro',
-    summary: 'For regular individual use.',
+    summary: 'Bring your everyday tasks and documents into one place.',
     price: 20,
     priceUnit: 'per month',
-    members: '1 person',
-    monthlyAllowance: '$6 in usage credits each month',
-    limits: { fiveHour: '$0.75', weekly: '$1.50', monthly: '$6' },
+    usage: 'Standard AI usage',
+    features: [
+      'Everything in Free',
+      'Connect external tools',
+      'Reuse agent skills',
+      'Schedule recurring tasks',
+      'Review automation history',
+    ],
   },
   {
     id: 'max',
     audience: 'individual',
     name: 'Max',
-    summary: "Six times Pro's monthly usage for heavier work.",
+    summary: 'Run recurring research and reports alongside daily work.',
     price: 100,
     priceUnit: 'per month',
-    members: '1 person',
-    monthlyAllowance: '$36 in usage credits each month',
-    limits: { fiveHour: '$4.50', weekly: '$9', monthly: '$36' },
+    usage: '6× Pro monthly usage',
+    features: [
+      'Everything in Pro',
+      '6× Pro’s five-hour allowance',
+      '6× Pro’s weekly allowance',
+      'Run more scheduled reports',
+      'Review more documents',
+    ],
     highlighted: true,
+    badge: 'For daily research',
   },
   {
     id: 'ultra',
     audience: 'individual',
     name: 'Ultra',
-    summary: "Double Max's usage for the most demanding work.",
+    summary: 'Keep several demanding projects moving each day.',
     price: 200,
     priceUnit: 'per month',
-    members: '1 person',
-    monthlyAllowance: '$72 in usage credits each month',
-    limits: { fiveHour: '$9', weekly: '$18', monthly: '$72' },
+    usage: '12× Pro monthly usage',
+    features: [
+      'Everything in Max',
+      '2× Max’s five-hour allowance',
+      '2× Max’s weekly allowance',
+      'Run more recurring tasks',
+      'Review more source files',
+    ],
   },
   {
     id: 'teams',
     audience: 'team',
     name: 'Teams',
-    summary: 'One shared workspace for a small team.',
+    summary: 'Plan work and run automations in one shared workspace.',
     price: 80,
     priceUnit: 'per workspace / month',
-    members: 'Up to 10 members',
-    monthlyAllowance: '$30 in shared usage credits each month',
-    limits: { fiveHour: '$3.75', weekly: '$7.50', monthly: '$30' },
+    usage: '5× Pro usage, shared',
+    features: [
+      'One flat workspace fee',
+      'Shared tasks and documents',
+      'Scheduled team reports',
+      'Review agent actions',
+    ],
+    seats: { min: 1, max: 10, perSeat: false },
   },
   {
     id: 'business-standard',
     audience: 'team',
     name: 'Business Standard',
-    summary: 'Per-seat pricing for growing organisations.',
+    summary: 'Give each new member a share of the team’s AI usage.',
     price: 20,
     priceUnit: 'per seat / month',
-    members: '10–150 members',
-    monthlyAllowance: '$6 per seat in shared usage credits each month',
-    limits: {
-      fiveHour: '$0.75 × seats',
-      weekly: '$1.50 × seats',
-      monthly: '$6 × seats',
-    },
+    usage: 'Pro usage per seat',
+    features: [
+      'All Teams tools',
+      'Share usage across the team',
+      'Add capacity with each seat',
+      'No extra workspace fee',
+    ],
+    seats: { min: 10, max: 150, perSeat: true },
   },
   {
     id: 'business-premium',
     audience: 'team',
     name: 'Business Premium',
-    summary: 'More usage per seat for AI-heavy teams.',
+    summary: 'Run frequent automations across multiple projects.',
     price: 100,
     priceUnit: 'per seat / month',
-    members: '10–150 members',
-    monthlyAllowance: '$30 per seat in shared usage credits each month',
-    limits: {
-      fiveHour: '$3.75 × seats',
-      weekly: '$7.50 × seats',
-      monthly: '$30 × seats',
-    },
+    usage: '5× Standard usage per seat',
+    features: [
+      'All Business Standard tools',
+      'Share usage across the team',
+      'Run more daily news digests',
+      'Triage more bugs with AI',
+    ],
+    seats: { min: 10, max: 150, perSeat: true },
     highlighted: true,
+    badge: 'For frequent use',
   },
   {
     id: 'enterprise',
     audience: 'team',
     name: 'Enterprise',
-    summary:
-      'Custom workflows, hosting, security and purchasing terms, scoped with you first.',
+    summary: 'Plan a rollout around your workflows and systems.',
     price: null,
-    priceUnit: 'Custom quote',
-    members: 'Any size',
-    monthlyAllowance: 'Usage agreed in your contract',
-    limits: null,
+    priceUnit: 'Quoted after a workflow review',
+    usage: 'Custom usage limits',
+    features: [
+      'Any team size',
+      'Business process review',
+      'Workflow and integration plan',
+      'Hosting and security review',
+      'Support terms agreed together',
+    ],
   },
 ]

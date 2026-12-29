@@ -1,58 +1,41 @@
 # Pricing page
 
-**Status:** current
-
-**Last updated:** 2026-12-26
+**Status:** Invite-only preview, 2026-12-29
 
 ## Outcome
 
-Signed-out visitors can see Garden's paid plans and the AI usage each one
-includes before they have an account. The login and sign-up screens link to it.
-
-## Scope and non-goals
-
-### In scope
-
-- Public `/pricing` route with Individual and Teams & Enterprise tabs
-- Plan cards: price, who it is for, monthly included usage
-- Usage limits table (five-hour, weekly, monthly) for the selected tab
-- "Plans & pricing" link in the top-right of `/login` and `/signup`
-
-### Out of scope
-
-- Checkout, Stripe, subscriptions and usage metering. Every plan button reads
-  "Coming soon" and is disabled.
-- The Free plan. Garden is invite-only, so Free is not offered publicly.
+Visitors can compare Garden subscriptions from the login and sign-up screens.
+The public page describes usage in relative terms. Internal credit amounts and
+provider costs belong in the pricing model and must stay out of the client bundle.
 
 ## User behavior
 
-1. Visitor opens `/pricing` (directly or from the auth screens).
-2. Individual tab shows Pro ($20), Max ($100) and Ultra ($200).
-3. Teams & Enterprise tab shows Teams ($80 per workspace, up to 10 members),
-   Business Standard ($20 per seat), Business Premium ($100 per seat) and
-   Enterprise (custom quote).
-4. Below the cards, a table lists each plan's five-hour, weekly and monthly
-   limits, with a note that credits are included usage, not cash, and prices
-   exclude tax.
+- Individual opens first. Free is a proposal. Pro ($20), Max ($100) and Ultra
+  ($200) offer standard, 6× and 12× Pro monthly usage respectively.
+- Teams ($80 per workspace) includes up to 10 members. Both Business plans
+  support 10–150 members. Standard costs $20 per seat and Premium costs $100.
+  Members share the allowance. Enterprise requires a custom quote.
+- Open the monthly estimator to compare eligible subscriptions before tax.
+  At 10 members all three fixed-price options apply. At 11 the Business
+  options cost $220 and $1,100. The workspace fee no longer applies.
+- The expandable usage note explains how the five-hour window starts, how
+  overlapping limits work and why usage multipliers cannot promise task counts.
 
 ## System boundary
 
-- `apps/web/src/routes/pricing.tsx` — route and meta tags
-- `apps/web/src/features/pricing/pricing-plans.ts` — plan figures (single
-  source for the page)
-- `apps/web/src/features/pricing/pricing-page.tsx` — page UI, onboarding theme
-- `apps/web/src/features/auth/login-page.tsx` — link from the auth header
+- `apps/web/src/routes/pricing.tsx` defines the public route and metadata.
+- `apps/web/src/features/pricing/pricing-plans.ts` supplies card copy, prices
+  and seat ranges to the cards and local estimator.
+- `apps/web/src/features/pricing/pricing-page.tsx` uses the onboarding theme.
+- `apps/web/src/features/auth/login-page.tsx` links from the auth header.
 
-## Data and permissions
+## Scope and known gaps
 
-Static content; no loader, no session, no server calls.
-
-## Known gaps
-
-- Max/Ultra allowances ($36/$72) and Business seat allowances are working
-  drafts in the pricing model. Update `pricing-plans.ts` once they are settled.
-- When checkout ships, replace the disabled buttons and add the 10 → 11 member
-  price-change notice the pricing model requires.
+This page needs no session, loader or server calls. The member count stays in
+the browser. Feature examples are proposed packaging. The page does not grant
+access, enforce quotas, meter usage or connect to Stripe. All plan actions
+remain disabled. Confirm plan terms and enforce the seat transition in billing
+before enabling checkout.
 
 ## Verification
 
