@@ -264,11 +264,11 @@ describe('LoginPage', () => {
       expect(screen.getByText(/check your email/i)).toBeInTheDocument()
     })
     expect(
-      screen.getByText(/we sent a confirmation link to ada@example.com/i),
+      screen.getByText(/if ada@example\.com needs confirming, a link is on its way/i),
     ).toBeInTheDocument()
     expect(onSuccess).not.toHaveBeenCalled()
     expect(mockToastSuccess).toHaveBeenCalledWith(
-      'Check your email to confirm your address',
+      'If that address needs confirming, a link is on its way',
     )
   })
 
@@ -343,7 +343,9 @@ describe('LoginPage', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/we sent a confirmation link to ada@example.com/i),
+        screen.getByText(
+          /if ada@example\.com needs confirming, a link is on its way/i,
+        ),
       ).toBeInTheDocument()
     })
     expect(onSuccess).not.toHaveBeenCalled()

@@ -125,8 +125,9 @@ export function LoginForm({
               {title}
             </h1>
             <p className="text-sm text-muted-foreground">
-              We sent a confirmation link to {checkEmail.email}. Open it, then
-              come back and sign in.
+              If {checkEmail.email} needs confirming, a link is on its way.
+              Open it, then come back and sign in. Already confirmed? Just sign
+              in below.
             </p>
             {invitationLine ? (
               <p className="text-sm text-muted-foreground">{invitationLine}</p>
