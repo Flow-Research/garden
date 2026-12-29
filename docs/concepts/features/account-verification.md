@@ -22,6 +22,10 @@ A password account starts unconfirmed. Better Auth's `emailAndPassword.requireEm
 
 The verification email comes from `sendAccountVerificationEmail` in `apps/web/src/lib/server/email/verification.ts`, which posts the one-time URL through Resend. `RESEND_API_KEY` is therefore required for registration; without it sign-up fails loudly instead of leaving a user who can never sign in.
 
+## Existing accounts
+
+Turning on `requireEmailVerification` would have locked out every password account created before it, because sign-up never set `emailVerified` and the column default is `false`. Migration `0089_backfill_verified_password_accounts` marks `email_verified = true` on any user that already has a `credential` account, on the basis that they have used the address. Accounts created after this change still start unconfirmed and must open the emailed link. The migration runs as part of the normal `db:migrate` deploy step and needs no manual action.
+
 ## What people see
 
 `LoginPage` switches the auth panel to a check-email state when sign-up returns no session, and when sign-in is rejected with `EMAIL_NOT_VERIFIED`. That state names the address, offers **Resend confirmation email**, and offers **Back to sign in**. Sign-up, sign-in, and resend all carry the sanitized `redirect` (usually an invite link) as Better Auth's `callbackURL`, so the emailed link returns to the same flow.
