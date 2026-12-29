@@ -6,7 +6,11 @@ import { Button } from '@garden/ui/components/ui/button'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import type { MeetingApprovalDecision } from '@/lib/server/validation/meeting-approval'
-import { inboxKeys, meetingApprovalOptions } from '@/lib/inbox/queries'
+import {
+  inboxKeys,
+  meetingApprovalOptions,
+  refreshInboxAndCount,
+} from '@/lib/inbox/queries'
 import {
   audienceNow,
   formatMeetingTime,
@@ -38,7 +42,7 @@ export function MeetingApprovalDetail({
   const [fullNotes, setFullNotes] = useState(false)
   const listKey = inboxKeys.list(item.workspace_id)
   const options = meetingApprovalOptions(item, approvalId)
-  const refreshInbox = () => client.invalidateQueries({ queryKey: listKey })
+  const refreshInbox = () => refreshInboxAndCount(client, item.workspace_id)
   const decision = useMutation({
     mutationFn: (input: MeetingApprovalDecision) =>
       api.resolveMeetingApproval(approvalId, input),
