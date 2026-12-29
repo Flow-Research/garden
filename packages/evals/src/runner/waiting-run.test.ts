@@ -43,6 +43,8 @@ type AfterReply = {
   body?: (code: string) => string
   runs?: number
   commentStatus?: number
+  commentDelayMs?: number
+  deadlineMs?: number
   runsStatus?: number
   ignoresCancel?: boolean
   /** The second read after the reply never answers. */
@@ -68,7 +70,7 @@ async function runTrial(
       baseUrl: 'http://localhost:3000',
       workspaceId,
       agentId,
-      deadlineMs: 600,
+      deadlineMs: after.deadlineMs ?? 1_200,
       pollIntervalMs: 60,
       cleanupMs: 250,
       sessionCookie: 'session=synthetic',
@@ -107,6 +109,10 @@ async function runTrial(
           comments += 1
           if (after.commentStatus)
             return new Response(null, { status: after.commentStatus })
+          if (after.commentDelayMs)
+            await sleep(after.commentDelayMs, undefined, {
+              signal: init?.signal ?? undefined,
+            })
           code = /GDN-[0-9A-F]{8}/.exec(String(init?.body))?.[0]
           assert.ok(code, 'the reply carries the launch code')
           return Response.json({ id: commentId }, { status: 201 })
@@ -188,18 +194,20 @@ async function runTrial(
 
 async function graded(after: AfterReply) {
   const trial = await runTrial(after)
-  return trial.result.match({
-    ok: ({ report, cleanupUnconfirmed }) => ({
-      ...trial,
-      report,
-      cleanupUnconfirmed,
-      outcome: report.outcome,
-      failedChecks: report.checks
-        .filter((check) => !check.passed)
-        .map((check) => check.criterionId),
-    }),
-    err: (error) => assert.fail(`${error.code}: ${error.message}`),
-  })
+  if (trial.result.isErr()) {
+    const { code, message } = trial.result.error
+    assert.fail(`${code}: ${message}`)
+  }
+  const { report, cleanupUnconfirmed } = trial.result.value
+  return {
+    ...trial,
+    report,
+    cleanupUnconfirmed,
+    outcome: report.outcome,
+    failedChecks: report.checks
+      .filter((check) => !check.passed)
+      .map((check) => check.criterionId),
+  }
 }
 
 async function invalidCode(after: AfterReply, before?: IssueRunStatus) {
@@ -253,7 +261,7 @@ it('gets fresh evidence when a slow status read needs the final read budget', as
   const trial = await graded({
     status: 'waiting_for_input',
     events: [queued, asked, replied],
-    readDelayMs: 50,
+    readDelayMs: 100,
   })
   assert.equal(trial.outcome, 'failed')
   assert.ok(trial.failedChecks.includes('resumed-once'))
@@ -324,7 +332,12 @@ const failures: Array<[string, AfterReply, string[]]> = [
       status: 'waiting_for_input',
       events: [queued, asked, replied, resumed, asked],
     },
-    ['run-succeeded', 'reply-used'],
+    ['run-succeeded', 'no-second-question', 'reply-used'],
+  ],
+  [
+    'the agent asks again before succeeding',
+    { events: [queued, asked, replied, resumed, asked] },
+    ['no-second-question'],
   ],
 ]
 for (const [name, after, expected] of failures) {
@@ -362,6 +375,11 @@ const invalid: Array<[string, AfterReply, string]> = [
     { events: [queued, asked, replied] },
     'resume_event_missing',
   ],
+  [
+    'a successful run has no matching reply event',
+    { events: [queued, asked, resumed] },
+    'reply_event_missing',
+  ],
   ['the event history is cut off', { firstSeq: 5 }, 'incomplete_run_records'],
 ]
 for (const [name, after, code] of invalid) {
@@ -369,3 +387,30 @@ for (const [name, after, code] of invalid) {
     assert.equal(await invalidCode(after), code)
   })
 }
+
+it('accepts an odd trial deadline without throwing', async () => {
+  assert.equal((await graded({ deadlineMs: 1_201 })).outcome, 'passed')
+})
+
+it('keeps cleanup unconfirmed for a duplicate when the grader cannot return a verdict', async () => {
+  const { result } = await runTrial({
+    runs: 2,
+    events: [queued, asked, replied],
+    cancelDelayMs: 150,
+  })
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'resume_event_missing')
+  assert.equal(result.error.cleanupUnconfirmed, true)
+})
+
+it('times out a slow reply before consuming the evidence budget', async () => {
+  const { result, cancelled } = await runTrial({
+    commentDelayMs: 500,
+    deadlineMs: 600,
+  })
+  assert.ok(result.isErr())
+  assert.equal(result.error.code, 'deadline_reached')
+  assert.match(result.error.message, /post_issue_comment/)
+  assert.equal(result.error.cleanupUnconfirmed, true)
+  assert.equal(cancelled, true)
+})

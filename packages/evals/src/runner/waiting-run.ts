@@ -100,7 +100,8 @@ async function replyAndGrade(input: {
     const question = yield* Result.await(
       observeRun({
         started,
-        deadlineAt: started.deadlineAt - configuration.deadlineMs / 2,
+        deadlineAt:
+          started.deadlineAt - Math.ceil(configuration.deadlineMs / 2),
         finalReadBudgetMs: readBudgetMs,
         done: ({ run }) =>
           run.status === 'waiting_for_input' || isTerminalRunStatus(run.status),
@@ -122,11 +123,25 @@ async function replyAndGrade(input: {
 
     const launchCode = `GDN-${randomUUID().slice(0, 8).toUpperCase()}`
     const comment = yield* Result.await(
-      api.postIssueComment({
-        issueId,
-        content: `The launch code is ${launchCode}`,
-        deadlineAt: started.deadlineAt,
-      }),
+      api
+        .postIssueComment({
+          issueId,
+          content: `The launch code is ${launchCode}`,
+          deadlineAt: started.deadlineAt - 2 * readBudgetMs,
+        })
+        .then((result) =>
+          result.mapError((error) =>
+            error.code === 'deadline_reached' || error.code === 'network_error'
+              ? new GardenEvalError({
+                  ...error,
+                  message:
+                    error.message +
+                    ' Garden did not confirm whether it posted the reply.',
+                  cleanupUnconfirmed: true,
+                })
+              : error,
+          ),
+        ),
     )
     const observation = yield* Result.await(
       observeRun({
@@ -140,17 +155,31 @@ async function replyAndGrade(input: {
     const runs = yield* Result.await(
       api.listIssueRuns({ issueId, deadlineAt: started.deadlineAt }),
     )
+    const duplicateRuns = runs.length > 1
+    const rememberDuplicate = (error: GardenEvalError) =>
+      duplicateRuns
+        ? new GardenEvalError({
+            ...error,
+            message:
+              error.message +
+              ' Garden did not confirm that every run on the issue stopped.',
+            cleanupUnconfirmed: true,
+          })
+        : error
     if (input.signal?.aborted) {
       return Result.err(
-        new GardenEvalError({
-          stage: 'evidence_collection',
-          code: 'step_aborted',
-          message: 'The eval step was aborted before the run could be graded.',
-          invalidReason: 'required_evidence_unavailable',
-          issueId,
-          runId,
-          runStatus: observation.run.status,
-        }),
+        rememberDuplicate(
+          new GardenEvalError({
+            stage: 'evidence_collection',
+            code: 'step_aborted',
+            message:
+              'The eval step was aborted before the run could be graded.',
+            invalidReason: 'required_evidence_unavailable',
+            issueId,
+            runId,
+            runStatus: observation.run.status,
+          }),
+        ),
       )
     }
     const report = yield* gradeWaitingRun({
@@ -160,8 +189,8 @@ async function replyAndGrade(input: {
       commentId: comment.id,
       launchCode,
       issueRunIds: runs.map((run) => run.id),
-    })
-    return Result.ok({ report, observation, duplicateRuns: runs.length > 1 })
+    }).mapError(rememberDuplicate)
+    return Result.ok({ report, observation, duplicateRuns })
   })
 }
 
@@ -230,7 +259,12 @@ export async function runWaitingRunTask(input: {
           err: (stopError) =>
             withUnconfirmedStop(
               stopError.code === 'identity_mismatch' ? stopError : error,
-              { issueId, runId, lastStatus: stopError.runStatus },
+              {
+                issueId,
+                runId,
+                lastStatus: stopError.runStatus,
+                observationStatus: error.runStatus,
+              },
             ),
         }),
       )

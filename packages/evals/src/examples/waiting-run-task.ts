@@ -38,6 +38,13 @@ export const waitingRunTask = taskDefinitionSchema.parse({
       requiredEvidence: ['issue_run_events'],
     },
     {
+      criterionId: 'no-second-question',
+      graderId: 'waiting-run-no-second-question',
+      description: 'The run does not ask another question after resuming.',
+      expected: { asksAgain: false },
+      requiredEvidence: ['issue_run_events'],
+    },
+    {
       criterionId: 'one-run',
       graderId: 'waiting-run-issue-run-count-equals',
       description: 'The reply does not start another run on the issue.',

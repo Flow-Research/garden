@@ -132,7 +132,11 @@ async function waitForIssueRun(
           result.mapError((error) =>
             error.code === 'deadline_reached'
               ? deadlineReached(lastStatus)
-              : error,
+              : new GardenEvalError({
+                  ...error,
+                  message: error.message,
+                  runStatus: lastStatus,
+                }),
           ),
         ),
       )
@@ -196,7 +200,12 @@ export async function stopIssueRun(
 /** Adds an unconfirmed stop to the error that made the runner give up. */
 export function withUnconfirmedStop(
   error: GardenEvalError,
-  input: { issueId: string; runId: string; lastStatus?: IssueRunStatus },
+  input: {
+    issueId: string
+    runId: string
+    lastStatus?: IssueRunStatus
+    observationStatus?: IssueRunStatus
+  },
 ) {
   return new GardenEvalError({
     stage: error.stage,
@@ -210,7 +219,7 @@ export function withUnconfirmedStop(
     invalidReason: error.invalidReason,
     issueId: input.issueId,
     runId: input.runId,
-    runStatus: input.lastStatus ?? error.runStatus,
+    runStatus: input.lastStatus ?? input.observationStatus ?? error.runStatus,
   })
 }
 
@@ -387,7 +396,11 @@ export async function runIssueRunTask(input: {
         return Result.err(
           withUnconfirmedStop(
             error.code === 'identity_mismatch' ? error : observedResult.error,
-            { ...target, lastStatus: error.runStatus },
+            {
+              ...target,
+              lastStatus: error.runStatus,
+              observationStatus: observedResult.error.runStatus,
+            },
           ),
         )
       }

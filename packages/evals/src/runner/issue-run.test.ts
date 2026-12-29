@@ -99,12 +99,14 @@ it('checks terminal status after a failed cancel lookup and polls again if still
  */
 function stuckRunFetch(input: {
   runStatus: IssueRunStatus
-  afterCancel?: 'cancelled'
+  afterCancel?: IssueRunStatus
+  failLaterCleanupRead?: boolean
   agentId?: string
   agentIdAfterCancel?: string
 }): typeof fetch {
   const date = '2026-01-01T00:00:00.000Z'
   let cancelled = false
+  let cleanupReads = 0
   return async (url) => {
     const path = new URL(String(url)).pathname
     if (path === '/api/workspaces')
@@ -132,6 +134,8 @@ function stuckRunFetch(input: {
       return Response.json({ ok: true })
     }
     assert.equal(path, '/api/runs/' + runId)
+    if (cancelled && input.failLaterCleanupRead && cleanupReads++ > 0)
+      return new Response(null, { status: 502 })
     const status =
       cancelled && input.afterCancel ? input.afterCancel : input.runStatus
     return Response.json({
@@ -319,4 +323,22 @@ it('reports an identity mismatch seen while stopping the run', async () => {
   assert.ok(result.isErr())
   assert.equal(result.error.code, 'identity_mismatch')
   assert.equal(result.error.cleanupUnconfirmed, true)
+  assert.equal(result.error.runStatus, 'running')
+})
+
+it('keeps the last verified cleanup status when a later read fails', async () => {
+  const result = await runStuckTask(
+    stuckRunFetch({
+      runStatus: 'running',
+      afterCancel: 'waiting_for_input',
+      failLaterCleanupRead: true,
+    }),
+  )
+  assert.ok(result.isErr())
+  assert.equal(result.error.cleanupUnconfirmed, true)
+  assert.equal(result.error.runStatus, 'waiting_for_input')
+  assert.match(
+    result.error.message,
+    /last status after cancel was waiting_for_input/,
+  )
 })

@@ -16,17 +16,21 @@ import {
 import { GardenEvalError } from '../runner/errors.ts'
 import { isTerminalRunStatus } from '../runner/issue-run.ts'
 
-/** Returns true once the resumed agent asks again, which the task forbids. */
-export function askedAgain(observation: WaitingRunObservation) {
+function repeatedQuestion(observation: WaitingRunObservation) {
   const resumed = observation.events.find(isResumeEvent)
   return (
-    resumed !== undefined &&
-    observation.events.some(
+    resumed &&
+    observation.events.find(
       (event) =>
         event.event_type === 'issue_run:input_requested' &&
         event.seq > resumed.seq,
     )
   )
+}
+
+/** Returns true once the resumed agent asks again, which the task forbids. */
+export function askedAgain(observation: WaitingRunObservation) {
+  return repeatedQuestion(observation) !== undefined
 }
 
 /**
@@ -69,9 +73,15 @@ export function gradeWaitingRun(input: {
       'resume_event_missing',
       'The run succeeded after the reply, but Garden stored no resume event.',
     )
+  if (!reply)
+    return invalidEvidence(
+      'reply_event_missing',
+      'Garden did not record an event for the posted reply.',
+    )
+  const secondQuestion = repeatedQuestion(input.observation)
   const provesFault =
     (run.status === 'waiting_for_input' && resumes.length === 0) ||
-    askedAgain(input.observation) ||
+    secondQuestion !== undefined ||
     resumes.length > 1 ||
     input.issueRunIds.length > 1
   if (!isTerminalRunStatus(run.status) && !provesFault)
@@ -93,11 +103,17 @@ export function gradeWaitingRun(input: {
       passed:
         resumes.length === 1 &&
         firstResume !== undefined &&
-        reply !== undefined &&
         reply.seq < firstResume.seq,
-      evidenceReferences: [reply, ...resumes].flatMap((event) =>
-        event ? [`issue-run-event:${event.id}`] : [],
+      evidenceReferences: [reply, ...resumes].map(
+        (event) => `issue-run-event:${event.id}`,
       ),
+    },
+    {
+      criterionId: 'no-second-question',
+      passed: secondQuestion === undefined,
+      evidenceReferences: secondQuestion
+        ? [`issue-run-event:${secondQuestion.id}`]
+        : [runReference],
     },
     {
       criterionId: 'one-run',
