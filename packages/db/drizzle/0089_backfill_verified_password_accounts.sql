@@ -11,7 +11,7 @@ SET "email_verified" = true
 WHERE "u"."email_verified" = false
   AND EXISTS (
     SELECT 1
-    FROM "account" AS "a"
+    FROM "auth_account" AS "a"
     WHERE "a"."user_id" = "u"."id"
       AND "a"."provider_id" = 'credential'
   );
