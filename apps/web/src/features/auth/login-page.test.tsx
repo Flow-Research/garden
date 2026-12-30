@@ -141,7 +141,9 @@ describe('LoginPage', () => {
   })
 
   it('shows the verification success line after the emailed link', () => {
-    renderLoginPage({ verifiedMessage: 'Email confirmed. Sign in to continue.' })
+    renderLoginPage({
+      verifiedMessage: 'Email confirmed. Sign in to continue.',
+    })
 
     expect(
       screen.getByText('Email confirmed. Sign in to continue.'),
@@ -264,7 +266,9 @@ describe('LoginPage', () => {
       expect(screen.getByText(/check your email/i)).toBeInTheDocument()
     })
     expect(
-      screen.getByText(/if ada@example\.com needs confirming, a link is on its way/i),
+      screen.getByText(
+        /if ada@example\.com needs confirming, a link is on its way/i,
+      ),
     ).toBeInTheDocument()
     expect(onSuccess).not.toHaveBeenCalled()
     expect(mockToastSuccess).toHaveBeenCalledWith(

@@ -13,7 +13,10 @@ function requestWithSecret(secret?: string) {
 describe('isAuthorizedInternalRequest', () => {
   it('accepts the configured internal secret', async () => {
     await expect(
-      isAuthorizedInternalRequest(requestWithSecret('internal-a'), 'internal-a'),
+      isAuthorizedInternalRequest(
+        requestWithSecret('internal-a'),
+        'internal-a',
+      ),
     ).resolves.toBe(true)
   })
 
@@ -49,10 +52,16 @@ describe('isAuthorizedInternalRequest', () => {
 
   it('rejects the old secret after rotation and accepts the new one', async () => {
     await expect(
-      isAuthorizedInternalRequest(requestWithSecret('internal-old'), 'internal-new'),
+      isAuthorizedInternalRequest(
+        requestWithSecret('internal-old'),
+        'internal-new',
+      ),
     ).resolves.toBe(false)
     await expect(
-      isAuthorizedInternalRequest(requestWithSecret('internal-new'), 'internal-new'),
+      isAuthorizedInternalRequest(
+        requestWithSecret('internal-new'),
+        'internal-new',
+      ),
     ).resolves.toBe(true)
   })
 })

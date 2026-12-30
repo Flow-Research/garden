@@ -657,7 +657,11 @@ assert.throws(
   () => databaseEnvForTarget(deploymentTargets.preview, {}),
   /PREVIEW_DATABASE_URL must be set to deploy garden-preview/,
 )
-for (const sharedEnv of ['DATABASE_URL', 'DEV_DATABASE_URL', 'EVAL_DATABASE_URL']) {
+for (const sharedEnv of [
+  'DATABASE_URL',
+  'DEV_DATABASE_URL',
+  'EVAL_DATABASE_URL',
+]) {
   assert.throws(
     () =>
       databaseEnvForTarget(deploymentTargets.preview, {
@@ -688,10 +692,7 @@ assert.match(
   githubSetupSource,
   /const session = await requireSession\(appContext\)\s+if \(!session\) return unauthorized\(\)\s+if \(session\.user\.id !== userId\) return unauthorized\(\)/,
 )
-assert.doesNotMatch(
-  githubSetupSource,
-  /if \(!isDevelopmentEnv\(\)\)/,
-)
+assert.doesNotMatch(githubSetupSource, /if \(!isDevelopmentEnv\(\)\)/)
 assert.match(alchemySource, /Alchemy.Stack\(\s*deployTarget.stackName/)
 
 // Hyperdrive caches read queries by default (alchemy Cloudflare/Hyperdrive/

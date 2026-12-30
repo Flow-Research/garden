@@ -124,7 +124,9 @@ export function LoginPage({
           // Sign-up can't tell a fresh address from an existing one (Better
           // Auth returns the same generic payload), so this promise stays
           // conditional rather than claiming a link was just sent.
-          toast.success('If that address needs confirming, a link is on its way')
+          toast.success(
+            'If that address needs confirming, a link is on its way',
+          )
           return
         }
 

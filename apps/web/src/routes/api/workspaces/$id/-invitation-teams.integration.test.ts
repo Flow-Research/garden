@@ -53,9 +53,9 @@ async function signUp(
     returnHeaders: true,
   })) as { headers: Headers }
   expect(
-    result.headers.getSetCookie().filter((entry) =>
-      entry.startsWith('better-auth.session_token='),
-    ),
+    result.headers
+      .getSetCookie()
+      .filter((entry) => entry.startsWith('better-auth.session_token=')),
   ).toHaveLength(0)
 
   await db
@@ -177,7 +177,11 @@ describe('invitation Teams (integration)', () => {
     })
     const owner = await signUp(auth, testDb.db, `owner-${suffix}@example.com`)
     const admin = await signUp(auth, testDb.db, `admin-${suffix}@example.com`)
-    const teamOwner = await signUp(auth, testDb.db, `lead-${suffix}@example.com`)
+    const teamOwner = await signUp(
+      auth,
+      testDb.db,
+      `lead-${suffix}@example.com`,
+    )
     const plain = await signUp(auth, testDb.db, `plain-${suffix}@example.com`)
     await addMember(workspaceId, owner, 'owner')
     await addMember(workspaceId, admin, 'admin')

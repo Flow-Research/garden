@@ -254,7 +254,10 @@ function SignOutAndContinueButton({ invitationId }: { invitationId: string }) {
           ok: () =>
             navigate({
               to: '/login',
-              search: { redirect: `/invitations/${invitationId}`, verified: undefined },
+              search: {
+                redirect: `/invitations/${invitationId}`,
+                verified: undefined,
+              },
             }),
           err: async () => {
             setPending(false)

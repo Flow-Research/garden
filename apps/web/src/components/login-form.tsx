@@ -125,9 +125,9 @@ export function LoginForm({
               {title}
             </h1>
             <p className="text-sm text-muted-foreground">
-              If {checkEmail.email} needs confirming, a link is on its way.
-              Open it, then come back and sign in. Already confirmed? Just sign
-              in below.
+              If {checkEmail.email} needs confirming, a link is on its way. Open
+              it, then come back and sign in. Already confirmed? Just sign in
+              below.
             </p>
             {invitationLine ? (
               <p className="text-sm text-muted-foreground">{invitationLine}</p>
@@ -143,9 +143,7 @@ export function LoginForm({
                 disabled={checkEmail.resending}
                 onClick={checkEmail.onResend}
               >
-                {checkEmail.resending ? (
-                  <Spinner aria-hidden="true" />
-                ) : null}
+                {checkEmail.resending ? <Spinner aria-hidden="true" /> : null}
                 {checkEmail.resending
                   ? 'Sending...'
                   : 'Resend confirmation email'}

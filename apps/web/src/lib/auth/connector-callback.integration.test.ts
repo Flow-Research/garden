@@ -176,11 +176,15 @@ async function browser(rememberMe?: boolean): Promise<Browser> {
     .update(user)
     .set({ emailVerified: true })
     .where(eq(user.id, actor.id))
-  const signedIn = await call('/sign-in/email', { cookies }, {
-    email,
-    password: 'test-password-12345',
-    ...(rememberMe === undefined ? {} : { rememberMe }),
-  })
+  const signedIn = await call(
+    '/sign-in/email',
+    { cookies },
+    {
+      email,
+      password: 'test-password-12345',
+      ...(rememberMe === undefined ? {} : { rememberMe }),
+    },
+  )
   expect(signedIn.status).toBe(200)
   const workspace = required(
     (

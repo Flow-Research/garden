@@ -40,9 +40,9 @@ async function signUpUser(
   })) as { headers: Headers; response: { user: { id: string } } }
 
   expect(
-    result.headers.getSetCookie().filter((entry) =>
-      entry.startsWith('better-auth.session_token='),
-    ),
+    result.headers
+      .getSetCookie()
+      .filter((entry) => entry.startsWith('better-auth.session_token=')),
   ).toHaveLength(0)
 
   await db
@@ -79,9 +79,9 @@ async function signUpUnverifiedUser(auth: Auth, email: string) {
     returnHeaders: true,
   })) as { headers: Headers; response: { user: { id: string } } }
   expect(
-    result.headers.getSetCookie().filter((entry) =>
-      entry.startsWith('better-auth.session_token='),
-    ),
+    result.headers
+      .getSetCookie()
+      .filter((entry) => entry.startsWith('better-auth.session_token=')),
   ).toHaveLength(0)
 
   return result.response.user
@@ -231,7 +231,11 @@ describe('invitation acceptance (integration)', () => {
       inviterId: inviter.id,
       email: inviteeEmail,
     })
-    const { requestHeaders, session } = await signUpUser(auth, testDb.db, inviteeEmail)
+    const { requestHeaders, session } = await signUpUser(
+      auth,
+      testDb.db,
+      inviteeEmail,
+    )
 
     expect(session.user.emailVerified).toBe(true)
 
@@ -264,7 +268,11 @@ describe('invitation acceptance (integration)', () => {
       inviterId: inviter.id,
       email: inviteeEmail,
     })
-    const { requestHeaders, session } = await signUpUser(auth, testDb.db, inviteeEmail)
+    const { requestHeaders, session } = await signUpUser(
+      auth,
+      testDb.db,
+      inviteeEmail,
+    )
 
     const first = await acceptInvitationWithSession({
       auth,
@@ -307,7 +315,11 @@ describe('invitation acceptance (integration)', () => {
       email: `invitee-${suffix}@example.com`,
     })
     const otherEmail = `other-${suffix}@example.com`
-    const { requestHeaders, session } = await signUpUser(auth, testDb.db, otherEmail)
+    const { requestHeaders, session } = await signUpUser(
+      auth,
+      testDb.db,
+      otherEmail,
+    )
 
     const result = await acceptInvitationWithSession({
       auth,
@@ -343,7 +355,11 @@ describe('invitation acceptance (integration)', () => {
       email: `invitee-${suffix}@example.com`,
     })
     const otherEmail = `member-${suffix}@example.com`
-    const { requestHeaders, session } = await signUpUser(auth, testDb.db, otherEmail)
+    const { requestHeaders, session } = await signUpUser(
+      auth,
+      testDb.db,
+      otherEmail,
+    )
     await testDb.db.insert(schema.member).values({
       organizationId: org.id,
       userId: session.user.id,
@@ -397,7 +413,11 @@ describe('invitation acceptance (integration)', () => {
         email: inviteeEmail,
         ...seed,
       })
-      const { requestHeaders, session } = await signUpUser(auth, testDb.db, inviteeEmail)
+      const { requestHeaders, session } = await signUpUser(
+        auth,
+        testDb.db,
+        inviteeEmail,
+      )
 
       const result = await acceptInvitationWithSession({
         auth,
@@ -466,7 +486,11 @@ describe('invitation acceptance (integration)', () => {
       inviterId: inviter.id,
       email: inviteeEmail,
     })
-    const { requestHeaders, session } = await signUpUser(auth, testDb.db, inviteeEmail)
+    const { requestHeaders, session } = await signUpUser(
+      auth,
+      testDb.db,
+      inviteeEmail,
+    )
 
     const result = await acceptInvitationWithSession({
       auth,
@@ -486,7 +510,11 @@ describe('invitation acceptance (integration)', () => {
     const suffix = randomUUID()
     const { org, inviter } = await seedOrganization(testDb, suffix)
     const inviteeEmail = `invitee-${suffix}@example.com`
-    const { requestHeaders, session } = await signUpUser(auth, testDb.db, inviteeEmail)
+    const { requestHeaders, session } = await signUpUser(
+      auth,
+      testDb.db,
+      inviteeEmail,
+    )
 
     // Race fixture: membership exists (accept landed) but a cancel already
     // flipped the invite out of pending before the recovery path ran.

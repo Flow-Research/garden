@@ -60,7 +60,8 @@ function LoginRoute() {
     <LoginPage
       googleAuthEnabled={authProviders.google}
       initialError={
-        verificationErrorMessage(search.error) ?? oauthErrorMessage(search.error)
+        verificationErrorMessage(search.error) ??
+        oauthErrorMessage(search.error)
       }
       initialEmail={invitationIsPending ? invitation.email : undefined}
       lockedEmail={invitationIsPending}

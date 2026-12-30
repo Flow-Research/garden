@@ -60,7 +60,8 @@ function SignUpRoute() {
     <LoginPage
       googleAuthEnabled={authProviders.google}
       initialError={
-        verificationErrorMessage(search.error) ?? oauthErrorMessage(search.error)
+        verificationErrorMessage(search.error) ??
+        oauthErrorMessage(search.error)
       }
       initialMode="signup"
       initialEmail={invitationIsPending ? invitation.email : undefined}

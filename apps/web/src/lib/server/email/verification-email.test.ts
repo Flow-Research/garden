@@ -20,10 +20,13 @@ describe('renderVerificationEmailHtml', () => {
   it('strips control characters from the href while keeping the readable URL', () => {
     const html = renderVerificationEmailHtml({
       recipientName: 'Ada',
-      verificationUrl: 'https://garden.example/api/auth/verify-email?token=a\nb',
+      verificationUrl:
+        'https://garden.example/api/auth/verify-email?token=a\nb',
     })
 
-    expect(html).toContain('href="https://garden.example/api/auth/verify-email?token=ab"')
+    expect(html).toContain(
+      'href="https://garden.example/api/auth/verify-email?token=ab"',
+    )
     expect(html).toContain('?token=a\nb')
   })
 })
