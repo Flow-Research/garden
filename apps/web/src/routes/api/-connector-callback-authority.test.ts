@@ -311,10 +311,12 @@ describe('connector callback authority (Postgres + Better Auth)', () => {
           )
         })
         env.ENVIRONMENT = environment
+        // GitHub setup requires a matching session in every environment since
+        // G-03 removed the development bypass; Discord authorizes by signed
+        // state alone, so it never needs the cookie.
         const callbackActor = {
           ...actor,
-          cookie:
-            provider === 'github' && environment === 'test' ? actor.cookie : '',
+          cookie: provider === 'github' ? actor.cookie : '',
         }
         const response = await invoke(provider, callbackActor, query)
         expect(response.status).toBe(302)

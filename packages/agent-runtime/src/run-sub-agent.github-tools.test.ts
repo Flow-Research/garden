@@ -100,6 +100,7 @@ function createRunFacet(owner: { current: unknown } = { current: null }) {
     mcpRuntime: null,
     env: {
       BETTER_AUTH_SECRET: 'test',
+      GARDEN_INTERNAL_SECRET: 'test-internal-secret',
       BETTER_AUTH_URL: 'https://garden.test',
       GITHUB_APP_PRIVATE_KEY: PRIVATE_KEY,
       HYPERDRIVE: { connectionString: 'postgres://garden.test/db' },
