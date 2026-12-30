@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { makeSignature } from 'better-auth/crypto'
 import { and, eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as schema from '@garden/db/schema'
@@ -14,6 +15,7 @@ const TEST_DB_HOOK_TIMEOUT_MS = 120_000
 
 const FUTURE = () => new Date(Date.now() + 48 * 3600 * 1000)
 const PAST = () => new Date(Date.now() - 3600 * 1000)
+const AUTH_SECRET = 'test-secret-test-secret-test-secret'
 
 type Auth = ReturnType<typeof createBetterAuth>
 
@@ -162,7 +164,7 @@ describe('invitation acceptance (integration)', () => {
   beforeAll(async () => {
     testDb = await startTestDb()
     auth = createBetterAuth(testDb.db, {
-      BETTER_AUTH_SECRET: 'test-secret-test-secret-test-secret',
+      BETTER_AUTH_SECRET: AUTH_SECRET,
       BETTER_AUTH_URL: 'http://localhost:3000',
     } as Parameters<typeof createBetterAuth>[1])
   }, TEST_DB_HOOK_TIMEOUT_MS)
@@ -193,8 +195,11 @@ describe('invitation acceptance (integration)', () => {
         expiresAt: FUTURE(),
       })
       .returning()
+    // Better Auth's session cookie is signed (`token.signature`); a raw token
+    // fails `getSignedCookie` and `getSession` returns null.
+    const signedToken = `${sessionRow!.token}.${await makeSignature(sessionRow!.token, AUTH_SECRET)}`
     const requestHeaders = new Headers({
-      cookie: `better-auth.session_token=${sessionRow!.token}`,
+      cookie: `better-auth.session_token=${signedToken}`,
     })
     const session = await auth.api.getSession({ headers: requestHeaders })
     expect(session?.user.emailVerified).toBe(false)
