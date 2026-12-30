@@ -86,6 +86,12 @@ You should see the Turbo terminal UI start `@garden/web`. When Vite prints its r
 
 Create an account, then create a workspace. Garden creates a default agent named **Garden** in the new workspace.
 
+Password sign-up sends a confirmation link through Resend before the account can sign in. To use the link, set `RESEND_API_KEY` to a Resend key whose account has the sender domain (`garden.flowresearch.tech`) verified. For local-only testing you can skip mail: after signing up, mark the local row verified and sign in.
+
+```sql
+UPDATE "user" SET email_verified = true WHERE email = 'you@example.com';
+```
+
 Send one chat message to the agent. You should see a streamed reply from `qwen3:8b`. Your local checkout now works end to end.
 
 ## Step 6: give an issue to the agent

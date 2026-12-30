@@ -68,7 +68,7 @@ Set `DEV_DATABASE_URL` to the dev Neon branch first. The script typechecks, appl
 
 ## Deploy eval
 
-The **Evals** GitHub Actions workflow deploys the current `dev` commit to `garden-eval` from the `eval` environment, which holds every eval secret. Start it from the Actions tab with **Run workflow**. Set `reset` to `false` to deploy and check health only.
+The **Evals** GitHub Actions workflow deploys the current `dev` commit to `garden-eval` from the `eval` environment, which holds every eval secret, including `GARDEN_INTERNAL_SECRET`. Start it from the Actions tab with **Run workflow**. Set `reset` to `false` to deploy and check health only.
 
 To deploy eval from a shell instead, set `EVAL_DATABASE_URL`, `EVAL_HELIX_URL` and `EVAL_HELIX_API_KEY`, then run:
 
@@ -102,6 +102,8 @@ Dev, preview, and staging each migrate their own database. Preview requires `PRE
 Workers Builds reads `DATABASE_URL` and the other secrets from build secrets on each Git trigger, not from Worker runtime secrets. Set build secrets on the production trigger and the non-production trigger separately. Turning on non-production builds copies plain variables only.
 
 The `dev` branch builds on the non-production trigger and needs `DEV_DATABASE_URL`. In the Cloudflare dashboard, open Workers & Pages, select the `garden-staging` Worker, go to Settings > Build > Variables and secrets, and add `DEV_DATABASE_URL` as a secret for non-production branches, with the dev Neon branch connection string as its value.
+
+Both Workers Builds triggers also need `GARDEN_INTERNAL_SECRET` as a build secret: Alchemy reads it for every target, and `/api/internal/*` routes reject missing values. Generate it separately from `BETTER_AUTH_SECRET`.
 
 Discord installation needs `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` from the same Discord application. A partial or blank set fails the deploy before upload; leave all three unset (or empty) to keep Discord disabled in the new deployment. Omitting them does not revoke credentials already on the Worker: Cloudflare preserves Worker secrets omitted from a deployment, so delete `DISCORD_CLIENT_SECRET` and `DISCORD_BOT_TOKEN` in the Worker's Settings > Variables and Secrets to remove them (the bot token also authorizes Discord tool calls in agent runs). `DISCORD_CLIENT_SECRET` and `DISCORD_BOT_TOKEN` must be saved as **build secrets** on each Workers Builds trigger (not plain variables). `DISCORD_CLIENT_ID` is a plain variable — it is visible to anyone who can read build settings, while secrets are obfuscated. That Discord application must also register `https://<host>/api/discord/setup` as an OAuth2 redirect URI; for `garden-dev` it is `https://garden-dev.flow-research.workers.dev/api/discord/setup`.
 

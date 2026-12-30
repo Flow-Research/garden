@@ -62,6 +62,7 @@ jobs:
           EVAL_HELIX_URL: ${{ secrets.EVAL_HELIX_URL }}
           EVAL_HELIX_API_KEY: ${{ secrets.EVAL_HELIX_API_KEY }}
           BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+          GARDEN_INTERNAL_SECRET: ${{ secrets.GARDEN_INTERNAL_SECRET }}
           EXECUTOR_SECRET_KEY: ${{ secrets.EXECUTOR_SECRET_KEY }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
