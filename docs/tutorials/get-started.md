@@ -40,9 +40,10 @@ Copy the example file:
 cp .env.example .env
 ```
 
-Now generate two secrets:
+Now generate three secrets:
 
 ```bash
+openssl rand -base64 32
 openssl rand -base64 32
 openssl rand -base64 32
 ```
