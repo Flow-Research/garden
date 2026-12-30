@@ -1,5 +1,19 @@
 {
   "docs": {
+    "account-verification": {
+      "watches": [
+        "apps/web/src/lib/auth/instance.ts",
+        "apps/web/src/lib/auth/verification-error.ts",
+        "apps/web/src/lib/server/email/verification.ts",
+        "apps/web/src/lib/server/email/verification-email.tsx",
+        "apps/web/src/lib/server/invitation-acceptance.ts",
+        "apps/web/src/lib/invitation-flow.ts",
+        "apps/web/src/features/auth/login-page.tsx",
+        "apps/web/src/components/login-form.tsx",
+        "apps/web/src/routes/_authenticated/invitations/",
+        "packages/db/drizzle/0089_backfill_verified_password_accounts.sql"
+      ]
+    },
     "artifacts": {
       "watches": [
         "apps/web/src/features/artifacts/",
