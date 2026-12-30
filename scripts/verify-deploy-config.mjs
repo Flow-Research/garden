@@ -578,6 +578,24 @@ assert.match(
 )
 assert.match(previewDeploySource, /'deploy:migrate'/)
 assert.match(previewDeploySource, /'deploy:preview:alchemy'/)
+// The separation check must see the same .env values migrations will, and
+// Alchemy must get the original env: the mapped one sets DATABASE_URL equal to
+// PREVIEW_DATABASE_URL, which its own guard rejects.
+assert.match(
+  previewDeploySource,
+  /loadEnvFile\(rootEnvPath\)[\s\S]*databaseEnvForTarget\(deploymentTargets\.preview\)/,
+  'preview deploy must load the root .env before checking database separation',
+)
+assert.match(
+  previewDeploySource,
+  /run\('deploy:migrate',\s*migrationEnv\)/,
+  'migrations must run with DATABASE_URL mapped from PREVIEW_DATABASE_URL',
+)
+assert.match(
+  previewDeploySource,
+  /run\('deploy:preview:alchemy',\s*deployEnv\)/,
+  'Alchemy must receive the original environment, not the mapped one',
+)
 assert.match(
   alchemySource,
   /databaseEnvForTarget\(deployTarget,\s*process\.env\)/,
@@ -679,6 +697,33 @@ assert.throws(
       PREVIEW_DATABASE_URL: 'https://not-postgres.example/db',
     }),
   /PREVIEW_DATABASE_URL must be a postgres connection string/,
+)
+
+// Neon serves one branch at a direct and a pooled hostname. Both reach the
+// same database, so a preview URL on either endpoint must be refused when
+// another target's URL names the other endpoint — in both directions.
+for (const [previewHost, evalHost] of [
+  [deploymentTargets.eval.neonHosts[1], deploymentTargets.eval.neonHosts[0]],
+  [deploymentTargets.eval.neonHosts[0], deploymentTargets.eval.neonHosts[1]],
+]) {
+  assert.throws(
+    () =>
+      databaseEnvForTarget(deploymentTargets.preview, {
+        EVAL_DATABASE_URL: `postgres://u:p@${evalHost}/garden-eval`,
+        PREVIEW_DATABASE_URL: `postgres://u:p@${previewHost}/preview`,
+      }),
+    /PREVIEW_DATABASE_URL must not share a Postgres server with EVAL_DATABASE_URL/,
+  )
+}
+// Distinct Neon endpoints stay distinct.
+assert.equal(
+  databaseEnvForTarget(deploymentTargets.preview, {
+    EVAL_DATABASE_URL:
+      'postgres://u:p@ep-billowing-mode-abiagx2w.eu-west-2.aws.neon.tech/garden-eval',
+    PREVIEW_DATABASE_URL:
+      'postgres://u:p@ep-other-branch-abc123.eu-west-2.aws.neon.tech/preview',
+  }).DATABASE_URL,
+  'postgres://u:p@ep-other-branch-abc123.eu-west-2.aws.neon.tech/preview',
 )
 
 // GitHub App setup no longer skips the session/user check in development or

@@ -266,10 +266,18 @@ const OTHER_DATABASE_URL_ENVS = [
   'EVAL_DATABASE_URL',
 ]
 
+const NEON_HOST_SUFFIX = '.neon.tech'
+
 /**
  * Reduces a Postgres connection string to its server identity (lowercased host
  * and effective port). Two URLs with the same server identity can reach the
  * same database server even when their paths or query parameters differ.
+ *
+ * Neon serves one branch at two hostnames — the direct endpoint
+ * (`ep-x.region.aws.neon.tech`) and its pooled twin
+ * (`ep-x-pooler.region.aws.neon.tech`) — and both reach the same database, so
+ * Neon hosts collapse to the branch endpoint. Hosts pinned in a target's
+ * `neonHosts` map to that target's `neonEndpointId` for the same reason.
  */
 function postgresServerIdentity(url) {
   if (!URL.canParse(url)) return null
@@ -278,7 +286,23 @@ function postgresServerIdentity(url) {
     return null
   }
   if (!parsed.hostname) return null
-  return `${parsed.hostname.toLowerCase()}:${parsed.port || '5432'}`
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
+  for (const target of Object.values(deploymentTargets)) {
+    if (
+      target.neonEndpointId &&
+      target.neonHosts?.some((pinned) => pinned.toLowerCase() === host)
+    ) {
+      return `neon:${target.neonEndpointId}`
+    }
+  }
+  if (host.endsWith(NEON_HOST_SUFFIX)) {
+    const [endpoint, ...rest] = host.split('.')
+    const branch = endpoint.endsWith('-pooler')
+      ? endpoint.slice(0, -'-pooler'.length)
+      : endpoint
+    return `neon:${branch}.${rest.join('.')}`
+  }
+  return `${host}:${parsed.port || '5432'}`
 }
 
 /**
