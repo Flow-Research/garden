@@ -1,9 +1,11 @@
 import { and, eq } from 'drizzle-orm'
+import { z } from 'zod'
 import { canViewTeamIssue } from '@garden/db/team-issue-visibility'
 import type { AppRequestContext } from '@/lib/server/context'
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import {
+  badRequest,
   forbidden,
   notFound,
   requireSession,
@@ -110,4 +112,44 @@ export async function requireIssueAccess(
     isWorkspaceManager: manager,
     isTeamOwner: team.ownerUserId === session.user.id,
   }
+}
+
+const runIdSchema = z.uuid()
+
+export interface RunAccess extends IssueAccess {
+  run: typeof schema.issueRun.$inferSelect
+}
+
+/**
+ * The authorization boundary for reading one issue run. Access follows the
+ * run's issue, through `requireIssueAccess`.
+ *
+ * Returns 401 without a session and 400 for a malformed ID. A missing run and
+ * a run the caller cannot reach return the same 404, so the response does not
+ * reveal which run IDs exist. The schema does not tie a run's workspace to its
+ * issue's workspace, so a run whose workspaces differ is also a 404.
+ */
+export async function requireRunAccess(
+  input: RequestBoundary,
+  runId: string,
+): Promise<RunAccess | Response> {
+  const session = await requireSession(input)
+  if (!session) return unauthorized()
+  if (!runIdSchema.safeParse(runId).success) return badRequest('Invalid run ID')
+
+  const db = await dbFor(input)
+  const [run] = await db
+    .select()
+    .from(schema.issueRun)
+    .where(eq(schema.issueRun.id, runId))
+  if (!run) return notFound('Run not found')
+
+  const access = await requireIssueAccess(input, run.issueId)
+  if (
+    access instanceof Response ||
+    access.issue.workspaceId !== run.workspaceId
+  ) {
+    return notFound('Run not found')
+  }
+  return { ...access, run }
 }

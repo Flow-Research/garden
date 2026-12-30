@@ -3,7 +3,7 @@ title: Human approval for Brain write-back
 description: How Garden reviews, edits, and publishes decisions proposed by agent runs.
 status: current
 owner: '@KolarDev'
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-26
 ---
 
 ## What the feature does
@@ -45,7 +45,7 @@ Out of scope:
 
 ## What the user sees
 
-1. An eligible reviewer sees a decision card in the Inbox with a plain title and its publish state: `Waiting`, `Saving`, or `Couldn't save`. The list, Home activity, and unread count use Postgres and do not read Helix. Decision text, source Meeting details, supporting passages, and link labels are not stored in or returned with the card.
+1. An eligible reviewer sees a decision card under **Decisions to check** in the Inbox's **Needs you** tab, with its publish state: `Waiting`, `Saving`, or `Couldn't save`. Decision text and Meeting titles are not stored in the card. When the list loads, `GET /api/brain/proposals/summaries` reads the decision text and its Meeting title with the review screen's own checks: the same reviewer filter (`reviewableDecisionProposals`) and the same source read (`readProposalSource`). The row then shows the decision first and "From <meeting>" below it. A decision that fails either check, or a failed read, keeps the plain title "Review a decision from a meeting". Supporting passages and link labels are never returned to the list.
 2. Opening the card loads its private review from `GET /api/brain/proposals/$id`. Garden checks workspace membership, reviewer assignment, source access, and the live notes revision before it returns decision text, Meeting details, supporting passage, and link labels. A stale or unavailable source returns no review content.
 3. The reviewer approves or rejects the complete edited version. Only the assigned reviewer can take either action, and each action carries the `review_version` shown by the detail read.
 4. After approval, the review shows an `Approved` badge with the reviewer’s name and local approval time. When the reviewer has no display name, it reads “Approved by you” and still shows the time. These details stay visible during retries. The card shows `Saving` while Garden publishes the Brain item and links.
