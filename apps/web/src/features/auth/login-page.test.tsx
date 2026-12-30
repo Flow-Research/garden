@@ -188,7 +188,9 @@ describe('LoginPage', () => {
 
   it('signs in with Better Auth and hands off to onSuccess', async () => {
     const user = userEvent.setup()
-    mockSignIn.mockResolvedValueOnce({ data: { user: verifiedUser } })
+    mockSignIn.mockResolvedValueOnce({
+      data: { token: 'session-token', user: verifiedUser },
+    })
     const { onSuccess } = renderLoginPage()
 
     await user.type(screen.getByLabelText(/email/i), 'ada@example.com')
@@ -208,7 +210,9 @@ describe('LoginPage', () => {
   it('preserves the invitation redirect through password sign-in', async () => {
     const user = userEvent.setup()
     const redirectTarget = '/invitations/9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'
-    mockSignIn.mockResolvedValueOnce({ data: { user: verifiedUser } })
+    mockSignIn.mockResolvedValueOnce({
+      data: { token: 'session-token', user: verifiedUser },
+    })
     renderLoginPage({
       initialEmail: 'invitee@example.com',
       lockedEmail: true,
@@ -274,6 +278,27 @@ describe('LoginPage', () => {
     expect(mockToastSuccess).toHaveBeenCalledWith(
       'If that address needs confirming, a link is on its way',
     )
+  })
+
+  it('shows check-email when sign-up returns a user but no session token', async () => {
+    const user = userEvent.setup()
+    // `requireEmailVerification` makes Better Auth return `{ token: null, user }`
+    // for both a new and an existing address. A user object alone is not a
+    // session, so this must not navigate away.
+    mockSignUp.mockResolvedValueOnce({
+      data: { token: null, user: verifiedUser },
+    })
+    const { onSuccess } = renderLoginPage({ initialMode: 'signup' })
+
+    await user.type(screen.getByLabelText(/^name$/i), 'Ada Lovelace')
+    await user.type(screen.getByLabelText(/email/i), 'ada@example.com')
+    await user.type(screen.getByLabelText(/^password$/i), 'password123')
+    await user.click(screen.getByRole('button', { name: /create account/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/check your email/i)).toBeInTheDocument()
+    })
+    expect(onSuccess).not.toHaveBeenCalled()
   })
 
   it('resends the confirmation link from the check-email state', async () => {

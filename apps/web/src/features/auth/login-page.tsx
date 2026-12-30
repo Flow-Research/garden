@@ -118,8 +118,13 @@ export function LoginPage({
 
     await result.match({
       ok: async (response) => {
+        // Under `requireEmailVerification`, Better Auth's sign-up returns
+        // `{ token: null, user }` for both a fresh and an existing address, and
+        // unverified sign-in throws `EMAIL_NOT_VERIFIED`. Only a real session
+        // token means the person is signed in; anything else belongs on the
+        // check-email screen.
         const authenticatedUser = response.data?.user
-        if (!authenticatedUser) {
+        if (!response.data?.token || !authenticatedUser) {
           setCheckEmailFor(email)
           // Sign-up can't tell a fresh address from an existing one (Better
           // Auth returns the same generic payload), so this promise stays
