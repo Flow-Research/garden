@@ -6,6 +6,7 @@ import { GardenEvalError } from './errors.ts'
 
 const issueResponseSchema = z.object({
   id: z.string().uuid(),
+  identifier: z.string().min(1).optional(),
   workspace_id: z.string().uuid(),
   assignee_type: z.literal('agent'),
   assignee_id: z.string().uuid(),
@@ -35,6 +36,7 @@ const runResponseSchema = z.object({
     agent_id: z.string().uuid(),
     workspace_id: z.string().uuid(),
     status: issueRunStatusSchema,
+    cancel_requested_at: z.iso.datetime().nullable(),
     usage: runUsageResponseSchema.nullable(),
     started_at: z.iso.datetime().nullable(),
     finished_at: z.iso.datetime().nullable(),
@@ -42,7 +44,16 @@ const runResponseSchema = z.object({
     updated_at: z.iso.datetime(),
   }),
   events: z.array(z.unknown()),
-  work_products: z.array(z.unknown()),
+  work_products: z.array(
+    z.object({
+      id: z.string().uuid(),
+      run_id: z.string().uuid(),
+      type: z.string().min(1),
+      status: z.string().min(1),
+      created_at: z.iso.datetime(),
+      updated_at: z.iso.datetime(),
+    }),
+  ),
 })
 
 const chatThreadResponseSchema = z.object({
@@ -92,6 +103,7 @@ type JsonRequest<TSchema extends z.ZodType> = {
     | 'create_issue'
     | 'start_issue_run'
     | 'read_issue_run'
+    | 'list_issue_runs'
     | 'create_chat_thread'
     | 'upload_chat_document'
     | 'read_eval_workspaces'
@@ -170,6 +182,7 @@ async function requestJson<TSchema extends z.ZodType>(
         new GardenEvalError({
           stage: input.stage,
           code: 'http_error',
+          httpStatus: response.status,
           message: `Garden API returned HTTP ${response.status} during ${input.operation}.`,
           invalidReason: input.invalidReason,
           issueId: input.issueId,
@@ -445,6 +458,34 @@ export function createGardenApiClient(config: GardenApiConfig) {
               agent_id: input.agentId,
             }),
           },
+        },
+        fetcher,
+      )
+    },
+
+    /** Lists issue runs to confirm that a chat did not start another one. */
+    listIssueRuns(input: { issueId: string; deadlineAt: number }) {
+      return requestJson(
+        {
+          operation: 'list_issue_runs',
+          stage: 'evidence_collection',
+          invalidReason: 'required_evidence_unavailable',
+          issueId: input.issueId,
+          url: new URL(
+            `/api/issues/${encodeURIComponent(input.issueId)}/runs`,
+            baseUrl,
+          ),
+          deadlineAt: input.deadlineAt,
+          schema: z.array(
+            runResponseSchema.shape.run.pick({
+              id: true,
+              issue_id: true,
+              agent_id: true,
+              workspace_id: true,
+              status: true,
+            }),
+          ),
+          init: { method: 'GET', headers: { cookie: config.sessionCookie } },
         },
         fetcher,
       )

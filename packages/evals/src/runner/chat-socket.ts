@@ -21,6 +21,7 @@ const chatResponseFrameSchema = z.object({
 
 const textDeltaSchema = z.object({
   type: z.literal('text-delta'),
+  id: z.string().optional(),
   delta: z.string(),
 })
 
@@ -30,7 +31,7 @@ type ChatSocketInput = {
   runtimeKey: string
   sessionCookie: string
   prompt: string
-  documentContext: string
+  documentContext?: string
   deadlineAt: number
   /** How long to wait for Garden to end the turn after a cancel request. */
   cancelConfirmMs: number
@@ -89,6 +90,7 @@ export function sendGardenChatTurn(
     let cancelling:
       | { code: string; message: string; confirmTimer: NodeJS.Timeout }
       | undefined
+    let lastTextId: string | undefined
 
     const cleanup = () => {
       clearTimeout(timeout)
@@ -245,7 +247,21 @@ export function sendGardenChatTurn(
         })
         if (!Result.isError(chunkResult) && chunkResult.value !== null) {
           const textDelta = textDeltaSchema.safeParse(chunkResult.value)
-          if (textDelta.success) responseText += textDelta.data.delta
+          if (textDelta.success) {
+            const { id, delta } = textDelta.data
+            if (
+              delta &&
+              id !== undefined &&
+              id !== lastTextId &&
+              responseText
+            ) {
+              responseText += '\n'
+            }
+            if (delta) {
+              responseText += delta
+              lastTextId = id
+            }
+          }
         }
       }
 

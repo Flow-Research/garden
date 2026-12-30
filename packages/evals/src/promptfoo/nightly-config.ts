@@ -3,6 +3,7 @@ import { Result } from 'better-result'
 import { parse } from 'yaml'
 import { z } from 'zod'
 import { evalConfigurationSchema, evalTargetUrlSchema } from '../index.ts'
+import { ISSUE_RUN_CLEANUP_MS } from '../runner/issue-run.ts'
 
 export const millisecondsSchema = z
   .string()
@@ -32,7 +33,7 @@ export const nightlyBudgetSchema = z
         RESET_EXIT_WAIT_MS +
         v.EVAL_SIGN_IN_DEADLINE_MS +
         v.EVAL_SIGN_OUT_DEADLINE_MS +
-        v.GARDEN_EVAL_POLL_INTERVAL_MS <=
+        ISSUE_RUN_CLEANUP_MS <=
         STEP_MARGIN_MS,
     'Reset, cleanup and authentication must fit in the eval step margin.',
   )

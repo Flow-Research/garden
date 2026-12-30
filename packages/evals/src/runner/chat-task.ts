@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { Result } from 'better-result'
 import {
-  chatTaskEvidenceSchema,
   chatTrialReportSchema,
   evalConfigurationSchema,
   type ChatTaskEvidence,
   type ChatTrialReport,
   type EvalConfiguration,
+  type TaskDefinition,
+  type TrialCheck,
   type TrialIdentity,
 } from '../index.ts'
 import type { ChatEvalTask } from '../examples/chat-tasks.ts'
@@ -107,30 +108,14 @@ export async function runChatTask(input: {
       }),
     )
     const thread = yield* Result.await(
-      api.createChatThread({
+      createEvalChatThread({
+        api,
+        configuration,
         threadId: identity.isolationId,
-        workspaceId: configuration.workspaceId,
-        agentId: configuration.agentId,
         title: `Garden eval ${input.task.definition.taskId} ${identity.trialId}`,
         deadlineAt,
       }),
     )
-    if (
-      thread.id !== identity.isolationId ||
-      thread.workspaceId !== configuration.workspaceId ||
-      thread.agentId !== configuration.agentId
-    ) {
-      return Result.err(
-        new GardenEvalError({
-          stage: 'fixture_setup',
-          code: 'thread_identity_mismatch',
-          message:
-            'Garden returned a chat thread with a different ID, workspace, or agent.',
-          invalidReason: 'fixture_setup_failed',
-          threadId: thread.id,
-        }),
-      )
-    }
 
     const uploaded = yield* Result.await(
       api.uploadChatDocument({
@@ -161,10 +146,6 @@ export async function runChatTask(input: {
       }),
     )
 
-    const evidence: ChatTaskEvidence = chatTaskEvidenceSchema.parse({
-      threadId: thread.id,
-      assistantResponseDigest: responseDigest(turn.text),
-    })
     const checks = yield* Result.await(
       gradeChatTask({
         task: input.task.definition,
@@ -175,41 +156,95 @@ export async function runChatTask(input: {
         signal: input.config.signal,
       }),
     )
-    const outcome = checks.every((check) => check.passed) ? 'passed' : 'failed'
-    const report = chatTrialReportSchema.safeParse({
-      reportId: randomUUID(),
-      trial: identity,
+    const report = yield* createChatTaskReport({
+      task: input.task.definition,
+      identity,
       configuration,
-      task: {
-        taskId: input.task.definition.taskId,
-        version: input.task.definition.version,
-      },
       threadId: thread.id,
-      recordedAt: new Date().toISOString(),
-      outcome,
+      response: turn.text,
       checks,
-      evidence,
     })
-    if (!report.success) {
-      return Result.err(
+
+    return Result.ok({ report, response: turn.text })
+  })
+  return result
+}
+
+/** Creates the trial's own chat thread and refuses one for another target. */
+export async function createEvalChatThread(input: {
+  api: ReturnType<typeof createGardenApiClient>
+  configuration: Pick<EvalConfiguration, 'workspaceId' | 'agentId'>
+  threadId: string
+  title: string
+  deadlineAt: number
+}) {
+  const { workspaceId, agentId } = input.configuration
+  const created = await input.api.createChatThread({
+    threadId: input.threadId,
+    workspaceId,
+    agentId,
+    title: input.title,
+    deadlineAt: input.deadlineAt,
+  })
+  return created.andThen((thread) =>
+    thread.id === input.threadId &&
+    thread.workspaceId === workspaceId &&
+    thread.agentId === agentId
+      ? Result.ok(thread)
+      : Result.err(
+          new GardenEvalError({
+            stage: 'fixture_setup',
+            code: 'thread_identity_mismatch',
+            message:
+              'Garden returned a chat thread with a different ID, workspace, or agent.',
+            invalidReason: 'fixture_setup_failed',
+            threadId: thread.id,
+          }),
+        ),
+  )
+}
+
+/** Builds a validated `passed` or `failed` chat report from finished checks. */
+export function createChatTaskReport(input: {
+  task: Pick<TaskDefinition, 'taskId' | 'version'>
+  identity: TrialIdentity
+  configuration: EvalConfiguration
+  threadId: string
+  response: string
+  checks: TrialCheck[]
+  issueRun?: ChatTaskEvidence['issueRun']
+}): Result<ChatTrialReport, GardenEvalError> {
+  const report = chatTrialReportSchema.safeParse({
+    reportId: randomUUID(),
+    trial: input.identity,
+    configuration: input.configuration,
+    task: { taskId: input.task.taskId, version: input.task.version },
+    threadId: input.threadId,
+    recordedAt: new Date().toISOString(),
+    outcome: input.checks.every((check) => check.passed) ? 'passed' : 'failed',
+    checks: input.checks,
+    evidence: {
+      threadId: input.threadId,
+      assistantResponseDigest: responseDigest(input.response),
+      ...(input.issueRun ? { issueRun: input.issueRun } : {}),
+    },
+  })
+  return report.success
+    ? Result.ok(report.data)
+    : Result.err(
         new GardenEvalError({
           stage: 'grading',
           code: 'invalid_report',
           message: 'The Garden chat grader produced an invalid trial report.',
           invalidReason: 'grader_execution_failed',
-          threadId: thread.id,
+          threadId: input.threadId,
         }),
       )
-    }
-
-    return Result.ok({ report: report.data, response: turn.text })
-  })
-  return result
 }
 
 /** Builds an invalid report when setup, execution, or evidence fails. */
 export function createInvalidChatTrialReport(input: {
-  task: ChatEvalTask
+  task: Pick<TaskDefinition, 'taskId' | 'version'>
   identity: TrialIdentity
   configuration: EvalConfiguration
   error: GardenEvalError
@@ -219,8 +254,8 @@ export function createInvalidChatTrialReport(input: {
     trial: input.identity,
     configuration: input.configuration,
     task: {
-      taskId: input.task.definition.taskId,
-      version: input.task.definition.version,
+      taskId: input.task.taskId,
+      version: input.task.version,
     },
     ...(input.error.threadId ? { threadId: input.error.threadId } : {}),
     ...(input.error.runId ? { runId: input.error.runId } : {}),

@@ -29,6 +29,7 @@ it('checks terminal status after a failed cancel lookup and polls again if still
       agentId,
       deadlineMs: 2000,
       pollIntervalMs: 400,
+      cleanupMs: 5_000,
       sessionCookie: 'session=synthetic',
       fetch: async (url) => {
         const path = new URL(String(url)).pathname
@@ -68,6 +69,7 @@ it('checks terminal status after a failed cancel lookup and polls again if still
             workspace_id: workspaceId,
             status: reads === 2 ? 'running' : 'succeeded',
             usage: null,
+            cancel_requested_at: null,
             started_at: date,
             finished_at: reads === 2 ? null : date,
             created_at: date,
@@ -145,6 +147,7 @@ function stuckRunFetch(input: {
         workspace_id: workspaceId,
         status,
         usage: null,
+        cancel_requested_at: null,
         started_at: date,
         finished_at:
           status === 'cancelled' || status === 'succeeded' ? date : null,
@@ -173,6 +176,7 @@ function runStuckTask(
       agentId,
       deadlineMs: 300,
       pollIntervalMs: 100,
+      cleanupMs: 100,
       sessionCookie: 'session=synthetic',
       fetch: fetchOverride,
       ...overrides,

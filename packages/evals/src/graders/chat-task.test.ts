@@ -92,12 +92,7 @@ it('uses Jev only when the code gate passes and keeps the 14-case outcomes', asy
       })
       assert.equal(error.invalidReason, 'grader_unsure', example.id)
       const report = createInvalidChatTrialReport({
-        task: {
-          definition: uploadedBriefTask,
-          filename: 'brief.md',
-          mediaType: 'text/markdown',
-          contents: '',
-        },
+        task: uploadedBriefTask,
         identity: createTrialIdentity({
           taskId: uploadedBriefTask.taskId,
           taskVersion: uploadedBriefTask.version,
@@ -176,12 +171,7 @@ it('marks a Jev version mismatch invalid and keeps its details in the report', a
   })
   assert.equal(error.invalidReason, 'grader_unavailable')
   const report = createInvalidChatTrialReport({
-    task: {
-      definition: uploadedBriefTask,
-      filename: 'brief.md',
-      mediaType: 'text/markdown',
-      contents: '',
-    },
+    task: uploadedBriefTask,
     identity: createTrialIdentity({
       taskId: uploadedBriefTask.taskId,
       taskVersion: uploadedBriefTask.version,
@@ -236,12 +226,7 @@ function assertUnavailableReason(
   })
   assert.equal(error.invalidReason, 'grader_unavailable')
   const report = createInvalidChatTrialReport({
-    task: {
-      definition: uploadedBriefTask,
-      filename: 'brief.md',
-      mediaType: 'text/markdown',
-      contents: '',
-    },
+    task: uploadedBriefTask,
     identity: createTrialIdentity({
       taskId: uploadedBriefTask.taskId,
       taskVersion: uploadedBriefTask.version,
