@@ -698,6 +698,24 @@ assert.throws(
     }),
   /PREVIEW_DATABASE_URL must be a postgres connection string/,
 )
+for (const query of ['host=shared.example', 'port=5432']) {
+  assert.throws(
+    () =>
+      databaseEnvForTarget(deploymentTargets.preview, {
+        DATABASE_URL: 'postgres://shared.example/db',
+        PREVIEW_DATABASE_URL: `postgres://preview.example/db?${query}`,
+      }),
+    /PREVIEW_DATABASE_URL must be a postgres connection string/,
+  )
+}
+assert.throws(
+  () =>
+    databaseEnvForTarget(deploymentTargets.preview, {
+      DATABASE_URL: 'postgres://shared.example/db',
+      PREVIEW_DATABASE_URL: 'postgres://%73hared.example/preview',
+    }),
+  /PREVIEW_DATABASE_URL must not share a Postgres server with DATABASE_URL/,
+)
 
 // Neon serves one branch at a direct and a pooled hostname. Both reach the
 // same database, so a preview URL on either endpoint must be refused when

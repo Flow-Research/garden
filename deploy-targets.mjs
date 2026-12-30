@@ -286,7 +286,20 @@ function postgresServerIdentity(url) {
     return null
   }
   if (!parsed.hostname) return null
-  const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
+  if (
+    [...parsed.searchParams.keys()].some((key) =>
+      ['host', 'port'].includes(key.toLowerCase()),
+    )
+  ) {
+    return null
+  }
+  if (/%(?![0-9a-f]{2})/i.test(parsed.hostname)) return null
+  const host = parsed.hostname
+    .replace(/%([0-9a-f]{2})/gi, (_, hex) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    )
+    .toLowerCase()
+    .replace(/\.$/, '')
   for (const target of Object.values(deploymentTargets)) {
     if (
       target.neonEndpointId &&
