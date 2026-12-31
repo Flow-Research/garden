@@ -11,6 +11,13 @@ import {
   type PricingPlan,
 } from './pricing-plans'
 
+// Annual customers prepay twelve discounted months. The allowance still resets monthly.
+const ANNUAL_DISCOUNT = 18
+
+function monthlyRate(price: number, annual: boolean) {
+  return annual ? (price * (100 - ANNUAL_DISCOUNT)) / 100 : price
+}
+
 const AUDIENCE_TABS: { id: PlanAudience; label: string }[] = [
   { id: 'individual', label: 'Individual' },
   { id: 'team', label: 'Teams & Enterprise' },
@@ -19,6 +26,7 @@ const AUDIENCE_TABS: { id: PlanAudience; label: string }[] = [
 /** Invite-only preview. No plan selection starts a subscription. */
 export function PricingPage() {
   const [audience, setAudience] = useState<PlanAudience>('individual')
+  const [annual, setAnnual] = useState(false)
   const plans = PRICING_PLANS.filter((plan) => plan.audience === audience)
 
   return (
@@ -48,7 +56,39 @@ export function PricingPage() {
               Garden is currently invite-only. All prices are in USD before tax.
             </p>
 
-            <AudienceTabs value={audience} onChange={setAudience} />
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3 sm:gap-6">
+              <AudienceTabs value={audience} onChange={setAudience} />
+              <div
+                role="group"
+                aria-label="Billing frequency"
+                className="inline-flex rounded-pill border-[0.5px] border-border-default bg-(--ob-field) p-1"
+              >
+                {['Monthly', 'Annual'].map((label) => {
+                  const yearly = label === 'Annual'
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-pressed={annual === yearly}
+                      onClick={() => setAnnual(yearly)}
+                      className={cn(
+                        'cursor-pointer rounded-pill px-3 py-2 body-small focus-visible:ring-3 focus-visible:ring-border-brand-secondary',
+                        annual === yearly
+                          ? 'bg-(--ob-surface) text-text-default shadow-1'
+                          : 'text-text-secondary hover:text-text-default',
+                      )}
+                    >
+                      {label}
+                      {yearly && (
+                        <span className="ml-2 font-medium text-text-brand-secondary">
+                          Save {ANNUAL_DISCOUNT}%
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
 
             <div
               id="pricing-plans"
@@ -57,11 +97,18 @@ export function PricingPage() {
               className="mt-(--space-8) grid w-full gap-(--space-4) sm:grid-cols-2 xl:grid-cols-4"
             >
               {plans.map((plan, index) => (
-                <PlanCard key={plan.id} plan={plan} index={index} />
+                <PlanCard
+                  key={plan.id}
+                  plan={plan}
+                  index={index}
+                  annual={annual}
+                />
               ))}
             </div>
             <div className="mt-8 w-full max-w-[760px] space-y-4 body-small text-text-secondary">
-              {audience === 'team' && <TeamEstimate plans={plans} />}
+              {audience === 'team' && (
+                <TeamEstimate plans={plans} annual={annual} />
+              )}
               <details>
                 <summary className="cursor-pointer text-text-brand-secondary">
                   How usage limits work
@@ -69,8 +116,8 @@ export function PricingPage() {
                 <p className="mt-2">
                   Each AI action counts towards all applicable limits. Your
                   first action starts a five-hour window. Paid plans also have
-                  weekly limits and reset monthly on your billing date. Unused
-                  allowance does not roll over.
+                  weekly limits. Your allowance resets every month, even when
+                  you pay annually. Unused allowance does not roll over.
                 </p>
                 <p className="mt-2">
                   Multipliers compare AI allowances. A longer automation can use
@@ -96,7 +143,7 @@ function AudienceTabs({
     <div
       role="tablist"
       aria-label="Plan type"
-      className="mt-(--space-8) inline-flex rounded-pill border-[0.5px] border-border-default bg-(--ob-field) p-1"
+      className="inline-flex rounded-pill border-[0.5px] border-border-default bg-(--ob-field) p-1"
     >
       {AUDIENCE_TABS.map((tab) => {
         const selected = tab.id === value
@@ -126,8 +173,17 @@ function AudienceTabs({
 
 const icons = [Sprout, Leaf, TreeDeciduous, Trees]
 
-function PlanCard({ plan, index }: { plan: PricingPlan; index: number }) {
+function PlanCard({
+  plan,
+  index,
+  annual,
+}: {
+  plan: PricingPlan
+  index: number
+  annual: boolean
+}) {
   const Icon = icons[index] ?? Sprout
+  const rate = plan.price === null ? null : monthlyRate(plan.price, annual)
   const seats = plan.seats
   const features = seats
     ? [
@@ -164,9 +220,15 @@ function PlanCard({ plan, index }: { plan: PricingPlan; index: number }) {
       </div>
       <p className="flex flex-col">
         <span className="heading-large text-text-default">
-          {plan.price === null ? 'Custom' : `$${plan.price}`}
+          {rate === null ? 'Custom' : formatUSD(rate)}
         </span>
         <span className="body-small text-text-secondary">{plan.priceUnit}</span>
+        {annual && rate !== null && rate > 0 && (
+          <span className="mt-1 body-small text-text-default">
+            {formatUSD(rate * 12)}
+            {seats?.perSeat ? ' per seat' : ''} billed annually
+          </span>
+        )}
       </p>
       <p className="body-small text-text-brand-secondary font-medium">
         {plan.usage}
@@ -196,20 +258,58 @@ function PlanCard({ plan, index }: { plan: PricingPlan; index: number }) {
 const usd = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
+  maximumFractionDigits: 2,
+  minimumFractionDigits: 2,
+})
+
+const wholeUSD = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
   maximumFractionDigits: 0,
 })
 
-function TeamEstimate({ plans }: { plans: readonly PricingPlan[] }) {
+function formatUSD(amount: number) {
+  return (Number.isInteger(amount) ? wholeUSD : usd).format(amount)
+}
+
+function estimateLabel(total: number, annual: boolean) {
+  const rate = monthlyRate(total, annual)
+  return annual
+    ? `${formatUSD(rate * 12)}/year (${formatUSD(rate)}/month)`
+    : `${formatUSD(total)}/month`
+}
+
+function TeamEstimate({
+  plans,
+  annual,
+}: {
+  annual: boolean
+  plans: readonly PricingPlan[]
+}) {
   const [value, setValue] = useState('10')
+  const [premiumValue, setPremiumValue] = useState('0')
   const count = Number(value)
+  const premium = Number(premiumValue)
   // Ten members qualify for both models. Business replaces the workspace fee and bills every seat.
   const eligible = plans.filter(
     ({ seats }) => seats && count >= seats.min && count <= seats.max,
   )
+  // Premium seats are included in the headcount. The remaining seats are Standard.
+  const standardRate = eligible.find(
+    (plan) => plan.id === 'business-standard',
+  )?.price
+  const premiumRate = eligible.find(
+    (plan) => plan.id === 'business-premium',
+  )?.price
+  const validMix =
+    premiumValue !== '' &&
+    Number.isInteger(premium) &&
+    premium >= 0 &&
+    premium <= count
   return (
     <details>
       <summary className="cursor-pointer text-text-brand-secondary">
-        Estimate monthly cost
+        {annual ? 'Estimate annual cost' : 'Estimate monthly cost'}
       </summary>
       <label className="mt-3 flex items-center gap-3">
         Team members
@@ -222,21 +322,63 @@ function TeamEstimate({ plans }: { plans: readonly PricingPlan[] }) {
           onChange={(event) => setValue(event.target.value)}
         />
       </label>
+      {Number.isInteger(count) &&
+        standardRate != null &&
+        premiumRate != null && (
+          <div className="my-4 rounded-xl border border-border-default bg-(--ob-surface) p-4">
+            <label className="flex items-center gap-3">
+              Premium seats
+              <input
+                type="number"
+                min={0}
+                max={count}
+                step={1}
+                aria-invalid={!validMix}
+                value={premiumValue}
+                onChange={(event) => setPremiumValue(event.target.value)}
+                className="w-24 rounded-md border border-border-default bg-(--ob-field) px-3 py-2 text-text-default"
+              />
+            </label>
+            <div aria-live="polite" className="mt-3">
+              {validMix ? (
+                <>
+                  <p>
+                    {count - premium} Standard + {premium} Premium
+                  </p>
+                  <p className="text-text-brand-secondary font-medium">
+                    {estimateLabel(
+                      (count - premium) * standardRate + premium * premiumRate,
+                      annual,
+                    )}
+                  </p>
+                </>
+              ) : (
+                <p>Enter a whole number from 0 to {count}.</p>
+              )}
+            </div>
+          </div>
+        )}
       <div className="my-3 space-y-1 text-text-default" aria-live="polite">
         {!Number.isSafeInteger(count) || count < 1 ? (
           <p>Enter a positive whole number of members.</p>
         ) : eligible.length === 0 ? (
           <p>For more than 150 members, explore Enterprise.</p>
         ) : (
-          eligible.map(
-            ({ id, name, price, seats }) =>
-              price !== null && (
-                <p key={id}>
-                  {name} · {usd.format(price * (seats?.perSeat ? count : 1))}
-                  /month
-                </p>
-              ),
-          )
+          <>
+            {eligible.length > 1 && <p>Compare single-plan prices</p>}
+            {eligible.map(
+              ({ id, name, price, seats }) =>
+                price !== null && (
+                  <p key={id}>
+                    {name} ·{' '}
+                    {estimateLabel(
+                      price * (seats?.perSeat ? count : 1),
+                      annual,
+                    )}
+                  </p>
+                ),
+            )}
+          </>
         )}
       </div>
       <p>

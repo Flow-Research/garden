@@ -1,6 +1,6 @@
 # Pricing page
 
-**Status:** Invite-only preview, 2026-12-29
+**Status:** Invite-only preview, 2026-12-31
 
 ## Outcome
 
@@ -13,11 +13,15 @@ provider costs belong in the pricing model and must stay out of the client bundl
 - Individual opens first. Free is a proposal. Pro ($20), Max ($100) and Ultra
   ($200) offer standard, 6× and 12× Pro monthly usage respectively.
 - Teams ($80 per workspace) includes up to 10 members. Both Business plans
-  support 10–150 members. Standard costs $20 per seat and Premium costs $100.
+  support 10–150 members. Standard costs $25 per seat and Premium costs $125.
   Members share the allowance. Enterprise requires a custom quote.
-- Open the monthly estimator to compare eligible subscriptions before tax.
+- Monthly is the default. Annual applies 18% off twelve months to the six
+  fixed-price paid subscriptions. Show both the monthly equivalent and the
+  upfront invoice. Free and custom Enterprise terms stay unchanged. Allowances
+  reset monthly. Keep the selected frequency when switching audiences.
+- Mix Standard and Premium seats within one Business workspace. For 40 Standard and 10 Premium seats, the total is $2,250 monthly or $22,140 annually. Open the estimator to compare eligible subscriptions before tax.
   At 10 members all three fixed-price options apply. At 11 the Business
-  options cost $220 and $1,100. The workspace fee no longer applies.
+  options cost $275 and $1,375. The workspace fee no longer applies.
 - The expandable usage note explains how the five-hour window starts, how
   overlapping limits work and why usage multipliers cannot promise task counts.
 
