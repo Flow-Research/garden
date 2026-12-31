@@ -624,13 +624,6 @@
       "when": 1798113224344,
       "tag": "0088_sad_tarot",
       "breakpoints": true
-    },
-    {
-      "idx": 89,
-      "version": "7",
-      "when": 1798200000000,
-      "tag": "0089_backfill_verified_password_accounts",
-      "breakpoints": true
     }
   ]
 }

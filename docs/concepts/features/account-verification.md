@@ -12,19 +12,19 @@ A password account starts unconfirmed. Better Auth's `emailAndPassword.requireEm
 
 ## What each flow does
 
-| Flow                       | Unconfirmed account                                                                                                 | Confirmed account                         |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| Password sign-up           | Creates the user and sends a confirmation link. Returns `{ token: null, user }` with no session cookie.            | Not applicable: every new password user is unconfirmed. |
-| Password sign-in           | Rejects with `403 EMAIL_NOT_VERIFIED`, re-sends the link (`sendOnSignIn`), and sends no session cookie.             | Signs in and sets the session cookie.     |
-| Google sign-in             | Sets `emailVerified` from Google's `email_verified` claim, so a Google-first account is confirmed.                  | Signs in.                                 |
-| Invitation acceptance      | `acceptInvitationWithSession` returns `reason: 'email_unverified'` before any membership or status change.          | Accepts and activates the workspace.      |
-| Password reset             | Updates the password and revokes sessions, but does not confirm the address; the account still cannot sign in.      | Updates the password and revokes sessions. |
+| Flow                  | Unconfirmed account                                                                                            | Confirmed account                                       |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| Password sign-up      | Creates the user and sends a confirmation link. Returns `{ token: null, user }` with no session cookie.        | Not applicable: every new password user is unconfirmed. |
+| Password sign-in      | Rejects with `403 EMAIL_NOT_VERIFIED`, re-sends the link (`sendOnSignIn`), and sends no session cookie.        | Signs in and sets the session cookie.                   |
+| Google sign-in        | Sets `emailVerified` from Google's `email_verified` claim, so a Google-first account is confirmed.             | Signs in.                                               |
+| Invitation acceptance | `acceptInvitationWithSession` returns `reason: 'email_unverified'` before any membership or status change.     | Accepts and activates the workspace.                    |
+| Password reset        | Updates the password and revokes sessions, but does not confirm the address; the account still cannot sign in. | Updates the password and revokes sessions.              |
 
 The verification email comes from `sendAccountVerificationEmail` in `apps/web/src/lib/server/email/verification.ts`, which posts the one-time URL through Resend. `RESEND_API_KEY` is therefore required for registration; without it sign-up fails loudly instead of leaving a user who can never sign in.
 
 ## Existing accounts
 
-Turning on `requireEmailVerification` would have locked out every password account created before it, because sign-up never set `emailVerified` and the column default is `false`. Migration `0089_backfill_verified_password_accounts` marks `email_verified = true` on any user that already has a `credential` account, on the basis that they have used the address. Accounts created after this change still start unconfirmed and must open the emailed link. The migration runs as part of the normal `db:migrate` deploy step and needs no manual action.
+Password accounts created before `requireEmailVerification` remain unconfirmed because the existing row is not proof that the person controlled its email address. They must complete the emailed verification flow on their next sign-in. This preserves the Google-linking guard: Better Auth must never treat a credential account as trusted until the address has been independently verified. There is no legacy backfill migration.
 
 ## What people see
 

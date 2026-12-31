@@ -10,8 +10,7 @@
         "apps/web/src/lib/invitation-flow.ts",
         "apps/web/src/features/auth/login-page.tsx",
         "apps/web/src/components/login-form.tsx",
-        "apps/web/src/routes/_authenticated/invitations/",
-        "packages/db/drizzle/0089_backfill_verified_password_accounts.sql"
+        "apps/web/src/routes/_authenticated/invitations/"
       ]
     },
     "artifacts": {
