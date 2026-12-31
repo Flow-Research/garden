@@ -11,12 +11,12 @@ import {
   type PricingPlan,
 } from './pricing-plans'
 
-// Annual customers prepay twelve discounted months. The allowance still resets monthly.
-const TEAM_DISCOUNT = 18
+// Only per-seat Business plans receive the percentage discount. Teams stays $80.
+const BUSINESS_DISCOUNT = 20
 const PRO_YEAR = 200
 
 function monthlyRate(price: number, annual: boolean) {
-  return annual ? (price * (100 - TEAM_DISCOUNT)) / 100 : price
+  return annual ? (price * (100 - BUSINESS_DISCOUNT)) / 100 : price
 }
 
 const AUDIENCE_TABS: { id: PlanAudience; label: string }[] = [
@@ -83,7 +83,7 @@ export function PricingPage() {
                       {yearly && (
                         <span className="ml-2 font-medium text-text-brand-secondary">
                           {audience === 'team'
-                            ? `Save ${TEAM_DISCOUNT}%`
+                            ? `Save ${BUSINESS_DISCOUNT}% on Business`
                             : 'Save on Pro'}
                         </span>
                       )}
@@ -193,7 +193,7 @@ function PlanCard({
     ? Math.round(PRO_YEAR / 12)
     : plan.price === null
       ? null
-      : monthlyRate(plan.price, annual && !monthlyOnly)
+      : monthlyRate(plan.price, annual && !!plan.seats?.perSeat)
   const seats = plan.seats
   const features = seats
     ? [
@@ -287,8 +287,8 @@ function formatUSD(amount: number) {
   return (Number.isInteger(amount) ? wholeUSD : usd).format(amount)
 }
 
-function estimateLabel(total: number, annual: boolean) {
-  const rate = monthlyRate(total, annual)
+function estimateLabel(total: number, annual: boolean, perSeat = true) {
+  const rate = monthlyRate(total, annual && perSeat)
   return annual
     ? `${formatUSD(rate * 12)}/year (${formatUSD(rate)}/month)`
     : `${formatUSD(total)}/month`
@@ -389,6 +389,7 @@ function TeamEstimate({
                     {estimateLabel(
                       price * (seats?.perSeat ? count : 1),
                       annual,
+                      !!seats?.perSeat,
                     )}
                   </p>
                 ),

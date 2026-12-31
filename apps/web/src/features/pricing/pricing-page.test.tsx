@@ -89,29 +89,27 @@ describe('PricingPage', () => {
     await user.click(screen.getByRole('tab', { name: 'Teams & Enterprise' }))
     checkCards(
       ['Teams', 'Business Standard', 'Business Premium', 'Enterprise'],
-      ['$65.60', '$787.20', '$20.50', '$246', '$102.50', '$1,230', '$20'],
+      ['$80', '$960', '$20', '$240', '$100', '$1,200', '$20'],
     )
     expect(screen.getByText('Custom')).toBeVisible()
     expect(
       screen.getByText('Software only · $20/seat/month + usage'),
     ).toBeVisible()
-    expect(screen.getByText('$1,230 per seat billed annually')).toBeVisible()
+    expect(screen.getByText('$1,200 per seat billed annually')).toBeVisible()
     await user.click(screen.getByText('Estimate annual cost'))
     const input = screen.getByRole('spinbutton', { name: 'Team members' })
+    expect(screen.getByText('Teams · $960/year ($80/month)')).toBeVisible()
     expect(
-      screen.getByText('Teams · $787.20/year ($65.60/month)'),
-    ).toBeVisible()
-    expect(
-      screen.getByText('Business Standard · $2,460/year ($205/month)'),
+      screen.getByText('Business Standard · $2,400/year ($200/month)'),
     ).toBeVisible()
     await user.clear(input)
     await user.type(input, '11')
     expect(screen.queryByText(/Teams ·/)).toBeNull()
     expect(
-      screen.getByText('Business Standard · $2,706/year ($225.50/month)'),
+      screen.getByText('Business Standard · $2,640/year ($220/month)'),
     ).toBeVisible()
     expect(
-      screen.getByText('Business Premium · $13,530/year ($1,127.50/month)'),
+      screen.getByText('Business Premium · $13,200/year ($1,100/month)'),
     ).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Monthly' }))
     expect(input).toHaveValue(11)
@@ -133,7 +131,7 @@ describe('PricingPage', () => {
     expect(screen.getByText('40 Standard + 10 Premium')).toBeVisible()
     expect(screen.getByText('$2,250/month')).toBeVisible()
     await user.click(screen.getByRole('button', { name: /Annual/ }))
-    expect(screen.getByText('$22,140/year ($1,845/month)')).toBeVisible()
+    expect(screen.getByText('$21,600/year ($1,800/month)')).toBeVisible()
     for (const bad of ['51', '1.5', '-1']) {
       await user.clear(premium)
       await user.type(premium, bad)
@@ -144,6 +142,6 @@ describe('PricingPage', () => {
     await user.clear(premium)
     await user.type(premium, '50')
     expect(screen.getByText('0 Standard + 50 Premium')).toBeVisible()
-    expect(screen.getByText('$61,500/year ($5,125/month)')).toBeVisible()
+    expect(screen.getByText('$60,000/year ($5,000/month)')).toBeVisible()
   })
 })

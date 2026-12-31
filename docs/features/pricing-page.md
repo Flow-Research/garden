@@ -17,10 +17,10 @@ provider costs belong in the pricing model and must stay out of the client bundl
   Members share the allowance. Enterprise software costs $20 per seat
   per month billed annually plus usage. Custom services require a separate quote.
 - Monthly is the default. Pro costs $200 upfront for a year ($17 per month
-  rounded for display). Max and Ultra stay monthly only. Teams and Business
-  receive 18% off annually. Free and Enterprise are outside the toggle.
+  rounded for display). Max and Ultra stay monthly only. Teams stays $80 per month ($960 annually).
+  Business seats save 20% annually ($20 Standard and $100 Premium per month). Free and Enterprise are outside the toggle.
   Usage resets monthly. Preserve the billing selection across audiences.
-- Mix Standard and Premium seats within one Business workspace. For 40 Standard and 10 Premium seats, the total is $2,250 monthly or $22,140 annually. Open the estimator to compare eligible subscriptions before tax.
+- Mix Standard and Premium seats within one Business workspace. For 40 Standard and 10 Premium seats, the total is $2,250 monthly or $21,600 annually. Open the estimator to compare eligible subscriptions before tax.
   At 10 members all three fixed-price options apply. At 11 the Business
   options cost $275 and $1,375. The workspace fee no longer applies.
 - The expandable usage note explains how the five-hour window starts, how
