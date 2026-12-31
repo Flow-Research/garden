@@ -12,10 +12,11 @@ import {
 } from './pricing-plans'
 
 // Annual customers prepay twelve discounted months. The allowance still resets monthly.
-const ANNUAL_DISCOUNT = 18
+const TEAM_DISCOUNT = 18
+const PRO_YEAR = 200
 
 function monthlyRate(price: number, annual: boolean) {
-  return annual ? (price * (100 - ANNUAL_DISCOUNT)) / 100 : price
+  return annual ? (price * (100 - TEAM_DISCOUNT)) / 100 : price
 }
 
 const AUDIENCE_TABS: { id: PlanAudience; label: string }[] = [
@@ -81,7 +82,9 @@ export function PricingPage() {
                       {label}
                       {yearly && (
                         <span className="ml-2 font-medium text-text-brand-secondary">
-                          Save {ANNUAL_DISCOUNT}%
+                          {audience === 'team'
+                            ? `Save ${TEAM_DISCOUNT}%`
+                            : 'Save on Pro'}
                         </span>
                       )}
                     </button>
@@ -183,7 +186,14 @@ function PlanCard({
   annual: boolean
 }) {
   const Icon = icons[index] ?? Sprout
-  const rate = plan.price === null ? null : monthlyRate(plan.price, annual)
+  // Pro has a fixed annual invoice. Never multiply its rounded display price by 12.
+  const monthlyOnly = plan.id === 'max' || plan.id === 'ultra'
+  const yearlyPro = annual && plan.id === 'pro'
+  const rate = yearlyPro
+    ? Math.round(PRO_YEAR / 12)
+    : plan.price === null
+      ? null
+      : monthlyRate(plan.price, annual && !monthlyOnly)
   const seats = plan.seats
   const features = seats
     ? [
@@ -223,9 +233,14 @@ function PlanCard({
           {rate === null ? 'Custom' : formatUSD(rate)}
         </span>
         <span className="body-small text-text-secondary">{plan.priceUnit}</span>
-        {annual && rate !== null && rate > 0 && (
+        {annual && monthlyOnly && (
           <span className="mt-1 body-small text-text-default">
-            {formatUSD(rate * 12)}
+            Monthly only
+          </span>
+        )}
+        {annual && !monthlyOnly && rate !== null && rate > 0 && (
+          <span className="mt-1 body-small text-text-default">
+            {formatUSD(yearlyPro ? PRO_YEAR : rate * 12)}
             {seats?.perSeat ? ' per seat' : ''} billed annually
           </span>
         )}

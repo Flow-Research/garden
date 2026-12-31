@@ -31,7 +31,7 @@ describe('PricingPage', () => {
     await user.click(screen.getByRole('tab', { name: 'Teams & Enterprise' }))
     checkCards(
       ['Teams', 'Business Standard', 'Business Premium', 'Enterprise'],
-      ['$80', '$25', '$125'],
+      ['$80', '$25', '$125', '$20'],
     )
     expect(screen.getByText('5× Standard usage per seat')).toBeInTheDocument()
     expect(screen.getByText('Custom')).toBeInTheDocument()
@@ -71,7 +71,7 @@ describe('PricingPage', () => {
   it('shows annual invoices and keeps Free and Enterprise outside the discount', async () => {
     const user = userEvent.setup()
     render(<PricingPage />)
-    const annual = screen.getByRole('button', { name: /Annual.*Save 18%/ })
+    const annual = screen.getByRole('button', { name: /Annual.*Save on Pro/ })
     expect(screen.getByRole('button', { name: 'Monthly' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -80,15 +80,21 @@ describe('PricingPage', () => {
     expect(annual).toHaveAttribute('aria-pressed', 'true')
     checkCards(
       ['Free', 'Pro', 'Max', 'Ultra'],
-      ['$0', '$16.40', '$196.80', '$82', '$984', '$164', '$1,968'],
+      ['$0', '$17', '$200', '$100', '$200'],
     )
-    expect(screen.getByText('$196.80 billed annually')).toBeVisible()
+    expect(screen.getByText('$200 billed annually')).toBeVisible()
+    expect(screen.getAllByText('Monthly only')).toHaveLength(2)
+    expect(screen.getByText('6× Pro monthly usage')).toBeVisible()
+    expect(screen.getByText('12× Pro monthly usage')).toBeVisible()
     await user.click(screen.getByRole('tab', { name: 'Teams & Enterprise' }))
     checkCards(
       ['Teams', 'Business Standard', 'Business Premium', 'Enterprise'],
-      ['$65.60', '$787.20', '$20.50', '$246', '$102.50', '$1,230'],
+      ['$65.60', '$787.20', '$20.50', '$246', '$102.50', '$1,230', '$20'],
     )
     expect(screen.getByText('Custom')).toBeVisible()
+    expect(
+      screen.getByText('Software only · $20/seat/month + usage'),
+    ).toBeVisible()
     expect(screen.getByText('$1,230 per seat billed annually')).toBeVisible()
     await user.click(screen.getByText('Estimate annual cost'))
     const input = screen.getByRole('spinbutton', { name: 'Team members' })
@@ -110,7 +116,8 @@ describe('PricingPage', () => {
     await user.click(screen.getByRole('button', { name: 'Monthly' }))
     expect(input).toHaveValue(11)
     expect(screen.getByText('Business Standard · $275/month')).toBeVisible()
-    expect(screen.queryByText(/billed annually/)).toBeNull()
+    expect(screen.getByText('Software billed annually')).toBeVisible()
+    expect(screen.queryByText(/per seat billed annually/)).toBeNull()
   })
   it('counts a mixed team once, preserves its mix and rejects invalid allocations', async () => {
     const user = userEvent.setup()

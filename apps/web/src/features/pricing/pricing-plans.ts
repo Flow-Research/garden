@@ -141,10 +141,10 @@ export const PRICING_PLANS: readonly PricingPlan[] = [
     name: 'Enterprise',
     summary: 'Plan a rollout around your workflows and systems.',
     price: null,
-    priceUnit: 'Quoted after a workflow review',
-    usage: 'Custom usage limits',
+    priceUnit: 'Deployment quoted after review',
+    usage: 'Software only · $20/seat/month + usage',
     features: [
-      'Any team size',
+      'Software billed annually',
       'Business process review',
       'Workflow and integration plan',
       'Hosting and security review',

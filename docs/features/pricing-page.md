@@ -14,11 +14,12 @@ provider costs belong in the pricing model and must stay out of the client bundl
   ($200) offer standard, 6× and 12× Pro monthly usage respectively.
 - Teams ($80 per workspace) includes up to 10 members. Both Business plans
   support 10–150 members. Standard costs $25 per seat and Premium costs $125.
-  Members share the allowance. Enterprise requires a custom quote.
-- Monthly is the default. Annual applies 18% off twelve months to the six
-  fixed-price paid subscriptions. Show both the monthly equivalent and the
-  upfront invoice. Free and custom Enterprise terms stay unchanged. Allowances
-  reset monthly. Keep the selected frequency when switching audiences.
+  Members share the allowance. Enterprise software costs $20 per seat
+  per month billed annually plus usage. Custom services require a separate quote.
+- Monthly is the default. Pro costs $200 upfront for a year ($17 per month
+  rounded for display). Max and Ultra stay monthly only. Teams and Business
+  receive 18% off annually. Free and Enterprise are outside the toggle.
+  Usage resets monthly. Preserve the billing selection across audiences.
 - Mix Standard and Premium seats within one Business workspace. For 40 Standard and 10 Premium seats, the total is $2,250 monthly or $22,140 annually. Open the estimator to compare eligible subscriptions before tax.
   At 10 members all three fixed-price options apply. At 11 the Business
   options cost $275 and $1,375. The workspace fee no longer applies.
