@@ -48,5 +48,6 @@ UPDATE "chat_thread" SET "runtime_key" = "id", "last_message" = ''
 WHERE "runtime_key" <> "id";
 --> statement-breakpoint
 DROP INDEX "chat_thread_runtime_idx";--> statement-breakpoint
-ALTER TABLE "chat_thread" ADD CONSTRAINT "chat_thread_runtime_key_is_id" CHECK ("chat_thread"."runtime_key" = "chat_thread"."id");--> statement-breakpoint
-ALTER TABLE "chat_thread" ADD CONSTRAINT "chat_thread_id_is_not_issue_id" CHECK ("chat_thread"."id" is distinct from "chat_thread"."primary_issue_id");
+ALTER TABLE "chat_thread"
+  ADD CONSTRAINT "chat_thread_runtime_key_is_id" CHECK ("chat_thread"."runtime_key" = "chat_thread"."id"),
+  ADD CONSTRAINT "chat_thread_id_is_not_issue_id" CHECK ("chat_thread"."id" is distinct from "chat_thread"."primary_issue_id");
