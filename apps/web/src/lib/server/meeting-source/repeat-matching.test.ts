@@ -341,6 +341,22 @@ describe('several findings', () => {
     ).resolves.toEqual([duplicate, duplicate])
   })
 
+  it('uses earlier free positions when two spellings compete for the last one', async () => {
+    const plain = 'Julian will send the policy by Friday'
+    const variant = `${plain};`
+    await expect(
+      matchAll(
+        [variant, variant, policy, plain],
+        [
+          reviewed(policy),
+          reviewed(policy, { position: 1 }),
+          reviewed(plain),
+          reviewed(plain, { position: 1 }),
+        ],
+      ),
+    ).resolves.toEqual([duplicate, duplicate, duplicate, duplicate])
+  })
+
   it('shows an unreviewed finding when formatting changes on those before the last', async () => {
     const plain = 'Julian will send the policy by Friday'
     await expect(

@@ -208,8 +208,10 @@ export async function matchFindings<Finding extends { passage: string }>({
       }),
     )
     for (const place of openPlaces.flat().sort((a, b) => a - b)) {
-      // Differently formatted passages can share a place; take the next one.
-      const current = group.slice(place).find((item) => !repeated.has(item))
+      // Different spellings can share a place. Wrap only when later places are taken.
+      const current =
+        group.slice(place).find((item) => !repeated.has(item)) ??
+        group.slice(0, place).find((item) => !repeated.has(item))
       if (current) repeated.add(current)
     }
   }
