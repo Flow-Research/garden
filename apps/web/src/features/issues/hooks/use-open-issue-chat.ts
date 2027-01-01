@@ -9,10 +9,8 @@ import { chatThreadKeys } from '@/features/chat/queries'
 import { useSurfaceNavigation } from '@/features/navigation/use-surface-navigation'
 
 /**
- * "Open in chat" for an agent-assigned issue. Opens the member's cached chat
- * with the assigned agent at once, then refreshes the list and replaces the
- * chat if it was deleted elsewhere. Without a cached chat, the server creates
- * one or reopens an archived one, and it opens when the server returns its ID.
+ * Open the cached chat immediately, then verify its issue and agent.
+ * The server reopens or creates a chat if the cached match is stale or missing.
  */
 export function useOpenIssueChat({
   issueId,
@@ -68,13 +66,11 @@ export function useOpenIssueChat({
       userId,
       workspaceId: issue.workspace_id,
     }
+    const matchesIssue = (session: AgentChatSession) =>
+      session.primary_issue_id === issueId && session.agentId === input.agentId
     const cached = queryClient
       .getQueryData<AgentChatSession[]>(queryKey)
-      ?.find(
-        (session) =>
-          session.primary_issue_id === issue.id &&
-          session.agentId === issue.assignee_id,
-      )
+      ?.find(matchesIssue)
     if (cached) {
       openChatSession({ id: cached.id, title: cached.title })
       // A failed refresh keeps the cached chat; the chat screen reports it.
@@ -87,7 +83,10 @@ export function useOpenIssueChat({
         }),
       ).then((refreshed) => {
         if (refreshed.isErr()) return
-        if (refreshed.value.some((session) => session.id === cached.id)) return
+        const current = refreshed.value.find(
+          (session) => session.id === cached.id,
+        )
+        if (current && matchesIssue(current)) return
         useSurfaceTabsStore.getState().closeTab('chats', cached.id)
         mutation.mutate(input)
       })
@@ -95,7 +94,7 @@ export function useOpenIssueChat({
     }
 
     mutation.mutate(input)
-  }, [issue, mutation, openChatSession, queryClient, userId])
+  }, [issue, issueId, mutation, openChatSession, queryClient, userId])
 
   return { openChat, isPending: mutation.isPending }
 }

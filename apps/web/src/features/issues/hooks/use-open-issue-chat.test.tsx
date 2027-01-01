@@ -112,6 +112,35 @@ describe('useOpenIssueChat', () => {
     expect(queryClient.getQueryData(LIST_KEY)).toEqual([replacement])
   })
 
+  it.each([
+    ['unlinked', { ...SESSION, primary_issue_id: null }],
+    ['relinked', { ...SESSION, primary_issue_id: 'issue-2' }],
+    ['with another agent', { ...SESSION, agentId: 'agent-2' }],
+  ] as const)(
+    'reopens the issue when the same chat ID is %s',
+    async (_, changed) => {
+      const replacement = { ...SESSION, id: 'chat-2', runtime_key: 'chat-2' }
+      api.listChatThreads.mockResolvedValue([changed])
+      api.openChatForIssue.mockResolvedValue(replacement)
+      const { queryClient, open } = setup([SESSION])
+
+      open()
+
+      await waitFor(() =>
+        expect(nav.openChatSession).toHaveBeenLastCalledWith({
+          id: 'chat-2',
+          title: 'Fix login',
+        }),
+      )
+      expect(api.openChatForIssue).toHaveBeenCalledWith({
+        workspaceId: 'ws-1',
+        issueId: 'issue-1',
+        agentId: 'agent-1',
+      })
+      expect(queryClient.getQueryData(LIST_KEY)).toEqual([replacement, changed])
+    },
+  )
+
   it('keeps the cached chat when the refresh fails', async () => {
     api.listChatThreads.mockRejectedValue(new Error('Offline'))
     const { queryClient, open } = setup([SESSION])
