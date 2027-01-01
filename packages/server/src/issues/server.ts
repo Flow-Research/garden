@@ -915,6 +915,10 @@ export async function authorizeTeamIssueCreate(
   db: Pick<IssueDb, 'select'>,
   input: TeamIssueCreateInput,
 ): Promise<ResultValue<void, IssueServiceError>> {
+  // Postgres returns UUIDs in lowercase, but callers may send either case.
+  const workspaceId = input.workspaceId.toLowerCase()
+  const createdBy = input.createdBy.toLowerCase()
+  const assigneeId = input.assigneeId?.toLowerCase()
   return Result.gen(async function* () {
     const loaded = yield* Result.await(
       Result.tryPromise({
@@ -931,8 +935,8 @@ export async function authorizeTeamIssueCreate(
             .from(schema.member)
             .where(
               and(
-                eq(schema.member.organizationId, input.workspaceId),
-                eq(schema.member.userId, input.createdBy),
+                eq(schema.member.organizationId, workspaceId),
+                eq(schema.member.userId, createdBy),
               ),
             )
           const [creatorTeamMembership] = await db
@@ -941,7 +945,7 @@ export async function authorizeTeamIssueCreate(
             .where(
               and(
                 eq(schema.teamMember.teamId, input.teamId),
-                eq(schema.teamMember.userId, input.createdBy),
+                eq(schema.teamMember.userId, createdBy),
               ),
             )
           return { team, workspaceMembership, creatorTeamMembership }
@@ -950,7 +954,7 @@ export async function authorizeTeamIssueCreate(
       }),
     )
     const { team, workspaceMembership, creatorTeamMembership } = loaded
-    if (!team || team.workspaceId !== input.workspaceId) {
+    if (!team || team.workspaceId !== workspaceId) {
       return Result.err(
         new IssueServiceError({
           code: 'team_not_found',
@@ -967,11 +971,11 @@ export async function authorizeTeamIssueCreate(
         }),
       )
     }
-    if (!input.assigneeId) return Result.ok(undefined)
+    if (!assigneeId) return Result.ok(undefined)
 
-    const canAssignOthers = manager || team.ownerUserId === input.createdBy
+    const canAssignOthers = manager || team.ownerUserId === createdBy
     const isAgent = input.assigneeType === 'agent'
-    if (!canAssignOthers && (isAgent || input.assigneeId !== input.createdBy)) {
+    if (!canAssignOthers && (isAgent || assigneeId !== createdBy)) {
       return Result.err(
         new IssueServiceError({
           code: 'team_access_denied',
@@ -979,7 +983,6 @@ export async function authorizeTeamIssueCreate(
         }),
       )
     }
-    const assigneeId = input.assigneeId
     const assigneeMembership = yield* Result.await(
       Result.tryPromise({
         try: async () => {
