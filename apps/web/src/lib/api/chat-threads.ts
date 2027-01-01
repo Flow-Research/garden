@@ -133,16 +133,15 @@ export async function setChatThreadPrimaryIssue(
   return rowToSession(row)
 }
 
+/** Opens the caller's chat for an issue. The server titles it from the issue. */
 export async function openChatForIssue(args: {
   workspaceId: string
   issueId: string
-  issueTitle: string
   agentId: string | null
 }): Promise<AgentChatSession> {
   return createChatThread({
     workspaceId: args.workspaceId,
     agentId: args.agentId,
-    title: args.issueTitle,
     primaryIssueId: args.issueId,
   })
 }

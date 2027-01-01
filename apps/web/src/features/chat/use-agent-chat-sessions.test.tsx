@@ -141,4 +141,48 @@ describe('useAgentSessions.renameSession', () => {
     await waitFor(() => expect(result.current.renameSession.isError).toBe(true))
     expect(result.current.sessions[0]?.title).toBe('Planning')
   })
+
+  it('keeps the linked issue, which the rename response leaves out', async () => {
+    const primaryIssue = {
+      id: 'issue-1',
+      identifier: 'GAR-1',
+      title: 'Fix login',
+      status: 'todo',
+    }
+    const thread = { ...warmThread('thread-1'), primary_issue_id: 'issue-1' }
+    mocks.listChatThreads.mockResolvedValue([
+      { ...thread, title: 'Planning', primaryIssue },
+    ])
+    mocks.updateChatThread.mockResolvedValue({
+      ...thread,
+      title: 'Roadmap',
+      primaryIssue: null,
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    })
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(() => useAgentSessions(), { wrapper })
+    await waitFor(() =>
+      expect(result.current.sessions[0]?.title).toBe('Planning'),
+    )
+
+    act(() => {
+      result.current.renameSession.mutate({
+        sessionId: 'thread-1',
+        title: 'Roadmap',
+      })
+    })
+
+    await waitFor(() =>
+      expect(result.current.renameSession.isSuccess).toBe(true),
+    )
+    expect(result.current.sessions[0]).toMatchObject({
+      title: 'Roadmap',
+      primaryIssue,
+    })
+  })
 })

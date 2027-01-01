@@ -79,7 +79,6 @@ describe('useOpenIssueChat', () => {
     expect(api.openChatForIssue).toHaveBeenCalledWith({
       workspaceId: 'ws-1',
       issueId: 'issue-1',
-      issueTitle: 'Fix login',
       agentId: 'agent-1',
     })
     expect(queryClient.getQueryData(LIST_KEY)).toEqual([SESSION])

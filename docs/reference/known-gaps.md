@@ -3,7 +3,7 @@ title: Known gaps
 description: The register of open Garden gaps, with the tracking issue, priority, and code evidence for each one.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 ---
 
 This register lists gaps that are open in the code today. Each row names the code that shows the gap. Ideas that are not scheduled are on the [roadmap](../concepts/product/roadmap.md), not here.
@@ -19,6 +19,7 @@ FLO ids are Linear issues. The GitHub issues that tracked some of these gaps (#2
 | Auth | FLO-30 | Garden checks workspace access in application code, but no test suite proves that one workspace cannot reach another through every product surface. | High | `resolveWorkspaceId` in `apps/web/src/lib/server/control-plane.ts` | 2026-11-03 |
 | Teams | [#540](https://github.com/Flow-Research/garden/issues/540) | A chat thread keeps Brain items from a Team the person has left, because nothing records which Teams its history was read with. | Medium | `packages/agent-runtime/src/chat-sub-agent-tools.ts` | 2026-12-22 |
 | Teams | None | The chat agent's `assign_issue` tool lets a Team member assign a Team issue to anyone. The web `PUT` handler limits a member to assigning Team issues to themselves. | Medium | `assignIssueFromChat` in `packages/agent-runtime/src/chat-sub-agent-tools.ts` | 2026-11-09 |
+| Teams | None | A chat keeps its last-message preview after its owner loses access to the linked issue. Chats opened from an issue before PR [#666](https://github.com/Flow-Research/garden/pull/666) also keep the issue title that was saved then, because Garden cannot tell it from a title the owner typed. Newer chats do not save it. | Low | `apps/web/src/routes/api/chat/threads.ts` | 2026-12-27 |
 | Teams | None | A normal Team member sees only Team issues assigned to them, so a Team board filled from a linked GitHub repository shows most members almost nothing. Owners, admins, and the Team owner see the whole board. | High | `teamIssueVisibilityCondition` in `apps/web/src/lib/server/issue-access.ts` | 2026-11-07 |
 | Connectors | None | GitHub issue sync creates a new Garden issue when an issue is transferred to another linked repository, because the transferred issue gets a new repository and number. The original Garden issue stays on its board. | Low | `githubWebhookIssueCandidate` in `apps/web/src/lib/server/github-issue-sync.ts` | 2026-11-07 |
 | Runs | [#523](https://github.com/Flow-Research/garden/issues/523) | A run's row shows it finished before its Brain write-back ends. The facet writes the final status during the last turn, and `RunWorkflow` writes the run back to the Brain afterwards. A member who reads the Brain, or looks for write-back approvals, right after a run finishes can miss what is still being written. No run status shows that the write-back is in progress. | Medium | `writeBackBrain` in `packages/agent-runtime/src/run-workflow.ts`; [When a run is written back](../concepts/architecture/brain.md#when-a-run-is-written-back) | 2026-12-09 |

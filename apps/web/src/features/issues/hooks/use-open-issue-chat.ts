@@ -35,7 +35,6 @@ export function useOpenIssueChat({
       api.openChatForIssue({
         workspaceId: input.workspaceId,
         issueId,
-        issueTitle: issue?.title ?? 'Issue chat',
         agentId: input.agentId,
       }),
     onSuccess: (session, input) => {
