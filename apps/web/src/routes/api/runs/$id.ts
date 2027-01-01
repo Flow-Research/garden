@@ -1,12 +1,9 @@
-import { eq } from 'drizzle-orm'
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
-import { schema } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
-import { notFound, requireWorkspaceAccess } from '@/lib/server/control-plane'
+import { requireRunAccess } from '@/lib/server/issue-access'
 import { serviceErrorResponse } from '@/lib/server/service-error-response'
 import {
-  IssueRunServiceError,
   listIssueRunEvents,
   listIssueWorkProducts,
   toIssueRun,
@@ -17,16 +14,9 @@ export const Route = createFileRoute('/api/runs/$id')({
     handlers: {
       GET: async ({ context, params }) => {
         const appContext = requireAppRequestContext(context)
-        const db = await appContext.db()
-        const [run] = await db
-          .select()
-          .from(schema.issueRun)
-          .where(eq(schema.issueRun.id, params.id))
-          .limit(1)
-        if (!run) return notFound('Run not found')
-
-        const access = await requireWorkspaceAccess(appContext, run.workspaceId)
+        const access = await requireRunAccess(appContext, params.id)
         if (access instanceof Response) return access
+        const { run } = access
 
         const eventsResult = await listIssueRunEvents({
           env: appEnv,
@@ -37,28 +27,18 @@ export const Route = createFileRoute('/api/runs/$id')({
         if (eventsResult.isErr())
           return serviceErrorResponse(eventsResult.error)
 
-        const workProducts = await (async () => {
-          if (!run.issueId) return []
-          const wpResult = await listIssueWorkProducts({
-            env: appEnv,
-            workspaceId: run.workspaceId,
-            issueId: run.issueId,
-          })
-          return wpResult.isOk() ? wpResult.value : null
-        })()
-        if (workProducts === null) {
-          return serviceErrorResponse(
-            new IssueRunServiceError({
-              code: 'db_error',
-              message: 'Failed to load work products.',
-            }),
-          )
-        }
+        const workProductsResult = await listIssueWorkProducts({
+          env: appEnv,
+          workspaceId: run.workspaceId,
+          issueId: run.issueId,
+        })
+        if (workProductsResult.isErr())
+          return serviceErrorResponse(workProductsResult.error)
 
         return Response.json({
           run: toIssueRun(run),
           events: eventsResult.value,
-          work_products: workProducts.filter(
+          work_products: workProductsResult.value.filter(
             (workProduct) => workProduct.run_id === run.id,
           ),
         })
