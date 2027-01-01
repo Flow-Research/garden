@@ -37,3 +37,40 @@ index 81f806f7ded52f77e8a9cc407500b8e4c1e3d49d..2f92ebaaa149240d9d1a736632e1db04
    "OpenApiOAuthError",
    {
      message: Schema.String
+diff --git a/dist/chunk-NP6YKXHV.js b/dist/chunk-NP6YKXHV.js
+index 1111111..2222222 100644
+--- a/dist/chunk-NP6YKXHV.js
++++ b/dist/chunk-NP6YKXHV.js
+@@ -1100,6 +1100,20 @@ var isXmlContentType = (ct) => {
+ };
+-var isTextContentType = (ct) => normalizeContentType(ct).startsWith("text/");
++var isTextContentType = (ct) => {
++  const normalized = normalizeContentType(ct);
++  return normalized.startsWith("text/") || normalized === "application/javascript" || normalized === "application/ecmascript" || normalized === "application/x-javascript";
++};
+ var isOctetStream = (ct) => normalizeContentType(ct) === "application/octet-stream";
++var isBinaryResponseContentType = (ct) => {
++  if (!ct) return false;
++  return !isJsonContentType(ct) && !isTextContentType(ct) && !isXmlContentType(ct) && !isFormUrlEncoded(ct) && !isMultipartFormData(ct) && !isStreamingResponseContentType(ct);
++};
++var undeclaredBinaryHint = {
++  kind: "binaryResponse",
++  mimeType: Option3.none(),
++  dataField: Option3.none(),
++  sizeField: Option3.none(),
++  encoding: Option3.none()
++};
+ var decodeJsonLine = Schema3.decodeUnknownExit(Schema3.fromJsonString(Schema3.Unknown));
+ var parseStreamingJsonLines = (text, truncated) => {
+   const lines = text.split(/\r?\n/);
+@@ -1781,8 +1795,8 @@ var invoke = (operation, args, credentials, runtime) => Effect3.gen(function* ()
+     Object.assign(responseHeaders, streamingBody.headers);
+   }
+   const bufferedBody = Effect3.suspend(
+-    () => ok && fileHint?.kind === "binaryResponse" ? response.arrayBuffer.pipe(
+-      Effect3.map((bytes) => fileFromBinaryBytes(new Uint8Array(bytes), fileHint, contentType))
++    () => ok && (fileHint?.kind === "binaryResponse" || isBinaryResponseContentType(contentType)) ? response.arrayBuffer.pipe(
++      Effect3.map((bytes) => fileFromBinaryBytes(new Uint8Array(bytes), fileHint?.kind === "binaryResponse" ? fileHint : undeclaredBinaryHint, contentType))
+     ) : isJsonContentType(contentType) ? response.json.pipe(Effect3.catch(() => response.text)) : response.text
+   );
+   const responseBody = status === 204 ? null : streamingBody ? streamingBody.data : yield* readResponseBody(bufferedBody.pipe(mapBodyError));

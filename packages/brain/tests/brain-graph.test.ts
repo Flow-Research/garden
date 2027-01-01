@@ -9,7 +9,13 @@ import {
   readBatch,
   writeBatch,
 } from '@helix-db/helix-db'
-import { EDGES, LABELS, PROPS, QUERY } from '../src/helix/constants.ts'
+import {
+  EDGES,
+  LABELS,
+  PROPS,
+  QUERY,
+  SOURCE_KEY_PROP,
+} from '../src/helix/constants.ts'
 import {
   CORE_ITEM_TYPES,
   ItemId,
@@ -277,15 +283,72 @@ it.effect.skipIf(skipHelixIntegration)(
         },
         { ifRevision: null },
       )
+      const reservedKey = yield* Effect.flip(
+        brain.addItem(
+          {
+            ...input,
+            canonical: { type: 'file', value: `gdrive:${crypto.randomUUID()}` },
+          },
+          { ifRevision: null },
+        ),
+      )
+      expect(reservedKey).toMatchObject({
+        _tag: 'HelixError',
+        message: 'invalid brain item',
+      })
+      expect(String(reservedKey.cause)).toContain(
+        'canonical value prefix gdrive: is reserved for canonical types gdrive, gdrive_approved',
+      )
       const differentSource = yield* brain.addItem(
         {
           ...input,
-          canonical: { type: 'file', value: `gdrive:${crypto.randomUUID()}` },
+          canonical: { type: 'file', value: `upload:${crypto.randomUUID()}` },
         },
         { ifRevision: null },
       )
+      const legacyKey = `gdrive:${crypto.randomUUID()}`
+      const legacyRevision = crypto.randomUUID()
+      yield* helix.run(
+        writeBatch()
+          .varAs(
+            'created',
+            g().addN(LABELS.Note, {
+              [PROPS.tenantId]: tenantId,
+              [PROPS.kind]: 'note',
+              [PROPS.type]: 'document',
+              [PROPS.label]: 'Legacy Drive file',
+              [PROPS.body]: 'legacy body',
+              [PROPS.origin]: storedOrigin,
+              [PROPS.canonicalType]: 'file',
+              [PROPS.canonicalValue]: legacyKey,
+              [SOURCE_KEY_PROP]: legacyKey,
+              [PROPS.revision]: legacyRevision,
+              [PROPS.scopeKind]: 'members',
+              [PROPS.scopeUserIds]: PropertyValue.stringArray([
+                'reader',
+                'guest',
+              ]),
+            }),
+          )
+          .returning(['created'])
+          .toQueryRequest(),
+        { awaitDurability: true },
+      )
+      const legacyDriveFile = yield* brain.readNoteByCanonicalKey({
+        tenantId,
+        key: legacyKey,
+        type: 'document',
+      })
+      expect(legacyDriveFile).not.toBeNull()
+      if (legacyDriveFile === null) return
       const conflict = expect.objectContaining({ _tag: 'WriteConflict' })
-      for (const item of [uploaded, otherDocument, person, differentSource]) {
+      for (const item of [
+        uploaded,
+        otherDocument,
+        person,
+        differentSource,
+        legacyDriveFile,
+      ]) {
         expect(
           yield* Effect.flip(
             brain.deleteMeetingNotes({
@@ -304,7 +367,12 @@ it.effect.skipIf(skipHelixIntegration)(
           type: 'document',
         }),
       ).toEqual(differentSource)
-      for (const item of [otherDocument, person, differentSource]) {
+      for (const item of [
+        otherDocument,
+        person,
+        differentSource,
+        legacyDriveFile,
+      ]) {
         expect(
           yield* brain.readNoteByCanonicalKey({
             tenantId: tenantId,

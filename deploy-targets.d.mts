@@ -29,6 +29,8 @@ export interface DeploymentTarget {
   readonly githubRepoImportWorkflowName: string
   readonly calendarSyncWorkflowId: string
   readonly calendarSyncWorkflowName: string
+  readonly connectorSyncWorkflowId: string
+  readonly connectorSyncWorkflowName: string
   readonly sandboxId: string
   readonly sandboxName: string
   readonly aiGatewayId: string

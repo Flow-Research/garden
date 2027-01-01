@@ -26,6 +26,12 @@ vi.mock('@/lib/server/executor-engine/connection-mirror', () => ({
     Effect.succeed(Option.some({ connectorId: undefined, mirroredAt: 1 })),
 }))
 vi.mock('@/lib/server/meeting-source/schedule', () => ({ startCalendarSync }))
+vi.mock('@/lib/server/connector-sync/schedule', () => ({
+  startConnectorSync: vi.fn(async () => Result.ok()),
+}))
+vi.mock('@/lib/server/connector-sync/drive-adapter', () => ({
+  GOOGLE_DRIVE_CONNECTOR: 'google_drive',
+}))
 vi.mock('@/lib/server/capability-sync', () => ({ syncCapabilities: vi.fn() }))
 
 const settle = () =>

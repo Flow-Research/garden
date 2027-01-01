@@ -16,6 +16,7 @@ const harness = vi.hoisted(() => ({
   reconcile: vi.fn(),
   modelHealthCheck: vi.fn(),
   calendarSync: vi.fn(),
+  connectorSync: vi.fn(),
   meetingExpiry: vi.fn(),
 }))
 
@@ -43,10 +44,17 @@ vi.mock('@garden/agent-runtime', () => ({
 vi.mock('./calendar-sync-workflow', () => ({
   CalendarSyncWorkflow: class {},
 }))
+vi.mock('./connector-sync-workflow', () => ({
+  ConnectorSyncWorkflow: class {},
+}))
 vi.mock('@/lib/server/meeting-source/schedule', async (importOriginal) => ({
   ...(await importOriginal<typeof CalendarSchedule>()),
   scheduleCalendarSyncs: harness.calendarSync,
   scheduleMeetingAccessExpiry: harness.meetingExpiry,
+}))
+vi.mock('@/lib/server/connector-sync/schedule', () => ({
+  CONNECTOR_SYNC_CRON: '0 * * * *',
+  scheduleConnectorSyncs: harness.connectorSync,
 }))
 vi.mock('./decide-analysis-workflow', () => ({
   DecideAnalysisWorkflow: class {},
@@ -469,6 +477,9 @@ describe('scheduled', () => {
       report: { status: 'healthy' },
       alert: 'not_needed',
     })
+    harness.calendarSync.mockResolvedValue(undefined)
+    harness.connectorSync.mockResolvedValue(undefined)
+    harness.meetingExpiry.mockResolvedValue(undefined)
   })
 
   it('runs only the reconciler on its cron', async () => {
@@ -493,6 +504,17 @@ describe('scheduled', () => {
       expect.anything(),
       scheduledTime,
     )
+    expect(harness.connectorSync).not.toHaveBeenCalled()
+  })
+
+  it('does not start connector sync from the Calendar cron', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    harness.calendarSync.mockRejectedValue(new Error('calendar'))
+
+    await fire(CALENDAR_SYNC_CRON)
+
+    expect(harness.connectorSync).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalled()
     expect(harness.reconcile).not.toHaveBeenCalled()
     expect(harness.modelHealthCheck).not.toHaveBeenCalled()
   })
@@ -511,10 +533,27 @@ describe('scheduled', () => {
     )
   })
 
-  it('runs only access expiry on its independent hourly cron', async () => {
+  it('runs access expiry and connector sync on the hourly cron', async () => {
     await fire('0 * * * *')
     expect(harness.meetingExpiry).toHaveBeenCalledOnce()
+    expect(harness.connectorSync).toHaveBeenCalledWith(
+      expect.anything(),
+      scheduledTime,
+    )
     expect(harness.calendarSync).not.toHaveBeenCalled()
+  })
+
+  it('still runs connector sync when hourly access expiry fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    harness.meetingExpiry.mockRejectedValue(new Error('expiry'))
+
+    await fire('0 * * * *')
+
+    expect(harness.connectorSync).toHaveBeenCalledWith(
+      expect.anything(),
+      scheduledTime,
+    )
+    expect(error).toHaveBeenCalled()
   })
 
   it('logs an unknown cron without running a job', async () => {

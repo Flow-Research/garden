@@ -13,12 +13,16 @@ import {
   WorkspaceRealtimeDO,
 } from '@garden/agent-runtime'
 import { CalendarSyncWorkflow } from './calendar-sync-workflow'
+import { ConnectorSyncWorkflow } from './connector-sync-workflow'
 import {
   CALENDAR_SYNC_CRON,
-  MEETING_ACCESS_EXPIRY_CRON,
   scheduleCalendarSyncs,
   scheduleMeetingAccessExpiry,
 } from '@/lib/server/meeting-source/schedule'
+import {
+  CONNECTOR_SYNC_CRON,
+  scheduleConnectorSyncs,
+} from '@/lib/server/connector-sync/schedule'
 import { DecideAnalysisWorkflow } from './decide-analysis-workflow'
 import { GitHubRepoImportWorkflow } from './github-repo-import-workflow'
 import { proxyToSandbox, Sandbox } from '@cloudflare/sandbox'
@@ -86,6 +90,7 @@ export { RunWorkflow }
 export { Sandbox }
 export { WorkspaceRealtimeDO }
 export { CalendarSyncWorkflow }
+export { ConnectorSyncWorkflow }
 export { DecideAnalysisWorkflow }
 export { GitHubRepoImportWorkflow }
 export { ExecutorMcpExecutionOwnerDirectory, ExecutorMcpSession }
@@ -391,8 +396,40 @@ const scheduledJobs: Record<
       })
     }
   },
-  [CALENDAR_SYNC_CRON]: scheduleCalendarSyncs,
-  [MEETING_ACCESS_EXPIRY_CRON]: scheduleMeetingAccessExpiry,
+  [CALENDAR_SYNC_CRON]: async (env, scheduledTime) => {
+    const calendar = await Result.tryPromise({
+      try: () => scheduleCalendarSyncs(env, scheduledTime),
+      catch: (cause) => cause,
+    })
+    if (calendar.isErr()) {
+      webLogger.error('calendar_sync.schedule_failed', {
+        ...errorFields(calendar.error),
+      })
+      throw calendar.error
+    }
+  },
+  [CONNECTOR_SYNC_CRON]: async (env, scheduledTime) => {
+    const expiry = await Result.tryPromise({
+      try: () => scheduleMeetingAccessExpiry(env),
+      catch: (cause) => cause,
+    })
+    const connector = await Result.tryPromise({
+      try: () => scheduleConnectorSyncs(env, scheduledTime),
+      catch: (cause) => cause,
+    })
+    if (expiry.isErr()) {
+      webLogger.error('meeting_access.expiry_failed', {
+        ...errorFields(expiry.error),
+      })
+    }
+    if (connector.isErr()) {
+      webLogger.error('connector_sync.schedule_failed', {
+        ...errorFields(connector.error),
+      })
+    }
+    if (expiry.isErr()) throw expiry.error
+    if (connector.isErr()) throw connector.error
+  },
   [MODEL_HEALTH_CHECK_CRON]: async (env) => {
     await runModelHealthCheck(env)
   },
