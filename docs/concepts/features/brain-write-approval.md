@@ -3,7 +3,7 @@ title: Human approval for Brain write-back
 description: How Garden reviews, edits, and publishes decisions proposed by agent runs.
 status: current
 owner: '@KolarDev'
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-26
 ---
 
 ## What the feature does
@@ -45,13 +45,14 @@ Out of scope:
 
 ## What the user sees
 
-1. An eligible reviewer sees a decision card in the Inbox with a plain title and its publish state: `Waiting`, `Saving`, or `Couldn't save`. The list, Home activity, and unread count use Postgres and do not read Helix. Decision text, source Meeting details, supporting passages, and link labels are not stored in or returned with the card.
+1. An eligible reviewer sees a decision card under **Decisions to check** in the Inbox's **Needs you** tab, with its publish state: `Waiting`, `Saving`, or `Couldn't save`. Decision text and Meeting titles are not stored in the card. When the list loads, `GET /api/brain/proposals/summaries` reads the decision text and its Meeting title with the review screen's own checks: the same reviewer filter (`reviewableDecisionProposals`) and the same source read (`readProposalSource`). The row then shows the decision first and "From <meeting>" below it. A decision that fails either check, or a failed read, keeps the plain title "Review a decision from a meeting". Supporting passages and link labels are never returned to the list.
 2. Opening the card loads its private review from `GET /api/brain/proposals/$id`. Garden checks workspace membership, reviewer assignment, source access, and the live notes revision before it returns decision text, Meeting details, supporting passage, and link labels. A stale or unavailable source returns no review content. If the decision resembles one reviewed before the notes were edited, the open card says whether that one was declined, approved without a confirmed save, or approved and saved. The line is hidden while the decision is saving and after a failed publish. It does not show the earlier text or reviewer, and the Inbox list carries no label.
 3. The reviewer approves or rejects the complete edited version. Only the assigned reviewer can take either action, and each action carries the `review_version` shown by the detail read.
 4. After approval, the review shows an `Approved` badge with the reviewer’s name and local approval time. When the reviewer has no display name, it reads “Approved by you” and still shows the time. These details stay visible during retries. The card shows `Saving` while Garden publishes the Brain item and links.
 5. If a linked person or project was deleted, Garden archives the old card and creates a draft for the same reviewer. It clears only deleted links. The original text, links, reviewer and approval time stay in the history. The draft needs fresh approval before it can publish.
 6. A failed publish shows `Couldn't save` and offers retry for the same approved version. Active Decision cards cannot be archived by a single-item or bulk archive, and a refresh restores one archived by an older client. Successful publication archives the card. If the source revision changes first, the superseded decision leaves the Inbox.
 7. If no eligible reviewer exists, the proposal remains unpublished and does not become an actionable Inbox item.
+8. A published Decision is found by its meeting as well as by its own words. When `brain_search` returns a Meeting, or a notes Document linked to one by `HAS_NOTES`, the result adds `linkedDecisions`: the Decisions linked to that Meeting by `DECIDED_IN`, each with the Meeting's current title and date. Every item on the way, including the Meeting, passes the reader's access check, and a hidden Meeting is not followed. The direct hits are unchanged. Linked Decisions come in a separate list, capped at 8 and taken from the top 4 Meetings or notes, and a failed lookup is logged and leaves the hits as they were. The lookup lives in `packages/agent-runtime/src/agent-tools/linked-decisions.ts`.
 
 ## Where it lives
 
