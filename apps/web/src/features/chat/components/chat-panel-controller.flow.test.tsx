@@ -78,7 +78,9 @@ vi.mock('@/features/settings/components/use-debug-stream', () => ({
   usePrefetchDebugStream: () => {},
 }))
 vi.mock('@/features/issues/components/issue-mention-card', () => ({
-  IssueMentionCard: () => null,
+  IssueMentionCard: ({ issueId }: { issueId: string }) => (
+    <span>Issue pill {issueId}</span>
+  ),
 }))
 
 function session(overrides: Partial<AgentChatSession> = {}): AgentChatSession {
@@ -211,6 +213,33 @@ describe('ConnectedChatPanelInteraction document upload failure', () => {
       lastMessage: '',
       persist: true,
     })
+  })
+})
+
+describe('ConnectedChatPanelInteraction linked issue', () => {
+  it('shows the issue pill when the owner can see the issue', () => {
+    renderController(runtime(), {
+      activeSession: session({
+        primary_issue_id: 'issue-1',
+        primaryIssue: {
+          id: 'issue-1',
+          identifier: 'GAR-1',
+          title: 'Fix login',
+          status: 'todo',
+        },
+      }),
+    })
+    expect(screen.getByText('Issue pill issue-1')).toBeInTheDocument()
+  })
+
+  it('shows no pill when the linked issue is hidden from the owner', () => {
+    renderController(runtime(), {
+      activeSession: session({
+        primary_issue_id: 'issue-1',
+        primaryIssue: null,
+      }),
+    })
+    expect(screen.queryByText(/Issue pill/)).not.toBeInTheDocument()
   })
 })
 
