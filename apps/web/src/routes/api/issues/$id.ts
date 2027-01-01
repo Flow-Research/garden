@@ -136,7 +136,8 @@ export const Route = createFileRoute('/api/issues/$id')({
           if (Object.prototype.hasOwnProperty.call(body, 'assignee_id')) {
             if (
               body.assignee_type === 'agent' ||
-              body.assignee_id !== session.user.id
+              // Session IDs are lowercase, but clients may send either case.
+              body.assignee_id?.toLowerCase() !== session.user.id
             ) {
               return teamError(
                 403,
