@@ -8,7 +8,7 @@ import {
 import { Result } from 'better-result'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import { inboxKeys } from '@/lib/inbox/queries'
+import { refreshInboxAndCount } from '@/lib/inbox/queries'
 import { brainFileKeys, brainFolderKeys } from '@/features/brain/queries'
 import { issueKeys, CLOSED_PAGE_SIZE } from './queries'
 import { useWorkspaceId } from '@garden/app-state/hooks'
@@ -734,10 +734,7 @@ export function useIssueActionInvalidation(issueId: string | null) {
   const queryClient = useQueryClient()
   const wsId = useWorkspaceId()
   return useCallback(() => {
-    void queryClient.invalidateQueries({
-      queryKey: inboxKeys.list(wsId),
-      exact: true,
-    })
+    void refreshInboxAndCount(queryClient, wsId)
     void queryClient.invalidateQueries({
       queryKey: issueKeys.list(wsId),
       exact: true,

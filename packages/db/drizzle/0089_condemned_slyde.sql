@@ -34,10 +34,15 @@ CREATE TABLE "connector_sync_run" (
 	"status" text DEFAULT 'idle' NOT NULL,
 	"last_synced_at" timestamp with time zone,
 	"last_error" text,
+	"last_copied" integer DEFAULT 0 NOT NULL,
+	"last_skipped" integer DEFAULT 0 NOT NULL,
+	"last_deleted" integer DEFAULT 0 NOT NULL,
+	"last_failed" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "connector_sync_run_workspace_id_user_id_connector_pk" PRIMARY KEY("workspace_id","user_id","connector"),
-	CONSTRAINT "connector_sync_run_status_check" CHECK ("connector_sync_run"."status" in ('idle', 'syncing', 'failed', 'needs_reconnect'))
+	CONSTRAINT "connector_sync_run_status_check" CHECK ("connector_sync_run"."status" in ('idle', 'syncing', 'failed', 'needs_reconnect')),
+	CONSTRAINT "connector_sync_run_counts_check" CHECK ("connector_sync_run"."last_copied" >= 0 and "connector_sync_run"."last_skipped" >= 0 and "connector_sync_run"."last_deleted" >= 0 and "connector_sync_run"."last_failed" >= 0)
 );
 --> statement-breakpoint
 ALTER TABLE "connector_sync_choice" ADD CONSTRAINT "connector_sync_choice_workspace_id_organization_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint

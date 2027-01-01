@@ -1,6 +1,6 @@
 {
-  "id": "4e42a51b-6def-41b9-a258-a6b29307fb31",
-  "prevId": "31407ee6-13a6-499f-a4c4-a57c836a1c3a",
+  "id": "35bae67e-1e9d-401b-9378-7cd37b6695b2",
+  "prevId": "aa94f1e5-19b6-469e-b364-c79f14b452c9",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3395,6 +3395,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "proposal_type": {
+          "name": "proposal_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'knowledge'"
+        },
         "confidence": {
           "name": "confidence",
           "type": "double precision",
@@ -3412,6 +3419,50 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": false
+        },
+        "source_meeting_item_id": {
+          "name": "source_meeting_item_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "supporting_passage": {
+          "name": "supporting_passage",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "links": {
+          "name": "links",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "assigned_reviewer_id": {
+          "name": "assigned_reviewer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "review_version": {
+          "name": "review_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "approved_version": {
+          "name": "approved_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "publish_status": {
+          "name": "publish_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'not_required'"
         },
         "status": {
           "name": "status",
@@ -3519,6 +3570,19 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
+        "brain_write_proposal_assigned_reviewer_id_user_id_fk": {
+          "name": "brain_write_proposal_assigned_reviewer_id_user_id_fk",
+          "tableFrom": "brain_write_proposal",
+          "tableTo": "user",
+          "columnsFrom": [
+            "assigned_reviewer_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "brain_write_proposal_decided_by_user_id_fk": {
           "name": "brain_write_proposal_decided_by_user_id_fk",
           "tableFrom": "brain_write_proposal",
@@ -3544,6 +3608,18 @@
         "brain_write_proposal_confidence_check": {
           "name": "brain_write_proposal_confidence_check",
           "value": "\"brain_write_proposal\".\"confidence\" >= 0 and \"brain_write_proposal\".\"confidence\" <= 1"
+        },
+        "brain_write_proposal_type_check": {
+          "name": "brain_write_proposal_type_check",
+          "value": "\"brain_write_proposal\".\"proposal_type\" in ('knowledge', 'decision')"
+        },
+        "brain_write_proposal_publish_status_check": {
+          "name": "brain_write_proposal_publish_status_check",
+          "value": "\"brain_write_proposal\".\"publish_status\" in ('not_required', 'pending', 'published', 'failed')"
+        },
+        "brain_write_proposal_review_version_check": {
+          "name": "brain_write_proposal_review_version_check",
+          "value": "\"brain_write_proposal\".\"review_version\" >= 0 and (\"brain_write_proposal\".\"approved_version\" is null or \"brain_write_proposal\".\"approved_version\" >= 0)"
         }
       },
       "isRLSEnabled": false
@@ -9569,244 +9645,71 @@
       },
       "isRLSEnabled": false
     },
-    "public.connector_sync_choice": {
-      "name": "connector_sync_choice",
+    "public.brain_publish_job": {
+      "name": "brain_publish_job",
       "schema": "",
       "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
         "workspace_id": {
           "name": "workspace_id",
           "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
-        "user_id": {
-          "name": "user_id",
+        "proposal_id": {
+          "name": "proposal_id",
           "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
-        "connector": {
-          "name": "connector",
+        "operation_key": {
+          "name": "operation_key",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "source_id": {
-          "name": "source_id",
-          "type": "text",
+        "approved_version": {
+          "name": "approved_version",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "connector_sync_choice_workspace_id_organization_id_fk": {
-          "name": "connector_sync_choice_workspace_id_organization_id_fk",
-          "tableFrom": "connector_sync_choice",
-          "tableTo": "organization",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "connector_sync_choice_user_id_user_id_fk": {
-          "name": "connector_sync_choice_user_id_user_id_fk",
-          "tableFrom": "connector_sync_choice",
-          "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "connector_sync_choice_workspace_id_user_id_connector_source_id_pk": {
-          "name": "connector_sync_choice_workspace_id_user_id_connector_source_id_pk",
-          "columns": [
-            "workspace_id",
-            "user_id",
-            "connector",
-            "source_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.connector_sync_item": {
-      "name": "connector_sync_item",
-      "schema": "",
-      "columns": {
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "connector": {
-          "name": "connector",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "item_id": {
-          "name": "item_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "version": {
-          "name": "version",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "brain_key": {
-          "name": "brain_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "connector_sync_item_workspace_id_organization_id_fk": {
-          "name": "connector_sync_item_workspace_id_organization_id_fk",
-          "tableFrom": "connector_sync_item",
-          "tableTo": "organization",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "connector_sync_item_user_id_user_id_fk": {
-          "name": "connector_sync_item_user_id_user_id_fk",
-          "tableFrom": "connector_sync_item",
-          "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "connector_sync_item_workspace_id_user_id_connector_item_id_pk": {
-          "name": "connector_sync_item_workspace_id_user_id_connector_item_id_pk",
-          "columns": [
-            "workspace_id",
-            "user_id",
-            "connector",
-            "item_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.connector_sync_run": {
-      "name": "connector_sync_run",
-      "schema": "",
-      "columns": {
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "connector": {
-          "name": "connector",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "cursor": {
-          "name": "cursor",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "run_id": {
-          "name": "run_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         },
         "status": {
           "name": "status",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "default": "'idle'"
+          "default": "'pending'"
         },
-        "last_synced_at": {
-          "name": "last_synced_at",
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "lease_until": {
+          "name": "lease_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_token": {
+          "name": "lease_token",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },
@@ -9816,34 +9719,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "last_copied": {
-          "name": "last_copied",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "last_skipped": {
-          "name": "last_skipped",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "last_deleted": {
-          "name": "last_deleted",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "last_failed": {
-          "name": "last_failed",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -9851,19 +9726,70 @@
           "notNull": true,
           "default": "now()"
         },
-        "updated_at": {
-          "name": "updated_at",
+        "completed_at": {
+          "name": "completed_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
+          "notNull": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "brain_publish_job_proposal_unique": {
+          "name": "brain_publish_job_proposal_unique",
+          "columns": [
+            {
+              "expression": "proposal_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "brain_publish_job_operation_unique": {
+          "name": "brain_publish_job_operation_unique",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "operation_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "brain_publish_job_due_idx": {
+          "name": "brain_publish_job_due_idx",
+          "columns": [
+            {
+              "expression": "next_attempt_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
-        "connector_sync_run_workspace_id_organization_id_fk": {
-          "name": "connector_sync_run_workspace_id_organization_id_fk",
-          "tableFrom": "connector_sync_run",
+        "brain_publish_job_workspace_id_organization_id_fk": {
+          "name": "brain_publish_job_workspace_id_organization_id_fk",
+          "tableFrom": "brain_publish_job",
           "tableTo": "organization",
           "columnsFrom": [
             "workspace_id"
@@ -9871,43 +9797,38 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
+          "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "connector_sync_run_user_id_user_id_fk": {
-          "name": "connector_sync_run_user_id_user_id_fk",
-          "tableFrom": "connector_sync_run",
-          "tableTo": "user",
+        "brain_publish_job_proposal_id_brain_write_proposal_id_fk": {
+          "name": "brain_publish_job_proposal_id_brain_write_proposal_id_fk",
+          "tableFrom": "brain_publish_job",
+          "tableTo": "brain_write_proposal",
           "columnsFrom": [
-            "user_id"
+            "proposal_id"
           ],
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
+          "onDelete": "no action",
           "onUpdate": "no action"
         }
       },
-      "compositePrimaryKeys": {
-        "connector_sync_run_workspace_id_user_id_connector_pk": {
-          "name": "connector_sync_run_workspace_id_user_id_connector_pk",
-          "columns": [
-            "workspace_id",
-            "user_id",
-            "connector"
-          ]
-        }
-      },
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "connector_sync_run_status_check": {
-          "name": "connector_sync_run_status_check",
-          "value": "\"connector_sync_run\".\"status\" in ('idle', 'syncing', 'failed', 'needs_reconnect')"
+        "brain_publish_job_status_check": {
+          "name": "brain_publish_job_status_check",
+          "value": "\"brain_publish_job\".\"status\" in ('pending', 'published', 'failed')"
         },
-        "connector_sync_run_counts_check": {
-          "name": "connector_sync_run_counts_check",
-          "value": "\"connector_sync_run\".\"last_copied\" >= 0 and \"connector_sync_run\".\"last_skipped\" >= 0 and \"connector_sync_run\".\"last_deleted\" >= 0 and \"connector_sync_run\".\"last_failed\" >= 0"
+        "brain_publish_job_version_check": {
+          "name": "brain_publish_job_version_check",
+          "value": "\"brain_publish_job\".\"approved_version\" >= 0"
+        },
+        "brain_publish_job_attempts_check": {
+          "name": "brain_publish_job_attempts_check",
+          "value": "\"brain_publish_job\".\"attempts\" >= 0"
         }
       },
       "isRLSEnabled": false

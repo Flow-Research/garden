@@ -80,6 +80,10 @@ export async function countPostgres(db: ResetDatabase) {
       schema.brainWriteProposal,
       inArray(schema.brainWriteProposal.workspaceId, ids),
     ),
+    brain_publish_job: await db.$count(
+      schema.brainPublishJob,
+      inArray(schema.brainPublishJob.workspaceId, ids),
+    ),
     document_version: await db.$count(
       schema.documentVersion,
       inArray(schema.documentVersion.documentId, documentIds(db)),
@@ -149,6 +153,9 @@ export async function wipePostgres(tx: ResetTransaction) {
   await tx
     .delete(schema.brainRetrieval)
     .where(inArray(schema.brainRetrieval.workspaceId, ids))
+  await tx
+    .delete(schema.brainPublishJob)
+    .where(inArray(schema.brainPublishJob.workspaceId, ids))
   await tx
     .delete(schema.brainWriteProposal)
     .where(inArray(schema.brainWriteProposal.workspaceId, ids))

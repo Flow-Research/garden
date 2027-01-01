@@ -1,14 +1,17 @@
 import { spawn } from 'node:child_process'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Result } from 'better-result'
 import {
+  checkNightlyBudget,
   nightlyBudgetSchema,
   nightlyEnvironmentSchema,
+  readNightlyPlan,
   STEP_MARGIN_MS,
 } from '../src/promptfoo/nightly-config.ts'
+import { renderNightlySummary } from '../src/promptfoo/nightly-summary.ts'
 import { signIn, signOut } from '../src/runner/sign-in.ts'
 
 function runPromptfoo(
@@ -52,6 +55,24 @@ function runPromptfoo(
   })
 }
 
+/** Prints the trial counts and adds them to the GitHub run page. */
+async function writeSummary(runDir: string) {
+  const report = await Result.tryPromise({
+    try: async (): Promise<unknown> =>
+      JSON.parse(await readFile(resolve(runDir, 'promptfoo.json'), 'utf8')),
+    catch: () => 'Promptfoo did not write a readable report.',
+  })
+  const summary = report.andThen(renderNightlySummary)
+  if (summary.isErr()) return summary
+  process.stdout.write(summary.value + '\n')
+  const page = process.env.GITHUB_STEP_SUMMARY
+  if (!page) return Result.ok()
+  return Result.tryPromise({
+    try: () => appendFile(page, summary.value),
+    catch: () => 'The GitHub run summary could not be written.',
+  })
+}
+
 async function main() {
   const budget = nightlyBudgetSchema.safeParse(process.env)
   const env = nightlyEnvironmentSchema.safeParse(process.env)
@@ -59,6 +80,20 @@ async function main() {
     process.stderr.write(
       'Nightly eval target, credentials, or deadline configuration was refused.\n',
     )
+    return 2
+  }
+  const fits = (
+    await readNightlyPlan({
+      workflowPath: fileURLToPath(
+        new URL('../../../.github/workflows/evals.yml', import.meta.url),
+      ),
+      promptfooConfigPath: fileURLToPath(
+        new URL('../promptfooconfig.yaml', import.meta.url),
+      ),
+    })
+  ).andThen((plan) => checkNightlyBudget(plan, budget.data))
+  if (fits.isErr()) {
+    process.stderr.write(fits.error + '\n')
     return 2
   }
   const runDir = fileURLToPath(
@@ -97,6 +132,9 @@ async function main() {
       runKey,
     ),
   )
+  // The summary only repeats the report, so a problem here is not a verdict.
+  const summary = await writeSummary(runDir)
+  if (summary.isErr()) process.stderr.write(summary.error + '\n')
   const logout = await signOut({
     baseUrl,
     cookie: login.value,

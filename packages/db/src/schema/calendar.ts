@@ -5,6 +5,7 @@ import {
   check,
   index,
   integer,
+  jsonb,
   pgTable,
   primaryKey,
   text,
@@ -14,6 +15,7 @@ import {
 } from 'drizzle-orm/pg-core'
 import { user } from './users.js'
 import { organization } from './workspaces.js'
+import { meetingExtractionSchema } from '../validation/meeting-extraction.js'
 
 const calendarSyncStatuses = [
   'idle',
@@ -209,5 +211,42 @@ export const meetingApproval = pgTable(
     uniqueIndex('meeting_approval_pending_idx')
       .on(table.workspaceId, table.fileId)
       .where(sql`${table.status} = 'pending'`),
+  ],
+)
+
+export const meetingExtraction = pgTable(
+  'meeting_extraction',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    fileId: text('file_id').notNull(),
+    contentHash: text('content_hash').notNull(),
+    state: text('state', {
+      enum: ['queued', 'resubmit', 'submitted', 'failed', 'refused'],
+    })
+      .notNull()
+      .default('queued'),
+    attempts: integer('attempts').notNull().default(0),
+    failureReason: text('failure_reason'),
+    findings:
+      jsonb('findings').$type<
+        import('zod').infer<typeof meetingExtractionSchema>
+      >(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('meeting_extraction_version_unique').on(
+      table.workspaceId,
+      table.fileId,
+      table.contentHash,
+    ),
+    index('meeting_extraction_state_idx').on(table.state, table.createdAt),
   ],
 )

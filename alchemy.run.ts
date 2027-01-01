@@ -20,7 +20,10 @@ import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Output from 'alchemy/Output'
 import * as Redacted from 'effect/Redacted'
-import { optionalCredentialPairIsConfigured } from './deploy-env.mjs'
+import {
+  optionalCredentialPairIsConfigured,
+  validateOptionalDiscordCredentials,
+} from './deploy-env.mjs'
 import { deploymentTargetFromEnv } from './deploy-targets.mjs'
 
 const rootEnvPath = fileURLToPath(new URL('./.env', import.meta.url))
@@ -39,6 +42,7 @@ if (!process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CF_ACCOUNT_ID) {
 }
 
 const deployTarget = deploymentTargetFromEnv()
+validateOptionalDiscordCredentials(process.env)
 const SANDBOX_IMAGE = 'docker.io/cloudflare/sandbox:0.12.4-python'
 
 const files = Cloudflare.R2.Bucket(deployTarget.filesId, {
@@ -182,6 +186,11 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     date: '2026-04-18',
     flags: ['nodejs_compat'],
   },
+  // A Workflow instance shares one subrequest budget, 10,000 by default.
+  // A member's first Calendar sync writes hundreds of Meetings, each with
+  // several Brain and database calls. 10 million is Cloudflare's maximum.
+  // https://developers.cloudflare.com/workflows/reference/limits/
+  limits: { subrequests: 10_000_000 },
   observability: {
     enabled: true,
     headSamplingRate: 1,
@@ -277,6 +286,7 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       'GITHUB_APP_ID',
       'GITHUB_APP_SLUG',
       'SLACK_CLIENT_ID',
+      'DISCORD_CLIENT_ID',
       'GARDEN_ALERT_EMAIL',
     ]),
     GOOGLE_CLIENT_SECRET: Config.redacted('GOOGLE_CLIENT_SECRET'),
@@ -285,6 +295,8 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
       'GITHUB_APP_PRIVATE_KEY',
       'GITHUB_WEBHOOK_SECRET',
       'SLACK_CLIENT_SECRET',
+      'DISCORD_CLIENT_SECRET',
+      'DISCORD_BOT_TOKEN',
     ]),
   },
 })

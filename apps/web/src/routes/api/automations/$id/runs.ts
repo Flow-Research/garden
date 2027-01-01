@@ -1,4 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
+import { automationRunListSchema } from '@/lib/api/automations-contract'
 import { appEnv } from '@/lib/server/env'
 import {
   automationErr,
@@ -47,6 +48,7 @@ export const Route = createFileRoute('/api/automations/$id/runs')({
         if (runsResult.isErr()) return automationErr(runsResult.error)
 
         return automationOk(
+          automationRunListSchema,
           runsResult.value.map((run) =>
             toAutomationRun(run, { debug: searchResult.value.debug }),
           ),

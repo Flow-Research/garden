@@ -155,6 +155,8 @@ export async function runChatTask(input: {
         documentContext,
         signal: input.config.signal,
         deadlineAt,
+        // The issue runner gives its cancel the same one poll interval.
+        cancelConfirmMs: configuration.pollIntervalMs,
         threadId: thread.id,
       }),
     )

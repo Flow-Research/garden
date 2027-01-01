@@ -82,6 +82,12 @@ export const taskDefinitionSchema = z
     title: z.string().min(1),
     prompt: z.string().min(1),
     input: z.json(),
+    /**
+     * The time limit for one trial, without its reset. Set it from measured
+     * trials. A task without one gets the suite's limit, which is also the
+     * most that any task can have.
+     */
+    deadlineMs: evalConfigurationSchema.shape.deadlineMs.optional(),
     capabilities: z
       .object({
         connectors: z.array(z.string().min(1)),

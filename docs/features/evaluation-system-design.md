@@ -235,8 +235,9 @@ budget. A live run at the deadline is invalid. The runner requests cancellation
 through the public API and keeps the run ID for follow-up. The invalid report
 names the run's last status at the deadline and, when Garden does not confirm
 that the run stopped, its last status after the cancel request. The cancellation
-request for an issue uses one poll interval. If the chat turn does not end
-cleanly, the report identifies the thread for follow-up.
+request for an issue uses one poll interval. After a chat cancel, the runner
+waits one poll interval for Garden to end the turn. If it does not, the report
+identifies the thread for follow-up.
 
 The first evidence adapter stores the run ID, issue ID, workspace ID, status,
 timestamps, and safe usage fields. Garden returns events and work products
@@ -628,13 +629,19 @@ version. Task authors must increase the task version when they change a task.
 An eval needs limits so a broken run cannot consume unbounded resources. It
 must not invent one global timeout for every task.
 
-The Phase 2 runner uses a configured trial deadline and poll interval. The
-task schema does not yet declare per-task limits. Add per-task limits before
-the task bank grows. Each limit must name its source, such as a platform limit,
-an observed provider cadence, or an accepted product service-level objective.
-The runner can then enforce limits for:
+A task can set `deadlineMs`, its limit on elapsed time for one trial without
+the reset. A task that does not set it gets the suite's limit,
+`GARDEN_EVAL_DEADLINE_MS`, which is also the most that any task can have. Each
+limit must name its source, such as measured trials, a platform limit, an
+observed provider cadence, or an accepted product service-level objective.
 
-- elapsed time;
+No limit covers the whole run. Before it signs in, the nightly runner checks
+that every trial at its full Promptfoo step cap fits inside the job's
+`timeout-minutes` after the measured setup, so Promptfoo always ends on its own
+and writes its report.
+
+The runner does not yet enforce limits for:
+
 - model turns;
 - tool calls;
 - tokens; and
@@ -664,7 +671,11 @@ away from the product.
 
 ## Reliability measures
 
-Run important tasks more than once because model behavior can vary.
+Run important tasks more than once because model behavior can vary. Set
+`options.repeat` on the task in `packages/evals/promptfooconfig.yaml`. Repeat
+only tasks whose verdict depends on what the model writes or chooses. Every
+trial must pass for the run to pass, which is `pass^k` below. The nightly
+summary shows how many trials of each task passed.
 
 | Measure                    | Meaning                                                | Use in Garden                                                   |
 | -------------------------- | ------------------------------------------------------ | --------------------------------------------------------------- |

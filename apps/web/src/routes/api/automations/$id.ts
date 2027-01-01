@@ -1,6 +1,11 @@
 import { eq } from 'drizzle-orm'
 import { Result } from 'better-result'
 import { createFileRoute } from '@tanstack/react-router'
+import { RUN_TOKEN_BUDGET } from '@garden/agent-runtime/src/run-token-budget'
+import {
+  automationDetailResponseSchema,
+  automationSchema,
+} from '@/lib/api/automations-contract'
 import { requireAppRequestContext } from '@/lib/server/context'
 import {
   isProjectReferenceError,
@@ -67,10 +72,11 @@ export const Route = createFileRoute('/api/automations/$id')({
         })
         if (runsResult.isErr()) return automationErr(runsResult.error)
 
-        return automationOk({
+        return automationOk(automationDetailResponseSchema, {
           automation: toAutomation(automation),
           triggers: triggersResult.value.map(toAutomationTrigger),
           runs: runsResult.value.map((run) => toAutomationRun(run)),
+          run_token_budget: RUN_TOKEN_BUDGET,
         })
       },
       PATCH: async ({ context, request, params }) => {
@@ -217,7 +223,7 @@ export const Route = createFileRoute('/api/automations/$id')({
         if (writeResult.isErr()) return automationErr(writeResult.error)
         if (!writeResult.value) return notFound('Automation not found')
 
-        return automationOk(toAutomation(writeResult.value))
+        return automationOk(automationSchema, toAutomation(writeResult.value))
       },
       DELETE: async ({ context, params }) => {
         const appContext = requireAppRequestContext(context)
@@ -253,7 +259,7 @@ export const Route = createFileRoute('/api/automations/$id')({
         if (writeResult.isErr()) return automationErr(writeResult.error)
         if (!writeResult.value) return notFound('Automation not found')
 
-        return automationOk(toAutomation(writeResult.value))
+        return automationOk(automationSchema, toAutomation(writeResult.value))
       },
     },
   },

@@ -9,6 +9,11 @@ const mocks = vi.hoisted(() => ({
   requireWorkspaceMember: vi.fn(),
   logBrainSyncDrainFailure: vi.fn(),
   runBrainSyncDrain: vi.fn(),
+  runBrainPublishDrain: vi.fn(),
+}))
+
+vi.mock('@/lib/server/brain-publish/run', () => ({
+  runBrainPublishDrain: mocks.runBrainPublishDrain,
 }))
 
 vi.mock('@/lib/server/workspace-permissions', () => ({
@@ -52,6 +57,9 @@ const summary = { batches: 1, claimed: 3, done: 3, retried: 0, skipped: 0 }
 describe('POST /api/workspaces/:id/brain-sync/drain', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.runBrainPublishDrain.mockResolvedValue(
+      Result.ok({ claimed: 0, published: 0 }),
+    )
     mocks.requireWorkspaceMember.mockResolvedValue({
       membership: { organizationId: workspaceId, role: 'owner' },
     })
@@ -64,6 +72,7 @@ describe('POST /api/workspaces/:id/brain-sync/drain', () => {
       const response = await drain(target)
       expect(response.status).toBe(404)
       expect(mocks.requireWorkspaceMember).not.toHaveBeenCalled()
+      expect(mocks.runBrainPublishDrain).not.toHaveBeenCalled()
       expect(mocks.runBrainSyncDrain).not.toHaveBeenCalled()
     },
   )
@@ -77,6 +86,10 @@ describe('POST /api/workspaces/:id/brain-sync/drain', () => {
       expect(response.status).toBe(200)
       await expect(response.json()).resolves.toEqual(summary)
     }
+    expect(mocks.runBrainPublishDrain).toHaveBeenCalledWith(
+      expect.anything(),
+      workspaceId,
+    )
     expect(mocks.runBrainSyncDrain).toHaveBeenCalledWith(expect.anything(), {
       workspaceId,
       budgetMs: 0,
@@ -93,6 +106,7 @@ describe('POST /api/workspaces/:id/brain-sync/drain', () => {
       new Response(null, { status: 403 }),
     )
     expect((await drain('eval')).status).toBe(403)
+    expect(mocks.runBrainPublishDrain).not.toHaveBeenCalled()
     expect(mocks.runBrainSyncDrain).not.toHaveBeenCalled()
   })
 

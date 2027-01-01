@@ -17,6 +17,7 @@ file when a shipped user path needs repeatable proof.
 | [Google Calendar meeting source](./meeting-source.md) | Sync a Meeting, check attendee access, request sharing, review notes in Inbox, and verify sharing, edits and revocation | Browser proof pending local Google OAuth credentials |
 | [Drive folder choice](./drive-sync.md) | Connect personal Drive, choose folders in Manage, reload, and clear the choice on disconnect | Unit tests pass; live Google proof pending |
 | [Connector sync](./connector-sync.md) | Save a Drive folder choice, copy Google Docs and Word `.docx` files into private Brain Documents, skip unchanged files, delete on disconnect | Core unit tests; live Google proof pending |
+| [C11 human approval for Brain write-back](./brain-write-approval.md) | Review, edit, approve or reject a decision proposal, then publish one complete decision and its links with retry-safe visibility | Local end-to-end proof pending |
 | [Shared skills client](./shared-client.md) | Read skills, refuse access and switch sessions without stale data | Automated portable/HTTP/UI fixtures; local-app check recorded separately |
 | [Home dashboard](./dashboard.md) | Overview, distributions, detail panels, responsive layout, and navigation | Component regression coverage; local-app evidence recorded separately |
 | [Settings page](./settings.md) | Direct section links, browser history, responsive shell, and entry points | Shell route regression coverage; local-app evidence recorded separately |
