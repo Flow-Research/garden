@@ -15,6 +15,8 @@ export function driveSyncSelectionOptions(wsId: string) {
   return queryOptions({
     queryKey: driveSyncKeys.selection(wsId),
     queryFn: getDriveSyncSelection,
+    refetchInterval: (query) =>
+      query.state.data?.sync?.status === 'syncing' ? 2_000 : false,
   })
 }
 

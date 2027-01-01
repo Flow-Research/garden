@@ -72,6 +72,7 @@ describe('runConnectorSync', () => {
       db,
       owner,
       runId: 'run-1',
+      startedAt: 1,
       adapter: adapter([], {}),
       brain: { writeDocument, deleteDocument },
     })
@@ -96,6 +97,7 @@ describe('runConnectorSync', () => {
       db,
       owner,
       runId: 'run-1',
+      startedAt: 1,
       adapter: adapter(
         [
           { itemId: 'doc-1', version: 'v1' },
@@ -126,6 +128,14 @@ describe('runConnectorSync', () => {
       label: 'Notes',
       body: 'Hello',
     })
+    expect(queries.finishConnectorRun).toHaveBeenCalledWith(
+      db,
+      owner,
+      'run-1',
+      'idle',
+      null,
+      { copied: 1, skipped: 1, deleted: 0, failed: 0 },
+    )
     expect(
       queries.upsertConnectorItem.mock.calls.map((call) => call[2]),
     ).toEqual([
@@ -162,6 +172,7 @@ describe('runConnectorSync', () => {
       db,
       owner,
       runId: 'run-1',
+      startedAt: 1,
       adapter: adapter([{ itemId: 'doc-1', version: 'v1' }], {
         'doc-1': {
           kind: 'document',
@@ -196,6 +207,7 @@ describe('runConnectorSync', () => {
       db,
       owner,
       runId: 'run-1',
+      startedAt: 1,
       adapter: adapter([], {}),
       brain: { writeDocument, deleteDocument },
     })
@@ -223,6 +235,7 @@ describe('runConnectorSync', () => {
       db,
       owner,
       runId: 'run-1',
+      startedAt: 1,
       adapter: adapter([], {}),
       brain: { writeDocument, deleteDocument },
     })
@@ -263,6 +276,7 @@ describe('runConnectorSync', () => {
       db,
       owner,
       runId: 'run-1',
+      startedAt: 1,
       adapter: adapter([], {}),
       brain: { writeDocument, deleteDocument },
     })
@@ -286,6 +300,7 @@ describe('runConnectorSync', () => {
       'run-1',
       'failed',
       'item_failed',
+      { copied: 0, skipped: 0, deleted: 1, failed: 1 },
     )
   })
 
@@ -299,6 +314,7 @@ describe('runConnectorSync', () => {
       db,
       owner,
       runId: 'run-1',
+      startedAt: 1,
       adapter: {
         connector: owner.connector,
         listItems: async () => Result.ok([{ itemId: 'doc-1', version: 'v1' }]),
@@ -316,10 +332,11 @@ describe('runConnectorSync', () => {
       'run-1',
       'needs_reconnect',
       'needs_reconnect',
+      { copied: 0, skipped: 0, deleted: 0, failed: 0 },
     )
   })
 
-  it('fails the run when a source changes during the read', async () => {
+  it('counts a source that changed during the read and keeps going', async () => {
     queries.listConnectorChoices.mockResolvedValue([
       { sourceId: 'folder-1', name: 'Plans' },
     ])
@@ -329,17 +346,52 @@ describe('runConnectorSync', () => {
       db,
       owner,
       runId: 'run-1',
+      startedAt: 1,
       adapter: {
         connector: owner.connector,
-        listItems: async () => Result.ok([{ itemId: 'doc-1', version: 'v1' }]),
-        readItem: async () => Result.ok({ kind: 'changed' as const }),
+        listItems: async () =>
+          Result.ok([
+            { itemId: 'doc-1', version: 'v1' },
+            { itemId: 'doc-2', version: 'v2' },
+          ]),
+        readItem: async ({ itemId }) =>
+          itemId === 'doc-1'
+            ? Result.ok({ kind: 'changed' as const })
+            : Result.ok({
+                kind: 'document' as const,
+                label: 'Notes',
+                body: 'Hello',
+                version: 'v2',
+              }),
         retainsItem: async () => Result.ok('drop' as const),
       },
       brain: { writeDocument, deleteDocument },
     })
 
-    expect(result.isErr() && result.error.code).toBe('changed')
-    expect(writeDocument).not.toHaveBeenCalled()
+    expect(result.isOk() && result.value).toEqual({
+      kind: 'synced',
+      copied: 1,
+      skipped: 0,
+      deleted: 0,
+      failed: 1,
+    })
+    expect(writeDocument).toHaveBeenCalledOnce()
+  })
+
+  it('stops when the claim loses to a newer run', async () => {
+    queries.claimConnectorRun.mockResolvedValue('superseded')
+
+    const result = await runConnectorSync({
+      db,
+      owner,
+      runId: 'run-1',
+      startedAt: 1,
+      adapter: adapter([], {}),
+      brain: { writeDocument, deleteDocument },
+    })
+
+    expect(result.isOk() && result.value).toEqual({ kind: 'superseded' })
+    expect(queries.listConnectorChoices).not.toHaveBeenCalled()
   })
 
   it('runs a second connector through the same core', async () => {
@@ -353,6 +405,7 @@ describe('runConnectorSync', () => {
       db,
       owner: gmailOwner,
       runId: 'run-2',
+      startedAt: 1,
       adapter: {
         connector: 'gmail',
         listItems: async () =>
@@ -390,6 +443,7 @@ describe('runConnectorSync', () => {
       db,
       owner,
       runId: 'run-1',
+      startedAt: 1,
       adapter: {
         connector: owner.connector,
         listItems: async () =>
@@ -425,6 +479,7 @@ describe('runConnectorSync', () => {
       'run-1',
       'failed',
       'item_failed',
+      { copied: 1, skipped: 0, deleted: 0, failed: 1 },
     )
   })
 
@@ -445,6 +500,7 @@ describe('runConnectorSync', () => {
       db,
       owner,
       runId: 'run-1',
+      startedAt: 1,
       adapter: {
         ...adapter([], {}),
         retainsItem: async () => Result.ok('keep' as const),

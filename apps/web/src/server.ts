@@ -16,11 +16,13 @@ import { CalendarSyncWorkflow } from './calendar-sync-workflow'
 import { ConnectorSyncWorkflow } from './connector-sync-workflow'
 import {
   CALENDAR_SYNC_CRON,
-  MEETING_ACCESS_EXPIRY_CRON,
   scheduleCalendarSyncs,
   scheduleMeetingAccessExpiry,
 } from '@/lib/server/meeting-source/schedule'
-import { scheduleConnectorSyncs } from '@/lib/server/connector-sync/schedule'
+import {
+  CONNECTOR_SYNC_CRON,
+  scheduleConnectorSyncs,
+} from '@/lib/server/connector-sync/schedule'
 import { DecideAnalysisWorkflow } from './decide-analysis-workflow'
 import { GitHubRepoImportWorkflow } from './github-repo-import-workflow'
 import { proxyToSandbox, Sandbox } from '@cloudflare/sandbox'
@@ -398,13 +400,25 @@ const scheduledJobs: Record<
       try: () => scheduleCalendarSyncs(env, scheduledTime),
       catch: (cause) => cause,
     })
+    if (calendar.isErr()) {
+      webLogger.error('calendar_sync.schedule_failed', {
+        ...errorFields(calendar.error),
+      })
+      throw calendar.error
+    }
+  },
+  [CONNECTOR_SYNC_CRON]: async (env, scheduledTime) => {
+    const expiry = await Result.tryPromise({
+      try: () => scheduleMeetingAccessExpiry(env),
+      catch: (cause) => cause,
+    })
     const connector = await Result.tryPromise({
       try: () => scheduleConnectorSyncs(env, scheduledTime),
       catch: (cause) => cause,
     })
-    if (calendar.isErr()) {
-      webLogger.error('calendar_sync.schedule_failed', {
-        ...errorFields(calendar.error),
+    if (expiry.isErr()) {
+      webLogger.error('meeting_access.expiry_failed', {
+        ...errorFields(expiry.error),
       })
     }
     if (connector.isErr()) {
@@ -412,10 +426,9 @@ const scheduledJobs: Record<
         ...errorFields(connector.error),
       })
     }
-    if (calendar.isErr()) throw calendar.error
+    if (expiry.isErr()) throw expiry.error
     if (connector.isErr()) throw connector.error
   },
-  [MEETING_ACCESS_EXPIRY_CRON]: scheduleMeetingAccessExpiry,
   [MODEL_HEALTH_CHECK_CRON]: async (env) => {
     await runModelHealthCheck(env)
   },

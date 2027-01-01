@@ -20,6 +20,7 @@ const integration = IntegrationSlug.make('google_drive')
 const connection = ConnectionName.make('personal')
 const fileId = 'drive-file'
 const version = '17'
+const modifiedTime = '2026-12-07T12:00:00.000Z'
 const googleDocMimeType = 'application/vnd.google-apps.document'
 const wordDocxMimeType =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -100,6 +101,7 @@ const metadata = {
   name: 'Plan',
   mimeType: googleDocMimeType,
   version,
+  modifiedTime,
   size: '128',
   trashed: false,
 }
@@ -108,6 +110,7 @@ const folderMetadata = (id: string) => ({
   name: id,
   mimeType: folderMimeType,
   version: '1',
+  modifiedTime,
   parents: id === 'root' ? undefined : ['root'],
   trashed: false,
 })
@@ -139,6 +142,7 @@ function driveExecutor(input?: {
       name: string
       mimeType: string
       version?: string
+      modifiedTime?: string
       size?: string
       driveId?: string
       trashed?: boolean
@@ -207,19 +211,19 @@ describe('Google Drive sync reader', () => {
             id: fileId,
             name: 'Plan',
             mimeType: googleDocMimeType,
-            version,
+            modifiedTime,
           },
           {
             id: 'sheet-1',
             name: 'Budget',
             mimeType: 'application/vnd.google-apps.spreadsheet',
-            version,
+            modifiedTime,
           },
           {
             id: 'pdf-1',
             name: 'deck.pdf',
             mimeType: 'application/pdf',
-            version,
+            modifiedTime,
           },
         ],
         'folder-2': [
@@ -227,19 +231,19 @@ describe('Google Drive sync reader', () => {
             id: 'doc-2',
             name: 'Notes',
             mimeType: googleDocMimeType,
-            version,
+            modifiedTime,
           },
           {
             id: 'docx-1',
             name: 'brief.docx',
             mimeType: wordDocxMimeType,
-            version,
+            modifiedTime,
           },
           {
             id: 'legacy-1',
             name: 'old.doc',
             mimeType: 'application/msword',
-            version,
+            modifiedTime,
           },
         ],
       },
@@ -250,9 +254,9 @@ describe('Google Drive sync reader', () => {
     ).resolves.toEqual({
       kind: 'items',
       items: [
-        { itemId: fileId, version },
-        { itemId: 'doc-2', version },
-        { itemId: 'docx-1', version },
+        { itemId: fileId, version: modifiedTime },
+        { itemId: 'doc-2', version: modifiedTime },
+        { itemId: 'docx-1', version: modifiedTime },
       ],
     })
   })
@@ -284,7 +288,7 @@ describe('Google Drive sync reader', () => {
       kind: 'document',
       label: 'brief.docx',
       body: `${docxText}\n\n`,
-      version,
+      version: modifiedTime,
     })
     expect(executor.execute).toHaveBeenNthCalledWith(2, getTool.address, {
       fileId,
@@ -318,7 +322,7 @@ describe('Google Drive sync reader', () => {
       kind: 'document',
       label: 'Plan',
       body: text,
-      version,
+      version: modifiedTime,
     })
     expect(executor.execute).toHaveBeenNthCalledWith(2, exportTool.address, {
       fileId,
@@ -326,14 +330,14 @@ describe('Google Drive sync reader', () => {
     })
   })
 
-  it('skips export when the Drive version has not changed', async () => {
+  it('skips export when the Drive modifiedTime has not changed', async () => {
     const executor = driveExecutor()
 
     await expect(
       Effect.runPromise(
         readGoogleDriveSyncItem(executor, {
           fileId,
-          previousVersion: version,
+          previousVersion: modifiedTime,
         }),
       ),
     ).resolves.toEqual({ kind: 'skip' })
@@ -348,8 +352,10 @@ describe('Google Drive sync reader', () => {
         : Effect.succeed(
             ToolResult.ok({
               ...metadata,
-              version:
-                executor.execute.mock.calls.length === 1 ? version : '18',
+              modifiedTime:
+                executor.execute.mock.calls.length === 1
+                  ? modifiedTime
+                  : '2026-12-07T13:00:00.000Z',
             }),
           ),
     )
@@ -372,6 +378,22 @@ describe('Google Drive sync reader', () => {
       Effect.runPromise(listGoogleDriveSyncItems(executor, ['folder-1'])),
     ).resolves.toEqual({ kind: 'unavailable' })
     expect(executor.execute).not.toHaveBeenCalled()
+  })
+
+  it('fails one unexpected Drive error without stopping later files', async () => {
+    const executor = driveExecutor({
+      get: Effect.succeed(
+        ToolResult.fail({
+          code: 'upstream_http_error',
+          status: 500,
+          message: 'backend',
+        }),
+      ),
+    })
+
+    await expect(
+      Effect.runPromise(readGoogleDriveSyncItem(executor, { fileId })),
+    ).resolves.toEqual({ kind: 'failed' })
   })
 
   it('fails one export 403 without asking for reconnect', async () => {

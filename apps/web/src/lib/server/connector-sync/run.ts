@@ -1,4 +1,5 @@
 import { Result, type Result as ResultValue } from 'better-result'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import type { Db } from '@/lib/server/db'
 import { ConnectorSyncError } from './errors'
 import {
@@ -30,38 +31,67 @@ type BrainWriter = {
   ) => Promise<ResultValue<void, ConnectorSyncError>>
 }
 
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'connector-sync-run',
+})
+
 const persistence = (message: string) =>
   new ConnectorSyncError({ message, code: 'persistence' })
+
+const persistFailed =
+  (connector: string, event: string, message: string) => (cause: unknown) => {
+    logger.error(event, { connector, ...errorFields(cause) })
+    return persistence(message)
+  }
 
 /** Copies one member's chosen connector sources into private Brain Documents. */
 export async function runConnectorSync(input: {
   db: Db
   owner: ConnectorSyncOwner
   runId: string
+  startedAt: number
   adapter: ConnectorSyncAdapter
   brain: BrainWriter
 }): Promise<ResultValue<ConnectorSyncOutcome, ConnectorSyncError>> {
   return await Result.gen(async function* () {
-    yield* Result.await(
+    const claimed = yield* Result.await(
       Result.tryPromise({
         try: () =>
           withConnectorOwnerLock(input.db, input.owner, (tx) =>
-            claimConnectorRun(tx, input.owner, input.runId),
+            claimConnectorRun(tx, input.owner, input.runId, input.startedAt),
           ),
-        catch: () => persistence('Could not claim the connector sync run.'),
+        catch: (cause) => {
+          logger.error('connector_sync.claim_failed', {
+            connector: input.owner.connector,
+            ...errorFields(cause),
+          })
+          return persistence('Could not claim the connector sync run.')
+        },
       }),
     )
+    if (claimed === 'superseded') {
+      return Result.ok({ kind: 'superseded' } as const)
+    }
 
     const sources = yield* Result.await(
       Result.tryPromise({
         try: () => listConnectorChoices(input.db, input.owner),
-        catch: () => persistence('Could not load the connector choice.'),
+        catch: persistFailed(
+          input.owner.connector,
+          'connector_sync.choice_load_failed',
+          'Could not load the connector choice.',
+        ),
       }),
     )
     const ledger = yield* Result.await(
       Result.tryPromise({
         try: () => listConnectorItems(input.db, input.owner),
-        catch: () => persistence('Could not load the connector ledger.'),
+        catch: persistFailed(
+          input.owner.connector,
+          'connector_sync.ledger_load_failed',
+          'Could not load the connector ledger.',
+        ),
       }),
     )
 
@@ -74,12 +104,21 @@ export async function runConnectorSync(input: {
             }
             const deleted = await input.brain.deleteDocument(row.brainKey)
             if (deleted.isErr()) {
+              logger.error('connector_sync.delete_failed', {
+                connector: input.owner.connector,
+                code: deleted.error.code,
+                ...errorFields(deleted.error),
+              })
               return { status: 'error' as const }
             }
             await deleteConnectorItem(tx, input.owner, row.itemId)
             return { status: 'deleted' as const }
           }),
-        catch: () => persistence('Could not delete a connector ledger row.'),
+        catch: persistFailed(
+          input.owner.connector,
+          'connector_sync.ledger_delete_failed',
+          'Could not delete a connector ledger row.',
+        ),
       })
 
     if (sources.length === 0) {
@@ -105,8 +144,18 @@ export async function runConnectorSync(input: {
               input.runId,
               failedDeletes > 0 ? 'failed' : 'idle',
               failedDeletes > 0 ? 'item_failed' : null,
+              {
+                copied: 0,
+                skipped: 0,
+                deleted,
+                failed: failedDeletes,
+              },
             ),
-          catch: () => persistence('Could not finish the connector sync run.'),
+          catch: persistFailed(
+            input.owner.connector,
+            'connector_sync.finish_failed',
+            'Could not finish the connector sync run.',
+          ),
         }),
       )
       return Result.ok(
@@ -168,9 +217,13 @@ export async function runConnectorSync(input: {
                 input.runId,
                 'needs_reconnect',
                 'needs_reconnect',
+                { copied, skipped, deleted: 0, failed },
               ),
-            catch: () =>
-              persistence('Could not finish the connector sync run.'),
+            catch: persistFailed(
+              input.owner.connector,
+              'connector_sync.finish_failed',
+              'Could not finish the connector sync run.',
+            ),
           }),
         )
         return Result.ok({ kind: 'needs_reconnect' } as const)
@@ -184,12 +237,8 @@ export async function runConnectorSync(input: {
         continue
       }
       if (read.kind === 'changed') {
-        return Result.err(
-          new ConnectorSyncError({
-            message: 'The source changed during the read.',
-            code: 'changed',
-          }),
-        )
+        failed += 1
+        continue
       }
 
       const brainKey = connectorSyncBrainKey(
@@ -213,7 +262,11 @@ export async function runConnectorSync(input: {
               })
               return 'ready' as const
             }),
-          catch: () => persistence('Could not save the connector ledger row.'),
+          catch: persistFailed(
+            input.owner.connector,
+            'connector_sync.ledger_save_failed',
+            'Could not save the connector ledger row.',
+          ),
         }),
       )
       if (prepared === 'superseded') {
@@ -234,7 +287,14 @@ export async function runConnectorSync(input: {
                 label: read.label,
                 body: read.body,
               })
-              if (saved.isErr()) return 'failed' as const
+              if (saved.isErr()) {
+                logger.error('connector_sync.write_failed', {
+                  connector: input.owner.connector,
+                  code: saved.error.code,
+                  ...errorFields(saved.error),
+                })
+                return 'failed' as const
+              }
               await upsertConnectorItem(tx, input.owner, {
                 itemId: item.itemId,
                 version: read.version,
@@ -242,7 +302,11 @@ export async function runConnectorSync(input: {
               })
               return 'copied' as const
             }),
-          catch: () => persistence('Could not save the connector ledger row.'),
+          catch: persistFailed(
+            input.owner.connector,
+            'connector_sync.ledger_save_failed',
+            'Could not save the connector ledger row.',
+          ),
         }),
       )
       if (written === 'superseded') {
@@ -290,8 +354,13 @@ export async function runConnectorSync(input: {
             input.runId,
             failed > 0 ? 'failed' : 'idle',
             failed > 0 ? 'item_failed' : null,
+            { copied, skipped, deleted, failed },
           ),
-        catch: () => persistence('Could not finish the connector sync run.'),
+        catch: persistFailed(
+          input.owner.connector,
+          'connector_sync.finish_failed',
+          'Could not finish the connector sync run.',
+        ),
       }),
     )
 

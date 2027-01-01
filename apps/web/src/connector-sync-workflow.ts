@@ -7,12 +7,16 @@ import { Result } from 'better-result'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { createRuntimeDbClient, type Db } from '@garden/db/runtime'
-import { createGardenLogger } from '@garden/observability/logger'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import { Effect } from 'effect'
 import type { AppEnv } from '@/lib/server/env'
 import { ConnectorSyncError } from '@/lib/server/connector-sync/errors'
 import { connectorSyncAdapter } from '@/lib/server/connector-sync/registry'
-import { finishConnectorRun } from '@/lib/server/connector-sync/queries'
+import {
+  connectorSyncOwnerIsMember,
+  finishConnectorRun,
+} from '@/lib/server/connector-sync/queries'
+import { disconnectConnectorSync } from '@/lib/server/connector-sync/disconnect'
 import { runConnectorSync } from '@/lib/server/connector-sync/run'
 import type { ConnectorSyncParams } from '@/lib/server/connector-sync/schedule'
 import {
@@ -34,6 +38,9 @@ async function withDb<T>(env: AppEnv, run: (db: Db) => Promise<T>): Promise<T> {
   const result = await Result.tryPromise(() => run(client.db))
   await Result.tryPromise(() => client.close())
   if (result.isErr()) {
+    logger.error('connector_sync.persistence_failed', {
+      ...errorFields(result.error.cause ?? result.error),
+    })
     throw new ConnectorSyncWorkflowError('Connector sync persistence failed.')
   }
   return result.value
@@ -67,10 +74,25 @@ export class ConnectorSyncWorkflow extends WorkflowEntrypoint<
       })
 
       return await withDb(this.env, async (db) => {
+        const member = await connectorSyncOwnerIsMember(db, owner)
+        if (!member) {
+          const cleared = await disconnectConnectorSync(this.env, db, owner)
+          if (cleared.isErr()) {
+            logger.error('connector_sync.leave_cleanup_failed', {
+              connector: owner.connector,
+              ...errorFields(cleared.error),
+            })
+            throw new ConnectorSyncWorkflowError(
+              'Could not clear connector copies after membership ended.',
+            )
+          }
+          return { kind: 'empty' as const }
+        }
         const result = await runConnectorSync({
           db,
           owner,
           runId: event.instanceId,
+          startedAt: owner.startedAt ?? 0,
           adapter,
           brain: {
             writeDocument: async (item) => {
@@ -82,11 +104,16 @@ export class ConnectorSyncWorkflow extends WorkflowEntrypoint<
                       return yield* writeConnectorDocument(brain, owner, item)
                     }).pipe(Effect.provide(brainLive)),
                   ),
-                catch: () =>
-                  new ConnectorSyncError({
+                catch: (cause) => {
+                  logger.error('connector_sync.write_failed', {
+                    connector: owner.connector,
+                    ...errorFields(cause),
+                  })
+                  return new ConnectorSyncError({
                     message: 'Could not write a connector Document.',
                     code: 'brain',
-                  }),
+                  })
+                },
               })
               return written
             },
@@ -100,11 +127,16 @@ export class ConnectorSyncWorkflow extends WorkflowEntrypoint<
                     }).pipe(Effect.provide(brainLive)),
                   )
                 },
-                catch: () =>
-                  new ConnectorSyncError({
+                catch: (cause) => {
+                  logger.error('connector_sync.delete_failed', {
+                    connector: owner.connector,
+                    ...errorFields(cause),
+                  })
+                  return new ConnectorSyncError({
                     message: 'Could not delete a connector Document.',
                     code: 'brain',
-                  }),
+                  })
+                },
               })
               return deleted
             },
@@ -120,10 +152,12 @@ export class ConnectorSyncWorkflow extends WorkflowEntrypoint<
               ? 'needs_reconnect'
               : 'failed',
             result.error.code,
+            { copied: 0, skipped: 0, deleted: 0, failed: 0 },
           )
           logger.warn('connector_sync.failed', {
             connector: owner.connector,
             code: result.error.code,
+            ...errorFields(result.error),
           })
           throw new ConnectorSyncWorkflowError(result.error.message)
         }

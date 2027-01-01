@@ -32,6 +32,7 @@ const fileSchema = z.object({
   name: z.string(),
   mimeType: z.string(),
   version: z.string().min(1).optional(),
+  modifiedTime: z.iso.datetime({ offset: true }).optional(),
   size: z.string().regex(/^\d+$/).optional(),
   driveId: z.string().min(1).optional(),
   trashed: z.boolean().optional(),
@@ -46,14 +47,15 @@ const metadataSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
   mimeType: z.string(),
-  version: z.string().min(1),
+  version: z.string().min(1).optional(),
+  modifiedTime: z.iso.datetime({ offset: true }),
   size: z.string().regex(/^\d+$/).optional(),
   driveId: z.string().min(1).optional(),
   parents: z.array(z.string().min(1)).optional(),
   trashed: z.boolean(),
 })
 
-const versionSchema = metadataSchema.pick({ id: true, version: true })
+const versionSchema = metadataSchema.pick({ id: true, modifiedTime: true })
 
 /** Matches the Brain meeting-notes request bound for one stored document. */
 const maxDocxBytes = 16 * 1024 * 1024
@@ -129,6 +131,10 @@ const mapProviderError = (
       ? Effect.succeed(googleDriveUnavailable)
       : Effect.succeed({ kind: 'failed' } as const)
   }
+  // One unexpected file error must not stop the rest of the copy.
+  if (toolName !== listTool) {
+    return Effect.succeed({ kind: 'failed' } as const)
+  }
   return failed('Google Drive request failed.')
 }
 
@@ -166,7 +172,7 @@ const listFilePage = Effect.fn('GoogleDriveSync.listPage')(function* (
   const listed = yield* callDriveTool(executor, tools, connection, listTool, {
     q: `'${folderId}' in parents and trashed = false`,
     fields:
-      'nextPageToken, files(id, name, mimeType, version, size, trashed, driveId)',
+      'nextPageToken, files(id, name, mimeType, modifiedTime, size, trashed, driveId)',
     pageSize: 100,
     spaces: 'drive',
     corpora: 'user',
@@ -237,7 +243,7 @@ const copyableFile = (file: z.infer<typeof fileSchema>) =>
   file.trashed !== true &&
   file.driveId === undefined &&
   isCopyableDriveMimeType(file.mimeType) &&
-  file.version !== undefined
+  file.modifiedTime !== undefined
 
 const decodeToolFileBytes = (
   value: unknown,
@@ -286,8 +292,8 @@ export const listGoogleDriveSyncItems = Effect.fn('GoogleDriveSync.listItems')(
       )
       if (listed.kind !== 'files') return listed
       for (const file of listed.files) {
-        if (!copyableFile(file) || file.version === undefined) continue
-        items.set(file.id, { itemId: file.id, version: file.version })
+        if (!copyableFile(file) || file.modifiedTime === undefined) continue
+        items.set(file.id, { itemId: file.id, version: file.modifiedTime })
       }
     }
     return { kind: 'items' as const, items: [...items.values()] }
@@ -308,7 +314,7 @@ const readConnection = Effect.fn('GoogleDriveSync.readConnection')(function* (
     metadataTool,
     {
       fileId,
-      fields: 'id,name,mimeType,version,size,driveId,parents,trashed',
+      fields: 'id,name,mimeType,modifiedTime,size,driveId,parents,trashed',
     },
     previousVersion,
   )
@@ -317,11 +323,11 @@ const readConnection = Effect.fn('GoogleDriveSync.readConnection')(function* (
   if (!parsed.success || parsed.data.id !== fileId) {
     return yield* unexpectedResponse()
   }
-  const { name, mimeType, version, size, driveId, trashed } = parsed.data
+  const { name, mimeType, modifiedTime, size, driveId, trashed } = parsed.data
   if (trashed || driveId !== undefined || !isCopyableDriveMimeType(mimeType)) {
     return { kind: 'skip' } as const
   }
-  if (previousVersion !== undefined && version === previousVersion) {
+  if (previousVersion !== undefined && modifiedTime === previousVersion) {
     return { kind: 'skip' } as const
   }
 
@@ -378,7 +384,7 @@ const readConnection = Effect.fn('GoogleDriveSync.readConnection')(function* (
     metadataTool,
     {
       fileId,
-      fields: 'id,version',
+      fields: 'id,modifiedTime',
     },
     previousVersion,
   )
@@ -387,14 +393,14 @@ const readConnection = Effect.fn('GoogleDriveSync.readConnection')(function* (
   if (!next.success || next.data.id !== fileId) {
     return yield* unexpectedResponse()
   }
-  if (next.data.version !== version) {
+  if (next.data.modifiedTime !== modifiedTime) {
     return { kind: 'changed' } as const
   }
   return {
     kind: 'document' as const,
     label: name,
     body: removeEmails(text),
-    version,
+    version: modifiedTime,
   }
 })
 
@@ -415,7 +421,7 @@ const retainConnection = Effect.fn('GoogleDriveSync.retainConnection')(
       metadataTool,
       {
         fileId,
-        fields: 'id,mimeType,version,driveId,parents,trashed',
+        fields: 'id,mimeType,modifiedTime,driveId,parents,trashed',
         supportsAllDrives: true,
       },
     )
@@ -427,7 +433,7 @@ const retainConnection = Effect.fn('GoogleDriveSync.retainConnection')(
       .pick({
         id: true,
         mimeType: true,
-        version: true,
+        modifiedTime: true,
         driveId: true,
         parents: true,
         trashed: true,
@@ -454,7 +460,7 @@ const retainConnection = Effect.fn('GoogleDriveSync.retainConnection')(
         metadataTool,
         {
           fileId: 'root',
-          fields: 'id,mimeType,version,driveId,parents,trashed',
+          fields: 'id,mimeType,modifiedTime,driveId,parents,trashed',
         },
       )
       if (myDrive.kind !== 'ok') return myDrive
@@ -489,7 +495,7 @@ const retainConnection = Effect.fn('GoogleDriveSync.retainConnection')(
         metadataTool,
         {
           fileId: parentId,
-          fields: 'id,mimeType,version,driveId,parents,trashed',
+          fields: 'id,mimeType,modifiedTime,driveId,parents,trashed',
           supportsAllDrives: true,
         },
       )
@@ -501,7 +507,7 @@ const retainConnection = Effect.fn('GoogleDriveSync.retainConnection')(
         .pick({
           id: true,
           mimeType: true,
-          version: true,
+          modifiedTime: true,
           driveId: true,
           parents: true,
           trashed: true,

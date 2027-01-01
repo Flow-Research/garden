@@ -3,7 +3,7 @@ title: Connector sync into the Brain
 description: How Garden copies chosen personal connector content into private Brain Documents and keeps those copies current.
 status: current
 owner: Tunji
-last_reviewed: 2026-12-17
+last_reviewed: 2027-01-01
 ---
 
 Design: [Reusable connector sync](../../proposals/c6-connector-sync-architecture.md).
@@ -35,14 +35,20 @@ Word `.docx` files download as stored bytes and extract through the Brain
 Word reader. PDFs, legacy `.doc` files, and other Drive files are skipped.
 Incremental Drive change tokens wait until those OpenAPI tools are on the
 personal connection. Until then each run lists the chosen folders and
-skips items whose Drive `version` matches the ledger. A missing or
-unreadable file, including a non-quota 403 on one export, is a per-file
-failure or skip; it does not mark the connection for reconnect. Auth
-misses and folder-list 403s still ask for reconnect. Garden records a
-pending ledger row before it writes the Brain copy, then stores the Drive
-version after that write succeeds. An older run cannot change copies after
-a newer run or disconnect has claimed the same member. Cleanup keeps
-trying later copies after one Brain delete fails.
+skips items whose Drive `modifiedTime` matches the ledger. A missing or
+unreadable file, including a non-quota 403 or another unexpected error on
+one file, is a per-file failure or skip; it does not mark the connection
+for reconnect. Quota, auth misses, and folder-list 403s still stop the
+run. Garden records a pending ledger row before it writes the Brain copy,
+then stores `modifiedTime` after that write succeeds. Saving a choice, a
+personal connect, and the hourly cron each start at most one Workflow.
+The hourly job skips a member whose last sync is still running. An older
+retry cannot change copies after a newer run or disconnect has claimed the
+same member. The Workflow checks membership before it reads Drive. If the
+person left, it deletes their choice and copies. Removing a member does
+the same cleanup. Cleanup keeps trying later copies after one Brain delete
+fails. Logs keep the original error type and code when a write, delete,
+or Drive call fails.
 
 ## Scope
 
@@ -62,7 +68,9 @@ Out of scope:
 ## What the user sees
 
 1. They save a Drive folder choice. Garden starts a copy of Google Docs
-   and Word `.docx` files in those folders.
+   and Word `.docx` files in those folders. Manage shows that the copy is
+   running, then the count of copies, skips, and failures, or a reconnect
+   prompt.
 2. Chat search for that member can find the private Documents after the
    copy finishes.
 3. An empty choice copies nothing and deletes earlier copies for that
@@ -74,6 +82,8 @@ Out of scope:
    disconnect. A disconnect run tombstone stays so a stale folder save
    cannot restore the cleared choice. The final step clears leftover
    items only, so a save that landed during cleanup is kept.
+5. Leaving the workspace deletes that member's Drive folder choice and
+   C6 copies.
 
 ## Where it lives
 
@@ -86,8 +96,8 @@ Out of scope:
 
 ## Data and permissions
 
-Postgres stores choice ids, names, cursors, run ids, item ids, and
-versions. It stores no file text, titles, or emails. Only the signed-in
+Postgres stores choice ids, names, cursors, run ids, last-run counts,
+item ids, and versions. It stores no file text, titles, or emails. Only the signed-in
 member can read or write their rows. The Workflow reads Drive as that
 member. C6 writes `user` scope only. Preview stays off.
 
@@ -95,10 +105,11 @@ member. C6 writes `user` scope only. Preview stays off.
 
 Run the core and Drive reader tests. Save no folders and confirm search
 finds no C6 Document. Choose a folder with a Google Doc or Word `.docx`
-file, wait for sync, and confirm that member can find it. Edit the file
-and confirm the next sync updates the copy. Disconnect Drive and confirm
-the copies are gone.
-Live Google proof needs a personal Drive connection.
+file, wait for sync, and confirm that member can find it with
+`brain_search`. Edit the file and confirm the next sync updates the copy.
+Clear the folder choice and confirm the copies are gone. Disconnect Drive
+and confirm the copies stay gone. Live Google proof needs a personal
+Drive connection, `pnpm dev`, and Cloudflare AI for search.
 
 ## Gaps and follow-up
 

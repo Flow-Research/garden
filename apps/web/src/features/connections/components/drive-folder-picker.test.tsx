@@ -36,6 +36,72 @@ function renderPicker() {
 }
 
 describe('DriveFolderPicker', () => {
+  it('shows that a Drive copy is still running', async () => {
+    getDriveSyncSelection.mockResolvedValue({
+      folders: [],
+      sync: {
+        status: 'syncing',
+        lastError: null,
+        lastSyncedAt: null,
+        lastCopied: 0,
+        lastSkipped: 0,
+        lastDeleted: 0,
+        lastFailed: 0,
+      },
+    })
+    listDriveFolders.mockResolvedValue({ folders: [], files: [] })
+
+    renderPicker()
+
+    expect(await screen.findByText('Copying Drive files…')).toBeTruthy()
+  })
+
+  it('asks the member to reconnect when Drive needs a new login', async () => {
+    getDriveSyncSelection.mockResolvedValue({
+      folders: [],
+      sync: {
+        status: 'needs_reconnect',
+        lastError: 'needs_reconnect',
+        lastSyncedAt: null,
+        lastCopied: 0,
+        lastSkipped: 0,
+        lastDeleted: 0,
+        lastFailed: 0,
+      },
+    })
+    listDriveFolders.mockResolvedValue({ folders: [], files: [] })
+
+    renderPicker()
+
+    expect(
+      await screen.findByText(
+        'Reconnect personal Google Drive to keep copying.',
+      ),
+    ).toBeTruthy()
+  })
+
+  it('shows copies, skips, and failures after a finished copy', async () => {
+    getDriveSyncSelection.mockResolvedValue({
+      folders: [],
+      sync: {
+        status: 'idle',
+        lastError: null,
+        lastSyncedAt: '2026-12-07T12:00:00.000Z',
+        lastCopied: 3,
+        lastSkipped: 10,
+        lastDeleted: 0,
+        lastFailed: 1,
+      },
+    })
+    listDriveFolders.mockResolvedValue({ folders: [], files: [] })
+
+    renderPicker()
+
+    expect(
+      await screen.findByText(/Copied 3, skipped 10, failed 1\./),
+    ).toBeTruthy()
+  })
+
   it('saves a folder choice without copying files', async () => {
     getDriveSyncSelection.mockResolvedValue({ folders: [] })
     listDriveFolders.mockResolvedValue({

@@ -24,8 +24,19 @@ const driveSyncFolderSchema = z.object({
   topLevelFolderId: z.string().min(1).optional(),
 })
 
+const driveSyncStatusSchema = z.object({
+  status: z.enum(['idle', 'syncing', 'failed', 'needs_reconnect']).nullable(),
+  lastError: z.string().nullable(),
+  lastSyncedAt: z.string().nullable(),
+  lastCopied: z.number().int().nonnegative().default(0),
+  lastSkipped: z.number().int().nonnegative().default(0),
+  lastDeleted: z.number().int().nonnegative().default(0),
+  lastFailed: z.number().int().nonnegative().default(0),
+})
+
 const driveSyncSelectionSchema = z.object({
   folders: z.array(driveSyncFolderSchema),
+  sync: driveSyncStatusSchema.optional(),
 })
 
 export type DriveFolder = z.infer<typeof driveFolderSchema>
@@ -33,6 +44,7 @@ export type DriveFolderFile = z.infer<typeof driveFolderFileSchema>
 export type DriveFolderPage = z.infer<typeof driveFolderPageSchema>
 export type DriveSyncFolder = z.infer<typeof driveSyncFolderSchema>
 export type DriveSyncSelection = z.infer<typeof driveSyncSelectionSchema>
+export type DriveSyncStatus = z.infer<typeof driveSyncStatusSchema>
 
 /** Lists one page of child folders and files under a personal Drive folder. */
 export async function listDriveFolders(input: {

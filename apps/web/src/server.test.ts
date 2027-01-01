@@ -53,6 +53,7 @@ vi.mock('@/lib/server/meeting-source/schedule', async (importOriginal) => ({
   scheduleMeetingAccessExpiry: harness.meetingExpiry,
 }))
 vi.mock('@/lib/server/connector-sync/schedule', () => ({
+  CONNECTOR_SYNC_CRON: '0 * * * *',
   scheduleConnectorSyncs: harness.connectorSync,
 }))
 vi.mock('./decide-analysis-workflow', () => ({
@@ -503,22 +504,16 @@ describe('scheduled', () => {
       expect.anything(),
       scheduledTime,
     )
-    expect(harness.connectorSync).toHaveBeenCalledWith(
-      expect.anything(),
-      scheduledTime,
-    )
+    expect(harness.connectorSync).not.toHaveBeenCalled()
   })
 
-  it('still dispatches connector sync when Calendar scheduling fails', async () => {
+  it('does not start connector sync from the Calendar cron', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     harness.calendarSync.mockRejectedValue(new Error('calendar'))
 
     await fire(CALENDAR_SYNC_CRON)
 
-    expect(harness.connectorSync).toHaveBeenCalledWith(
-      expect.anything(),
-      scheduledTime,
-    )
+    expect(harness.connectorSync).not.toHaveBeenCalled()
     expect(error).toHaveBeenCalled()
     expect(harness.reconcile).not.toHaveBeenCalled()
     expect(harness.modelHealthCheck).not.toHaveBeenCalled()
@@ -538,10 +533,27 @@ describe('scheduled', () => {
     )
   })
 
-  it('runs only access expiry on its independent hourly cron', async () => {
+  it('runs access expiry and connector sync on the hourly cron', async () => {
     await fire('0 * * * *')
     expect(harness.meetingExpiry).toHaveBeenCalledOnce()
+    expect(harness.connectorSync).toHaveBeenCalledWith(
+      expect.anything(),
+      scheduledTime,
+    )
     expect(harness.calendarSync).not.toHaveBeenCalled()
+  })
+
+  it('still runs connector sync when hourly access expiry fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    harness.meetingExpiry.mockRejectedValue(new Error('expiry'))
+
+    await fire('0 * * * *')
+
+    expect(harness.connectorSync).toHaveBeenCalledWith(
+      expect.anything(),
+      scheduledTime,
+    )
+    expect(error).toHaveBeenCalled()
   })
 
   it('logs an unknown cron without running a job', async () => {

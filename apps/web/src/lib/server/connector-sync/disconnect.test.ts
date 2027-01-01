@@ -140,6 +140,7 @@ describe('disconnectConnectorSync', () => {
       {},
       owner,
       expect.stringMatching(/^disconnect:/),
+      expect.any(Number),
     )
   })
 

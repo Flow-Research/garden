@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import {
   check,
+  integer,
   pgTable,
   primaryKey,
   text,
@@ -72,6 +73,10 @@ export const connectorSyncRun = pgTable(
       .default('idle'),
     lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
     lastError: text('last_error'),
+    lastCopied: integer('last_copied').notNull().default(0),
+    lastSkipped: integer('last_skipped').notNull().default(0),
+    lastDeleted: integer('last_deleted').notNull().default(0),
+    lastFailed: integer('last_failed').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -87,6 +92,10 @@ export const connectorSyncRun = pgTable(
     check(
       'connector_sync_run_status_check',
       sql`${table.status} in (${sqlValueList(connectorSyncStatuses)})`,
+    ),
+    check(
+      'connector_sync_run_counts_check',
+      sql`${table.lastCopied} >= 0 and ${table.lastSkipped} >= 0 and ${table.lastDeleted} >= 0 and ${table.lastFailed} >= 0`,
     ),
   ],
 )

@@ -3,7 +3,7 @@ title: Drive folder choice for Brain copies
 description: How a member chooses which personal Google Drive folders Garden will copy into the Brain.
 status: current
 owner: Tunji
-last_reviewed: 2026-12-17
+last_reviewed: 2027-01-01
 ---
 
 Design: [Syncing from connectors](../../proposals/c6-syncing-from-connectors.md).
@@ -30,7 +30,7 @@ In scope:
 - Mark a top-level folder when a nested folder inside it is chosen.
 - Save, replace, or clear the folder choice.
 - Start a C6 copy after save.
-- Clear the choice and C6 copies when that member disconnects or deletes the Drive integration.
+- Clear the choice and C6 copies when that member disconnects, deletes the Drive integration, or leaves the workspace.
 
 Out of scope:
 
@@ -41,7 +41,7 @@ Out of scope:
 
 1. Connect personal Google Drive under Connections and open Manage.
 2. Open the **My Drive** tab next to **OpenAPI**. Under **What Garden knows from it**, pick My Drive or folders in the tree. Opening a folder shows its files. Google Docs and Word `.docx` files say Copies. Other files say Skipped.
-3. Save folder choice. Reloading Manage shows the same choice. A top-level folder with a nested choice shows a small circle. Garden starts the copy. A saved folder that is gone from Drive can still be removed from the saved list.
+3. Save folder choice. Reloading Manage shows the same choice. A top-level folder with a nested choice shows a small circle. Garden starts the copy. The page shows whether that copy is running, then the count of copies, skips, and failures, or a reconnect prompt. A saved folder that is gone from Drive can still be removed from the saved list.
 4. Saving with nothing selected stores an empty choice and copies nothing.
 5. If Drive is disconnected or needs a new login, listing folders asks them to connect personal Drive.
 

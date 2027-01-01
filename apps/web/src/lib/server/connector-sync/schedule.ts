@@ -2,13 +2,33 @@ import { Result, TaggedError } from 'better-result'
 import { createRuntimeDbClient } from '@garden/db/runtime'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import type { AppEnv } from '@/lib/server/env'
+import { disconnectConnectorSync } from './disconnect'
 import { GOOGLE_DRIVE_CONNECTOR } from './drive-adapter'
-import { listConnectorSyncOwners } from './queries'
+import { connectorSyncOwnerIsMember, listConnectorSyncOwners } from './queries'
 import type { ConnectorSyncOwner } from './types'
 
 export const CONNECTOR_SYNC_CRON = '0 * * * *'
 
-export type ConnectorSyncParams = ConnectorSyncOwner
+export type ConnectorSyncParams = ConnectorSyncOwner & {
+  readonly startedAt: number
+}
+
+type ConnectorSyncWorkflowBinding = {
+  create: (options: {
+    id: string
+    params: ConnectorSyncParams
+  }) => Promise<unknown>
+  get: (id: string) => Promise<
+    | {
+        status: () => Promise<{ status?: string } | undefined>
+      }
+    | undefined
+  >
+}
+
+type ConnectorSyncWorkflowEnv = {
+  CONNECTOR_SYNC_WORKFLOW?: ConnectorSyncWorkflowBinding
+}
 
 const logger = createGardenLogger({
   service: 'garden-staging',
@@ -36,13 +56,19 @@ type ConnectorSyncTrigger =
 
 /** Starts one Workflow for a save, connect, or cron delivery. */
 export async function startConnectorSync(
-  env: Pick<AppEnv, 'CONNECTOR_SYNC_WORKFLOW'>,
-  params: ConnectorSyncParams,
+  env: ConnectorSyncWorkflowEnv,
+  params: ConnectorSyncOwner,
   trigger: ConnectorSyncTrigger,
 ): Promise<Result<void, ConnectorSyncStartError>> {
   const workflow = env.CONNECTOR_SYNC_WORKFLOW
   if (workflow === undefined) return Result.ok()
   const { workspaceId, userId, connector } = params
+  const startedAt =
+    trigger.kind === 'save'
+      ? trigger.savedAt
+      : trigger.kind === 'connect'
+        ? trigger.mirroredAt
+        : trigger.scheduledTime
   const delivery =
     trigger.kind === 'save'
       ? `save:${trigger.savedAt}`
@@ -59,7 +85,7 @@ export async function startConnectorSync(
       const id = `c6-${Array.from(new Uint8Array(hash), (byte) =>
         byte.toString(16).padStart(2, '0'),
       ).join('')}`
-      await workflow.create({ id, params })
+      await workflow.create({ id, params: { ...params, startedAt } })
     },
     catch: (cause) =>
       new ConnectorSyncStartError({
@@ -82,21 +108,92 @@ export async function startConnectorSync(
     )
 }
 
-/** Starts one Drive sync per member who still has a choice or a saved copy. */
+/** Whether a connector sync Workflow instance has not finished yet. */
+export async function isConnectorSyncRunning(
+  env: ConnectorSyncWorkflowEnv,
+  instanceId: string,
+) {
+  const status = await Result.tryPromise({
+    try: async () => {
+      const instance = await env.CONNECTOR_SYNC_WORKFLOW?.get(instanceId)
+      return (await instance?.status())?.status
+    },
+    catch: (cause) => cause,
+  })
+  return status.match({
+    ok: (value) =>
+      value === 'queued' ||
+      value === 'running' ||
+      value === 'paused' ||
+      value === 'waiting' ||
+      value === 'waitingForPause',
+    err: (cause) => {
+      if (
+        cause instanceof Error &&
+        cause.message.includes('instance.not_found')
+      )
+        return false
+      throw cause
+    },
+  })
+}
+
+/**
+ * Starts one Drive sync per current member whose last sync is not still
+ * running. People who left keep leftover choice or copies until this job
+ * deletes them.
+ */
 export async function scheduleConnectorSyncs(
-  env: Pick<AppEnv, 'HYPERDRIVE' | 'CONNECTOR_SYNC_WORKFLOW'>,
+  env: ConnectorSyncWorkflowEnv &
+    Pick<
+      AppEnv,
+      'HYPERDRIVE' | 'HELIX_URL' | 'HELIX_API_KEY' | 'AI' | 'BRAIN_FILES'
+    >,
   scheduledTime: number,
 ) {
   const client = await createRuntimeDbClient(env.HYPERDRIVE)
-  const work = await Result.tryPromise(async () => {
-    const owners = await listConnectorSyncOwners(
-      client.db,
-      GOOGLE_DRIVE_CONNECTOR,
-    )
-    for (const owner of owners) {
-      await startConnectorSync(env, owner, { kind: 'cron', scheduledTime })
-    }
+  const work = await Result.tryPromise({
+    try: async () => {
+      const owners = await listConnectorSyncOwners(
+        client.db,
+        GOOGLE_DRIVE_CONNECTOR,
+      )
+      for (const owner of owners) {
+        const syncOwner = {
+          workspaceId: owner.workspaceId,
+          userId: owner.userId,
+          connector: owner.connector,
+        }
+        if (!(await connectorSyncOwnerIsMember(client.db, owner))) {
+          const cleared = await disconnectConnectorSync(
+            env,
+            client.db,
+            syncOwner,
+          )
+          if (cleared.isErr()) {
+            logger.error('connector_sync.leave_cleanup_failed', {
+              connector: owner.connector,
+              ...errorFields(cleared.error),
+            })
+          }
+          continue
+        }
+        if (
+          owner.status === 'syncing' &&
+          owner.runId !== null &&
+          !owner.runId.startsWith('disconnect:') &&
+          (await isConnectorSyncRunning(env, owner.runId))
+        ) {
+          continue
+        }
+        await startConnectorSync(env, syncOwner, {
+          kind: 'cron',
+          scheduledTime,
+        })
+      }
+    },
+    catch: (cause) => cause,
   })
   await Result.tryPromise(() => client.close())
-  if (work.isErr()) throw work.error.cause
+  if (work.isErr()) throw work.error
 }

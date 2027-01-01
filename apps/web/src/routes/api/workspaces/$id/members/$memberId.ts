@@ -22,6 +22,9 @@ import {
   WorkspaceMemberGithubError,
 } from '@/lib/server/workspace-members'
 import { isWorkspaceManager } from '@/lib/server/team-access'
+import { disconnectConnectorSync } from '@/lib/server/connector-sync/disconnect'
+import { GOOGLE_DRIVE_CONNECTOR } from '@/lib/server/connector-sync/drive-adapter'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 
 class WorkspaceMemberRoleUpdateError extends TaggedError(
   'WorkspaceMemberRoleUpdateError',
@@ -258,6 +261,21 @@ export const Route = createFileRoute('/api/workspaces/$id/members/$memberId')({
                 eq(schema.project.leadId, member.userId),
               ),
             )
+          const cleared = await disconnectConnectorSync(appContext.env, db, {
+            workspaceId: params.id,
+            userId: member.userId,
+            connector: GOOGLE_DRIVE_CONNECTOR,
+          })
+          if (cleared.isErr()) {
+            createGardenLogger({
+              service: 'garden-staging',
+              component: 'workspace-members',
+            }).error('connector_sync.leave_cleanup_failed', {
+              workspaceId: params.id,
+              connector: GOOGLE_DRIVE_CONNECTOR,
+              ...errorFields(cleared.error),
+            })
+          }
         }
         return new Response(null, { status: 204 })
       },

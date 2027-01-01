@@ -1,4 +1,5 @@
 import { Result } from 'better-result'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import type { AppEnv } from '@/lib/server/env'
 import { runExecutorForEnv } from '@/lib/server/executor-runtime'
 import {
@@ -14,6 +15,11 @@ import type {
 } from './types'
 
 export const GOOGLE_DRIVE_CONNECTOR = 'google_drive'
+
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'connector-sync-drive',
+})
 
 const unavailable = () =>
   new ConnectorSyncError({
@@ -39,11 +45,15 @@ export function googleDriveSyncAdapter(
                 sources.map((source) => source.sourceId),
               ),
           ),
-        catch: () =>
-          new ConnectorSyncError({
+        catch: (cause) => {
+          logger.error('connector_sync.drive_list_failed', {
+            ...errorFields(cause),
+          })
+          return new ConnectorSyncError({
             message: 'Google Drive list failed.',
             code: 'unavailable',
-          }),
+          })
+        },
       })
       return listed.andThen((result) => {
         if (result.kind === 'unavailable') return Result.err(unavailable())
@@ -70,20 +80,41 @@ export function googleDriveSyncAdapter(
                 previousVersion,
               }),
           ),
-        catch: () =>
-          new ConnectorSyncError({
-            message: 'Google Drive read failed.',
-            code: 'unavailable',
-          }),
+        catch: (cause) => {
+          logger.error('connector_sync.drive_read_failed', {
+            ...errorFields(cause),
+          })
+          return cause
+        },
       })
-      return read.andThen(
-        (result): Result<ConnectorItemRead, ConnectorSyncError> => {
+      return read.match({
+        ok: (result): Result<ConnectorItemRead, ConnectorSyncError> => {
           if (result.kind === 'unavailable') {
             return Result.ok({ kind: 'unavailable' })
           }
-          return Result.ok(result)
+          if (
+            result.kind === 'skip' ||
+            result.kind === 'document' ||
+            result.kind === 'changed' ||
+            result.kind === 'failed'
+          ) {
+            return Result.ok(result)
+          }
+          return Result.ok({ kind: 'failed' })
         },
-      )
+        err: (cause) => {
+          const message = cause instanceof Error ? cause.message : String(cause)
+          if (message.includes('quota exceeded')) {
+            return Result.err(
+              new ConnectorSyncError({
+                message: 'Google Drive quota exceeded.',
+                code: 'unavailable',
+              }),
+            )
+          }
+          return Result.ok({ kind: 'failed' })
+        },
+      })
     },
     retainsItem: async ({ owner, itemId, sources }) => {
       const retained = await Result.tryPromise({
@@ -97,11 +128,15 @@ export function googleDriveSyncAdapter(
                 sourceIds: sources.map((source) => source.sourceId),
               }),
           ),
-        catch: () =>
-          new ConnectorSyncError({
+        catch: (cause) => {
+          logger.error('connector_sync.drive_retain_failed', {
+            ...errorFields(cause),
+          })
+          return new ConnectorSyncError({
             message: 'Google Drive retain check failed.',
             code: 'unavailable',
-          }),
+          })
+        },
       })
       return retained.match({
         ok: (result): Result<ConnectorItemRetention, ConnectorSyncError> => {

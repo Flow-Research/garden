@@ -47,6 +47,7 @@ export function DriveFolderPicker() {
         .join(',')}
       initialFolders={selectionQuery.data.folders}
       savedFolders={selectionQuery.data.folders}
+      sync={selectionQuery.data.sync}
     />
   )
 }

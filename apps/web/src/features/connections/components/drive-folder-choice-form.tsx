@@ -9,6 +9,7 @@ import {
   saveDriveSyncSelection,
   type DriveFolder,
   type DriveSyncFolder,
+  type DriveSyncStatus,
 } from '@/lib/api/drive-sync'
 import { DriveFolderBranch } from './drive-folder-branch'
 import {
@@ -41,12 +42,51 @@ export function DriveFolderPickerShell({ children }: { children: ReactNode }) {
   )
 }
 
+function driveSyncCountLine(sync: DriveSyncStatus) {
+  return `Copied ${sync.lastCopied}, skipped ${sync.lastSkipped}, failed ${sync.lastFailed}.`
+}
+
+function DriveSyncStatusLine({ sync }: { sync: DriveSyncStatus | undefined }) {
+  if (sync === undefined || sync.status === null) return null
+  if (sync.status === 'syncing') {
+    return (
+      <p className="mt-3 text-sm text-muted-foreground">Copying Drive files…</p>
+    )
+  }
+  if (sync.status === 'needs_reconnect') {
+    return (
+      <p className="mt-3 text-sm text-muted-foreground">
+        Reconnect personal Google Drive to keep copying.
+      </p>
+    )
+  }
+  if (sync.status === 'failed') {
+    return (
+      <p className="mt-3 text-sm text-muted-foreground">
+        The last copy finished with some files failed.{' '}
+        {driveSyncCountLine(sync)}
+      </p>
+    )
+  }
+  if (sync.lastSyncedAt !== null) {
+    return (
+      <p className="mt-3 text-sm text-muted-foreground">
+        Last copy finished {new Date(sync.lastSyncedAt).toLocaleString()}.{' '}
+        {driveSyncCountLine(sync)}
+      </p>
+    )
+  }
+  return null
+}
+
 export function DriveFolderChoiceForm({
   initialFolders,
   savedFolders,
+  sync,
 }: {
   initialFolders: readonly DriveSyncFolder[]
   savedFolders: readonly DriveSyncFolder[]
+  sync?: DriveSyncStatus
 }) {
   const wsId = useWorkspaceId()
   const queryClient = useQueryClient()
@@ -154,6 +194,7 @@ export function DriveFolderChoiceForm({
             ))}
         </ul>
       ) : null}
+      <DriveSyncStatusLine sync={sync} />
       <Button
         className="mt-4"
         size="sm"

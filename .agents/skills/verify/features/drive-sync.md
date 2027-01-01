@@ -14,6 +14,8 @@
 - A save started before disconnect cannot restore the cleared choice.
 - An empty save started before disconnect still fails after the disconnect tombstone lands.
 - Disconnecting Drive clears the saved rows and keeps the disconnect run tombstone.
+- Manage shows whether the copy is running, then the count of copies, skips, and failures, or a reconnect prompt.
+- Leaving the workspace clears the saved Drive folder choice.
 - Nested marker circles keep branch ancestry when saved ancestry also refreshes.
 - Workspace Drive does not show the picker.
 

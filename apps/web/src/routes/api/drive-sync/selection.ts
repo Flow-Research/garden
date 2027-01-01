@@ -15,6 +15,7 @@ import { driveSyncSelectionBodySchema } from '@/lib/server/validation/drive-sync
 import { parseJsonBody } from '@/lib/server/validation/common'
 import { appEnv } from '@/lib/server/env'
 import { GOOGLE_DRIVE_CONNECTOR } from '@/lib/server/connector-sync/drive-adapter'
+import { readConnectorSyncRun } from '@/lib/server/connector-sync/queries'
 import { startConnectorSync } from '@/lib/server/connector-sync/schedule'
 
 /**
@@ -28,17 +29,33 @@ export const Route = createFileRoute('/api/drive-sync/selection')({
         const appContext = requireAppRequestContext(context)
         const workspace = await requireWorkspaceContext(appContext)
         if (workspace instanceof Response) return workspace
-        const result = await listDriveSyncSelection(await appContext.db(), {
+        const db = await appContext.db()
+        const owner = {
           workspaceId: workspace.workspaceId,
           userId: workspace.session.user.id,
+          connector: GOOGLE_DRIVE_CONNECTOR,
+        }
+        const result = await listDriveSyncSelection(db, {
+          workspaceId: owner.workspaceId,
+          userId: owner.userId,
         })
         if (result.isErr()) return driveSyncErrorResponse(result.error)
+        const run = await readConnectorSyncRun(db, owner)
         return json({
           folders: await attachDriveTopLevelFolders({
             workspaceId: workspace.workspaceId,
             userId: workspace.session.user.id,
             folders: result.value.folders,
           }),
+          sync: {
+            status: run?.status ?? null,
+            lastError: run?.lastError ?? null,
+            lastSyncedAt: run?.lastSyncedAt?.toISOString() ?? null,
+            lastCopied: run?.lastCopied ?? 0,
+            lastSkipped: run?.lastSkipped ?? 0,
+            lastDeleted: run?.lastDeleted ?? 0,
+            lastFailed: run?.lastFailed ?? 0,
+          },
         })
       },
       PUT: async ({ context, request }) => {

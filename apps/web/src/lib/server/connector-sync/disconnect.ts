@@ -2,6 +2,7 @@ import { Result, type Result as ResultValue } from 'better-result'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
 import { Effect } from 'effect'
+import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import type { AppEnv } from '@/lib/server/env'
 import type { Db } from '@/lib/server/db'
 import { ConnectorSyncError } from './errors'
@@ -17,11 +18,22 @@ import {
 import type { ConnectorSyncOwner } from './types'
 import { deleteConnectorDocument } from './write'
 
-const cleanupFailed = () =>
-  new ConnectorSyncError({
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'connector-sync-disconnect',
+})
+
+const cleanupFailed = (cause?: unknown) => {
+  if (cause !== undefined) {
+    logger.error('connector_sync.disconnect_failed', {
+      ...errorFields(cause),
+    })
+  }
+  return new ConnectorSyncError({
     message: 'Could not delete connector Brain copies.',
     code: 'brain',
   })
+}
 
 /** Deletes one member's C6 copies and sync rows after disconnect. */
 export async function disconnectConnectorSync(
@@ -35,7 +47,7 @@ export async function disconnectConnectorSync(
       // Claim the run and drop the choice before Brain deletes so a later
       // clear cannot wipe a folder save that landed during cleanup.
       const items = await withConnectorOwnerLock(db, owner, async (tx) => {
-        await claimConnectorRun(tx, owner, disconnectRunId)
+        await claimConnectorRun(tx, owner, disconnectRunId, Date.now())
         const listed = await listConnectorItems(tx, owner)
         await clearConnectorChoice(tx, owner)
         return listed
@@ -75,13 +87,13 @@ export async function disconnectConnectorSync(
                       )
                     }).pipe(Effect.provide(brainLive)),
                   ),
-                catch: () => cleanupFailed(),
+                catch: (cause) => cleanupFailed(cause),
               })
               if (deleted.isErr()) return 'error' as const
               await deleteConnectorItem(tx, owner, item.itemId)
               return 'deleted' as const
             }),
-          catch: () => cleanupFailed(),
+          catch: (cause) => cleanupFailed(cause),
         })
         if (removed.isErr() || removed.value === 'error') {
           failed += 1
@@ -105,6 +117,6 @@ export async function disconnectConnectorSync(
       })
     },
     catch: (cause) =>
-      cause instanceof ConnectorSyncError ? cause : cleanupFailed(),
+      cause instanceof ConnectorSyncError ? cause : cleanupFailed(cause),
   })
 }
