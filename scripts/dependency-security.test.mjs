@@ -155,3 +155,78 @@ test('Shell quoting rejects a line terminator after a comment without running a 
   }
   assert.equal(quote(['echo', 'two words']), "echo 'two words'")
 })
+
+test('Hono refuses a Lambda Host header that rewrites the request path', async () => {
+  const mcpRequire = createRequire(
+    import.meta.resolve('@modelcontextprotocol/sdk/server/mcp.js'),
+  )
+  const { Hono } = mcpRequire('hono')
+  const { handle } = mcpRequire('hono/aws-lambda')
+  const app = new Hono()
+  app.get('/public', (context) => context.text('public'))
+  app.get('/admin', (context) => context.text('admin'))
+  const request = (host) =>
+    handle(app)({
+      httpMethod: 'GET',
+      path: '/public',
+      headers: { host },
+      body: null,
+      isBase64Encoded: false,
+      requestContext: { elb: { targetGroupArn: 'arn:test' } },
+    })
+  const valid = await request('garden.example')
+  assert.equal(valid.statusCode, 200)
+  assert.equal(valid.body, 'public')
+  assert.equal((await request('x/admin#')).statusCode, 400)
+})
+
+test('es-toolkit templates refuse code in compile options', () => {
+  const { template } = createRequire(import.meta.resolve('mermaid'))(
+    'es-toolkit/compat',
+  )
+  assert.equal(
+    template('Hello <%= name %>')({ name: 'Garden' }),
+    'Hello Garden',
+  )
+  const probe = 'gardenTemplateProbe'
+  const assignment = `globalThis.${probe} = true`
+  const injected = `a = (${assignment})`
+  assert.throws(() => template('ok', { variable: injected }), /`variable`/)
+  assert.throws(
+    () => template('ok', { imports: { [injected]: 1 } }),
+    /`imports`/,
+  )
+  // U+2028 ends a JavaScript line comment, so it can end the sourceURL line.
+  template('ok', { sourceURL: `x\u2028${assignment}` })
+  assert.equal(globalThis[probe], undefined)
+})
+
+test('Resend sends explicit HTML and text without the optional React renderer', async (t) => {
+  const webRequire = createRequire(
+    new URL('../apps/web/package.json', import.meta.url),
+  )
+  const { Resend } = webRequire('resend')
+  assert.throws(
+    () =>
+      createRequire(webRequire.resolve('resend')).resolve(
+        '@react-email/render',
+      ),
+    { code: 'MODULE_NOT_FOUND' },
+  )
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ id: 'email_1' }),
+  )
+  const message = {
+    from: 'garden@example.com',
+    to: 'person@example.com',
+    subject: 'Subject',
+    html: '<p>Hello</p>',
+    text: 'Hello',
+  }
+  const response = await new Resend('re_test').emails.send(message)
+  assert.deepEqual(response.data, { id: 'email_1' })
+  assert.equal(fetchMock.mock.callCount(), 1)
+  const body = JSON.parse(fetchMock.mock.calls[0].arguments[1].body)
+  assert.equal(body.html, message.html)
+  assert.equal(body.text, message.text)
+})
