@@ -66,6 +66,8 @@ The Inbox may keep the `Run failed` label. Its body uses the failure title. A ti
 
 `cancelIssueRun` sets `issue_run.cancel_requested_at` and sends a cancel event to the run's Workflow instance, which finalizes the row. Both `POST /api/issues/:id/cancel` and an issue status or assignee change that stops live runs go through it.
 
+A cancelled run stays cancelled. Every write to a run's status changes only a live run. The first write of a turn, which marks the run `running`, is one of them, so a cancel that lands after the turn read the run stops the turn before the model is called.
+
 A run can outlive its Workflow instance: Workflows may report the instance as not found, or it may already be `complete`, `errored`, or `terminated`. No workflow step will finalize such a run, so `cancelIssueRun` does it directly. It marks the run `cancelled` with `result_json.reason` set to `workflow_instance_missing` or `workflow_instance_terminal`, clears `issue.active_run_id`, appends `issue_run:cancelled`, and returns success. Inbox items derive from live run status, so they clear too. Any other Workflow error fails the cancel and leaves the run unchanged.
 
 A run starts on a fresh agent context when the current facet holds history that Brain permissions cannot verify. The issue's generation increases by one, the old facet keeps its history for review, and the run timeline shows `issue_run:context_reset`. [Permissions](permissions.md#brain-grants-for-issue-and-automation-runs) describes when this happens.
