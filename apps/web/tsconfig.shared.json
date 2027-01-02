@@ -9,6 +9,7 @@
     "src/lib/auth/sign-in-methods.ts",
     "src/lib/executor-contract.ts",
     "src/lib/invitation-flow.ts",
+    "src/lib/workspace-seats.ts",
     "src/features/brain/contract.ts"
   ],
   "compilerOptions": {

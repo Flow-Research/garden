@@ -33,6 +33,7 @@ export type InvitationUnavailableReason =
   | 'rejected'
   | 'expired'
   | 'workspace_full'
+  | 'email_unverified'
   | 'configuration'
   | 'temporary'
 
@@ -67,6 +68,8 @@ export const invitationUnavailableMessages: Record<
     'This invitation has expired. Ask an admin for a fresh invite — resending extends the same invite.',
   workspace_full:
     'This workspace has reached its member limit. Ask an admin to make room before inviting you again.',
+  email_unverified:
+    'Verify your email address before accepting this invitation. Sign out and sign back in, and we will email you a code.',
   configuration:
     'This workspace cannot accept invitations right now because of a configuration problem. Ask an admin to contact Garden support.',
   temporary:

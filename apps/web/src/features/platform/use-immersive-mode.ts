@@ -22,7 +22,7 @@ function subscribeToImmersiveMode(onStoreChange: () => void): () => void {
  * Enter "immersive" mode for the lifetime of the component that calls it.
  *
  * On macOS desktop this hides the traffic-light window controls so full-screen
- * modals (create-workspace, onboarding, etc.) can place UI in the top-left
+ * modals (workspace setup, onboarding, etc.) can place UI in the top-left
  * corner without fighting the native controls' hit-test. On web or non-macOS
  * desktop this is a no-op.
  */

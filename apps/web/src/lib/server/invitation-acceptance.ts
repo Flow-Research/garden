@@ -166,7 +166,7 @@ function reasonFromAcceptError(cause: unknown): InvitationUnavailableReason {
     case 'ORGANIZATION_MEMBERSHIP_LIMIT_REACHED':
       return 'workspace_full'
     case 'EMAIL_VERIFICATION_REQUIRED_BEFORE_ACCEPTING_OR_REJECTING_INVITATION':
-      return 'configuration'
+      return 'email_unverified'
     default:
       return 'temporary'
   }
@@ -220,6 +220,17 @@ export async function acceptInvitationWithSession(args: {
       invitationEmail: invitation.email,
       organizationName: invitation.organizationName,
       sessionEmail: session.user.email,
+    }
+  }
+
+  // A matching address only proves who typed it, not who owns the mailbox.
+  // Checked before every path below, including the existing-membership one
+  // that never reaches Better Auth's own verification gate.
+  if (!session.user.emailVerified) {
+    return {
+      status: 'unavailable',
+      reason: 'email_unverified',
+      message: invitationUnavailableMessages.email_unverified,
     }
   }
 

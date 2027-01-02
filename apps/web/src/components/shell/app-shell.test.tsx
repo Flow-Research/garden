@@ -47,8 +47,8 @@ vi.mock('@/features/chat/chat-runtime-provider', () => ({
     <>{children}</>
   ),
 }))
-vi.mock('@/features/modals/create-workspace', () => ({
-  CreateWorkspaceModal: () => null,
+vi.mock('@/features/onboarding/workspace-setup', () => ({
+  WorkspaceSetupHost: () => null,
 }))
 vi.mock('@/features/navigation/use-surface-navigation', () => ({
   useSurfaceNavigation: () => ({
