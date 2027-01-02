@@ -3,7 +3,7 @@ title: Run the tests
 description: Run all Garden tests, one package's tests, a single test file, or the Postgres integration tests.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-17
+last_reviewed: 2027-01-02
 ---
 
 Garden uses Vitest in every package. The root `pnpm test` script runs `turbo run test`, which runs `vitest run` in each package that has a `test` script.
@@ -90,6 +90,21 @@ To run these four suites:
 ```bash
 pnpm --filter @garden/agent-runtime test src/runtime-mcp-controller.approval.test.ts src/runtime-mcp-controller.executor.test.ts src/runtime-mcp-controller.github-assignees.test.ts src/skills-assignments.test.ts
 ```
+
+## Add a route to the authorization matrix
+
+`apps/web/src/routes/api/-authorization-matrix.integration.test.ts` calls each route in its `CASES` table as every kind of caller: workspace owner, admin, Team owner, Team member, former Team member, plain member, former workspace member, a person from another workspace, and someone signed out. Sessions and role checks come from Better Auth and the database. The `makeContext` helper in `teams/-fixtures.ts` stubs the permission check, so a test that uses it does not prove role enforcement.
+
+1. Add an entry to `CASES`. List in `allowed` who gets the success status. Everyone else must get `403`, or `401` when signed out.
+2. For a read, set `reveals` to text that appears only when the caller can see workspace A's data. For a write, the suite checks that an allowed call changes workspace A's rows and a denied call does not. If the route writes a table that `workspaceRows` does not read, add that table.
+3. If a caller can succeed without reaching workspace A, such as listing their own workspace, set `reaches` to the callers who do reach it.
+4. Take the expected access from the feature page, not from what the route returns today. If they disagree, fix the one that is wrong. Report a security hole as `SECURITY.md` describes.
+
+```bash
+pnpm --filter @garden/web exec vitest run src/routes/api/-authorization-matrix.integration.test.ts
+```
+
+The matrix covers the main Team and issue routes today. [Known gaps](../../reference/known-gaps.md) tracks the rest.
 
 ## Run the Helix integration tests
 
