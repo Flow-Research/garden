@@ -24,6 +24,20 @@ type DoResult = ResultValue<unknown, AutomationDoError>
 type TriggerInternals = {
   fireScheduledRun: () => Promise<DoResult>
   scheduleNext: () => Promise<DoResult>
+  dispatch: (args: {
+    config: typeof CONFIG
+    source: 'schedule' | 'manual' | 'webhook' | 'api'
+    payload?: unknown
+    trackInFlight: boolean
+  }) => Promise<ResultValue<{ runId: string }, AutomationDoError>>
+  startRun: (
+    args: unknown,
+  ) => Promise<
+    ResultValue<
+      { runId: string; outcome: 'started' | 'skipped' },
+      AutomationDoError
+    >
+  >
   schedule: (
     when: number | Date,
     callback: string,
@@ -73,7 +87,7 @@ function setup() {
     .fn<TriggerInternals['scheduleNext']>()
     .mockResolvedValue(Result.ok(new Date()))
   internals.scheduleNext = scheduleNext
-  return { trigger, kv, schedule, fireScheduledRun, scheduleNext }
+  return { trigger, internals, kv, schedule, fireScheduledRun, scheduleNext }
 }
 
 describe('AutomationTriggerDO scheduled fires', () => {
@@ -188,5 +202,37 @@ describe('AutomationTriggerDO scheduled fires', () => {
 
     expect(fireScheduledRun).not.toHaveBeenCalled()
     expect(scheduleNext).not.toHaveBeenCalled()
+  })
+
+  it('does not record a skipped run as the scheduled in-flight run', async () => {
+    const { internals, kv } = setup()
+    internals.startRun = vi.fn(async () =>
+      Result.ok({ runId: 'skipped-1', outcome: 'skipped' as const }),
+    )
+
+    const result = await internals.dispatch({
+      config: CONFIG,
+      source: 'schedule',
+      trackInFlight: true,
+    })
+
+    expect(result.unwrap()).toEqual({ runId: 'skipped-1' })
+    expect(kv.has('state')).toBe(false)
+  })
+
+  it('records a started scheduled run as the in-flight run', async () => {
+    const { internals, kv } = setup()
+    internals.startRun = vi.fn(async () =>
+      Result.ok({ runId: 'started-1', outcome: 'started' as const }),
+    )
+
+    const result = await internals.dispatch({
+      config: CONFIG,
+      source: 'schedule',
+      trackInFlight: true,
+    })
+
+    expect(result.unwrap()).toEqual({ runId: 'started-1' })
+    expect(kv.get('state')).toEqual({ inFlightRunId: 'started-1' })
   })
 })
