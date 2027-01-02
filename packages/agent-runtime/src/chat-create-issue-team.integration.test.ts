@@ -99,7 +99,7 @@ describe('chat create_issue with team_id (integration)', () => {
       workspaceId,
       ownerUserId: memberId,
       agentId,
-      runtimeKey: randomUUID(),
+      runtimeKey: threadId,
       title: 'Chat',
     })
   }, 120_000)

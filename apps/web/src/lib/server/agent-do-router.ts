@@ -138,12 +138,7 @@ export async function requireChatFacetAccess(
       const [row] = await db
         .select({ thread: schema.chatThread })
         .from(schema.chatThread)
-        .where(
-          or(
-            eq(schema.chatThread.id, parsedName.data),
-            eq(schema.chatThread.runtimeKey, parsedName.data),
-          ),
-        )
+        .where(eq(schema.chatThread.id, parsedName.data))
         .limit(1)
       return row?.thread
     },

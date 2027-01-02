@@ -658,6 +658,40 @@ describe('team issue access (integration)', () => {
     })
   })
 
+  it('accepts an uppercase self-assignee and still refuses other members', async () => {
+    const { fixture, teamId } = await seedScenario()
+    const createAssignedTo = (assigneeId: string) =>
+      callAs({
+        route: IssuesRoute,
+        method: 'POST',
+        url: '/api/issues',
+        workspaceId: fixture.workspaceId,
+        userId: fixture.memberId,
+        role: 'member',
+        body: {
+          title: 'Uppercase assignee',
+          team_id: teamId,
+          assignee_type: 'member',
+          assignee_id: assigneeId,
+        },
+      })
+
+    const selfResponse = await createAssignedTo(fixture.memberId.toUpperCase())
+    expect(selfResponse.status).toBe(201)
+    expect(await selfResponse.json()).toMatchObject({
+      team_id: teamId,
+      assignee_id: fixture.memberId,
+    })
+
+    for (const assigneeId of [fixture.ownerId, fixture.ownerId.toUpperCase()]) {
+      const otherResponse = await createAssignedTo(assigneeId)
+      expect(otherResponse.status).toBe(403)
+      expect(await otherResponse.json()).toMatchObject({
+        code: 'ISSUE_TEAM_ACCESS_DENIED',
+      })
+    }
+  })
+
   it('rejects Team issue creation by non-members and non-member assignees', async () => {
     const { fixture, teamId } = await seedScenario()
 
@@ -794,6 +828,35 @@ describe('team issue access (integration)', () => {
       ),
     )
     expect(moveResponse.status).toBe(403)
+  })
+
+  it('accepts an uppercase self-assignee on update and still refuses other members', async () => {
+    const { fixture, otherTeamIssueId } = await seedScenario()
+    const reassignTo = (assigneeId: string) =>
+      callAs({
+        route: IssueRoute,
+        method: 'PUT',
+        url: `/api/issues/${otherTeamIssueId}`,
+        workspaceId: fixture.workspaceId,
+        userId: fixture.memberId,
+        role: 'member',
+        params: { id: otherTeamIssueId },
+        body: { assignee_type: 'member', assignee_id: assigneeId },
+      })
+
+    const selfResponse = await reassignTo(fixture.memberId.toUpperCase())
+    expect(selfResponse.status).toBe(200)
+    expect(await selfResponse.json()).toMatchObject({
+      assignee_id: fixture.memberId,
+    })
+
+    for (const assigneeId of [fixture.ownerId, fixture.ownerId.toUpperCase()]) {
+      const otherResponse = await reassignTo(assigneeId)
+      expect(otherResponse.status).toBe(403)
+      expect(await otherResponse.json()).toMatchObject({
+        code: 'ISSUE_TEAM_ACCESS_DENIED',
+      })
+    }
   })
 
   it('validates moves into a Team and manager moves out', async () => {

@@ -137,9 +137,10 @@ export const Route = createFileRoute('/api/chat/threads')({
         const body = bodyResult.value
 
         const primaryIssueId = body.primary_issue_id ?? null
-        const id = body.id ?? crypto.randomUUID()
+        // The ID also names the chat's runtime and stored transcript. A
+        // caller-supplied ID could name a runtime left by another chat.
+        const id = crypto.randomUUID()
         const runtimeKind = primaryIssueId ? 'issue_run' : 'chat'
-        const runtimeKey = primaryIssueId ?? id
         const now = new Date()
         const db = await appContext.db()
 
@@ -237,7 +238,7 @@ export const Route = createFileRoute('/api/chat/threads')({
             )
           `)
 
-          if (primaryIssueId && !body.id) {
+          if (primaryIssueId) {
             const [existingIssueThread] = await tx
               .select()
               .from(schema.chatThread)
@@ -246,6 +247,9 @@ export const Route = createFileRoute('/api/chat/threads')({
                   eq(schema.chatThread.workspaceId, workspaceId),
                   eq(schema.chatThread.ownerUserId, session.user.id),
                   eq(schema.chatThread.primaryIssueId, primaryIssueId),
+                  // The transcript lives under this agent's Durable Object, so
+                  // a chat cannot move to another agent.
+                  eq(schema.chatThread.agentId, agentRow.id),
                 ),
               )
               .orderBy(desc(schema.chatThread.updatedAt))
@@ -258,11 +262,9 @@ export const Route = createFileRoute('/api/chat/threads')({
               const [reopenedThread] = await tx
                 .update(schema.chatThread)
                 .set({
-                  agentId: agentRow.id,
                   ...(requestedTitle ? { title: requestedTitle } : {}),
                   archivedAt: null,
                   runtimeKind,
-                  runtimeKey,
                   updatedAt: now,
                 })
                 .where(eq(schema.chatThread.id, existingIssueThread.id))
@@ -287,7 +289,7 @@ export const Route = createFileRoute('/api/chat/threads')({
                 lastMessage: '',
                 primaryIssueId,
                 runtimeKind,
-                runtimeKey,
+                runtimeKey: id,
                 createdAt: now,
                 updatedAt: now,
               })
