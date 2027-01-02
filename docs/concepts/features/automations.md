@@ -55,6 +55,25 @@ A run's Workflow can fail, for example when the Agent Durable Object runs out of
 
 A turn checks that its run is live when it loads, then marks it `running`. That write changes only a `queued` or `running` run. If the run was cancelled in between, for example by a `replace` policy, the turn stops before the model is called.
 
+## The list shows each workflow's health from saved data
+
+`apps/web/src/lib/api/automations-contract.ts` holds one Zod schema for each automations API response. Every route checks its value with `automationOk(schema, value)` before sending it, and the browser parses every response with the same schema. A response that does not match is shown as an error, not as missing fields.
+
+The Workflows list row shows the title, the first line of the saved prompt (or of the system prompt when the prompt is empty), the agent it runs as, the next run in the schedule's time zone, and the last seven runs as squares. Each square has an icon and a text label as well as a colour. `apps/web/src/lib/server/automation-list.ts` loads triggers, the last seven runs, the newest finished run, and the newest scheduled run for the whole page in four queries.
+
+Two filters come from saved data only:
+
+- **Failing**: the newest run that reached `completed`, `failed`, or `cancelled` is `failed`.
+- **Gone quiet**: the workflow is `active`, has an enabled schedule, and the schedule's most recent fire time passed with no scheduled run at or after it. Fire times from before the schedule's own `updated_at` do not count. Turning the workflow off or on and editing the schedule touch that field; runs and schedule fires never write the trigger row, so a manual run cannot hide a missed scheduled run. The rule follows each schedule's cron expression, so a weekly workflow is not quiet midweek.
+
+Garden does not record whether a run did its job, so the list shows only the saved run status.
+
+## One workflow's page shows its runs and setup
+
+The workflow page has the on/off switch, **Edit** and **Run now** at the top. Below them is the run list, newest first. Each failed run names one reason, taken from its saved error type through `describeRunFailure`, followed by the suggested next step. Each run also shows its source, step count and token count from its saved usage. Side panels show when it runs, with each schedule and the concurrency rule; the instructions; and the token budget, which is `RUN_TOKEN_BUDGET`, with the share the last run used.
+
+The page has no "What it can do" panel. A run's tool gate combines the agent's permissions (`evaluateToolPermission`), the tools that live connectors and Executor sources expose at run time, the GitHub closure controls in the execution config, and approval rules that #624 is still settling. The page cannot reproduce that from saved data without risking a panel that disagrees with the run.
+
 ## Only `skip` and `replace` concurrency work today
 
 `AutomationTriggerDO` applies the automation's concurrency policy before it starts the next scheduled run, and `dispatchAutomation` applies it before a manual or API run. `skip` is the safe default: a new run is skipped while one is active. `replace` is also accepted. The schema allows `queue`, but `parseConcurrencyPolicy` rejects it with the `unsupported_policy` error "Automation queue concurrency policy is not implemented." Do not expose `queue` in the product until the runtime implements it end to end.

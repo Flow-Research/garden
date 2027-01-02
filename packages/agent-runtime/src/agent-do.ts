@@ -53,7 +53,7 @@ import { Workspace as ShellWorkspace } from '@cloudflare/shell'
 import { createAITools } from '@cloudflare/computer/tools/ai-sdk'
 import { getSandbox, type Sandbox as SandboxDO } from '@cloudflare/sandbox'
 import { getPooledDb } from '@garden/db/runtime'
-import { and, asc, eq, or } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { Result, TaggedError } from 'better-result'
 import { Effect, Layer, ManagedRuntime, Option, Schema, Stream } from 'effect'
 import { connectorRegistry } from '@garden/connectors'
@@ -66,7 +66,6 @@ import {
   type AgentPermissions,
 } from '@garden/core/agents/permissions'
 import type { RunFailure } from '@garden/core/runs/failure'
-import { formatRunFailure, parseRunFailure } from '@garden/core/runs/failure'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import * as schema from '@garden/db/schema'
 import {
@@ -120,7 +119,9 @@ import {
   isDecideAnalysisDeliveryTurn,
   chatTurnActiveTools,
   stopAfterDecideAnalysisStarts,
+  loadDecideAnalysisDelivery,
 } from './decide-analysis-chat'
+import { CHAT_MAX_STEPS, chatFinalStep } from './chat-step-limit'
 import { createChatSubAgentTools } from './chat-sub-agent-tools'
 import { gardenToolDenialMessage } from './tool-denial-reason'
 import {
@@ -674,42 +675,15 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
   }
 
   /**
-   * Hands one finished Decide run to its chat as a model turn. Before, the
-   * Workflow appended Decide's raw blocks as an assistant message, which
-   * landed mid-turn with session IDs and progress logs, and it addressed the
-   * facet by `chat_thread.id` although facets are named by `runtime_key`.
-   * Now the run is joined to its thread to find the facet, and the facet
+   * Hands one finished Decide run to its chat as a model turn. The facet
    * submits an internal user message that the model turns into the answer.
    * Returns `delivered: false` for runs that need no message (cancelled).
    */
   async deliverDecideAnalysisResult(input: {
-    threadId: string
     runId: string
     attempt: number
   }): Promise<{ delivered: boolean }> {
-    const [run] = await this.getDb()
-      .select({
-        runId: schema.decideAnalysisRun.id,
-        attempt: schema.decideAnalysisRun.attempt,
-        status: schema.decideAnalysisRun.status,
-        resultJson: schema.decideAnalysisRun.resultJson,
-        errorJson: schema.decideAnalysisRun.errorJson,
-        runtimeKey: schema.chatThread.runtimeKey,
-      })
-      .from(schema.decideAnalysisRun)
-      .innerJoin(
-        schema.chatThread,
-        eq(schema.chatThread.id, schema.decideAnalysisRun.threadId),
-      )
-      .where(
-        and(
-          eq(schema.decideAnalysisRun.id, input.runId),
-          eq(schema.decideAnalysisRun.threadId, input.threadId),
-          eq(schema.decideAnalysisRun.attempt, input.attempt),
-        ),
-      )
-      .limit(1)
-
+    const run = await loadDecideAnalysisDelivery(this.getDb(), input)
     if (!run) throw new Error('Decide analysis run not found')
     if (
       run.status !== 'completed' &&
@@ -1545,10 +1519,7 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
       .where(
         and(
           eq(schema.chatThread.agentId, agentId),
-          or(
-            eq(schema.chatThread.id, threadId),
-            eq(schema.chatThread.runtimeKey, threadId),
-          ),
+          eq(schema.chatThread.id, threadId),
         ),
       )
       .limit(1)
@@ -1556,7 +1527,6 @@ export class AgentDO extends Agent<AgentRuntimeEnv> {
     if (!row) return false
 
     this.authorizedThreadIds.add(row.id)
-    this.authorizedThreadIds.add(threadId)
     return true
   }
 
@@ -1647,6 +1617,7 @@ export class ChatToolDeniedError extends TaggedError('ChatToolDeniedError')<{
 }>() {}
 
 export class ChatSubAgent extends Think<AgentRuntimeEnv> {
+  override maxSteps = CHAT_MAX_STEPS
   /**
    * Handles chat websocket disconnects without promoting normal deploy/client
    * socket churn to error logs. Runtime errors without a connection still log at
@@ -2223,12 +2194,7 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       })
       .from(schema.chatThread)
       .innerJoin(schema.agent, eq(schema.agent.id, schema.chatThread.agentId))
-      .where(
-        or(
-          eq(schema.chatThread.id, this.name),
-          eq(schema.chatThread.runtimeKey, this.name),
-        ),
-      )
+      .where(eq(schema.chatThread.id, this.name))
       .limit(1)
     this.currentPermissions = identity
       ? derivePermissions({ agent: { permissions: identity.agentPermissions } })
@@ -2433,18 +2399,25 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
 
   /**
    * Only Decide loses every tool for the step after a failure it cannot fix: a
-   * second call there would start another paid run. Other routes keep their
+   * second call there would start another paid run. Every turn loses its tools
+   * on its last allowed step, so it ends with an answer. Other routes keep their
    * tools and `beforeToolCall` answers a retry with the reason. The AI SDK type
    * is used here because Think's `StepConfig` cannot express `activeTools`.
    */
   override async beforeStep(
-    _ctx: PrepareStepContext,
+    ctx: PrepareStepContext,
   ): Promise<PrepareStepResult<ToolSet> | void> {
-    if (!this.integrationFailureStopsToolUse()) return undefined
-    if (this.currentIntegrationRoute?.routes[0]?.slug !== 'decide') {
-      return undefined
+    if (
+      this.integrationFailureStopsToolUse() &&
+      this.currentIntegrationRoute?.routes[0]?.slug === 'decide'
+    ) {
+      return { activeTools: [] }
     }
-    return { activeTools: [] }
+    return chatFinalStep({
+      stepNumber: ctx.stepNumber,
+      maxSteps: this.maxSteps,
+      messages: ctx.messages,
+    })
   }
 
   override async beforeToolCall(ctx: ToolCallContext) {
@@ -2650,89 +2623,6 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     return result.match<RuntimePreparePayload>({
       ok: () => ({ ok: true }),
       err: (error) => ({ ok: false, error }),
-    })
-  }
-
-  @callable()
-  async loadMessages(): Promise<UIMessage[]> {
-    const messages = [...this.messages]
-    const issueMessages = await this.loadPrimaryIssueMessages()
-    if (issueMessages.length === 0) return messages
-
-    const issueMessageIds = new Set(issueMessages.map((message) => message.id))
-    return [
-      ...issueMessages,
-      ...messages.filter((message) => !issueMessageIds.has(message.id)),
-    ]
-  }
-
-  private async loadPrimaryIssueMessages(): Promise<UIMessage[]> {
-    const db = this.getDb()
-    const [thread] = await db
-      .select({ primaryIssueId: schema.chatThread.primaryIssueId })
-      .from(schema.chatThread)
-      .where(
-        or(
-          eq(schema.chatThread.id, this.name),
-          eq(schema.chatThread.runtimeKey, this.name),
-        ),
-      )
-      .limit(1)
-
-    if (!thread?.primaryIssueId) return []
-
-    const events = await db
-      .select({
-        id: schema.issueRunEvent.id,
-        eventType: schema.issueRunEvent.eventType,
-        message: schema.issueRunEvent.message,
-        payload: schema.issueRunEvent.payload,
-        stream: schema.issueRunEvent.stream,
-        createdAt: schema.issueRunEvent.createdAt,
-      })
-      .from(schema.issueRunEvent)
-      .where(eq(schema.issueRunEvent.issueId, thread.primaryIssueId))
-      .orderBy(
-        asc(schema.issueRunEvent.createdAt),
-        asc(schema.issueRunEvent.seq),
-      )
-
-    return events.flatMap((event) => {
-      const text =
-        event.eventType === 'issue_run:failed'
-          ? formatRunFailure(
-              parseRunFailure(event.payload).unwrapOr({ cause: 'unknown' }),
-            )
-          : event.message?.trim()
-      if (!text) return []
-      if (
-        event.eventType !== 'issue_run:started' &&
-        event.eventType !== 'issue_run:message' &&
-        event.eventType !== 'issue_run:tool_started' &&
-        event.eventType !== 'issue_run:tool_finished' &&
-        event.eventType !== 'issue_run:input_requested' &&
-        event.eventType !== 'issue_run:approval_requested' &&
-        event.eventType !== 'issue_run:work_product_created' &&
-        event.eventType !== 'issue_run:failed' &&
-        event.eventType !== 'issue_run:succeeded' &&
-        event.eventType !== 'issue_run:cancelled' &&
-        event.eventType !== 'issue_run:blocked'
-      ) {
-        return []
-      }
-
-      return [
-        {
-          id: `issue-run-event:${event.id}`,
-          role: event.stream === 'system' ? 'system' : 'assistant',
-          parts: [{ type: 'text' as const, text }],
-          metadata: {
-            createdAt: event.createdAt?.toISOString() ?? null,
-            eventType: event.eventType,
-            source: 'issue_run',
-          },
-        } satisfies UIMessage,
-      ]
     })
   }
 

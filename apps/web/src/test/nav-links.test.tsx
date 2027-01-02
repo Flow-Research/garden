@@ -1,3 +1,4 @@
+import type { AutomationListItem } from '@/lib/api'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen } from '@testing-library/react'
@@ -59,10 +60,17 @@ describe('navigating rows are links', () => {
             {
               id: 'auto-1',
               title: 'Daily digest',
-              status: 'active',
+              summary: null,
+              assignee_agent_id: 'agent-1',
               assignee_agent_name: 'Garden',
+              status: 'active',
               last_run_at: null,
-            },
+              next_run_at: null,
+              next_run_timezone: null,
+              missed_run_at: null,
+              last_finished_status: null,
+              recent_runs: [],
+            } satisfies AutomationListItem,
           ],
         }),
       <AutomationsPage onOpenAutomation={onOpenAutomation} />,
