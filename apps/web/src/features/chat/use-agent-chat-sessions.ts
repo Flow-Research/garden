@@ -111,7 +111,15 @@ export function useAgentSessions() {
       qc.setQueryData<AgentChatSession[]>(queryKey, (current = []) =>
         sortSessions(
           current.map((session) =>
-            session.id === updated.id ? { ...session, ...updated } : session,
+            // The rename response has no linked-issue details, so merging all
+            // of it would drop the ones already loaded.
+            session.id === updated.id
+              ? {
+                  ...session,
+                  title: updated.title,
+                  updatedAt: updated.updatedAt,
+                }
+              : session,
           ),
         ),
       )
