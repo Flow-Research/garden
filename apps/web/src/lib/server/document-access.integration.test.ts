@@ -9,7 +9,7 @@ import {
   makeContext,
   seedWorkspace,
 } from '@/routes/api/teams/-fixtures'
-import { getChatDocumentAccess } from './document-access'
+import { getChatDocumentAccess } from './documents/access'
 import {
   DocumentArtifacts,
   documentArtifactsLayer,

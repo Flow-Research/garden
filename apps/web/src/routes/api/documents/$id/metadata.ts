@@ -1,9 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
-import { eq } from 'drizzle-orm'
-import { schema } from '@/lib/server/db'
-import { getChatDocumentAccess } from '@/lib/server/document-access'
+import { getChatDocumentAccess } from '@/lib/server/documents/access'
+import { getDocumentMetadata } from '@/lib/server/documents/metadata-service'
 
+/** GET document metadata after chat-document access. */
 export const Route = createFileRoute('/api/documents/$id/metadata')({
   server: {
     handlers: {
@@ -13,40 +13,14 @@ export const Route = createFileRoute('/api/documents/$id/metadata')({
         const access = await getChatDocumentAccess(appContext, routeParams.id)
         if (access instanceof Response) return access
 
-        const [row] = await access.db
-          .select({
-            id: schema.document.id,
-            filename: schema.document.filename,
-            fileType: schema.document.fileType,
-            sizeBytes: schema.document.sizeBytes,
-            pageCount: schema.document.pageCount,
-            structureTree: schema.document.structureTree,
-            status: schema.document.status,
-            updatedAt: schema.document.updatedAt,
-          })
-          .from(schema.document)
-          .where(eq(schema.document.id, routeParams.id))
-          .limit(1)
-
-        if (!row) {
-          return Response.json(
-            { ok: false, error: 'Not found' },
-            { status: 404 },
-          )
-        }
-
-        return Response.json({
-          ok: true,
-          metadata: {
-            id: row.id,
-            filename: row.filename,
-            file_type: row.fileType,
-            size_bytes: row.sizeBytes,
-            page_count: row.pageCount,
-            structure_tree: row.structureTree,
-            status: row.status,
-            updated_at: row.updatedAt?.toISOString() ?? null,
-          },
+        const result = await getDocumentMetadata(access.db, routeParams.id)
+        return result.match({
+          ok: (metadata) => Response.json({ ok: true, metadata }),
+          err: (error) =>
+            Response.json(
+              { ok: false, error: error.message },
+              { status: error.status },
+            ),
         })
       },
     },

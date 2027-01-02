@@ -3,7 +3,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { buildContentDisposition } from '@garden/agent-runtime'
 import { readChatThreadDocumentVersionBytes } from '@/lib/server/chat-agents'
-import { getChatDocumentAccess } from '@/lib/server/document-access'
+import { getChatDocumentAccess } from '@/lib/server/documents/access'
 
 /** Serves immutable source bytes; canonical editor state is a separate artifact. */
 export const Route = createFileRoute('/api/documents/$id/docx')({
