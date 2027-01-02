@@ -3,7 +3,7 @@ title: Decide analysis runs as a durable background job
 description: How a chat or automation request to Decide becomes a Workflow-owned run, how the status card tracks it, and how the answer returns to its owner.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-05
+last_reviewed: 2026-12-25
 ---
 
 Decide is an external analysis service that Garden reaches through Executor. When a chat agent or an automation agent asks Decide to analyze data, the analysis can take many minutes. Garden runs it as a background job that outlives the request, shows its progress in a status card, and delivers the answer to whoever started it. In chat, you can leave the thread while it runs. An automation run pauses and resumes when Decide finishes.
@@ -69,6 +69,8 @@ The service reads the source before it opens the run transaction. `readBrainFile
 
 Decide accepts inputs up to 100 MB (confirmed with Decide on 2026-11-03). The service measures `data` or the read source in UTF-8 bytes against `DECIDE_ANALYSIS_INPUT_LIMIT_BYTES` (100,000,000). An input over the limit returns `input_too_large`, so no run row exists and no paid analysis starts.
 
+A `decide_analyze` error before the analysis starts creates no `decide_analysis_run`. The agent stays in the current turn and can explain the refusal. Failures after a run starts follow the status-card flow below. See [chat tool failures](./chat.md#tool-failures-name-the-action-not-the-exception) for the plain-language output and diagnostic rules for integration failures.
+
 ## Garden owns the Decide session
 
 The model does not pass a `session_id`. A call with neither `data` nor `source` reuses the provider session of the owner's latest `completed` run. A call with new input starts a new Decide session. A failed run never seeds a follow-up. A call with no input and no completed session for the owner does not reach Decide. It returns an `invalid_input` error that asks you to attach a file, because Decide would otherwise charge for a greeting.
@@ -105,7 +107,7 @@ After the terminal commit, the Workflow calls `ChatSubAgent.deliverDecideAnalysi
 
 In the delivery turn the model has no active tools and extra system instructions. It presents Decide's findings with Decide's numbers unchanged. It names generated files without pasting their URLs, and leaves out Decide's narration, progress notes, session IDs, and run IDs. A failed run gets a short plain-language explanation, such as an exhausted Decide credit balance, and no automatic retry.
 
-The service resolves the trusted thread key against `chat_thread.id` or `chat_thread.runtime_key` inside your workspace and owner scope, and stores `chat_thread.id` on the run. Delivery looks up `runtime_key` to address the `ChatSubAgent` facet.
+The service looks up `chat_thread.id` inside your workspace and owner scope and stores it on the run. Delivery reads the thread from the run when the answer is ready, not from the Workflow's payload, and requires that thread to have the run's owner and agent. It then uses that thread's `ChatSubAgent` facet.
 
 ## In an automation, the run pauses and resumes
 

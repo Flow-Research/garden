@@ -1,12 +1,13 @@
-import { eq } from 'drizzle-orm'
 import { createFileRoute } from '@tanstack/react-router'
+import { Result } from 'better-result'
 import { requireAppRequestContext } from '@/lib/server/context'
 import {
   parseJsonBody,
   updateWorkspaceBodySchema,
 } from '@/lib/server/validation/workspaces'
 import { refreshChatThreadPromptConfig } from '@/lib/server/chat-agents'
-import { schema } from '@/lib/server/db'
+import { logApiFailure } from '@/lib/server/api-logging'
+import { listWorkspaceChatThreadHosts } from '@/lib/server/queries/workspaces/chat-thread-hosts'
 import {
   badRequest,
   notFound,
@@ -33,6 +34,11 @@ type FullOrganization = {
   }>
 } | null
 
+/**
+ * `/api/workspaces/$id` get/patch. Better Auth owns org update; chat-thread
+ * host lookup lives in `queries/workspaces` so this route stays drizzle-free.
+ * Prompt refresh is a best-effort side effect of a saved update.
+ */
 export const Route = createFileRoute('/api/workspaces/$id')({
   server: {
     handlers: {
@@ -105,31 +111,36 @@ export const Route = createFileRoute('/api/workspaces/$id')({
             (member) => member.userId === session.user.id,
           )?.role ?? 'member'
 
-        const db = await appContext.db()
-        const threads = await db
-          .select({
-            id: schema.chatThread.id,
-            hostName: schema.agent.hostName,
-          })
-          .from(schema.chatThread)
-          .innerJoin(
-            schema.agent,
-            eq(schema.agent.id, schema.chatThread.agentId),
-          )
-          .where(eq(schema.chatThread.workspaceId, params.id))
-
-        await Promise.all(
-          threads.flatMap((thread) =>
-            thread.hostName
-              ? [
-                  refreshChatThreadPromptConfig({
-                    threadId: thread.id,
-                    hostName: thread.hostName,
-                  }),
-                ]
-              : [],
-          ),
+        const threadLookup = await Result.tryPromise(async () =>
+          listWorkspaceChatThreadHosts(await appContext.db(), params.id),
         )
+        if (threadLookup.isErr()) {
+          logApiFailure({
+            request,
+            event: 'workspace.update.thread_lookup_failed',
+            fields: { workspaceId: params.id },
+            error: threadLookup.error,
+            level: 'warn',
+          })
+        } else {
+          await Promise.all(
+            threadLookup.value.map(async ({ id: threadId, hostName }) => {
+              if (!hostName) return
+              const refresh = await Result.tryPromise(() =>
+                refreshChatThreadPromptConfig({ threadId, hostName }),
+              )
+              if (refresh.isErr()) {
+                logApiFailure({
+                  request,
+                  event: 'workspace.update.prompt_refresh_failed',
+                  fields: { workspaceId: params.id, threadId },
+                  error: refresh.error,
+                  level: 'warn',
+                })
+              }
+            }),
+          )
+        }
 
         return Response.json(toWorkspaceFromOrganization(organization, role))
       },

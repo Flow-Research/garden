@@ -136,8 +136,8 @@ export const documentArtifactsLayer = Layer.effect(
           db
             .select({
               hostName: schema.agent.hostName,
-              ownerUserId: schema.document.ownerUserId,
               threadId: schema.document.threadId,
+              threadOwnerUserId: schema.chatThread.ownerUserId,
               workspaceId: schema.document.workspaceId,
             })
             .from(schema.document)
@@ -161,7 +161,9 @@ export const documentArtifactsLayer = Layer.effect(
           documentArtifactOperationFailure('load document access', cause),
       })
       const row = rows[0]
-      if (!row) {
+      // Same rule as getChatDocumentAccess: only the chat's owner sees its
+      // documents (404 otherwise), and only while still a workspace member.
+      if (!row || row.threadOwnerUserId !== session.user.id) {
         return yield* new DocumentArtifactNotFoundError({ documentId })
       }
 
@@ -180,7 +182,7 @@ export const documentArtifactsLayer = Layer.effect(
         catch: (cause) =>
           documentArtifactOperationFailure('load document membership', cause),
       })
-      if (!memberships[0] && row.ownerUserId !== session.user.id) {
+      if (!memberships[0]) {
         return yield* new DocumentArtifactForbiddenError({
           message: 'Document access denied',
         })

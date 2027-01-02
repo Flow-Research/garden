@@ -1,21 +1,36 @@
+import { AgentDO } from './agent-do'
+import {
+  authorizeBrainRunTool,
+  type BrainRunOrigin,
+} from './brain-run-authority'
 import {
   Session,
   Think,
+  type ThinkSubmissionInspection,
   type TurnConfig,
   type TurnContext,
 } from '@cloudflare/think'
 import type { LanguageModel, ToolSet, UIMessage } from 'ai'
 import { Effect, Schema } from 'effect'
+import { Result } from 'better-result'
 import { createAgentModel } from './model'
 import { configureThinkCompaction } from './think-compaction'
+import { thinkTurnTelemetry } from './think-telemetry'
 import {
   BRAIN_WRITE_BACK_SYSTEM_PROMPT,
   BRAIN_WRITE_BACK_TOOL_NAMES,
+  brainWriteBackSubmissionId,
   brainWriteBackToolContext,
   createBrainWriteBackMessage,
   createBrainWriteBackTools,
   type BrainWriteBackRunInput,
 } from './brain-write-back'
+import {
+  getRunWorkflowTurnCompleteEventType,
+  type RunWorkflowBinding,
+  type RunWorkflowTurnCompleteEvent,
+} from './run-workflow'
+import { isTerminalSubmissionStatus } from './runtime-utils'
 
 type AgentRuntimeEnv = Cloudflare.Env & {
   AI: Ai
@@ -24,13 +39,17 @@ type AgentRuntimeEnv = Cloudflare.Env & {
   BRAIN_FILES: R2Bucket
   FILES: R2Bucket
   HYPERDRIVE: Hyperdrive
+  RUN_WORKFLOW: RunWorkflowBinding
   HELIX_URL?: string
   HELIX_API_KEY?: string
   VITE_PUBLIC_POSTHOG_HOST?: string
   VITE_PUBLIC_POSTHOG_PROJECT_TOKEN?: string
 }
 
-type BrainWriteBackConfig = ReturnType<typeof brainWriteBackToolContext>
+type BrainWriteBackConfig = ReturnType<typeof brainWriteBackToolContext> & {
+  origin: BrainRunOrigin
+  originGeneration: number
+}
 
 const THINK_TURN_MAX_RETRIES = 1
 const THINK_TURN_TELEMETRY_FUNCTION_ID = 'garden.brain-write-back.turn'
@@ -86,11 +105,81 @@ export class BrainWriteBackSubAgent extends Think<AgentRuntimeEnv> {
       ai: this.env.AI,
       files: this.env.BRAIN_FILES,
       databaseUrl: this.env.HYPERDRIVE.connectionString,
-      getContext: () => this.getConfig<BrainWriteBackConfig>(),
+      /**
+       * Deduplication can overlap a grant change. Both proposal entry and
+       * persistence require fresh provenance from the originating facet.
+       */
+      getContext: async (toolName) => {
+        const config = this.getConfig<BrainWriteBackConfig>()
+        if (!config?.origin) return null
+        const authority = await authorizeBrainRunTool(
+          this.env.HYPERDRIVE.connectionString,
+          config.origin,
+          toolName,
+        )
+        const context = await authority.andThenAsync((context) =>
+          Result.tryPromise(async () => {
+            const parent = await this.parentAgent(AgentDO)
+            await parent.validateBrainWriteBackOrigin({
+              runKind: config.origin.runKind,
+              runId: config.origin.runId,
+              originObjectId: config.origin.objectId,
+              originGeneration: config.originGeneration,
+            })
+            return { ...context, runId: config.runId }
+          }),
+        )
+        return context.match({ ok: (value) => value, err: () => null })
+      },
     })
   }
 
   override async beforeTurn(_ctx: TurnContext): Promise<TurnConfig> {
+    const config = this.getConfig<BrainWriteBackConfig>()
+    if (!config?.origin)
+      throw new BrainWriteBackTurnError({
+        operation: 'authorize write-back',
+        message: 'Brain run authority is unavailable.',
+      })
+    const authority = await authorizeBrainRunTool(
+      this.env.HYPERDRIVE.connectionString,
+      config.origin,
+      'add_to_brain',
+    )
+    if (authority.isErr())
+      throw new BrainWriteBackTurnError({
+        operation: 'authorize write-back',
+        message: 'Brain run authority is unavailable.',
+      })
+    // The summary can contain retrieved Brain content and proposals perform a
+    // dedupe read. Both grants must remain valid before another model sees it.
+    const readAuthority = await authorizeBrainRunTool(
+      this.env.HYPERDRIVE.connectionString,
+      config.origin,
+      'brain_search',
+    )
+    if (readAuthority.isErr())
+      throw new BrainWriteBackTurnError({
+        operation: 'authorize write-back read',
+        message: 'Brain run authority is unavailable.',
+      })
+    // This is a new submission after the origin returned its summary. Re-read
+    // the origin's durable provenance here; a supplied empty grant list cannot
+    // erase earlier neighborhood/private exposure during the handoff.
+    const parent = await this.parentAgent(AgentDO)
+    const origin = await Result.tryPromise(() =>
+      parent.validateBrainWriteBackOrigin({
+        runKind: config.origin.runKind,
+        runId: config.origin.runId,
+        originObjectId: config.origin.objectId,
+        originGeneration: config.originGeneration,
+      }),
+    )
+    if (origin.isErr())
+      throw new BrainWriteBackTurnError({
+        operation: 'validate write-back origin',
+        message: 'Brain origin authority is unavailable.',
+      })
     return Effect.runPromise(
       Effect.suspend(() => {
         const config = this.getConfig<BrainWriteBackConfig>()
@@ -105,16 +194,13 @@ export class BrainWriteBackSubAgent extends Think<AgentRuntimeEnv> {
 
         return Effect.succeed({
           model: this.getModel(),
-          experimental_telemetry: {
+          experimental_telemetry: thinkTurnTelemetry({
             functionId: THINK_TURN_TELEMETRY_FUNCTION_ID,
-            isEnabled: true,
             metadata: {
               agentClass: 'BrainWriteBackSubAgent',
               runId: config.runId,
             },
-            recordInputs: false,
-            recordOutputs: false,
-          },
+          }),
           activeTools: [...BRAIN_WRITE_BACK_TOOL_NAMES],
           maxRetries: THINK_TURN_MAX_RETRIES,
           maxSteps: this.maxSteps,
@@ -124,47 +210,81 @@ export class BrainWriteBackSubAgent extends Think<AgentRuntimeEnv> {
     )
   }
 
+  /**
+   * Submits the write-back turn and returns while it runs. The submission id
+   * is fixed per attempt, so a repeated call reattaches to the same turn, and
+   * Think's submission recovery resumes it after an eviction instead of
+   * starting a second pass.
+   */
   async runWriteBack(
     input: BrainWriteBackRunInput,
-  ): Promise<{ status: 'completed' }> {
-    return Effect.runPromise(
-      Effect.sync(() => {
-        this.configure<BrainWriteBackConfig>({
-          ...brainWriteBackToolContext(input),
-          ...(input.runKind === 'issue'
-            ? { readAudience: 'org' as const }
-            : {}),
-        })
-        const message: UIMessage = {
-          id: `brain-write-back:${input.runKind}:${input.runId}:summary`,
-          role: 'user',
-          parts: [{ type: 'text', text: createBrainWriteBackMessage(input) }],
-        }
-        return message
-      }).pipe(
-        Effect.andThen((message) =>
-          Effect.tryPromise({
-            try: () => this.saveMessages([message]),
-            catch: (cause) =>
-              new BrainWriteBackTurnError({
-                operation: 'save write-back messages',
-                message: 'Brain write-back turn failed.',
-                cause,
-              }),
-          }),
-        ),
-        Effect.flatMap((result) => {
-          if (result.status === 'completed') {
-            return Effect.succeed({ status: 'completed' as const })
-          }
-          return Effect.fail(
-            new BrainWriteBackTurnError({
-              operation: 'complete write-back turn',
-              message: `Brain write-back turn ${result.status}${result.error ? `: ${result.error}` : ''}`,
-            }),
-          )
-        }),
-      ),
+  ): Promise<{ submissionId: string; status: string }> {
+    this.configure<BrainWriteBackConfig>({
+      ...brainWriteBackToolContext(input),
+      origin: {
+        runtimeName: this.parentPath.at(-1)?.name ?? '',
+        objectId: input.originObjectId,
+        runId: input.runId,
+        runKind: input.runKind,
+        agentId: input.agentId,
+        workspaceId: input.workspaceId,
+        ownerUserId: input.ownerUserId,
+      },
+      originGeneration: input.originGeneration,
+      ...(input.runKind === 'issue' ? { readAudience: 'org' as const } : {}),
+    })
+    const submissionId = brainWriteBackSubmissionId(input)
+    const message: UIMessage = {
+      id: `${submissionId}:summary`,
+      role: 'user',
+      parts: [{ type: 'text', text: createBrainWriteBackMessage(input) }],
+    }
+    const submitted = await this.submitMessages([message], {
+      submissionId,
+      idempotencyKey: submissionId,
+      metadata: { runId: input.runId },
+    })
+    return { submissionId: submitted.submissionId, status: submitted.status }
+  }
+
+  /** Think's status for the write-back turn, or null before it was submitted. */
+  async readWriteBackStatus(
+    submissionId: string,
+  ): Promise<{ status: string | null }> {
+    const inspection = await this.inspectSubmission(submissionId)
+    return { status: inspection?.status ?? null }
+  }
+
+  /**
+   * Wakes the run's Workflow when the write-back turn settles. Workflow also
+   * polls `readWriteBackStatus`, so a lost event delays it rather than
+   * stranding it.
+   */
+  override async onSubmissionStatus(submission: ThinkSubmissionInspection) {
+    if (!isTerminalSubmissionStatus(submission.status)) return
+    const runId = submission.metadata?.runId
+    if (typeof runId !== 'string') return
+    const payload: RunWorkflowTurnCompleteEvent = {
+      submissionId: submission.submissionId,
+      status: submission.status,
+    }
+    const sent = await Result.tryPromise(
+      {
+        try: async () => {
+          const instance = await this.env.RUN_WORKFLOW.get(runId)
+          await instance.sendEvent({
+            type: getRunWorkflowTurnCompleteEventType(submission.submissionId),
+            payload,
+          })
+        },
+        catch: (cause) => cause,
+      },
+      { retry: { times: 3, delayMs: 250, backoff: 'exponential' } },
     )
+    if (sent.isErr())
+      console.warn('brain_write_back.workflow_notify_failed', {
+        runId,
+        submissionId: submission.submissionId,
+      })
   }
 }

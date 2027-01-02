@@ -1,12 +1,15 @@
+import { claimDigest, submitMeetingProposal } from './meeting-proposal'
 import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { Effect } from 'effect'
+import { and, eq } from 'drizzle-orm'
 import { Kind, WorkspaceId } from '@garden/brain/domain'
 import { orgScope, userScope } from '@garden/brain/domain/scope'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import {
   decideWriteBack,
+  RECOGNIZED_BRAIN_WRITE_BACK_KINDS,
   type WriteCandidate,
 } from '@garden/brain/services/write-back'
 import type { WorkersAiBinding } from '@garden/brain/services/embeddings'
@@ -14,9 +17,14 @@ import type { R2BucketLike } from '@garden/brain/services/raw-file-store'
 import { getPooledDb } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
 import { createBrainTools, type BrainToolContext } from './agent-tools/brain'
+import {
+  brainWriteProposalPayloadSchema,
+  type BrainWriteProposalPayload,
+} from '@garden/db/validation'
 
 export const BRAIN_WRITE_BACK_TOOL_NAMES = [
   'brain_search',
+  'brain_neighborhood',
   'propose_brain_item',
 ] as const
 
@@ -29,8 +37,17 @@ export type BrainWriteBackRunInput = {
   readonly runId: string
   readonly workspaceId: string
   readonly runKind: BrainWriteBackRunKind
+  readonly originObjectId: string
+  /**
+   * Issue context generation whose facet produced the summary. A later context
+   * reset must not move origin validation onto a facet with no provenance.
+   * Automation runs have one facet per run and use 0.
+   */
+  readonly originGeneration: number
   readonly ownerUserId: string | null
   readonly summary: string
+  /** Which write-back attempt of the run this is, counted from 1. */
+  readonly attempt: number
 }
 
 export const BRAIN_WRITE_BACK_SYSTEM_PROMPT = [
@@ -42,8 +59,8 @@ export const BRAIN_WRITE_BACK_SYSTEM_PROMPT = [
   '3. Would a new teammate benefit from knowing it?',
   '4. Is it a decision, fact, rule, owner, definition, or gotcha?',
   'Never propose task status, task mechanics, intermediate tool output, or a restatement of what the run was asked to do.',
-  'Search the brain first with brain_search. If the knowledge already exists, do not propose a duplicate.',
-  'Propose each durable item once with propose_brain_item, giving the claim in one or two sentences, a short free-text kind, a confidence between 0 and 1, and whether the claim is sensitive or private.',
+  'Search the brain first with brain_search. Skip duplicate knowledge. A matching fact does not replace a decision from the meeting.',
+  `Propose each durable item once with propose_brain_item, giving the claim in one or two sentences, a kind such as ${RECOGNIZED_BRAIN_WRITE_BACK_KINDS.join(', ')}, a confidence between 0 and 1, and whether the claim is sensitive or private. Decisions always go to human review; unknown kinds also go to review. For a meeting decision, use brain_search and brain_neighborhood to find the source Meeting's linked notes Document. For shared issue runs use the workspace-approved snapshot (canonical.type gdrive_approved, key ending in #approved). If no readable linked source supports the decision, skip it. Use existing, readable person and project IDs for links only when supported by the notes. Leave unknown links null. Pass the notes Document’s exact canonical.value as sourceDocumentKey, its current revision as sourceDocumentRevision, and the exact supporting passage from its body. Long notes return bodies in 4,000-character pages; follow nextBodyOffset with bodyOffset when the passage is on a later page.`,
   'Suggest scope per proposal: org unless the knowledge is about a person or their preferences, which is user scope.',
   'After at most three proposals, finish with one line saying what you proposed, or that you proposed nothing.',
 ].join('\n')
@@ -58,6 +75,22 @@ export function createBrainWriteBackMessage(
   ].join('\n')
 }
 
+/**
+ * Think submission id of one write-back attempt. A repeated submit of the
+ * same attempt reattaches to its turn; each attempt gets its own id so a late
+ * turn-complete event from a failed attempt cannot settle the next one.
+ */
+export function brainWriteBackSubmissionId(
+  input: Pick<BrainWriteBackRunInput, 'runKind' | 'runId' | 'attempt'>,
+) {
+  return `brain-write-back:${input.runKind}:${input.runId}:${input.attempt}`
+}
+
+/**
+ * Tool context of a run's write-back. Its run id is per run, not per attempt,
+ * because a proposal's operation key is that run id plus the claim hash: a
+ * retried attempt that proposes the same claim lands on the same row.
+ */
 export function brainWriteBackToolContext(
   input: BrainWriteBackRunInput,
 ): BrainToolContext {
@@ -74,10 +107,9 @@ export type BrainWriteBackToolDependencies = {
   readonly ai: WorkersAiBinding
   readonly files: R2BucketLike
   readonly databaseUrl: string
-  readonly getContext: () =>
-    | BrainToolContext
-    | null
-    | Promise<BrainToolContext | null>
+  readonly getContext: (
+    toolName: string,
+  ) => BrainToolContext | null | Promise<BrainToolContext | null>
 }
 
 const proposeInputSchema = z
@@ -102,6 +134,23 @@ const proposeInputSchema = z
     sensitive: z
       .boolean()
       .describe('True when the claim is private or sensitive.'),
+    proposalType: z
+      .enum(['knowledge', 'decision'])
+      .optional()
+      .describe(
+        'Use decision for a meeting decision; otherwise use knowledge.',
+      ),
+    sourceMeetingItemId: z.string().trim().min(1).optional(),
+    sourceDocumentKey: z.string().trim().min(1).optional(),
+    sourceDocumentRevision: z.string().trim().min(1).optional(),
+    supportingPassage: z.string().trim().min(1).max(10000).optional(),
+    links: z
+      .object({
+        decidedByItemId: z.string().trim().min(1).nullable(),
+        aboutProjectItemId: z.string().trim().min(1).nullable(),
+      })
+      .strict()
+      .optional(),
     scope: z
       .enum(['org', 'user'])
       .optional()
@@ -111,13 +160,29 @@ const proposeInputSchema = z
   })
   .strict()
 
-const stableHash = (value: string): string => {
-  let hash = 2166136261
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index)
-    hash = Math.imul(hash, 16777619)
-  }
-  return (hash >>> 0).toString(36)
+/**
+ * Preserves case and internal spacing because they can change facts.
+ * This code-level identity is shared by retry and cross-run duplicate checks;
+ * semantic search remains a separate check for existing brain content.
+ */
+export const normalizeBrainWriteBackClaim = (claim: string): string =>
+  claim.trim()
+
+/** Confirms exact claim content after search narrows likely matches. */
+const matchesExistingClaim = (
+  claim: string,
+  hit: {
+    readonly item: {
+      readonly label: string
+      readonly summary?: string
+      readonly body?: string
+    }
+  },
+): boolean => {
+  const normalized = normalizeBrainWriteBackClaim(claim)
+  // Metadata can be stale after content changes; it is only a missing-body fallback.
+  const storedClaim = hit.item.body ?? hit.item.summary ?? hit.item.label
+  return normalizeBrainWriteBackClaim(storedClaim) === normalized
 }
 
 /**
@@ -127,7 +192,7 @@ const stableHash = (value: string): string => {
  */
 export function createBrainWriteBackTools(
   dependencies: BrainWriteBackToolDependencies,
-): ToolSet {
+) {
   const baseTools = createBrainTools({
     env: dependencies.env,
     ai: dependencies.ai,
@@ -140,27 +205,124 @@ export function createBrainWriteBackTools(
       'Propose one durable Org Brain item. The harness decides whether to write it now or send it for human review. Call this only for knowledge that passes the four durability questions.',
     inputSchema: proposeInputSchema,
     execute: async (input) => {
-      const context = await dependencies.getContext()
+      const context = await dependencies.getContext('add_to_brain')
       if (context === null) {
         return { ok: false, error: 'No active run context.' }
       }
+      const scope = input.scope ?? 'org'
+      const isDecisionKind = input.kind.trim().toLowerCase() === 'decision'
+      const proposalType = isDecisionKind
+        ? 'decision'
+        : (input.proposalType ?? 'knowledge')
+      if (
+        input.proposalType !== undefined &&
+        input.proposalType !== proposalType
+      ) {
+        return { ok: false, error: 'Decision kind and proposal type disagree.' }
+      }
+      const proposalKind = isDecisionKind ? 'decision' : input.kind
+      let decisionSource:
+        | Extract<BrainWriteProposalPayload, { proposalType: 'decision' }>
+        | undefined
+      if (proposalType === 'decision') {
+        const payload = brainWriteProposalPayloadSchema.safeParse({
+          proposalType,
+          claim: input.claim,
+          kind: proposalKind,
+          sourceMeetingItemId: input.sourceMeetingItemId,
+          sourceDocumentKey: input.sourceDocumentKey,
+          sourceDocumentRevision: input.sourceDocumentRevision,
+          supportingPassage: input.supportingPassage,
+          links: input.links ?? {
+            decidedByItemId: null,
+            aboutProjectItemId: null,
+          },
+        })
+        if (!payload.success || payload.data.proposalType !== 'decision')
+          return { ok: false, error: 'Invalid decision proposal.' }
+        decisionSource = payload.data
+      }
+      if (scope === 'user' && context.userId === undefined) {
+        return { ok: true, action: 'skipped' }
+      }
+      const normalizedClaim = normalizeBrainWriteBackClaim(input.claim)
+      const scopeIdentity = scope === 'user' ? `user:${context.userId}` : 'org'
+      const claimHash = await claimDigest(
+        decisionSource === undefined
+          ? `${scopeIdentity}:${normalizedClaim}`
+          : JSON.stringify([
+              'decision',
+              scopeIdentity,
+              decisionSource.sourceMeetingItemId,
+              decisionSource.sourceDocumentKey,
+              decisionSource.sourceDocumentRevision,
+              normalizedClaim,
+            ]),
+      )
       const candidate: WriteCandidate = {
-        claimHash: stableHash(
-          `${context.runId}:${input.claim.trim().toLowerCase()}`,
-        ),
+        claimHash,
         claim: input.claim,
-        kind: input.kind,
+        kind: proposalKind,
         confidence: input.confidence,
         sensitive: input.sensitive,
-        scope: input.scope ?? 'org',
-      }
-      if (candidate.scope === 'user' && context.userId === undefined) {
-        return { ok: true, action: 'skipped' }
+        scope,
       }
       const resolvedScope =
         candidate.scope === 'user' && context.userId !== undefined
           ? userScope(context.userId)
           : orgScope()
+      const layer =
+        dependencies.env.HELIX_URL === undefined
+          ? undefined
+          : makeWorkerBrainLive({
+              baseUrl: dependencies.env.HELIX_URL,
+              apiKey: dependencies.env.HELIX_API_KEY,
+              ai: dependencies.ai,
+              files: dependencies.files,
+            })
+      if (decisionSource && !layer)
+        return { ok: false, error: 'Brain is not configured.' }
+      if (layer !== undefined && !decisionSource) {
+        const searchContext = await dependencies.getContext('brain_search')
+        if (searchContext === null)
+          return { ok: false, error: 'Brain read is not permitted.' }
+        const duplicateCheck = await Effect.runPromise(
+          Effect.flatMap(Brain, (brain) =>
+            brain.search({
+              tenantId: WorkspaceId.make(context.workspaceId),
+              query: input.claim,
+              k: 5,
+              ...(context.readAudience !== 'org' &&
+              candidate.scope === 'user' &&
+              context.userId !== undefined
+                ? {
+                    viewer: {
+                      userId: context.userId,
+                      teamIds: new Set(searchContext.teamIds ?? []),
+                    },
+                  }
+                : {}),
+            }),
+          ).pipe(
+            Effect.provide(layer),
+            Effect.match({
+              onFailure: () => ({ ok: false as const }),
+              onSuccess: (hits) => ({
+                ok: true as const,
+                duplicate: hits.some((hit) =>
+                  matchesExistingClaim(input.claim, hit),
+                ),
+              }),
+            }),
+          ),
+        )
+        if (!duplicateCheck.ok) {
+          return { ok: false, error: 'Brain duplicate check failed.' }
+        }
+        if (duplicateCheck.duplicate) {
+          return { ok: true, action: 'skipped', reason: 'duplicate' }
+        }
+      }
       const [decision] = decideWriteBack([candidate], {
         directWriteConfidence: BRAIN_WRITE_BACK_DIRECT_WRITE_CONFIDENCE,
       })
@@ -168,24 +330,24 @@ export function createBrainWriteBackTools(
         return { ok: false, error: 'No write-back decision.' }
       }
 
+      if ((await dependencies.getContext('add_to_brain')) === null)
+        return { ok: false, error: 'Brain write is not permitted.' }
       if (decision.action === 'write') {
-        if (dependencies.env.HELIX_URL === undefined) {
+        if (layer === undefined) {
           return { ok: false, error: 'Brain is not configured.' }
         }
-        const layer = makeWorkerBrainLive({
-          baseUrl: dependencies.env.HELIX_URL,
-          apiKey: dependencies.env.HELIX_API_KEY,
-          ai: dependencies.ai,
-          files: dependencies.files,
-        })
         const written = await Effect.runPromise(
           Effect.flatMap(Brain, (brain) =>
             brain.addText({
               tenantId: WorkspaceId.make(context.workspaceId),
               label: input.claim.slice(0, 80),
               body: input.claim,
-              kind: Kind.make(input.kind),
+              kind: Kind.make(proposalKind),
               scope: resolvedScope,
+              canonical: {
+                type: 'brain-write-back-claim',
+                value: candidate.claimHash,
+              },
               actor: {
                 _tag: 'Agent',
                 agentId: context.agentId,
@@ -195,9 +357,9 @@ export function createBrainWriteBackTools(
           ).pipe(
             Effect.provide(layer),
             Effect.match({
-              onFailure: (error) => {
+              onFailure: () => {
                 console.warn('[brain-write-back] direct write failed', {
-                  error,
+                  code: 'brain_write_failed',
                 })
                 return false
               },
@@ -213,16 +375,73 @@ export function createBrainWriteBackTools(
 
       if (decision.action === 'review') {
         const db = getPooledDb(dependencies.databaseUrl)
-        await db.insert(schema.brainWriteProposal).values({
-          workspaceId: context.workspaceId,
-          runId: context.runId,
-          claimHash: candidate.claimHash,
-          claim: input.claim,
-          kind: input.kind,
-          confidence: input.confidence,
-          scope: resolvedScope,
-          status: 'pending',
-        })
+        let inserted
+        if (decisionSource && layer) {
+          const proposal = decisionSource
+          const result = await Effect.runPromise(
+            Effect.flatMap(Brain, (brain) =>
+              Effect.promise(() =>
+                submitMeetingProposal({
+                  db,
+                  brain,
+                  workspaceId: context.workspaceId,
+                  confidence: candidate.confidence,
+                  proposal,
+                  producer: {
+                    type: 'run',
+                    runId: context.runId,
+                    claimHash,
+                    reviewerId: context.userId ?? null,
+                    scope: resolvedScope,
+                    getContext: (toolName) => dependencies.getContext(toolName),
+                  },
+                }),
+              ),
+            ).pipe(Effect.provide(layer)),
+          )
+          if (result.isErr()) return { ok: false, error: result.error.message }
+          inserted = result.value.status === 'created'
+        } else {
+          const [row] = await db
+            .insert(schema.brainWriteProposal)
+            .values({
+              workspaceId: context.workspaceId,
+              runId: context.runId,
+              operationKey: `${context.runId}:${candidate.claimHash}`,
+              claimHash,
+              claim: input.claim,
+              kind: proposalKind,
+              proposalType: 'knowledge',
+              confidence: candidate.confidence,
+              scope: resolvedScope,
+              ...(context.userId === undefined
+                ? {}
+                : { assignedReviewerId: context.userId }),
+              status: 'pending',
+            })
+            .onConflictDoNothing()
+            .returning({ id: schema.brainWriteProposal.id })
+          inserted = row !== undefined
+        }
+        // Attribution permits owner-scoped submission, but the org read audience
+        // cannot observe whether that owner's private pending claim exists.
+        // Keep storage idempotent and acknowledge both outcomes identically.
+        if (context.readAudience === 'org' && candidate.scope === 'user')
+          return { ok: true, action: 'submitted' }
+        if (!inserted) {
+          const existing = await db.query.brainWriteProposal.findFirst({
+            columns: { runId: true },
+            where: and(
+              eq(schema.brainWriteProposal.workspaceId, context.workspaceId),
+              eq(schema.brainWriteProposal.claimHash, candidate.claimHash),
+            ),
+          })
+          return {
+            ok: true,
+            action: 'skipped',
+            reason: existing?.runId === context.runId ? 'retry' : 'duplicate',
+          }
+        }
         return { ok: true, action: 'proposed', reason: decision.reason }
       }
 
@@ -233,5 +452,5 @@ export function createBrainWriteBackTools(
   return {
     ...baseTools,
     propose_brain_item: proposeBrainItem,
-  }
+  } satisfies ToolSet
 }

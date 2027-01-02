@@ -1,4 +1,5 @@
 import { and, desc, eq, isNull, sql } from 'drizzle-orm'
+import { teamIssueVisibilityCondition } from '@garden/db/team-issue-visibility'
 import { createFileRoute } from '@tanstack/react-router'
 import {
   createChatThreadBodySchema,
@@ -7,10 +8,14 @@ import {
 import { ensureAgentRow } from '@/lib/server/chat-agents'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { requireReturnedRow, schema } from '@/lib/server/db'
+import { requireIssueAccess } from '@/lib/server/issue-access'
+import { isWorkspaceManager } from '@/lib/server/team-access'
 import {
   badRequest,
   forbidden,
+  notFound,
   requireSession,
+  requireWorkspaceAccess,
   resolveWorkspaceId,
   getWorkspaceIssuePrefix,
   toChatThread,
@@ -20,6 +25,24 @@ import { GARDEN_ANALYTICS_EVENTS } from '@garden/observability/analytics/events'
 import { capturePostHogEvent } from '@/lib/posthog-server'
 
 const NEW_CHAT_TITLE = 'New Chat'
+
+/**
+ * The title to show for a chat. A linked chat without a title of its own takes
+ * its issue's title from the access-checked issue, so the title is not stored
+ * on the chat, where it would outlive the owner's access.
+ */
+function chatDisplayTitle(
+  thread: ReturnType<typeof toChatThread>,
+  visibleIssue: { title: string } | null,
+) {
+  const untitled =
+    thread.title.trim().toLowerCase() === NEW_CHAT_TITLE.toLowerCase()
+  const linked =
+    thread.primary_issue_id !== null || thread.runtime_kind !== 'chat'
+  return untitled && linked
+    ? (visibleIssue?.title ?? 'Issue chat')
+    : thread.title
+}
 
 export const Route = createFileRoute('/api/chat/threads')({
   server: {
@@ -34,13 +57,10 @@ export const Route = createFileRoute('/api/chat/threads')({
           session.user.id,
         )
         if (!workspaceId) return Response.json([])
+        const access = await requireWorkspaceAccess(appContext, workspaceId)
+        if (access instanceof Response) return access
 
         const db = await appContext.db()
-        await ensureAgentRow({
-          db,
-          workspaceId,
-          ownerUserId: session.user.id,
-        })
         const rows = await db
           .select({
             thread: schema.chatThread,
@@ -59,7 +79,14 @@ export const Route = createFileRoute('/api/chat/threads')({
           )
           .leftJoin(
             schema.issue,
-            eq(schema.issue.id, schema.chatThread.primaryIssueId),
+            and(
+              eq(schema.issue.id, schema.chatThread.primaryIssueId),
+              eq(schema.issue.workspaceId, schema.chatThread.workspaceId),
+              teamIssueVisibilityCondition({
+                viewerId: session.user.id,
+                manager: isWorkspaceManager(access.membership.role),
+              }),
+            ),
           )
           .where(
             and(
@@ -79,19 +106,8 @@ export const Route = createFileRoute('/api/chat/threads')({
               row.hostName,
               row.primaryIssue ? { ...row.primaryIssue, issuePrefix } : null,
             )
-            if (
-              thread.title.trim().toLowerCase() !== NEW_CHAT_TITLE.toLowerCase()
-            ) {
-              return [thread]
-            }
-            if (!thread.primary_issue_id && thread.runtime_kind === 'chat') {
-              return [thread]
-            }
             return [
-              {
-                ...thread,
-                title: row.primaryIssue?.title ?? 'Issue chat',
-              },
+              { ...thread, title: chatDisplayTitle(thread, row.primaryIssue) },
             ]
           }),
         )
@@ -120,20 +136,13 @@ export const Route = createFileRoute('/api/chat/threads')({
         if (bodyResult.isErr()) return badRequest(bodyResult.error.message)
         const body = bodyResult.value
 
-        const requestedTitle = body.title ?? ''
-        const title = requestedTitle || NEW_CHAT_TITLE
         const primaryIssueId = body.primary_issue_id ?? null
-        const id = body.id ?? crypto.randomUUID()
+        // The ID also names the chat's runtime and stored transcript. A
+        // caller-supplied ID could name a runtime left by another chat.
+        const id = crypto.randomUUID()
         const runtimeKind = primaryIssueId ? 'issue_run' : 'chat'
-        const runtimeKey = primaryIssueId ?? id
         const now = new Date()
         const db = await appContext.db()
-
-        const defaultAgentRow = await ensureAgentRow({
-          db,
-          workspaceId,
-          ownerUserId: session.user.id,
-        })
 
         let primaryIssue: {
           id: string
@@ -142,25 +151,32 @@ export const Route = createFileRoute('/api/chat/threads')({
           status: string | null
         } | null = null
         if (primaryIssueId) {
-          const [issue] = await db
-            .select({
-              id: schema.issue.id,
-              number: schema.issue.number,
-              title: schema.issue.title,
-              status: schema.issue.status,
-            })
-            .from(schema.issue)
-            .where(
-              and(
-                eq(schema.issue.id, primaryIssueId),
-                eq(schema.issue.workspaceId, workspaceId),
-              ),
-            )
-            .limit(1)
-
-          if (!issue) return forbidden('Issue access denied')
-          primaryIssue = issue
+          const issueAccess = await requireIssueAccess(
+            appContext,
+            primaryIssueId,
+          )
+          // One answer for a missing, foreign or hidden issue, so the caller
+          // cannot learn that an issue they cannot see exists.
+          if (
+            issueAccess instanceof Response ||
+            issueAccess.issue.workspaceId !== workspaceId
+          ) {
+            return notFound('Issue not found')
+          }
+          const issue = issueAccess.issue
+          primaryIssue = {
+            id: issue.id,
+            number: issue.number,
+            title: issue.title,
+            status: issue.status,
+          }
         }
+
+        // Web clients loaded before titles were derived still send the issue's
+        // title. Saving it would keep it after the owner loses access.
+        const requestedTitle =
+          body.title === primaryIssue?.title.trim() ? '' : (body.title ?? '')
+        const title = requestedTitle || NEW_CHAT_TITLE
 
         let issueRuntimeAgentId: string | null = null
         if (primaryIssueId) {
@@ -179,22 +195,32 @@ export const Route = createFileRoute('/api/chat/threads')({
           issueRuntimeAgentId = run?.agentId ?? null
         }
 
-        const requestedAgentId =
-          issueRuntimeAgentId ?? body.agent_id ?? defaultAgentRow.id
-
-        const agentRow =
-          requestedAgentId === defaultAgentRow.id
-            ? defaultAgentRow
-            : (
-                await db
-                  .select()
-                  .from(schema.agent)
-                  .where(eq(schema.agent.id, requestedAgentId))
-                  .limit(1)
-              )[0]
-
-        if (!agentRow || agentRow.workspaceId !== workspaceId) {
-          return forbidden('Agent access denied')
+        const requestedAgentId = issueRuntimeAgentId ?? body.agent_id
+        let agentRow: typeof schema.agent.$inferSelect | undefined
+        if (requestedAgentId) {
+          ;[agentRow] = await db
+            .select()
+            .from(schema.agent)
+            .where(
+              and(
+                eq(schema.agent.id, requestedAgentId),
+                eq(schema.agent.workspaceId, workspaceId),
+              ),
+            )
+            .limit(1)
+          if (!agentRow) return forbidden('Agent access denied')
+        } else {
+          const defaultResult = await ensureAgentRow({
+            db,
+            workspaceId,
+            ownerUserId: session.user.id,
+          })
+          if (defaultResult.isErr())
+            return Response.json(
+              { error: defaultResult.error.message },
+              { status: defaultResult.error.status },
+            )
+          agentRow = defaultResult.value
         }
 
         const agentRuntimeName = agentRow.hostName ?? agentRow.id
@@ -212,7 +238,7 @@ export const Route = createFileRoute('/api/chat/threads')({
             )
           `)
 
-          if (primaryIssueId && !body.id) {
+          if (primaryIssueId) {
             const [existingIssueThread] = await tx
               .select()
               .from(schema.chatThread)
@@ -221,20 +247,24 @@ export const Route = createFileRoute('/api/chat/threads')({
                   eq(schema.chatThread.workspaceId, workspaceId),
                   eq(schema.chatThread.ownerUserId, session.user.id),
                   eq(schema.chatThread.primaryIssueId, primaryIssueId),
+                  // The transcript lives under this agent's Durable Object, so
+                  // a chat cannot move to another agent.
+                  eq(schema.chatThread.agentId, agentRow.id),
                 ),
               )
               .orderBy(desc(schema.chatThread.updatedAt))
               .limit(1)
+              // Relinking the chat to another issue does not take the advisory
+              // lock, so hold the row until the reopen commits.
+              .for('update')
 
             if (existingIssueThread) {
               const [reopenedThread] = await tx
                 .update(schema.chatThread)
                 .set({
-                  agentId: agentRow.id,
-                  title,
+                  ...(requestedTitle ? { title: requestedTitle } : {}),
                   archivedAt: null,
                   runtimeKind,
-                  runtimeKey,
                   updatedAt: now,
                 })
                 .where(eq(schema.chatThread.id, existingIssueThread.id))
@@ -259,7 +289,7 @@ export const Route = createFileRoute('/api/chat/threads')({
                 lastMessage: '',
                 primaryIssueId,
                 runtimeKind,
-                runtimeKey,
+                runtimeKey: id,
                 createdAt: now,
                 updatedAt: now,
               })
@@ -285,20 +315,19 @@ export const Route = createFileRoute('/api/chat/threads')({
             has_primary_issue: !!primaryIssueId,
           },
         })
+        const thread = toChatThread(
+          threadResult.thread,
+          agentRuntimeName,
+          primaryIssue
+            ? {
+                ...primaryIssue,
+                issuePrefix: await getWorkspaceIssuePrefix(db, workspaceId),
+              }
+            : null,
+        )
         return Response.json(
-          toChatThread(
-            threadResult.thread,
-            agentRuntimeName,
-            primaryIssue
-              ? {
-                  ...primaryIssue,
-                  issuePrefix: await getWorkspaceIssuePrefix(db, workspaceId),
-                }
-              : null,
-          ),
-          {
-            status: 201,
-          },
+          { ...thread, title: chatDisplayTitle(thread, primaryIssue) },
+          { status: 201 },
         )
       },
     },

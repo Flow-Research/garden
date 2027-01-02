@@ -1,8 +1,10 @@
 import { Result } from 'better-result'
 import {
   extractExecutorToolRefs,
+  extractExecutorToolRefsForCopy,
   type ExecutorToolRef,
 } from '@garden/connectors/capabilities'
+import { getConnectorByExecutorSlug } from '@garden/connectors/registry'
 
 export { extractExecutorToolRefs, type ExecutorToolRef }
 
@@ -23,6 +25,8 @@ export type ExecutorFailureStage =
 
 export type ExecutorFailureKind =
   | 'authentication'
+  | 'permission'
+  | 'rate_limited'
   | 'insufficient_credits'
   | 'transport'
   | 'transport_timeout'
@@ -34,8 +38,8 @@ export type ExecutorFailureAction =
   | 'none'
   | 'retry'
   | 'reconnect'
+  | 'permission'
   | 'add_credits'
-  | 'select_file'
   | 'start_new_session'
   | 'contact_support'
 
@@ -43,6 +47,13 @@ export type ExecutorToolFailure = {
   stage: ExecutorFailureStage
   kind?: ExecutorFailureKind
   message: string
+  /** Plain-language outcome safe for the chat timeline and the model. */
+  userMessage: string
+  /**
+   * Set when the raw message helps the model act: a rejected request it can
+   * correct, or a grant it must explain. Internal exceptions stay out.
+   */
+  actionable?: boolean
   code?: string
   status?: number
   mcpCode?: number
@@ -60,12 +71,60 @@ function serializedInput(input: unknown): string {
   }).unwrapOr('')
 }
 
+/**
+ * Executor tools are registered as `tool_executor_<name>`, while native chat
+ * tools keep their own names. The two report failure differently.
+ */
+function isExecutorToolName(toolName: string | undefined) {
+  return typeof toolName === 'string' && /(^|_)executor(_|$)/.test(toolName)
+}
+
+/**
+ * Every MCP tool is keyed `tool_<server>_<name>`; Garden's own chat tools are
+ * not. Native tools answer `{ ok: false, error }` on failure, an MCP tool's
+ * result object is data unless the envelope says otherwise.
+ */
+function isNativeToolName(toolName: string | undefined) {
+  return (
+    typeof toolName === 'string' &&
+    toolName.length > 0 &&
+    !toolName.startsWith('tool_') &&
+    !isExecutorToolName(toolName)
+  )
+}
+
+function inputCode(input: unknown): string | null {
+  if (!input || typeof input !== 'object') return null
+  const code = (input as Record<string, unknown>).code
+  return typeof code === 'string' && code.length > 0 ? code : null
+}
+
+/** Direct refs only, so discovery metadata never triggers execution approval. */
 export function extractExecutorToolRefsFromInput(
   input: unknown,
 ): ExecutorToolRef[] {
   if (typeof input === 'string') return extractExecutorToolRefs(input)
   if (input && typeof input === 'object') {
-    return extractExecutorToolRefs(serializedInput(input))
+    const code = inputCode(input)
+    const direct = code === null ? [] : extractExecutorToolRefs(code)
+    return direct.length > 0
+      ? direct
+      : extractExecutorToolRefs(serializedInput(input))
+  }
+  return []
+}
+
+/** Direct and discovery refs, used for plain-language failure copy. */
+function extractExecutorToolRefsForCopyFromInput(
+  input: unknown,
+): ExecutorToolRef[] {
+  if (typeof input === 'string') return extractExecutorToolRefsForCopy(input)
+  if (input && typeof input === 'object') {
+    const code = inputCode(input)
+    const refs = code === null ? [] : extractExecutorToolRefsForCopy(code)
+    return refs.length > 0
+      ? refs
+      : extractExecutorToolRefsForCopy(serializedInput(input))
   }
   return []
 }
@@ -77,9 +136,12 @@ export function mentionsUnparsedExecutorTools(input: unknown): boolean {
       : input && typeof input === 'object'
         ? serializedInput(input)
         : ''
+  // Direct calls only: a `describe.tool` path names a tool to inspect, not one
+  // to run, so it must not silence the warning that execution could not be
+  // parsed.
   return (
     serialized.includes('tools.') &&
-    extractExecutorToolRefs(serialized).length === 0
+    extractExecutorToolRefsFromInput(input).length === 0
   )
 }
 
@@ -126,19 +188,39 @@ function textFromContent(value: unknown): string | null {
 function failureAction(input: {
   code?: string
   status?: number
+  kind?: ExecutorFailureKind
   transportKind?: ExecutorToolFailure['transportKind']
 }): ExecutorFailureAction {
   if (input.code === 'insufficient_credits') return 'add_credits'
-  if (input.status === 401 || input.status === 403) return 'reconnect'
+  if (input.status === 401) return 'reconnect'
+  // Google Calendar answers a rate limit with 403 as well as a missing grant,
+  // so only the provider reason can tell the two apart.
+  if (input.kind === 'rate_limited') return 'retry'
+  if (input.kind === 'permission') return 'permission'
   if (input.transportKind === 'dns' || input.transportKind === 'tls') {
     return 'contact_support'
   }
   return 'none'
 }
 
+/** Google and MCP servers name rate limits in the provider text. */
+function isRateLimitMessage(message: string) {
+  return /rate[ _-]?limit|userratelimit|quota|too many requests|usage limit/i.test(
+    message,
+  )
+}
+
+/** Wording that shows a 403 is about access rather than volume. */
+function isPermissionMessage(message: string) {
+  return /permission|forbidden|insufficient|scope|not authorized|unauthorized|not granted|denied/i.test(
+    message,
+  )
+}
+
 /**
- * Classifies a failure from structured MCP metadata. Message matching remains
- * only for older envelopes that predate the structured fields.
+ * Classifies a failure from structured MCP metadata. Message matching is used
+ * only where the provider packs the reason into the text, such as a 403 that
+ * means either a missing grant or a rate limit.
  */
 function failureKind(input: {
   message: string
@@ -148,19 +230,19 @@ function failureKind(input: {
   transportFailure?: boolean
 }): ExecutorFailureKind {
   if (input.code === 'insufficient_credits') return 'insufficient_credits'
-  if (input.status === 401 || input.status === 403) return 'authentication'
+  if (input.status === 401) return 'authentication'
+  if (input.status === 403) {
+    if (isRateLimitMessage(input.message)) return 'rate_limited'
+    return isPermissionMessage(input.message) ? 'permission' : 'provider_error'
+  }
+  if (input.status === 429) return 'rate_limited'
+  // Transport failures carry structured markers. A provider message that
+  // mentions a timeout, deadline, or abort stays a provider error: those words
+  // also appear in validation errors the model can correct.
   if (input.transportFailure || input.transportKind) {
     return input.transportKind === 'timeout' ? 'transport_timeout' : 'transport'
   }
   const lowerMessage = input.message.toLowerCase()
-  if (
-    lowerMessage.includes('timeout') ||
-    lowerMessage.includes('timed out') ||
-    lowerMessage.includes('deadline') ||
-    lowerMessage.includes('abort')
-  ) {
-    return 'transport_timeout'
-  }
   if (
     lowerMessage.includes('parse') ||
     lowerMessage.includes('invalid json') ||
@@ -213,6 +295,140 @@ function failureStage(input: {
   return 'unknown'
 }
 
+/** Humanizes an Executor slug when no registered connector supplies a label. */
+function executorSlugLabel(slug: string) {
+  return slug
+    .split(/[_-]/)
+    .filter(Boolean)
+    .map((word) =>
+      word === 'google'
+        ? 'Google'
+        : `${word[0]?.toUpperCase() ?? ''}${word.slice(1)}`,
+    )
+    .join(' ')
+}
+
+/**
+ * Names the failed action without exposing the exception or an internal stage.
+ * Calendar event writes get a specific label; other calls fall back to the
+ * connector name so the copy stays true when the tool is unknown.
+ */
+export function executorFailureUserMessage(input: {
+  refs: readonly ExecutorToolRef[]
+  toolName?: string
+  kind?: ExecutorFailureKind
+  userAction?: ExecutorFailureAction
+}): string {
+  // Several refs in one snippet make the first one a guess about which call
+  // failed. Only a single unambiguous ref can name the action.
+  const ref = input.refs.length === 1 ? input.refs[0] : undefined
+  const rawTool = ref?.tool ?? input.toolName ?? ''
+  const tool = rawTool.toLowerCase()
+  const slug = ref?.executorSlug ?? ''
+  const connectorLabel = ref
+    ? (getConnectorByExecutorSlug(ref.executorSlug)?.label ??
+      executorSlugLabel(slug))
+    : null
+  if (input.userAction === 'add_credits') {
+    return "You're out of credits to run this analysis. Add credits, then try again."
+  }
+  if (input.userAction === 'retry') {
+    return connectorLabel
+      ? `${connectorLabel} is rate-limiting requests. Try again in a minute.`
+      : 'The integration is rate-limiting requests. Try again in a minute.'
+  }
+  if (input.userAction === 'reconnect') {
+    return connectorLabel
+      ? `Reconnect ${connectorLabel} to continue.`
+      : 'Reconnect the integration to continue.'
+  }
+  if (input.userAction === 'permission') {
+    return connectorLabel
+      ? `Garden doesn't have permission to do that in ${connectorLabel}.`
+      : "Garden doesn't have permission to do that."
+  }
+  if (input.userAction === 'contact_support') {
+    return 'The integration is unavailable. Contact support if it keeps failing.'
+  }
+  if (tool.endsWith('readdocument') || tool.includes('read_document')) {
+    return "Couldn't read the document. Try a smaller file or a narrower request."
+  }
+  const isCalendar =
+    slug.toLowerCase().includes('calendar') || tool.includes('calendar')
+  // Tool paths use dots and underscores, MCP tools use snake case, and a
+  // camelCase name hides its verb inside one segment, so split all three.
+  const segments = rawTool
+    .replace(/([a-z0-9])([A-Z])/g, '$1.$2')
+    .toLowerCase()
+    .split(/[._\-\s]+/)
+    .filter(Boolean)
+  const verb = segments.some((segment) =>
+    ['create', 'insert', 'add'].includes(segment),
+  )
+    ? 'create'
+    : segments.some((segment) =>
+          ['update', 'edit', 'modify', 'patch', 'set'].includes(segment),
+        )
+      ? 'update'
+      : segments.some((segment) => ['delete', 'remove'].includes(segment))
+        ? 'delete'
+        : segments.some((segment) => segment === 'cancel')
+          ? 'cancel'
+          : null
+  if (isCalendar && tool.includes('event') && verb) {
+    return `Couldn't ${verb} calendar event.`
+  }
+  if (
+    /analy/.test(tool) &&
+    (/decide/.test(slug) || /decide/.test(input.toolName ?? ''))
+  ) {
+    return "Couldn't analyze your data."
+  }
+  if (connectorLabel) return `Couldn't use ${connectorLabel}.`
+  return "Couldn't complete that action."
+}
+
+/**
+ * Builds the model-facing tool result: the plain outcome plus compact typed
+ * diagnostics. Raw provider text is included only when the model can act on it.
+ */
+export function executorFailureModelOutput(
+  failure: ExecutorToolFailure,
+): string {
+  const diagnostics: Record<string, string> = {}
+  if (failure.kind) diagnostics.kind = failure.kind
+  if (failure.userAction) diagnostics.userAction = failure.userAction
+  if (failure.message && failure.actionable) {
+    diagnostics.message = failure.message
+  }
+  if (Object.keys(diagnostics).length === 0) return failure.userMessage
+  return `${failure.userMessage}\n\nDiagnostic: ${JSON.stringify(diagnostics)}`
+}
+
+/**
+ * True when the raw message helps the model change what it does next: its own
+ * request was rejected, its code threw, it must explain a grant or a limit, or
+ * the provider reported an error with no status to classify. Transport
+ * failures, credential failures, and errors that carry a server status stay in
+ * developer diagnostics.
+ */
+function failureIsActionable(input: {
+  kind: ExecutorFailureKind
+  status?: number
+  mcpCode?: number
+}) {
+  // JSON-RPC invalid params, or a provider 400/422, means the call the model
+  // wrote was rejected and the message says how.
+  if (input.mcpCode === -32602) return true
+  if (input.status === 400 || input.status === 422) return true
+  if (input.kind === 'permission' || input.kind === 'rate_limited') return true
+  // A provider error without a status is often model-written code failing in
+  // the sandbox, or a provider refusing the request with no code. The model is
+  // the only one who can correct it, and the plain copy still hides it from the
+  // timeline.
+  return input.kind === 'provider_error' && input.status === undefined
+}
+
 /** Accepts only failure stages that Garden can safely expose to the UI. */
 function explicitFailureStage(
   value: unknown,
@@ -239,11 +455,11 @@ function explicitFailureStage(
 }
 
 /**
- * Reads a failed MCP envelope without changing the envelope returned to the
- * model. Executor reports domain failures in the success channel with
- * `isError` and `structuredContent`; AI SDK tool errors use a thrown error.
- * Keeping both shapes here gives logs, route guards, and the chat UI the same
- * failure stage. No input data or generated file contents are read.
+ * Reads a failed MCP envelope. Executor reports domain failures in the success
+ * channel with `isError` and `structuredContent`; AI SDK tool errors use a
+ * thrown error. Keeping both shapes here gives logs, route guards, and the chat
+ * UI the same failure stage. Callers decide what the model sees. No input data
+ * or generated file contents are read.
  */
 export function extractExecutorToolFailure(input: {
   output?: unknown
@@ -251,7 +467,7 @@ export function extractExecutorToolFailure(input: {
   toolName?: string
   toolInput?: unknown
 }): ExecutorToolFailure | null {
-  const refs = extractExecutorToolRefsFromInput(input.toolInput)
+  const refs = extractExecutorToolRefsForCopyFromInput(input.toolInput)
   const outputRecord = recordValue(input.output)
   const structured = recordValue(outputRecord?.structuredContent)
   const thrownError = recordValue(input.error)
@@ -272,11 +488,16 @@ export function extractExecutorToolFailure(input: {
     recordValue(thrownData?.details) ??
     recordValue(thrownCause?.details) ??
     recordValue(thrownError?.details)
+  // A completed run's return value is model data, even when it looks like
+  // `{ ok: false, error }`. Native chat tools do report their own failures that
+  // way, and a native read is the documented precursor to a Decide call, so
+  // only those results are read that way.
   const failedEnvelope =
     outputRecord?.isError === true ||
-    outputRecord?.ok === false ||
+    outputRecord?.status === 'error' ||
     structured?.status === 'error' ||
-    executionResult?.ok === false
+    (isNativeToolName(input.toolName) &&
+      (outputRecord?.ok === false || executionResult?.ok === false))
   const message =
     (failedEnvelope ? errorMessage(structured?.error) : null) ??
     (failedEnvelope ? errorMessage(outputRecord?.error) : null) ??
@@ -391,21 +612,35 @@ export function extractExecutorToolFailure(input: {
             toolName: input.toolName,
           }))
 
+  const userAction = failureAction({
+    code,
+    status,
+    kind,
+    transportKind: resolvedTransportKind,
+  })
+  const actionable = failureIsActionable({
+    kind,
+    status,
+    mcpCode: resolvedMcpCode,
+  })
   return {
     ...(code ? { code } : {}),
     message: effectiveMessage,
+    userMessage: executorFailureUserMessage({
+      refs,
+      toolName: input.toolName,
+      kind,
+      userAction,
+    }),
+    ...(actionable ? { actionable: true } : {}),
     ...(kind ? { kind } : {}),
     ...(status === undefined ? {} : { status }),
     ...(resolvedMcpCode === undefined ? {} : { mcpCode: resolvedMcpCode }),
     ...(resolvedTransportFailure ? { transportFailure: true } : {}),
     ...(resolvedTransportKind ? { transportKind: resolvedTransportKind } : {}),
     ...(transportMessage ? { transportMessage } : {}),
-    retryable: false,
-    userAction: failureAction({
-      code,
-      status,
-      transportKind: resolvedTransportKind,
-    }),
+    retryable: kind === 'rate_limited',
+    userAction,
     stage,
   }
 }

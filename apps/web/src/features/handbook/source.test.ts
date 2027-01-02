@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { fileURLToPath } from 'node:url'
 import { build, createServer, type Rolldown } from 'vite'
 import { fumadocsMdx } from 'fumadocs-mdx/vite'
@@ -93,5 +92,9 @@ describe('handbook source module', () => {
 
     expect(code).toContain('"/handbook/')
     expect(code).toContain('toc')
+    // `docs/concepts/architecture/diagrams.md` embeds `../../diagrams/*.drawio.svg`;
+    // the page must import each one as a bundled asset, not keep the raw path.
+    expect(code).toMatch(/garden-components\.drawio[^"']*\.svg/)
+    expect(code).not.toContain('"../../diagrams/garden-components.drawio.svg"')
   })
 })

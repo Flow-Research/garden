@@ -51,6 +51,7 @@ import {
 import {
   COMPOSER_WIDTH_CLASS_NAME,
   Composer,
+  ComposerConnectApps,
   ComposerSuggestions,
   EMPTY_INTRO_EASE,
   createFileList,
@@ -765,7 +766,6 @@ export function ConnectedChatPanelInteraction({
       className={className}
       panelTitle={currentTitle}
       panelDescription={panelDescription}
-      primaryIssueId={activeSession.primary_issue_id ?? null}
       primaryIssue={activeSession.primaryIssue}
       onClose={onClose}
       sessionId={sessionId}
@@ -803,6 +803,7 @@ export function ConnectedChatPanelInteraction({
               <ChatTimeline
                 debugMode={debugModeEnabled}
                 sessionId={sessionId}
+                canRateReplies={activeSession.runtime_kind === 'chat'}
                 messages={visibleMessages}
                 error={error ?? null}
                 status={status}
@@ -888,6 +889,7 @@ export function ConnectedChatPanelInteraction({
                   onRemove={handleRemoveQueuedMessage}
                 />
               }
+              tray={<ComposerConnectApps />}
             />
             <AnimatePresence initial={false}>
               {showEmptyChatState && dismissedForSession !== sessionId ? (
@@ -956,7 +958,6 @@ function ShellFrame({
   onOpenAttachment,
   panelDescription,
   panelTitle,
-  primaryIssueId = null,
   primaryIssue = null,
   sessionId = null,
   sidePanel,
@@ -968,7 +969,6 @@ function ShellFrame({
   onOpenAttachment?: (attachment: ChatHeaderAttachment) => void
   panelDescription?: string | null
   panelTitle: string
-  primaryIssueId?: string | null
   primaryIssue?: AgentChatSession['primaryIssue']
   sessionId?: string | null
   sidePanel?: React.ReactNode
@@ -976,7 +976,7 @@ function ShellFrame({
   const debugMode = useDevSettingsStore((s) => s.debugMode)
 
   return (
-    <section className={cn('flex h-full min-h-0 bg-background', className)}>
+    <section className={cn('flex h-full min-h-0', className)}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex shrink-0 items-center justify-between gap-2 px-4 py-2">
           <div className="flex min-w-0 items-center gap-2">
@@ -985,9 +985,10 @@ function ShellFrame({
                 <div className="truncate font-prose text-sm font-semibold">
                   {panelTitle}
                 </div>
-                {primaryIssueId ? (
+                {/* Null when the owner cannot see the linked issue. */}
+                {primaryIssue ? (
                   <IssueMentionCard
-                    issueId={primaryIssueId}
+                    issueId={primaryIssue.id}
                     issue={primaryIssue}
                   />
                 ) : null}

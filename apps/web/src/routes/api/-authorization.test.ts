@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,10 +19,10 @@ const PERMISSION_CHECKS = [
   'requireWorkspacePermission(',
   'workspacePermissions.',
   // Helpers that perform the permission check themselves.
-  'setAgentStatus(',
   'updateIssueSubscription(',
   'requireTeamManage(',
   'requireTeamOwnerTransfer(',
+  'requireMeetingApproval(',
 ]
 
 const MEMBER_LEVEL_ROUTES: Record<string, string> = {
@@ -37,6 +36,8 @@ const MEMBER_LEVEL_ROUTES: Record<string, string> = {
   'github/webhook.ts':
     'public GitHub App webhook; HMAC signature is the authorization gate',
   'me.ts': 'the caller updates only their own profile',
+  'github/identity/unlink.ts':
+    "the caller clears only their own member row's GitHub link",
   'workspaces.ts': 'any signed-in user may create a workspace',
   'workspaces/$id.ts': 'Better Auth organization API enforces the role',
   'workspaces/$id/invitations/$invitationId.ts':
@@ -60,10 +61,15 @@ const MEMBER_LEVEL_ROUTES: Record<string, string> = {
   'chat/threads/$id/documents.ts': 'chat threads are private to their owner',
   'chat/threads/$id/primary-issue.ts':
     'chat threads are private to their owner',
+  'chat/threads/$id/ratings.ts':
+    'getThreadAccess limits ratings to the chat owner with workspace access',
   'debug-stream.ts': "refreshes debug data for the caller's own session",
   'executor/preview.ts': 'read-only preview of a catalog integration',
   'executor/decide/diagnose.ts':
     "read-only health check for the caller's Decide connection",
+  'projects.ts': 'workspace members may create projects',
+  'projects/$projectId.ts':
+    'members may update; deletion checks for owner or admin',
   'brain/files.ts': 'members may add files to the workspace brain',
   'brain/files/$id.ts': 'members may manage workspace brain files',
   'brain/folders.ts': 'members may create brain folders',
@@ -77,6 +83,8 @@ const MEMBER_LEVEL_ROUTES: Record<string, string> = {
     'members update and delete their own Gmail drafts',
   'brain/proposals/$id/resolve.ts':
     'workspace members approve or reject shared brain proposals',
+  'brain/proposals/$id/edit.ts':
+    'the assigned reviewer edits only their own pending brain proposal',
 }
 
 function routeFiles(dir: string): string[] {

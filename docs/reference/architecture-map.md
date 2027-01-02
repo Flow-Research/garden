@@ -57,7 +57,7 @@ Executor runs inside this Worker. There is no connector service binding, and no 
 ## Durable Object addressing
 
 - `AgentDO` is named by `agent.host_name` or the agent id.
-- A chat thread does not get its own `AgentDO`. It opens a `ChatSubAgent` facet named by `chat_thread.runtime_key`.
+- A chat thread does not get its own `AgentDO`. It opens a `ChatSubAgent` facet named by `chat_thread.runtime_key`, which always equals the thread ID.
 - Issue run facets are named by issue id. Automation run facets are named by run id.
 
 See [agent runtime](../concepts/architecture/agent-runtime.md).
@@ -89,7 +89,7 @@ Postgres is the authority for queryable state. Think facets keep runtime state i
 
 | Run | Start function | Workflow call | Facet |
 | --- | --- | --- | --- |
-| Issue run | `startIssueRun` in `packages/server/src/issues/run-service.ts` | `AgentDO.startIssueRunWorkflow` | `IssueRunSubAgent(issueId)` |
+| Issue run | `startIssueRun` in `packages/server/src/issues/run-service.ts` | `AgentDO.startIssueRunWorkflow` | `IssueRunSubAgent(issueRunFacetName(issueId, generation))`, generation per (issue, agent) in `issue_agent_context` |
 | Automation run | `startAutomationRun` in `packages/server/src/automations/run-service.ts` | `AgentDO.startAutomationRunWorkflow` | `AutomationRunSubAgent(runId)` |
 
 The Workflow instance id is the run id. See [run engine](../concepts/architecture/run-engine.md).
@@ -174,7 +174,7 @@ See [Brain](../concepts/architecture/brain.md).
 | Sidebar and top bar | `AppSidebar` and `AppTopBar` from `packages/ui/components/shell/` |
 | Authenticated workspace route | `apps/web/src/routes/_authenticated/workspace.tsx` |
 
-Settings opens as a dialog, not a route.
+The account menu opens `/settings`. The workspace menu opens the Settings dialog. The authenticated page reuses existing section components. See [Settings page rollout](../concepts/features/settings.md).
 
 ## CI
 

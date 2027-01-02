@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { Result } from 'better-result'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
@@ -154,7 +153,6 @@ describe('DecideAnalysisWorkflow owner delivery', () => {
       'completed',
     )
     expect(completed.deliverDecideAnalysisResult).toHaveBeenCalledWith({
-      threadId: 'thread-1',
       runId: DECIDE_RUN_ID,
       attempt: 1,
     })

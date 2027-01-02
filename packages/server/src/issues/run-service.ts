@@ -10,6 +10,13 @@ import type {
   IssueWorkProduct,
 } from '@garden/core/types'
 import {
+  parseRunFailure,
+  runFailure,
+  runFailureEventPayloadSchema,
+  toPublicRunFailure,
+  type RunFailure,
+} from '@garden/core/runs/failure'
+import {
   canResumeWaitingRun,
   LIVE_RUN_STATUSES,
   shouldSkipIssueRunStart,
@@ -24,8 +31,6 @@ import {
   type RunWorkflowControlEvent,
 } from '../runtime-bindings'
 
-const WORKFLOW_START_FAILURE_RETRY_DELAY_MS = 5_000
-
 export class IssueRunServiceError extends TaggedError('IssueRunServiceError')<{
   code:
     | 'issue_not_found'
@@ -36,6 +41,39 @@ export class IssueRunServiceError extends TaggedError('IssueRunServiceError')<{
   message: string
   cause?: unknown
 }>() {}
+
+/**
+ * The run's Cloudflare Workflow instance can no longer receive control events:
+ * either Workflows has no record of it, or it already reached a terminal
+ * status. Before this existed, cancelling such a run returned a 502 and left
+ * the row live forever (seen on garden-dev with runs stuck since Sep/Oct).
+ * Cancel recovers from this by finalizing the row itself, since no workflow
+ * step will ever do it; every other workflow error still fails the call.
+ */
+export class WorkflowInstanceGoneError extends TaggedError(
+  'WorkflowInstanceGoneError',
+)<{
+  reason: 'workflow_instance_missing' | 'workflow_instance_terminal'
+  message: string
+  cause?: unknown
+}>() {}
+
+/** Terminal `InstanceStatus['status']` values from the Workflows binding. */
+const TERMINAL_WORKFLOW_STATUSES = new Set([
+  'complete',
+  'errored',
+  'terminated',
+])
+
+/**
+ * Workflows reports a missing instance by rejecting `get()` with an error whose
+ * message carries the `instance.not_found` code: miniflare throws the bare code
+ * (`miniflare/dist/src/workers/workflows/wrapped-binding.worker.js`), production
+ * prefixes it as `(instance.not_found) Instance not found`.
+ */
+function isWorkflowInstanceNotFound(cause: unknown) {
+  return cause instanceof Error && cause.message.includes('instance.not_found')
+}
 
 export type StartIssueRunInput = {
   workspaceId: string
@@ -102,9 +140,17 @@ function getDb(env: IssueRunEnv) {
   return getPooledDb(env.HYPERDRIVE.connectionString)
 }
 
+/**
+ * Outcome of a start request. `already_running` is the duplicate-start answer:
+ * a double click, retry, or a second actor hit an issue whose agent already has
+ * a live run, so the caller gets that run instead of a second one. Before this
+ * the duplicate returned `skipped` with no run id, leaving clients unable to
+ * follow the run they collided with.
+ */
 export type StartIssueRunOutcome =
   | { kind: 'started'; runId: string }
   | { kind: 'resumed'; runId: string }
+  | { kind: 'already_running'; runId: string }
   | { kind: 'skipped'; reason: string }
 
 export type CancelIssueRunInput = {
@@ -169,7 +215,27 @@ function usageFromJson(value: unknown): IssueRun['usage'] {
   }
 }
 
+function storedRunFailure(row: typeof schema.issueRun.$inferSelect) {
+  const resultFailure = parseRunFailure(row.resultJson).match({
+    ok: (failure) => failure,
+    err: () => runFailure('unknown'),
+  })
+  if (resultFailure.cause !== 'unknown') return resultFailure
+  return parseRunFailure(row.error).match({
+    ok: (failure) => failure,
+    err: () => runFailure('unknown'),
+  })
+}
+
 export function toIssueRun(row: typeof schema.issueRun.$inferSelect): IssueRun {
+  const resultJson = objectOrNull(row.resultJson)
+  const blockedReason =
+    resultJson?.resolution === 'mark_blocked' &&
+    typeof resultJson.reason === 'string'
+      ? resultJson.reason
+      : row.status === 'blocked'
+        ? row.error
+        : null
   return {
     id: row.id,
     workspace_id: row.workspaceId,
@@ -183,10 +249,11 @@ export function toIssueRun(row: typeof schema.issueRun.$inferSelect): IssueRun {
     workflow_instance_id: row.workflowInstanceId,
     cancel_requested_at: dateToIso(row.cancelRequestedAt),
     context_snapshot: objectOrNull(row.contextSnapshot),
-    result_json: objectOrNull(row.resultJson),
+    result_json: resultJson,
     usage_json: objectOrNull(row.usageJson),
     usage: usageFromJson(row.usageJson),
-    error: row.error ?? null,
+    failure: row.status === 'failed' ? storedRunFailure(row) : null,
+    blocked_reason: blockedReason,
     started_at: dateToIso(row.startedAt),
     finished_at: dateToIso(row.finishedAt),
     created_at: dateToIso(row.createdAt) ?? new Date().toISOString(),
@@ -197,6 +264,18 @@ export function toIssueRun(row: typeof schema.issueRun.$inferSelect): IssueRun {
 export function toIssueRunEvent(
   row: typeof schema.issueRunEvent.$inferSelect,
 ): IssueRunEvent {
+  const payload = objectOrNull(row.payload)
+  const safePayload =
+    row.eventType === 'issue_run:failed'
+      ? {
+          failure: toPublicRunFailure(
+            parseRunFailure(payload).match({
+              ok: (failure) => failure,
+              err: () => runFailure('unknown'),
+            }),
+          ),
+        }
+      : payload
   return {
     id: row.id,
     workspace_id: row.workspaceId,
@@ -206,8 +285,11 @@ export function toIssueRunEvent(
     event_type: row.eventType as IssueRunEvent['event_type'],
     stream: row.stream as IssueRunEvent['stream'],
     level: row.level as IssueRunEvent['level'],
-    message: row.message ?? null,
-    payload: objectOrNull(row.payload),
+    message:
+      row.eventType === 'issue_run:failed'
+        ? 'Run failed'
+        : (row.message ?? null),
+    payload: safePayload,
     created_at: dateToIso(row.createdAt) ?? new Date().toISOString(),
   }
 }
@@ -281,12 +363,17 @@ async function resumeIssueRunRuntime(args: {
   env: IssueRunEnv
   workflowInstanceId: string
 }): Promise<ResultValue<void, IssueRunServiceError>> {
-  return await sendRunWorkflowControlEvent({
+  const result = await sendRunWorkflowControlEvent({
     env: args.env,
     workflowInstanceId: args.workflowInstanceId,
     event: { kind: 'resume' },
     operation: 'resume issue run workflow',
   })
+  return result.mapError((error) =>
+    WorkflowInstanceGoneError.is(error)
+      ? runtimeError('resume issue run workflow', error)
+      : error,
+  )
 }
 
 async function sendRunWorkflowControlEvent(args: {
@@ -294,7 +381,9 @@ async function sendRunWorkflowControlEvent(args: {
   workflowInstanceId: string
   event: RunWorkflowControlEvent
   operation: string
-}): Promise<ResultValue<void, IssueRunServiceError>> {
+}): Promise<
+  ResultValue<void, IssueRunServiceError | WorkflowInstanceGoneError>
+> {
   const workflow = args.env.RUN_WORKFLOW
   if (!workflow) {
     return Result.err(
@@ -305,17 +394,119 @@ async function sendRunWorkflowControlEvent(args: {
     )
   }
 
-  const result = await Result.tryPromise({
-    try: async () => {
-      const instance = await workflow.get(args.workflowInstanceId)
+  const instanceResult = await Result.tryPromise({
+    try: async () => await workflow.get(args.workflowInstanceId),
+    catch: (cause) =>
+      isWorkflowInstanceNotFound(cause)
+        ? new WorkflowInstanceGoneError({
+            reason: 'workflow_instance_missing',
+            message: `Workflow instance ${args.workflowInstanceId} not found.`,
+            cause,
+          })
+        : runtimeError(args.operation, cause),
+  })
+  if (instanceResult.isErr()) return Result.err(instanceResult.error)
+  const instance = instanceResult.value
+
+  const sendResult = await Result.tryPromise({
+    try: async () =>
       await instance.sendEvent({
         type: RUN_WORKFLOW_CONTROL_EVENT_TYPE,
         payload: args.event,
-      })
-    },
+      }),
     catch: (cause) => runtimeError(args.operation, cause),
   })
-  if (result.isErr()) return Result.err(result.error)
+  return await sendResult.tryRecoverAsync(
+    async (
+      sendError,
+    ): Promise<
+      ResultValue<void, IssueRunServiceError | WorkflowInstanceGoneError>
+    > => {
+      const statusResult = await Result.tryPromise({
+        try: async () => await instance.status(),
+        catch: (cause) => runtimeError(`${args.operation} status check`, cause),
+      })
+      if (
+        statusResult.isOk() &&
+        TERMINAL_WORKFLOW_STATUSES.has(statusResult.value.status)
+      ) {
+        return Result.err(
+          new WorkflowInstanceGoneError({
+            reason: 'workflow_instance_terminal',
+            message: `Workflow instance ${args.workflowInstanceId} is already ${statusResult.value.status}.`,
+            cause: sendError,
+          }),
+        )
+      }
+      return Result.err(sendError)
+    },
+  )
+}
+
+/**
+ * Finalizes a live run whose workflow instance is gone, mirroring the
+ * workflow-driven `finishCancelled` in `IssueRunSubAgent`: mark the row
+ * cancelled with the reason, clear the issue's `active_run_id`, and append
+ * `issue_run:cancelled`. Inbox items derive from live run status, so they
+ * drop out on their own.
+ */
+async function finalizeOrphanedRunCancelled(args: {
+  env: IssueRunEnv
+  workspaceId: string
+  issueId: string
+  runId: string
+  error: WorkflowInstanceGoneError
+}): Promise<ResultValue<void, IssueRunServiceError>> {
+  const db = getDb(args.env)
+  const now = new Date()
+  const writeResult = await Result.tryPromise({
+    try: async () =>
+      await db.transaction(async (tx) => {
+        const [cancelledRun] = await tx
+          .update(schema.issueRun)
+          .set({
+            status: 'cancelled',
+            error: 'workflow_start_failed',
+            resultJson: { resolution: 'cancelled', reason: args.error.reason },
+            finishedAt: now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.issueRun.id, args.runId),
+              inArray(schema.issueRun.status, LIVE_RUN_STATUSES),
+            ),
+          )
+          .returning({ id: schema.issueRun.id })
+        if (!cancelledRun) return false
+        await tx
+          .update(schema.issue)
+          .set({ activeRunId: null, updatedAt: now })
+          .where(
+            and(
+              eq(schema.issue.id, args.issueId),
+              eq(schema.issue.activeRunId, args.runId),
+            ),
+          )
+        return true
+      }),
+    catch: (cause) => serviceDbError('finalize orphaned issue run', cause),
+  })
+  if (writeResult.isErr()) return Result.err(writeResult.error)
+  if (!writeResult.value) return Result.ok()
+
+  const eventResult = await appendIssueRunEvent({
+    env: args.env,
+    workspaceId: args.workspaceId,
+    issueId: args.issueId,
+    runId: args.runId,
+    eventType: 'issue_run:cancelled',
+    stream: 'system',
+    level: 'warn',
+    message: 'Run cancelled',
+    payload: { reason: args.error.reason, error: args.error.message },
+  })
+  if (eventResult.isErr()) return Result.err(eventResult.error)
   return Result.ok()
 }
 
@@ -340,8 +531,7 @@ async function abortRunningIssueRunRuntime(args: {
   return Result.ok()
 }
 
-export async function appendIssueRunEvent(args: {
-  env: IssueRunEnv
+type IssueRunEventInput = {
   workspaceId: string
   issueId: string
   runId: string
@@ -350,39 +540,53 @@ export async function appendIssueRunEvent(args: {
   level?: IssueRunEvent['level']
   message?: string | null
   payload?: Record<string, unknown> | null
-}): Promise<ResultValue<IssueRunEvent, IssueRunServiceError>> {
+}
+
+type IssueRunTransaction = Parameters<
+  Parameters<ReturnType<typeof getDb>['transaction']>[0]
+>[0]
+
+/** Appends an event at the run's next `seq`, inside the caller's transaction. */
+async function insertIssueRunEvent(
+  tx: IssueRunTransaction,
+  input: IssueRunEventInput,
+) {
+  await tx.execute(sql`
+    select pg_advisory_xact_lock(hashtextextended(${input.runId}::text, 0))
+  `)
+  const [{ nextSeq }] = (await tx
+    .select({
+      nextSeq: sql<number>`cast(coalesce(max(${schema.issueRunEvent.seq}), 0) + 1 as int)`,
+    })
+    .from(schema.issueRunEvent)
+    .where(eq(schema.issueRunEvent.runId, input.runId))) as [
+    { nextSeq: number },
+  ]
+  const [event] = await tx
+    .insert(schema.issueRunEvent)
+    .values({
+      id: crypto.randomUUID(),
+      workspaceId: input.workspaceId,
+      issueId: input.issueId,
+      runId: input.runId,
+      seq: nextSeq,
+      eventType: input.eventType,
+      stream: input.stream ?? 'system',
+      level: input.level ?? 'info',
+      message: input.message ?? null,
+      payload: input.payload ?? null,
+    })
+    .returning()
+  return event
+}
+
+export async function appendIssueRunEvent(
+  args: IssueRunEventInput & { env: IssueRunEnv },
+): Promise<ResultValue<IssueRunEvent, IssueRunServiceError>> {
   const db = getDb(args.env)
   const result = await Result.tryPromise({
     try: async () =>
-      await db.transaction(async (tx) => {
-        await tx.execute(sql`
-          select pg_advisory_xact_lock(hashtextextended(${args.runId}::text, 0))
-        `)
-        const [{ nextSeq }] = (await tx
-          .select({
-            nextSeq: sql<number>`cast(coalesce(max(${schema.issueRunEvent.seq}), 0) + 1 as int)`,
-          })
-          .from(schema.issueRunEvent)
-          .where(eq(schema.issueRunEvent.runId, args.runId))) as [
-          { nextSeq: number },
-        ]
-        const [event] = await tx
-          .insert(schema.issueRunEvent)
-          .values({
-            id: crypto.randomUUID(),
-            workspaceId: args.workspaceId,
-            issueId: args.issueId,
-            runId: args.runId,
-            seq: nextSeq,
-            eventType: args.eventType,
-            stream: args.stream ?? 'system',
-            level: args.level ?? 'info',
-            message: args.message ?? null,
-            payload: args.payload ?? null,
-          })
-          .returning()
-        return event
-      }),
+      await db.transaction(async (tx) => await insertIssueRunEvent(tx, args)),
     catch: (cause) => serviceDbError('append issue run event', cause),
   })
   if (result.isErr()) return Result.err(result.error)
@@ -397,12 +601,76 @@ export async function appendIssueRunEvent(args: {
   return Result.ok(toIssueRunEvent(result.value))
 }
 
+/**
+ * Marks a live issue run failed, releases its issue, and records the failure
+ * event in one transaction. A retry skips terminal runs, so committing the
+ * status alone would prevent it from recovering a missing event.
+ */
+export async function failIssueRun(
+  env: Pick<IssueRunEnv, 'HYPERDRIVE'>,
+  input: { runId: string; failure: RunFailure },
+): Promise<ResultValue<{ closed: boolean }, IssueRunServiceError>> {
+  const db = getDb(env)
+  const now = new Date()
+  const failure = toPublicRunFailure(input.failure)
+  return await Result.tryPromise({
+    try: async () =>
+      await db.transaction(async (tx) => {
+        const [run] = await tx
+          .update(schema.issueRun)
+          .set({
+            status: 'failed',
+            error: failure.cause,
+            resultJson: { resolution: 'failed', failure },
+            finishedAt: now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.issueRun.id, input.runId),
+              inArray(schema.issueRun.status, LIVE_RUN_STATUSES),
+            ),
+          )
+          .returning({
+            workspaceId: schema.issueRun.workspaceId,
+            issueId: schema.issueRun.issueId,
+          })
+        if (!run) return { closed: false }
+        await tx
+          .update(schema.issue)
+          .set({ activeRunId: null, updatedAt: now })
+          .where(
+            and(
+              eq(schema.issue.id, run.issueId),
+              eq(schema.issue.activeRunId, input.runId),
+            ),
+          )
+        const event = await insertIssueRunEvent(tx, {
+          workspaceId: run.workspaceId,
+          issueId: run.issueId,
+          runId: input.runId,
+          eventType: 'issue_run:failed',
+          level: 'error',
+          message: 'Run failed',
+          payload: runFailureEventPayloadSchema.parse({ failure }),
+        })
+        if (!event) throw new Error('Issue run event insert returned no row.')
+        return { closed: true }
+      }),
+    catch: (cause) => serviceDbError('fail issue run', cause),
+  })
+}
+
 async function markStartFailed(args: {
   env: IssueRunEnv
   input: StartIssueRunInput
   runId: string
   error: IssueRunServiceError
 }): Promise<ResultValue<void, IssueRunServiceError>> {
+  const failure = {
+    ...runFailure('workflow_start_failed'),
+    diagnostic: args.error.message,
+  }
   const db = getDb(args.env)
   const now = new Date()
   const writeResult = await Result.tryPromise({
@@ -412,7 +680,7 @@ async function markStartFailed(args: {
           .update(schema.issueRun)
           .set({
             status: 'failed',
-            error: args.error.message,
+            error: 'workflow_start_failed',
             finishedAt: now,
             updatedAt: now,
           })
@@ -450,11 +718,9 @@ async function markStartFailed(args: {
     stream: 'system',
     level: 'error',
     message: 'Run failed before workflow start',
-    payload: {
-      reason: 'workflow_start_failed',
-      retry_after_ms: WORKFLOW_START_FAILURE_RETRY_DELAY_MS,
-      error: args.error.message,
-    },
+    payload: runFailureEventPayloadSchema.parse({
+      failure: toPublicRunFailure(failure),
+    }),
   })
   if (eventResult.isErr()) return Result.err(eventResult.error)
 
@@ -595,7 +861,7 @@ export async function startIssueRun(
               workflowInstanceId: activeRun.workflowInstanceId,
             }
           }
-          return { kind: 'skipped' as const, reason: 'active_run' }
+          return { kind: 'already_running' as const, runId: activeRun.id }
         }
 
         await tx.insert(schema.issueRun).values({
@@ -747,7 +1013,18 @@ export async function cancelIssueRun(
     event: { kind: 'cancel' },
     operation: 'cancel run workflow',
   })
-  if (workflowResult.isErr()) return Result.err(workflowResult.error)
+  const signalResult = await workflowResult.tryRecoverAsync(async (error) =>
+    WorkflowInstanceGoneError.is(error)
+      ? await finalizeOrphanedRunCancelled({
+          env,
+          workspaceId: input.workspaceId,
+          issueId,
+          runId: input.runId,
+          error,
+        })
+      : Result.err(error),
+  )
+  if (signalResult.isErr()) return Result.err(signalResult.error)
 
   if (result.value.previousStatus === 'running') {
     const abortResult = await abortRunningIssueRunRuntime({

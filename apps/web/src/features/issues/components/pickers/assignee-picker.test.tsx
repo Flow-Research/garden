@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   listAgents: vi.fn(),
   listFrequencies: vi.fn(),
   listTeamMembers: vi.fn(),
+  getTeam: vi.fn(),
 }))
 
 vi.mock('@/lib/workspace/queries', () => ({
@@ -28,6 +29,10 @@ vi.mock('@/lib/workspace/queries', () => ({
 }))
 
 vi.mock('@/features/teams/queries', () => ({
+  teamDetailOptions: (_wsId: string, teamId: string) => ({
+    queryKey: ['team', teamId],
+    queryFn: () => mocks.getTeam(teamId),
+  }),
   teamMemberListOptions: (_wsId: string, teamId: string) => ({
     queryKey: ['team-members', teamId],
     queryFn: () => mocks.listTeamMembers(teamId),
@@ -156,22 +161,34 @@ describe('AssigneePicker', () => {
     mocks.listMembers.mockResolvedValue(WORKSPACE_MEMBERS)
     mocks.listAgents.mockResolvedValue(WORKSPACE_AGENTS)
     mocks.listTeamMembers.mockResolvedValue(TEAM_MEMBERS)
+    mocks.getTeam.mockResolvedValue({ id: 'team-1', can_manage: true })
   })
 
   it('lists only Team members for a Team-scoped issue', async () => {
     renderPicker('team-1')
 
     expect(await screen.findByText('Ada Lovelace')).toBeTruthy()
-    expect(screen.getByText('Bob Member')).toBeTruthy()
+    expect(await screen.findByText('Bob Member')).toBeTruthy()
     expect(screen.getByText('Garden Agent')).toBeTruthy()
     // Archived agents are not assignable, workspace outsiders are not members.
     expect(screen.queryByText('Archived Agent')).toBeNull()
     expect(screen.queryByText('Outside Member')).toBeNull()
-    // Team issues must always carry a Team member assignee.
-    expect(screen.queryByText('Unassigned')).toBeNull()
+    // Team issues may be unassigned, so the picker can clear the assignee.
+    expect(screen.getAllByText('Unassigned').length).toBeGreaterThan(0)
     expect(mocks.listTeamMembers).toHaveBeenCalledWith('team-1')
     expect(mocks.listMembers).not.toHaveBeenCalled()
     expect(mocks.listAgents).not.toHaveBeenCalled()
+  })
+
+  it('offers only themselves to someone who may not assign others', async () => {
+    mocks.getTeam.mockResolvedValue({ id: 'team-1', can_manage: false })
+    renderPicker('team-1')
+
+    expect(await screen.findByText('Ada Lovelace')).toBeTruthy()
+    expect(screen.queryByText('Bob Member')).toBeNull()
+    expect(screen.queryByText('Garden Agent')).toBeNull()
+    // Only the trigger says "Unassigned"; there is no choice to clear it.
+    expect(screen.getAllByText('Unassigned')).toHaveLength(1)
   })
 
   it('keeps the workspace-wide list and Unassigned for workspace issues', async () => {

@@ -110,7 +110,11 @@ export function ConnectionsPage({
         return
       }
       if (event.data.ok === true) {
-        toast.success('Connection authorized')
+        if (typeof event.data.warning === 'string') {
+          toast.warning(event.data.warning)
+        } else {
+          toast.success('Connection authorized')
+        }
         void refreshConnections()
       } else {
         toast.error(
@@ -220,6 +224,46 @@ export function ConnectionsPage({
       ),
     [integrations],
   )
+  // Only an expired connection needs authorization. The manage drawer treats a
+  // degraded one as connected and offers its resync there.
+  const hasPersonalConnection = (integration: ExecutorIntegrationItem) =>
+    integration.connections.some(
+      (connection) =>
+        connection.owner === 'user' &&
+        Option.getOrUndefined(connection.health)?.status !== 'expired',
+    )
+  // Meeting notes read Drive only through this integration's personal tools.
+  const installedDrive = integrations.find(
+    (integration) => integration.slug === 'google_drive',
+  )
+  const needsMeetingNotesDrive =
+    snapshotQuery.isSuccess &&
+    connectionOwner === 'user' &&
+    !(installedDrive !== undefined && hasPersonalConnection(installedDrive))
+  const findDriveEntry = (entries: readonly RegistryEntry[] = []) =>
+    entries.find((entry) => entry.providerId === 'executor:google_drive')
+  const connectMeetingNotesDrive = async () => {
+    // The connect action reports success for any existing connection, including
+    // an expired personal or a workspace one, so only the drawer can authorize.
+    if (installedDrive) {
+      manageIntegration(installedDrive.slug)
+      return
+    }
+    const driveEntry =
+      findDriveEntry(featuredQuery.data?.entries) ??
+      findDriveEntry((await featuredQuery.refetch()).data?.entries)
+    if (!driveEntry) {
+      toast.error('Garden could not load Google Drive. Try again.')
+      return
+    }
+    directConnectMutation.mutate({
+      entry: driveEntry,
+      source: driveEntry.sources.includes('openapi')
+        ? 'openapi'
+        : driveEntry.sources[0],
+      owner: 'user',
+    })
+  }
   const scopedIntegrations = useMemo(
     () =>
       installedIntegrations.filter(
@@ -372,7 +416,7 @@ export function ConnectionsPage({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div className="flex h-full min-h-0 flex-col">
       <header className="px-8 pt-6 pb-1">
         <div className="flex items-baseline justify-between gap-4">
           <h1 className="text-lg font-semibold tracking-[-0.015em] text-foreground">
@@ -402,7 +446,7 @@ export function ConnectionsPage({
           </TabsList>
         </Tabs>
 
-        <div className="relative mt-4 max-w-2xl">
+        <div className="relative mt-4 max-w-2xl" data-tour="connectors-search">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             ref={searchInputRef}
@@ -501,6 +545,17 @@ export function ConnectionsPage({
                       busy={false}
                       onInspect={() => undefined}
                       onManage={() => manageIntegration(integration.slug)}
+                      onConnectDrive={
+                        needsMeetingNotesDrive &&
+                        integration.providerId === 'executor:google_calendar' &&
+                        hasPersonalConnection(integration)
+                          ? () => void connectMeetingNotesDrive()
+                          : undefined
+                      }
+                      connectingDrive={
+                        directConnectMutation.isPending ||
+                        (!installedDrive && featuredQuery.isFetching)
+                      }
                     />
                   ))}
                 </ul>

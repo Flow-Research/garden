@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 import { Result } from 'better-result'
 import { createAppVersionStore, resolveVersionCheck } from './app-version'

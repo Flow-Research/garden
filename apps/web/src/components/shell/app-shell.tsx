@@ -22,7 +22,7 @@ import { useIsMobile } from '@garden/ui/hooks/use-mobile'
 import { cn } from '@garden/ui/lib/utils'
 import { useAuthStore } from '@garden/app-state/auth'
 import { useWorkspaceStore } from '@garden/app-state/workspace'
-import { deduplicateInboxItems, inboxListOptions } from '@/lib/inbox/queries'
+import { inboxListOptions, needsYouCountsOptions } from '@/lib/inbox/queries'
 import { subscribeInboxToasts } from '@/features/inbox/inbox-toast'
 import { workspaceListOptions } from '@/lib/workspace/queries'
 import {
@@ -31,11 +31,11 @@ import {
   memberListOptions,
   skillListOptions,
 } from '@/lib/workspace/queries'
-import { useSettingsDialogStore } from '@/features/settings'
-import { SettingsDialog } from '@/features/settings'
+import { InviteMembersDialog } from '@/features/settings/components/invite-members-dialog'
 import { SearchCommand } from '@/features/search'
 import { ChatRuntimeProvider } from '@/features/chat/chat-runtime-provider'
 import { CreateWorkspaceModal } from '@/features/modals/create-workspace'
+import { ProductTour } from '@/features/product-tour/product-tour'
 import {
   EMPTY_SURFACE_TABS,
   useSurfaceTabsStore,
@@ -52,6 +52,7 @@ import { ChatTabsStrip } from './chat-tabs'
 import { TaskTabsStrip } from './task-tabs'
 import { UserCard } from './user-card'
 import { WorkspaceMenu } from './workspace-menu'
+import { workspaceSwitchTarget } from './workspace-switch-target'
 
 /**
  * Mount-only prefetch for workspace-wide caches (agents, members, skills,
@@ -129,7 +130,6 @@ export function AppShell() {
   const workspace = useWorkspaceStore((state) => state.workspace)
   const switchWorkspace = useWorkspaceStore((state) => state.switchWorkspace)
   const clearWorkspace = useWorkspaceStore((state) => state.clearWorkspace)
-  const openSettingsDialog = useSettingsDialogStore((s) => s.openSettings)
 
   const { openIssue, openChatSession } = useSurfaceNavigation()
   const [collapsed, setCollapsed] = useState(false)
@@ -148,13 +148,17 @@ export function AppShell() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [drawerOpen])
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false)
+  const [inviteOpening, setInviteOpening] = useState<{
+    workspaceId: string
+  } | null>(null)
   const [expandedNavIds, setExpandedNavIds] = useState<string[]>(() =>
     pathname.startsWith('/teams/') ? ['teams'] : [],
   )
 
   const workspaceId = workspace?.id ?? ''
   const workspaceListQuery = useQuery(workspaceListOptions())
-  const { data: rawInboxItems = [] } = useQuery({
+  // Keeps the Inbox list warm for the new-item toasts and the Inbox page.
+  useQuery({
     ...inboxListOptions(workspaceId),
     enabled: !!workspaceId,
   })
@@ -168,14 +172,32 @@ export function AppShell() {
         ?.role ?? null,
     [memberListQuery.data, user?.id],
   )
+  const canManageTeams =
+    currentMemberRole === 'owner' || currentMemberRole === 'admin'
+  const inviteOpen =
+    inviteOpening !== null &&
+    inviteOpening.workspaceId === workspaceId &&
+    canManageTeams
+  if (inviteOpening !== null && !inviteOpen) setInviteOpening(null)
+  const openInviteMembers = canManageTeams
+    ? () => {
+        setMobileNavOpen(false)
+        setInviteOpening({ workspaceId })
+      }
+    : undefined
 
-  const unreadInboxItems = useMemo(
-    () => deduplicateInboxItems(rawInboxItems).filter((item) => !item.read),
-    [rawInboxItems],
-  )
-  const unreadCount = unreadInboxItems.length
+  // The badge shows the Needs you number, so it always matches the Inbox tab.
+  const { data: needsYouCounts } = useQuery({
+    ...needsYouCountsOptions(workspaceId),
+    enabled: !!workspaceId,
+  })
+  const needsYou = needsYouCounts?.total ?? 0
 
   const openInbox = useCallback(() => navigate({ to: '/inbox' }), [navigate])
+  const openMembersSettings = useCallback(() => {
+    setMobileNavOpen(false)
+    void navigate({ to: '/settings/user-management/members' })
+  }, [navigate])
   const subscribeInbox = useCallback(
     () =>
       subscribeInboxToasts({
@@ -230,8 +252,6 @@ export function AppShell() {
     [tabbedNav, surfaceTabs, tabStep.current, openChatSession, openIssue],
   )
 
-  const canManageTeams =
-    currentMemberRole === 'owner' || currentMemberRole === 'admin'
   const activeTeamChildId = teamNavChildForPathname(pathname)?.id ?? null
 
   const navItems = useMemo(
@@ -240,13 +260,13 @@ export function AppShell() {
         ...item,
         // Real links, so a nav item can be opened in a new tab.
         href: item.to,
-        badge: item.id === 'inbox' && unreadCount > 0 ? unreadCount : undefined,
+        badge: item.id === 'inbox' && needsYou > 0 ? needsYou : undefined,
         children:
           item.id === 'teams' && canManageTeams
             ? TEAM_NAV_CHILDREN.map((child) => ({ ...child, href: child.to }))
             : undefined,
       })),
-    [unreadCount, canManageTeams],
+    [needsYou, canManageTeams],
   )
 
   const handleSelectNav = useCallback(
@@ -276,26 +296,30 @@ export function AppShell() {
       if (nextWorkspace.id === workspace?.id) return
       // Navigate first: a mounted entity route must never re-render against
       // the new workspace with foreign ids (doomed detail queries).
-      void navigate({ to: '/home' })
-      void Result.tryPromise(() => switchWorkspace(nextWorkspace)).then(
-        (result) =>
-          result.tapBoth({
-            ok: () => {
-              queryClient.invalidateQueries()
-              void router.invalidate()
-              toast.success(`Switched to ${nextWorkspace.name}`)
-            },
-            err: (error) => {
-              toast.error(
-                error instanceof Error
-                  ? error.message
-                  : 'Failed to switch workspace',
-              )
-            },
-          }),
+      const leaf = router.state.matches.at(-1)
+      void Result.tryPromise(async () => {
+        await navigate({
+          href: leaf ? workspaceSwitchTarget(leaf.fullPath, pathname) : '/home',
+        })
+        await switchWorkspace(nextWorkspace)
+      }).then((result) =>
+        result.tapBoth({
+          ok: () => {
+            queryClient.invalidateQueries()
+            void router.invalidate()
+            toast.success(`Switched to ${nextWorkspace.name}`)
+          },
+          err: (error) => {
+            toast.error(
+              error instanceof Error
+                ? error.message
+                : 'Failed to switch workspace',
+            )
+          },
+        }),
       )
     },
-    [navigate, queryClient, router, switchWorkspace, workspace?.id],
+    [navigate, pathname, queryClient, router, switchWorkspace, workspace?.id],
   )
 
   const handleLogout = useCallback(async () => {
@@ -321,8 +345,10 @@ export function AppShell() {
   // neutral skeleton rather than the setup prompt while it resolves.
   const isRestoringWorkspace = !hasSession && !activeWorkspaceId
 
+  // No fill on the shell root: the body already paints the page ground, and a
+  // fill here would hide the root GardenBackdrop foliage on every app screen.
   return (
-    <div className="flex h-svh bg-background-main-default">
+    <div className="flex h-svh">
       {activeWorkspaceId ? (
         <>
           <WorkspaceWarmCaches wsId={activeWorkspaceId} />
@@ -342,10 +368,12 @@ export function AppShell() {
                 header={
                   <WorkspaceMenu
                     collapsed={sidebarCollapsed}
-                    onInviteMembers={() => openSettingsDialog('members')}
-                    // "Workspace settings" used to land on the Profile tab.
-                    onOpenSettings={() => openSettingsDialog('workspace')}
-                    onOpenMembers={() => openSettingsDialog('members')}
+                    onInviteMembers={openInviteMembers}
+                    onOpenSettings={() => {
+                      setMobileNavOpen(false)
+                      void navigate({ to: '/settings/general' })
+                    }}
+                    onOpenMembers={openMembersSettings}
                   />
                 }
                 items={navItems}
@@ -367,11 +395,17 @@ export function AppShell() {
                     workspaces={workspaceListQuery.data ?? []}
                     currentWorkspaceId={workspace?.id ?? null}
                     collapsed={sidebarCollapsed}
-                    onAccount={() => openSettingsDialog()}
-                    onInviteMembers={() => openSettingsDialog('members')}
+                    onAccount={() => {
+                      setMobileNavOpen(false)
+                      void navigate({ to: '/settings' })
+                    }}
+                    onInviteMembers={openInviteMembers}
                     onLogout={() => void handleLogout()}
                     onSwitchWorkspace={handleSwitchWorkspace}
                     onCreateWorkspace={() => setCreateWorkspaceOpen(true)}
+                    onRefreshWorkspaces={() =>
+                      void workspaceListQuery.refetch()
+                    }
                   />
                 }
               />
@@ -405,11 +439,21 @@ export function AppShell() {
                 }
               />
               <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                <Outlet />
+                <Outlet key={workspaceId} />
               </main>
             </div>
             <SearchCommand />
-            <SettingsDialog />
+            <ProductTour />
+            {inviteOpen ? (
+              <InviteMembersDialog
+                workspaceId={inviteOpening.workspaceId}
+                onClose={() =>
+                  setInviteOpening((current) =>
+                    current === inviteOpening ? null : current,
+                  )
+                }
+              />
+            ) : null}
           </ChatRuntimeProvider>
         </>
       ) : (
