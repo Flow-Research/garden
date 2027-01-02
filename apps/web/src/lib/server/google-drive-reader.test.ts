@@ -108,6 +108,19 @@ describe('Google Drive notes reader', () => {
     expect(executor.execute).not.toHaveBeenCalled()
   })
 
+  it('rejects a Drive file with only the short Calendar label', async () => {
+    const executor = driveExecutor(
+      Effect.succeed(ToolResult.ok({ ...metadata, name: 'Notes by Gemini' })),
+    )
+
+    await expect(
+      Effect.runPromise(
+        readGoogleDriveNotes(executor, { fileId, organizerEmail }),
+      ),
+    ).resolves.toEqual({ kind: 'unavailable' })
+    expect(executor.execute).toHaveBeenCalledTimes(1)
+  })
+
   it.each([null, '2026-12-06T12:00:00Z'])(
     'exports UTF-8 text and returns the pre-export timestamp for known time %s',
     async (lastModifiedTime) => {

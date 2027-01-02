@@ -21,16 +21,16 @@ export const getInbox = async ({
   if (workspaceContext instanceof Response) return workspaceContext
   const { session, workspaceId } = workspaceContext
 
-  await reconcileInboxItems({
+  const items = await reconcileInboxItems({
     workspaceId,
     userId: session.user.id,
-  }).catch((error: unknown) => {
+  }).catch(async (error: unknown) => {
     console.error('[inbox] reconcile failed', error)
-  })
-  const items = await computeInboxItems({
-    db: await appContext.db(),
-    workspaceId,
-    userId: session.user.id,
+    return computeInboxItems({
+      db: await appContext.db(),
+      workspaceId,
+      userId: session.user.id,
+    })
   })
   return Response.json(items)
 }

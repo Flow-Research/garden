@@ -4,7 +4,6 @@ export {
   StatusPicker,
   PriorityPicker,
   AssigneePicker,
-  canAssignAgent,
   DueDatePicker,
 } from './pickers'
 export { IssueDetail } from './issue-detail'

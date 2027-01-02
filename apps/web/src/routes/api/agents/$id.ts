@@ -5,6 +5,7 @@ import {
   updateAgentBodySchema,
 } from '@/lib/server/validation/agents'
 import { refreshChatThreadPromptConfig } from '@/lib/server/chat-agents'
+import { logApiFailure } from '@/lib/server/api-logging'
 import {
   badRequest,
   notFound,
@@ -20,7 +21,8 @@ import { getAgentWorkspaceHost } from '@/lib/server/queries/agents'
 
 /**
  * `/api/agents/$id` get/update. Auth + Zod here; row writes in agents
- * services / queries. Prompt refresh stays a post-success route side effect.
+ * services / queries. Prompt refresh stays a best-effort post-success route
+ * side effect.
  */
 export const Route = createFileRoute('/api/agents/$id')({
   server: {
@@ -76,9 +78,18 @@ export const Route = createFileRoute('/api/agents/$id')({
           )
         }
 
-        const { agent, hostName, threadIds } = updateResult.value
-        if (hostName) {
-          await Promise.all(
+        const { agent, hostName, threadIds: threadLookup } = updateResult.value
+        if (threadLookup.isErr()) {
+          logApiFailure({
+            request,
+            event: 'agent.update.thread_lookup_failed',
+            fields: { agentId: params.id },
+            error: threadLookup.error,
+            level: 'warn',
+          })
+        } else if (hostName) {
+          const threadIds = threadLookup.value
+          const refreshResults = await Promise.allSettled(
             threadIds.map((threadId) =>
               refreshChatThreadPromptConfig({
                 threadId,
@@ -86,6 +97,21 @@ export const Route = createFileRoute('/api/agents/$id')({
               }),
             ),
           )
+          for (const [index, result] of refreshResults.entries()) {
+            const threadId = threadIds[index]
+            if (result.status === 'rejected' && threadId !== undefined) {
+              logApiFailure({
+                request,
+                event: 'agent.update.prompt_refresh_failed',
+                fields: {
+                  agentId: params.id,
+                  threadId,
+                },
+                error: result.reason,
+                level: 'warn',
+              })
+            }
+          }
         }
 
         return Response.json(agent)

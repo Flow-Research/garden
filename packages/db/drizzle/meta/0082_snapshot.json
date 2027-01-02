@@ -1,5 +1,5 @@
 {
-  "id": "7ce0b149-ba3f-48c9-a361-d3966eb5a29e",
+  "id": "aa94f1e5-19b6-469e-b364-c79f14b452c9",
   "prevId": "c8e5ac60-2c72-4ebc-8cad-784ad9e78f9e",
   "version": "7",
   "dialect": "postgresql",
@@ -5802,7 +5802,7 @@
         },
         "issue_work_product_status_check": {
           "name": "issue_work_product_status_check",
-          "value": "\"issue_work_product\".\"status\" in ('draft', 'review', 'approved', 'applying', 'applied', 'superseded')"
+          "value": "\"issue_work_product\".\"status\" in ('draft', 'review', 'approved', 'applied', 'superseded')"
         },
         "issue_work_product_review_check": {
           "name": "issue_work_product_review_check",

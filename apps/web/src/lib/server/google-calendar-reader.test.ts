@@ -111,8 +111,32 @@ describe('Google Calendar reader', () => {
     expect(executor.execute).toHaveBeenCalledExactlyOnceWith(list.address, {
       calendarId,
       singleEvents: true,
-      maxResults: 250,
+      maxResults: 50,
       timeMin: windowStart,
+    })
+  })
+
+  it('preserves Calendar attachment file URLs for internal diagnostics', async () => {
+    const attachment = {
+      fileId: 'notes-file',
+      fileUrl: 'https://calendar.example/event?usp=meet_tnfm_calendar',
+      title: 'Calendar attachment',
+      mimeType: 'application/vnd.google-apps.document',
+    }
+    const executor = fakeExecutor(
+      Effect.succeed(
+        ToolResult.ok({ items: [{ id: 'event', attachments: [attachment] }] }),
+      ),
+    )
+
+    await expect(
+      Effect.runPromise(
+        makeGoogleCalendarReader(executor).listEvents(calendarId, {
+          timeMin: windowStart,
+        }),
+      ),
+    ).resolves.toMatchObject({
+      value: { items: [{ attachments: [attachment] }] },
     })
   })
 
@@ -133,7 +157,7 @@ describe('Google Calendar reader', () => {
     expect(executor.execute).toHaveBeenCalledExactlyOnceWith(list.address, {
       calendarId,
       singleEvents: true,
-      maxResults: 250,
+      maxResults: 50,
       pageToken: 'second',
       syncToken: 'old',
     })

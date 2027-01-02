@@ -108,7 +108,6 @@ export async function runChatTask(input: {
     )
     const thread = yield* Result.await(
       api.createChatThread({
-        threadId: identity.isolationId,
         workspaceId: configuration.workspaceId,
         agentId: configuration.agentId,
         title: `Garden eval ${input.task.definition.taskId} ${identity.trialId}`,
@@ -116,7 +115,6 @@ export async function runChatTask(input: {
       }),
     )
     if (
-      thread.id !== identity.isolationId ||
       thread.workspaceId !== configuration.workspaceId ||
       thread.agentId !== configuration.agentId
     ) {
@@ -125,7 +123,7 @@ export async function runChatTask(input: {
           stage: 'fixture_setup',
           code: 'thread_identity_mismatch',
           message:
-            'Garden returned a chat thread with a different ID, workspace, or agent.',
+            'Garden returned a chat thread with a different workspace or agent.',
           invalidReason: 'fixture_setup_failed',
           threadId: thread.id,
         }),
@@ -155,6 +153,8 @@ export async function runChatTask(input: {
         documentContext,
         signal: input.config.signal,
         deadlineAt,
+        // The issue runner gives its cancel the same one poll interval.
+        cancelConfirmMs: configuration.pollIntervalMs,
         threadId: thread.id,
       }),
     )
@@ -163,11 +163,16 @@ export async function runChatTask(input: {
       threadId: thread.id,
       assistantResponseDigest: responseDigest(turn.text),
     })
-    const checks = yield* gradeChatTask({
-      task: input.task.definition,
-      threadId: thread.id,
-      response: turn.text,
-    })
+    const checks = yield* Result.await(
+      gradeChatTask({
+        task: input.task.definition,
+        threadId: thread.id,
+        response: turn.text,
+        deadlineAt,
+        fetch: input.config.fetch,
+        signal: input.config.signal,
+      }),
+    )
     const outcome = checks.every((check) => check.passed) ? 'passed' : 'failed'
     const report = chatTrialReportSchema.safeParse({
       reportId: randomUUID(),
@@ -219,7 +224,7 @@ export function createInvalidChatTrialReport(input: {
     ...(input.error.runId ? { runId: input.error.runId } : {}),
     recordedAt: new Date().toISOString(),
     outcome: 'invalid',
-    checks: [],
+    checks: input.error.checks ?? [],
     invalidReason: input.error.invalidReason,
     diagnostic: {
       stage: input.error.stage,

@@ -19,7 +19,11 @@ import {
 } from '@/lib/server/workspace-permissions'
 import { publishWorkspaceEvent } from '@/lib/server/realtime'
 import { applyIssueMutationSideEffects } from '@/lib/server/issue-mutation-effects'
-import { requireIssueAccess } from '@/lib/server/issue-access'
+import {
+  parentTeamMismatch,
+  requireIssueAccess,
+  requireParentIssue,
+} from '@/lib/server/issue-access'
 import {
   isWorkspaceManager,
   requireTeamAccess,
@@ -28,7 +32,6 @@ import {
 import {
   isProjectReferenceError,
   isWorkspaceProject,
-  isWorkspaceIssue,
   isWorkspaceParticipant,
 } from '@/lib/server/workspace-refs'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
@@ -136,7 +139,8 @@ export const Route = createFileRoute('/api/issues/$id')({
           if (Object.prototype.hasOwnProperty.call(body, 'assignee_id')) {
             if (
               body.assignee_type === 'agent' ||
-              body.assignee_id !== session.user.id
+              // Session IDs are lowercase, but clients may send either case.
+              body.assignee_id?.toLowerCase() !== session.user.id
             ) {
               return teamError(
                 403,
@@ -235,13 +239,17 @@ export const Route = createFileRoute('/api/issues/$id')({
           if (updateValues.parentId === params.id) {
             return badRequest('An issue cannot be its own parent')
           }
-          const parentInWorkspace = await isWorkspaceIssue(
-            db,
-            existingIssue.workspaceId,
-            updateValues.parentId,
-          )
-          if (!parentInWorkspace) {
-            return badRequest('Parent issue is not in this workspace')
+          // An unchanged parent passes, so an issue moved to another Team can
+          // still be edited by a client that sends every field.
+          if (updateValues.parentId !== existingIssue.parentId) {
+            const parent = await requireParentIssue(
+              appContext,
+              existingIssue.workspaceId,
+              updateValues.parentId,
+            )
+            if (parent instanceof Response) return parent
+            const mismatch = parentTeamMismatch(parent.teamId, nextTeamId)
+            if (mismatch) return mismatch
           }
         }
 

@@ -1,6 +1,6 @@
 import { MAX_MEMBERS_SCOPE_USER_IDS } from '@garden/brain/domain/scope'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
-import { isGeminiNotesTitle } from '../google-drive-reader'
+import { isGeminiDriveNotesTitle } from '../google-drive-reader'
 
 type WorkspaceMember = { readonly id: string; readonly name: string }
 type CalendarPerson = NonNullable<GoogleCalendarEvent['attendees']>[number]
@@ -48,6 +48,35 @@ export type MeetingPlan =
     }
 
 const googleDocMimeType = 'application/vnd.google-apps.document'
+
+const isGeminiCalendarAttachmentTitle = (title: string) =>
+  title === 'Notes by Gemini' || isGeminiDriveNotesTitle(title)
+
+const hasMeetTnfmCalendarParam = (fileUrl: string | undefined) => {
+  const query = fileUrl?.split('?')[1]?.split('#', 1)[0] ?? ''
+  return new URLSearchParams(query).get('usp') === 'meet_tnfm_calendar'
+}
+
+export const calendarNotesAttachmentNearMissMetrics = (
+  event: GoogleCalendarEvent,
+) => {
+  const nearMisses = (event.attachments ?? []).filter((attachment) => {
+    const title = attachment.title ?? ''
+    return (
+      attachment.mimeType === googleDocMimeType &&
+      title.toLowerCase().includes('gemini') &&
+      !isGeminiCalendarAttachmentTitle(title)
+    )
+  })
+  const withMeetTnfmCalendarParam = nearMisses.filter(({ fileUrl }) =>
+    hasMeetTnfmCalendarParam(fileUrl),
+  ).length
+  return {
+    nearMissCount: nearMisses.length,
+    withMeetTnfmCalendarParamCount: withMeetTnfmCalendarParam,
+    anyWithMeetTnfmCalendarParam: withMeetTnfmCalendarParam > 0,
+  }
+}
 
 // Matches a whole local-part run, with or without a domain, so a long token is
 // scanned once instead of once per suffix; runs without a domain are kept. A
@@ -188,7 +217,7 @@ export function planMeeting(
     event.attachments?.filter(
       (attachment) =>
         attachment.mimeType === googleDocMimeType &&
-        isGeminiNotesTitle(attachment.title ?? ''),
+        isGeminiCalendarAttachmentTitle(attachment.title ?? ''),
     ) ?? []
   const hasGeminiNotes = notesAttachments.length > 0
   const notesFileIds = [
@@ -238,4 +267,32 @@ export function planMeeting(
     return { kind: 'skip', reason: 'solo_without_notes', reconcile: meeting }
   }
   return { kind: 'meeting', ...meeting }
+}
+
+const ATTENDEES_PREFIX = 'Attendees: '
+const EXTERNAL_COUNT = /^\+ (\d+) external guests?$/
+
+/**
+ * Reads back the attendee line `planMeeting` writes into a Meeting body.
+ * Returns null when the body has none, which `planMeeting` does when the guest
+ * list is incomplete or hidden, so callers never guess a number.
+ */
+export function meetingPeople(
+  body: string | undefined,
+): { count: number; names: string[] } | null {
+  const line = body
+    ?.split('\n')
+    .find((value) => value.startsWith(ATTENDEES_PREFIX))
+  if (line === undefined) return null
+  const names: string[] = []
+  let count = 0
+  for (const entry of line.slice(ATTENDEES_PREFIX.length).split(', ')) {
+    const external = EXTERNAL_COUNT.exec(entry)
+    if (external) count += Number(external[1])
+    else if (entry) {
+      names.push(entry.replace(/ \(external\)$/, ''))
+      count += 1
+    }
+  }
+  return { count, names }
 }

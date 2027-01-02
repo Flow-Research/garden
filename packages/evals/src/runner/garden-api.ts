@@ -32,6 +32,7 @@ const runResponseSchema = z.object({
   run: z.object({
     id: z.string().uuid(),
     issue_id: z.string().uuid(),
+    agent_id: z.string().uuid(),
     workspace_id: z.string().uuid(),
     status: issueRunStatusSchema,
     usage: runUsageResponseSchema.nullable(),
@@ -151,11 +152,8 @@ async function requestJson<TSchema extends z.ZodType>(
         catch: (cause) =>
           new GardenEvalError({
             stage: input.stage,
-            code:
-              signal.aborted ||
-              (cause instanceof Error && cause.name === 'TimeoutError')
-                ? 'deadline_reached'
-                : 'network_error',
+            // A transport can time out by itself long before the deadline.
+            code: signal.aborted ? 'deadline_reached' : 'network_error',
             message: `Garden API request failed during ${input.operation}.`,
             invalidReason: input.invalidReason,
             issueId: input.issueId,
@@ -188,8 +186,11 @@ async function requestJson<TSchema extends z.ZodType>(
         catch: (cause) =>
           new GardenEvalError({
             stage: input.stage,
-            code: 'invalid_json',
-            message: `Garden API returned invalid JSON during ${input.operation}.`,
+            // The deadline can also end a reply whose body is still arriving.
+            code: signal.aborted ? 'deadline_reached' : 'invalid_json',
+            message: signal.aborted
+              ? `Garden API request failed during ${input.operation}.`
+              : `Garden API returned invalid JSON during ${input.operation}.`,
             invalidReason: input.invalidReason,
             issueId: input.issueId,
             threadId: input.threadId,
@@ -412,7 +413,6 @@ export function createGardenApiClient(config: GardenApiConfig) {
      * `POST /api/chat/threads` and `toChatThread`.
      */
     createChatThread(input: {
-      threadId: string
       workspaceId: string
       agentId: string
       title: string
@@ -425,7 +425,6 @@ export function createGardenApiClient(config: GardenApiConfig) {
           operation: 'create_chat_thread',
           stage: 'fixture_setup',
           invalidReason: 'fixture_setup_failed',
-          threadId: input.threadId,
           url: new URL(
             `/api/chat/threads?workspace_id=${encodeURIComponent(input.workspaceId)}`,
             baseUrl,
@@ -439,7 +438,6 @@ export function createGardenApiClient(config: GardenApiConfig) {
               cookie: config.sessionCookie,
             },
             body: JSON.stringify({
-              id: input.threadId,
               title: input.title,
               agent_id: input.agentId,
             }),

@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import {
+  AgentPermissionsSchema,
+  DEFAULT_AGENT_PERMISSIONS,
+} from '@garden/core/agents/permissions'
 import { schema } from '@garden/db'
 import { startTestDb } from '@garden/db/testing'
 import { eq, sql } from 'drizzle-orm'
@@ -133,15 +137,27 @@ it('repeats the reset without changing counts, trial IDs or the eval account', a
         query: 'fixture',
         scope: { teamIds: [], userId: null },
       })
+      const proposalId = randomUUID()
       await tx.insert(schema.brainWriteProposal).values({
+        id: proposalId,
         workspaceId: original.workspaceId,
         runId: 'fixture',
         operationKey: 'fixture',
         claimHash: 'fixture',
         claim: 'fixture',
-        kind: 'note',
+        proposalType: 'decision',
+        kind: 'decision',
+        status: 'approved',
+        approvedVersion: 0,
+        publishStatus: 'pending',
         confidence: 1,
         scope: { kind: 'org' },
+      })
+      await tx.insert(schema.brainPublishJob).values({
+        workspaceId: original.workspaceId,
+        proposalId,
+        operationKey: 'fixture',
+        approvedVersion: 0,
       })
     })
 
@@ -161,6 +177,7 @@ it('repeats the reset without changing counts, trial IDs or the eval account', a
       agent: 1,
       brain_retrieval: 0,
       brain_write_proposal: 0,
+      brain_publish_job: 0,
       document: 0,
       document_version: 0,
       agent_proposal_request: 0,
@@ -177,6 +194,14 @@ it('repeats the reset without changing counts, trial IDs or the eval account', a
     expect(await db.select({ id: schema.agent.id }).from(schema.agent)).toEqual(
       [{ id: trial.agentId }],
     )
+    const [agent] = await db
+      .select({ permissions: schema.agent.permissions })
+      .from(schema.agent)
+      .where(eq(schema.agent.id, trial.agentId))
+    expect(agent?.permissions).toEqual(DEFAULT_AGENT_PERMISSIONS)
+    expect(AgentPermissionsSchema.safeParse(agent?.permissions).success).toBe(
+      true,
+    )
     expect(
       await db.$count(schema.account, eq(schema.account.id, account.id)),
     ).toBe(1)
@@ -192,6 +217,7 @@ const BLOCKING_FOREIGN_KEYS = [
   'agent_proposal_request_agent_id_agent_id_fk',
   'agent_proposal_request_pending_agent_id_agent_id_fk',
   'automation_project_workspace_fk',
+  'brain_publish_job_workspace_id_organization_id_fk',
   'brain_retrieval_workspace_id_organization_id_fk',
   'brain_write_proposal_workspace_id_organization_id_fk',
   'connection_grant_agent_id_agent_id_fk',

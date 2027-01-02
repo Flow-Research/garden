@@ -34,7 +34,7 @@ export const Route = createFileRoute('/api/inbox/$id/archive')({
         })
         if (outcome === 'decision_required')
           return forbidden(
-            'Meeting requests require a decision before archiving.',
+            'Meeting requests and active decisions require review before archiving.',
           )
         return Response.json({ ok: true })
       },

@@ -35,6 +35,16 @@
         "scripts/brain-sync-backfill.mjs"
       ]
     },
+    "brain-write-approval": {
+      "watches": [
+        "packages/agent-runtime/src/brain-write-back.ts",
+        "packages/db/src/schema/brain-telemetry.ts",
+        "packages/db/src/schema/brain-publish.ts",
+        "apps/web/src/lib/server/brain-publish/",
+        "apps/web/src/routes/api/brain/proposals/",
+        "apps/web/src/features/inbox/components/inbox-control-plane.tsx"
+      ]
+    },
     "chat": {
       "watches": [
         "apps/web/src/features/chat/chat-runtime-provider.tsx",
@@ -107,6 +117,8 @@
     },
     "meeting-notes": {
       "watches": [
+        "apps/web/src/lib/server/meeting-source/extract-meeting-notes.ts",
+        "apps/web/src/lib/server/meeting-source/extraction.ts",
         "apps/web/src/lib/server/meeting-source/notes.ts",
         "apps/web/src/lib/server/meeting-source/read-notes.ts",
         "apps/web/src/lib/server/meeting-source/plan.ts"

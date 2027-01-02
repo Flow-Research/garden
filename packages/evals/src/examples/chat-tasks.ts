@@ -11,10 +11,15 @@ export const uploadedBriefFixture = [
 
 export const uploadedBriefTask: TaskDefinition & { surface: 'chat' } = {
   taskId: 'answers.uploaded-brief-facts',
-  version: 3,
+  version: 4,
   suite: 'collaboration',
   surface: 'chat',
   fixture: { fixtureId: 'synthetic-project-brief-v1', version: 1 },
+  // Three times the slowest graded trial, 29.9 s in Evals run 50004329408.
+  // 7 of 10 graded trials passed, in runs 49748518019, 49801647690,
+  // 50004329408, 50131944458, 50247935229, 50457947344, 50595240901,
+  // 50740238954, 50755824148 and 51006621283 (16 to 22 Dec 2026).
+  deadlineMs: 90_000,
   title: 'Summarize the facts in an uploaded project brief',
   prompt:
     'Read the attached project brief. Summarize the project in one sentence. Include the owner and launch date.',

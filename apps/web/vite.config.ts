@@ -300,6 +300,14 @@ const config = defineConfig({
             }),
           ],
           output: {
+            // The Worker's source text counts against its 128 MB isolate limit,
+            // and one character above U+00FF doubles the size of its whole file.
+            // https://developers.cloudflare.com/workers/platform/limits/#memory
+            // The Agents SDK resolves sub-agents by `constructor.name`, so
+            // minifying must keep names.
+            minify: true,
+            keepNames: true,
+            charset: 'ascii',
             paths: workerNodeBuiltinPaths,
           },
         },
