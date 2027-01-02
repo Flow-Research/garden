@@ -1,7 +1,8 @@
 import { Result } from 'better-result'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import type { Db } from '@garden/db/runtime'
 import * as schema from '@garden/db/schema'
+import { isWorkspaceManagerRole } from '@garden/db/team-issue-visibility'
 
 const GENERATION_SEPARATOR = ':ctx'
 
@@ -140,4 +141,99 @@ export async function resetIssueAgentContext(
         return next
       }),
   )
+}
+
+/**
+ * Child issues for the context of a run on `issue`. A child can sit on another
+ * Team after a move, and what the run writes is visible to everyone who can
+ * open the parent, so only children that audience can see are listed. The rest
+ * are only counted, so the agent does not take the work for never split.
+ */
+export async function loadContextChildIssues(
+  db: Pick<Db, 'select'>,
+  issue: { id: string; teamId: string | null },
+) {
+  const children = await db
+    .select({
+      id: schema.issue.id,
+      number: schema.issue.number,
+      title: schema.issue.title,
+      status: schema.issue.status,
+      assigneeType: schema.issue.assigneeType,
+      assigneeId: schema.issue.assigneeId,
+      teamId: schema.issue.teamId,
+    })
+    .from(schema.issue)
+    .where(eq(schema.issue.parentId, issue.id))
+    .orderBy(asc(schema.issue.number))
+  const visible = children.filter(
+    (child) => child.teamId === null || child.teamId === issue.teamId,
+  )
+  return { visible, hiddenCount: children.length - visible.length }
+}
+
+/** Tells the agent that children are missing from its list, and nothing else. */
+export function hiddenChildIssuesNote(hiddenCount: number) {
+  if (hiddenCount === 0) return ''
+  const subject =
+    hiddenCount === 1 ? '1 child issue is' : `${hiddenCount} child issues are`
+  return `${subject} not visible here. Do not create the same work again.`
+}
+
+/**
+ * Agents that `create_child_issue` can accept as the assignee of a child of
+ * `issue`: active, and on the issue's Team when it has one. The child's creator
+ * is the running agent's owner, and `authorizeTeamIssueCreate` lets only the
+ * Team owner and workspace managers assign others, so for anyone else a Team
+ * issue has no assignable agents.
+ */
+export async function loadAssignableAgents(
+  db: Pick<Db, 'select'>,
+  issue: { workspaceId: string; teamId: string | null },
+  creatorUserId: string,
+) {
+  if (issue.teamId) {
+    const [creator] = await db
+      .select({
+        role: schema.member.role,
+        teamOwnerUserId: schema.team.ownerUserId,
+      })
+      .from(schema.team)
+      .innerJoin(
+        schema.member,
+        and(
+          eq(schema.member.organizationId, schema.team.workspaceId),
+          eq(schema.member.userId, creatorUserId),
+        ),
+      )
+      .where(eq(schema.team.id, issue.teamId))
+    const canAssignOthers =
+      creator &&
+      (isWorkspaceManagerRole(creator.role) ||
+        creator.teamOwnerUserId === creatorUserId)
+    if (!canAssignOthers) return []
+  }
+  return await db
+    .select({
+      id: schema.agent.id,
+      name: schema.agent.name,
+      roleTitle: schema.agent.roleTitle,
+    })
+    .from(schema.agent)
+    .where(
+      and(
+        eq(schema.agent.workspaceId, issue.workspaceId),
+        eq(schema.agent.status, 'active'),
+        issue.teamId
+          ? inArray(
+              schema.agent.id,
+              db
+                .select({ id: schema.teamMember.agentId })
+                .from(schema.teamMember)
+                .where(eq(schema.teamMember.teamId, issue.teamId)),
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(asc(schema.agent.name))
 }
