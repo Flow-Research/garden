@@ -204,6 +204,7 @@ export const publishApprovedProposal = async ({
         supportingPassage: proposal.supportingPassage,
         assignedReviewerId: proposal.assignedReviewerId,
         links: correction.links,
+        similarToProposalId: proposal.similarToProposalId,
       })
     }
     if (published || correction)

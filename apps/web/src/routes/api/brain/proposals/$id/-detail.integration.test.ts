@@ -103,7 +103,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         expect(response.status).toBe(200)
         return response.json()
       }
-      return { source, proposal, request, summaries }
+      return { source, meeting, proposal, request, summaries }
     }
 
     it('returns private details only to the assigned workspace reviewer', async () => {
@@ -116,8 +116,93 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         supportingPassage: 'Decisions',
         sourceMeetingTitle: 'Notes integration meeting',
         visibility: '2 people with access to the meeting and notes',
+        similarOutcome: null,
       })
     })
+
+    it.each([
+      ['rejected', 'not_required', 'rejected'],
+      ['rejected', 'not_required', null],
+      ['approved', 'published', 'published'],
+      ['approved', 'pending', 'approved'],
+      ['approved', 'failed', 'approved'],
+      // A notes edit supersedes an approval that had not finished publishing.
+      ['superseded', 'pending', 'approved'],
+    ] as const)(
+      'similar %s decision with publish status %s shows outcome %s subject to meeting access',
+      async (status, publishStatus, similarOutcome) => {
+        const { source, meeting, proposal, request } = await fixture()
+        let earlierMeeting = meeting
+        if (similarOutcome === null) {
+          const uid = crypto.randomUUID()
+          await source.write(
+            other.userId,
+            source.event(other.userId, {
+              iCalUID: uid,
+              organizer: { email: source.tunde.email, self: true },
+              attendees: [
+                { email: source.third.email, responseStatus: 'accepted' },
+              ],
+              attachments: [],
+            }),
+          )
+          const hidden = await source.meeting(`gcal:${uid}`)
+          if (!hidden) throw new Error('Expected private meeting')
+          await expect(source.read(hidden.id, owner.userId)).resolves.toBeNull()
+          earlierMeeting = hidden
+        }
+        const [earlier] = await testDb.db
+          .insert(brainWriteProposal)
+          .values({
+            workspaceId: source.workspaceId,
+            runId: 'meeting-extraction:detail-test',
+            operationKey: crypto.randomUUID(),
+            claimHash: crypto.randomUUID(),
+            claim: 'Private earlier claim',
+            sourceMeetingItemId: earlierMeeting.id,
+            kind: 'decision',
+            proposalType: 'decision',
+            confidence: 1,
+            scope: { kind: 'org' },
+            assignedReviewerId: other.userId,
+            supportingPassage: 'Private earlier passage',
+            status,
+            publishStatus,
+            decidedBy: other.userId,
+            decidedAt: new Date(),
+          })
+          .returning({ id: brainWriteProposal.id })
+        if (!earlier) throw new Error('Expected earlier proposal')
+        await testDb.db
+          .update(brainWriteProposal)
+          .set({ similarToProposalId: earlier.id })
+          .where(eq(brainWriteProposal.id, proposal.id))
+
+        const response = await request(owner)
+        expect(response.status).toBe(200)
+        const text = await response.text()
+        expect(JSON.parse(text)).toMatchObject({
+          similarOutcome,
+          approvedBy: null,
+        })
+        for (const hidden of ['Private earlier', earlier.id, other.userId])
+          expect(text).not.toContain(hidden)
+
+        for (const actor of [other, outsider]) {
+          const denied = await request(actor)
+          expect(denied.status).toBe(404)
+          expect(await denied.text()).not.toContain('similarOutcome')
+        }
+
+        await testDb.db
+          .delete(brainWriteProposal)
+          .where(eq(brainWriteProposal.id, earlier.id))
+        const unlinked = await request(owner)
+        await expect(unlinked.json()).resolves.toMatchObject({
+          similarOutcome: null,
+        })
+      },
+    )
 
     it('returns no content when the reviewer lost access to the decision', async () => {
       const { source, proposal, request } = await fixture()

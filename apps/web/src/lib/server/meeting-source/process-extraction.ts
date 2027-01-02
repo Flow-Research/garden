@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 import {
   submitMeetingProposal,
@@ -21,13 +21,13 @@ import type { Db } from '../db'
 import { extractMeetingNotes } from './extract-meeting-notes'
 import { meetingExtractionSchema } from './extraction'
 import { notesContentHash, readNotesDocument } from './notes'
+import { collapseSpacing, matchFindings } from './repeat-matching'
 import { resolveMeetingExtraction } from './resolution'
 
 const logger = createGardenLogger({
   service: 'garden-staging',
   component: 'meeting-extraction',
 })
-const normalize = (value: string) => value.trim().replace(/\s+/gu, ' ')
 type Row = typeof meetingExtraction.$inferSelect
 
 /** Processes one saved notes version and isolates all document failures at the caller. */
@@ -167,36 +167,44 @@ export async function processMeetingExtraction(input: {
       canViewScope(doc.scope, viewer)
     )
   }
-  const decided = await db
-    .select({ operationKey: brainWriteProposal.operationKey })
-    .from(brainWriteProposal)
-    .where(
-      and(
-        eq(brainWriteProposal.workspaceId, workspaceId),
-        eq(brainWriteProposal.sourceDocumentKey, `gdrive:${row.fileId}`),
-        eq(brainWriteProposal.proposalType, 'decision'),
-        or(
-          inArray(brainWriteProposal.status, ['approved', 'rejected']),
-          // A notes edit supersedes an approval whose publication is unfinished.
-          and(
-            eq(brainWriteProposal.status, 'superseded'),
-            isNotNull(brainWriteProposal.decidedAt),
-          ),
-        ),
-      ),
-    )
-
   const extractionId = await claimDigest(
     JSON.stringify(['meeting-extraction-document', workspaceId, row.fileId]),
   )
   const runId = `meeting-extraction:${extractionId}`
-  const passageUses = new Map<string, number>()
+  const submittedBefore = await db
+    .select({
+      id: brainWriteProposal.id,
+      operationKey: brainWriteProposal.operationKey,
+      supportingPassage: sql<string>`coalesce(${brainWriteProposal.supportingPassage}, '')`,
+      status: brainWriteProposal.status,
+      decidedAt: brainWriteProposal.decidedAt,
+      createdAt: brainWriteProposal.createdAt,
+      sourceDocumentRevision: brainWriteProposal.sourceDocumentRevision,
+      similarToProposalId: brainWriteProposal.similarToProposalId,
+    })
+    .from(brainWriteProposal)
+    .where(
+      and(
+        eq(brainWriteProposal.workspaceId, workspaceId),
+        eq(brainWriteProposal.runId, runId),
+        eq(brainWriteProposal.sourceDocumentKey, `gdrive:${row.fileId}`),
+        eq(brainWriteProposal.proposalType, 'decision'),
+      ),
+    )
+  const reviewed = submittedBefore.filter(
+    ({ status, decidedAt }) =>
+      status === 'approved' ||
+      status === 'rejected' ||
+      // A notes edit supersedes an approval whose publication is unfinished.
+      (status === 'superseded' && decidedAt !== null),
+  )
+
   let submitted = 0
   const skippedByReason: Record<string, number> = {}
   const skip = (reason: string) => {
     skippedByReason[reason] = (skippedByReason[reason] ?? 0) + 1
   }
-  for (const decision of resolved.value.decisions) {
+  const reviewable = resolved.value.decisions.flatMap((decision) => {
     const ownerId =
       decision.owner.kind === 'resolved' && decision.sourceAccess === 'allowed'
         ? decision.owner.userId
@@ -213,23 +221,26 @@ export async function processMeetingExtraction(input: {
         : null)
     if (!reviewerId) {
       skip('no_eligible_reviewer')
-      continue
+      return []
     }
-
-    const claim = normalize(decision.outcome)
-    const passage = normalize(decision.evidence)
+    return [{ passage: decision.evidence, decision, ownerId, reviewerId }]
+  })
+  const matches = await matchFindings({
+    findings: reviewable,
+    notes: notesBody,
+    reviewed,
+    submitted: submittedBefore,
+    runId,
     // Keyed by passage and its place among this extraction's decisions from
     // that passage, not by claim: the model may reword the claim next time.
-    const use = passageUses.get(passage) ?? 0
-    passageUses.set(passage, use + 1)
-    const proposalKey = await claimDigest(
-      JSON.stringify(['meeting-decision', row.fileId, passage, use]),
-    )
-    if (
-      decided.some((item) =>
-        item.operationKey.startsWith(`${runId}:${proposalKey}:`),
-      )
-    ) {
+    proposalKeyOf: (passage, position) =>
+      claimDigest(
+        JSON.stringify(['meeting-decision', row.fileId, passage, position]),
+      ),
+  })
+  for (const { finding, proposalKey, match } of matches) {
+    const { decision, ownerId, reviewerId } = finding
+    if (match.kind === 'duplicate') {
       skip('duplicate')
       continue
     }
@@ -267,8 +278,8 @@ export async function processMeetingExtraction(input: {
       : []
     const exact = projects.filter(
       (hit) =>
-        normalize(hit.item.label).toLowerCase() ===
-        normalize(decision.project ?? '').toLowerCase(),
+        collapseSpacing(hit.item.label).toLowerCase() ===
+        collapseSpacing(decision.project ?? '').toLowerCase(),
     )
     const project = exact.length === 1 ? exact[0] : null
     const result = await submitMeetingProposal({
@@ -280,7 +291,7 @@ export async function processMeetingExtraction(input: {
       proposal: {
         proposalType: 'decision',
         kind: 'decision',
-        claim,
+        claim: collapseSpacing(decision.outcome),
         sourceMeetingItemId: meeting.id,
         sourceDocumentKey: `gdrive:${row.fileId}`,
         sourceDocumentRevision: doc.revision,
@@ -295,6 +306,8 @@ export async function processMeetingExtraction(input: {
         extractionId,
         proposalKey,
         reviewerId,
+        similarToProposalId:
+          match.kind === 'similar' ? match.proposalId : undefined,
       },
     })
     if (result.isErr()) {

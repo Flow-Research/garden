@@ -1,3 +1,4 @@
+import { ItemId, WorkspaceId } from '@garden/brain/domain'
 import { HelixError } from '@garden/brain/errors'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
@@ -105,6 +106,40 @@ export async function getDecisionProposal({
                 .limit(1),
             )
           : [undefined]
+        const similarTo = row.similarToProposalId
+        const [similar] = similarTo
+          ? yield* Effect.promise(() =>
+              db
+                .select({
+                  sourceMeetingItemId:
+                    schema.brainWriteProposal.sourceMeetingItemId,
+                  status: schema.brainWriteProposal.status,
+                  publishStatus: schema.brainWriteProposal.publishStatus,
+                })
+                .from(schema.brainWriteProposal)
+                .where(
+                  and(
+                    eq(schema.brainWriteProposal.id, similarTo),
+                    eq(schema.brainWriteProposal.workspaceId, workspaceId),
+                  ),
+                )
+                .limit(1),
+            )
+          : [undefined]
+        const earlierMeetingId = similar?.sourceMeetingItemId
+        const canReadEarlierMeeting =
+          earlierMeetingId === meeting.id ||
+          (earlierMeetingId != null &&
+            Option.exists(
+              yield* Effect.option(
+                brain.read(
+                  ItemId.make(earlierMeetingId),
+                  WorkspaceId.make(workspaceId),
+                  viewer,
+                ),
+              ),
+              (item) => item?.type === 'meeting',
+            ))
         return {
           kind: 'review',
           review: {
@@ -122,6 +157,16 @@ export async function getDecisionProposal({
             },
             reviewVersion: row.reviewVersion,
             publishStatus: row.publishStatus,
+            // Extraction links only reviewed findings, so a superseded one was
+            // approved before its notes changed.
+            similarOutcome:
+              similar && canReadEarlierMeeting
+                ? similar.status === 'rejected'
+                  ? 'rejected'
+                  : similar.publishStatus === 'published'
+                    ? 'published'
+                    : 'approved'
+                : null,
             approvedBy:
               row.status === 'approved' && row.decidedBy === userId
                 ? reviewer?.name?.trim() || 'you'
