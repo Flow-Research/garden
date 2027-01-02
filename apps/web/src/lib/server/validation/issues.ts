@@ -91,6 +91,12 @@ export const createIssueBodySchema = z
   })
   .strict()
 
+/**
+ * Lowercases a UUID to the form Postgres returns, so handlers can compare it
+ * with stored IDs as text.
+ */
+const storedUuidSchema = uuidSchema.toLowerCase()
+
 export const updateIssueBodySchema = z
   .object({
     title: issueUpdateSchema.shape.title.optional(),
@@ -98,10 +104,10 @@ export const updateIssueBodySchema = z
     status: issueUpdateSchema.shape.status.optional(),
     priority: issueUpdateSchema.shape.priority.optional(),
     assignee_type: issueApiAssigneeTypeSchema.optional().nullable(),
-    assignee_id: issueUpdateSchema.shape.assigneeId.optional().nullable(),
-    team_id: issueUpdateSchema.shape.teamId.optional().nullable(),
-    parent_issue_id: issueUpdateSchema.shape.parentId.optional().nullable(),
-    project_id: issueUpdateSchema.shape.projectId.optional().nullable(),
+    assignee_id: storedUuidSchema.optional().nullable(),
+    team_id: storedUuidSchema.optional().nullable(),
+    parent_issue_id: storedUuidSchema.optional().nullable(),
+    project_id: storedUuidSchema.optional().nullable(),
     position: z
       .string()
       .refine(isOrderKey, 'position must be an order key')

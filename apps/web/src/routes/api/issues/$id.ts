@@ -139,8 +139,7 @@ export const Route = createFileRoute('/api/issues/$id')({
           if (Object.prototype.hasOwnProperty.call(body, 'assignee_id')) {
             if (
               body.assignee_type === 'agent' ||
-              // Session IDs are lowercase, but clients may send either case.
-              body.assignee_id?.toLowerCase() !== session.user.id
+              body.assignee_id !== session.user.id
             ) {
               return teamError(
                 403,
@@ -236,7 +235,7 @@ export const Route = createFileRoute('/api/issues/$id')({
           }
         }
         if (updateValues.parentId) {
-          if (updateValues.parentId === params.id) {
+          if (updateValues.parentId === existingIssue.id) {
             return badRequest('An issue cannot be its own parent')
           }
           // An unchanged parent passes, so an issue moved to another Team can
