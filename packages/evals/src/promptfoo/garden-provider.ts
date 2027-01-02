@@ -86,7 +86,10 @@ export default class GardenProvider {
       baseUrl: process.env.GARDEN_EVAL_BASE_URL,
       workspaceId: receipt.data.workspaceId,
       agentId: receipt.data.agentId,
-      deadlineMs: budget.data.GARDEN_EVAL_DEADLINE_MS,
+      deadlineMs: Math.min(
+        task.deadlineMs ?? Number.POSITIVE_INFINITY,
+        budget.data.GARDEN_EVAL_DEADLINE_MS,
+      ),
       pollIntervalMs: budget.data.GARDEN_EVAL_POLL_INTERVAL_MS,
     })
     if (!configuration.success)
@@ -154,7 +157,13 @@ export default class GardenProvider {
         await unlink(active)
         return {
           output: outcome.output,
-          metadata: { garden: { ...outcome.report, ...receipt.data } },
+          metadata: {
+            garden: {
+              ...outcome.report,
+              ...receipt.data,
+              cleanupUnconfirmed: outcome.unconfirmed,
+            },
+          },
         }
       },
       // An unexpected failure after claiming the provider keeps the marker.

@@ -76,7 +76,6 @@ export async function listChatThreads(workspaceId: string) {
 export async function createChatThread(args: {
   agentId?: string | null
   excludeThreadIds?: string[]
-  id?: string
   primaryIssueId?: string | null
   title?: string
   workspaceId: string
@@ -87,7 +86,6 @@ export async function createChatThread(args: {
     {
       method: 'POST',
       body: JSON.stringify({
-        id: args.id,
         title: args.title,
         agent_id: args.agentId ?? undefined,
         exclude_thread_ids:
@@ -135,18 +133,15 @@ export async function setChatThreadPrimaryIssue(
   return rowToSession(row)
 }
 
+/** Opens the caller's chat for an issue. The server titles it from the issue. */
 export async function openChatForIssue(args: {
   workspaceId: string
   issueId: string
-  issueTitle: string
   agentId: string | null
-  threadId?: string
 }): Promise<AgentChatSession> {
   return createChatThread({
-    id: args.threadId,
     workspaceId: args.workspaceId,
     agentId: args.agentId,
-    title: args.issueTitle,
     primaryIssueId: args.issueId,
   })
 }

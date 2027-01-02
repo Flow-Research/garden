@@ -694,14 +694,14 @@ function DashboardActivitySection({
       <DashboardPanel
         title="Recent activity"
         action={
-          data.unreadCount > 0 ? (
+          data.needsYouCount > 0 ? (
             <Button
               variant="ghost"
               size="sm"
               onClick={openInbox}
               className="-mr-2 h-7 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground"
             >
-              {data.unreadCount} in inbox
+              {data.needsYouCount} need you
             </Button>
           ) : undefined
         }

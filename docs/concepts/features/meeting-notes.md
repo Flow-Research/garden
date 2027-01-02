@@ -3,7 +3,7 @@ title: Google Drive meeting notes
 description: How attendees read Gemini notes, attendees request sharing and workspace owners and admins approve a version.
 status: current
 owner: '@devrapture'
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-25
 ---
 
 ## What the feature does
@@ -12,20 +12,42 @@ Garden reads Gemini notes attached to the confirmed lead copy of a [Meeting](./m
 
 ## Review in Inbox
 
-Notes start private, including one-on-ones. As an attendee with access to the live notes, open **Request workspace sharing for meeting notes?** in **Inbox**. Check the document title, the notes and the titles and times of the listed Meetings.
+Notes start private, including one-on-ones. Garden asks about sharing only for notes whose Meeting started in the last 72 hours (`RECENT_MEETING_HOURS` in `notes-change.ts`). Notes from older Meetings stay with the people invited, so connecting a calendar does not fill **Inbox** with past meetings. There is one exception: once a version of a file has been shared, an edit to it still asks for a new review, whatever the Meeting's age. Requests that were already waiting before this rule stay in **Inbox** until someone decides them. Garden never approves or rejects them on its own. A request that replaces a waiting one is always created, whatever the Meeting's age: an edit to the notes, or a detach that leaves other Meetings on the request. When a recent Meeting attaches notes first saved for an older one, Garden asks for sharing, using the Drive version recorded on the older Meeting.
+
+Each card is named after its Meeting: **Share notes: <meeting name>**, then the meeting's date and time and the number of people invited. A card for 2 people or fewer carries a **Small meeting** label, because sharing it may surprise the people in it. When the guest list is incomplete, the card leaves the number out. When one notes file covers several Meetings, the card names the latest one and says how many more it covers.
+
+Postgres holds no Meeting titles, and that includes the stored Inbox rows. Each row keeps the generic title "Share meeting notes" and the meeting date from `meeting_notes`. The list then reads titles and people counts from the Brain through `GET /api/meetings/approvals/summaries`. That endpoint uses the same membership and per-request checks as the review: an attendee must be invited to every listed Meeting. It reads every card's Meetings in one request. If the Brain cannot be read, rows keep the generic title and the date.
+
+The open card shows the meeting name, date and the people invited. Below that it reads Gemini's own **Summary** and **Decisions** sections from the saved text on the server, without a model call (`gemini-notes.ts`). Gemini's `text/plain` export puts each heading on its own line: `Summary`, `Decisions`, `Next steps`, `Details`. The parser returns structured data, and the card lays it out in this order:
+
+1. **Takeaway.** The Summary's first paragraph, in larger text.
+2. **Topics.** Each later Summary paragraph whose first line is a short heading becomes a topic, with the heading in medium weight and the text muted. A paragraph without a heading line keeps its text without a title. Blank lines separate paragraphs.
+3. **Decided** and **Still being discussed.** Gemini's `Aligned` and `Needs Further Discussion` lines are group labels, never items. Items before any label stay under **Decisions**. A label Garden does not know, such as `Parked for Q2:`, is shown above its items as written. Decided comes first, then Still being discussed, then the rest in note order.
+4. **Items.** An item such as `Payout provider The team chose Ledgerline.` splits into a title and text only when the split is clear: a `Title: text` line, or a short title followed by a sentence that starts with a subject such as "The team". Otherwise the whole line shows. The parser never drops or rewords text, and it no longer clips the Summary or caps the number of decisions.
+
+Notes without a Summary show their first three paragraphs under **From the notes**, never called a summary. Notes without blank lines count each line as a paragraph. Notes without Decisions leave those headings out. The full notes sit behind **Read full notes**, which starts closed and splits the notes into paragraphs at blank lines. Above the buttons, one line says who can read the notes now (the people invited, or "the people invited who use Garden" when the guest list is incomplete) and that sharing shows the full notes to everyone in the workspace.
+
+As an attendee with access to the live notes who cannot approve:
 
 - **Keep private** closes the request for this version. Existing access stays the same.
 - **Request workspace sharing** lets workspace owners and admins review this version, even if they did not attend. Only someone who attends every Meeting using the file can submit it.
 
 You can mark a request as read. Archive and bulk archive skip open requests. Inbox removes your card when you respond or the request expires.
 
-Eligible owners and admins get **Meeting notes ready to share**. A later edit stays private until an eligible attendee submits it again or an attending reviewer approves it.
+Eligible owners and admins get the same card. A later edit stays private until an eligible attendee submits it again or an attending reviewer shares it.
 
-- **Approve** shares the reviewed version and all listed Meetings that still have the attachment. Members can find them in the Brain.
-- **Reject** leaves existing access unchanged. Repeated syncs of the same version do not ask for another decision. Attaching that version to another Meeting asks for a new decision covering every attached Meeting.
+- **Share with workspace** shares the reviewed version and all listed Meetings that still have the attachment. Members can find them in the Brain.
+- **Keep private** rejects the request and leaves existing access unchanged. Repeated syncs of the same version do not ask for another decision. Attaching that version to another Meeting asks for a new decision covering every attached Meeting.
 - If someone else decides first or the notes change, reload **Inbox**. A reviewer cannot approve a newer edit from an older request.
+- When some Meetings are still syncing from Calendar, the card says so. The decision covers only the Meetings shown, and the others get their own request.
 
 After approval, edits update the live Document. The workspace keeps the last approved version until a reviewer approves a replacement. Attendees can see both Documents. If sharing fails after approval, Garden retries publication without asking for another decision.
+
+## Review decisions from the notes
+
+After Calendar sync saves new notes, Garden checks each queued notes version in a separate durable Workflow step. It extracts settled decisions and verifies each quoted passage against the saved Document. Garden sends each decision to the readable matched owner. If that person cannot read the notes, it selects the readable member organizer, then the readable lead Calendar member. If no one can review it, Garden records the reason and creates no Inbox card. Every Decision waits for human approval.
+
+Garden saves checked findings with the notes text hash. A revision that changes only the audience reuses those findings and submits them against the current Document revision. A text edit creates a new extraction record. A finding is identified by its supporting passage, with spacing ignored, and by its place among the decisions the extraction took from that passage, so two decisions from one passage each get a card. Once a finding from a file has an approved or rejected proposal, it does not return after a repeated sync or an edit elsewhere in the notes, even when the model words the claim differently. An approval that a notes change supersedes before publishing finishes still counts as decided. The project link is set when exactly one readable project has the exact name, even if other project names contain it. Files attached to several active Meetings are skipped because the source Meeting is not clear.
 
 ## Finding and refreshing notes
 
@@ -87,15 +109,18 @@ A change to the ledger must keep these invariants:
 
 `apps/web/src/lib/server/meeting-source/notes-change.ts` exports `MeetingNotesChange` and the `meetingNotesChangeHandlers` list. The notes writer calls each handler inside the same Postgres transaction as the final ledger change. If a handler fails, the ledger change rolls back with it. Handlers write their own Postgres rows. Consumers that need content read the Brain using the canonical keys.
 
-Each change carries `workspaceId`, the live `fileKey` (`gdrive:<fileId>`), `meetingKeys` and a `change` value. Only `saved` carries `modifiedTime` and `contentHash`.
+Each change carries `workspaceId`, the live `fileKey` (`gdrive:<fileId>`), `meetingKeys` and a `change` value. Both `saved` and `revised` carry the Brain Document `revision`. Only `saved` carries the Drive version fields `modifiedTime` and `contentHash`.
 
 | Change     | When it happens                                                                                                                                                                                                                                                                  |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `saved`    | The writer records the saved Drive version after writing and linking the live Document. Its `occurredAt` holds the Drive modification time. The hash identifies the content.                                                                                                     |
+| `saved`    | The writer records the saved Drive version after writing and linking the live Document. Its `occurredAt` holds the Drive modification time. The hash identifies the content. `revision` is the Brain Document revision from that write.                                          |
+| `revised`  | Reconciliation checks the live revision without a new Drive checkpoint. This covers audience changes and cleanup after an interrupted save.                                                                                                                                      |
 | `detached` | The Meeting writer removes a dropped attachment in its final guarded transaction. Another Meeting still uses the file.                                                                                                                                                           |
 | `deleted`  | The last attachment goes away or the live Document loses its entire audience. An empty audience clears the modification time. It sends `deleted` even when no checkpoint was set, because a partial detach can leave a request for a Meeting whose reservation never saved text. |
 
-An empty placeholder or a change to access alone never starts a review. A Brain `revision` can change on an access update, so it cannot identify a saved Drive version.
+An empty placeholder or a change to access alone never starts a meeting-sharing review. A Brain revision can change on an access update. [Decision proposals](./brain-write-approval.md) depend on that revision even when the text is unchanged. Reconciliation supersedes pending reviews and unpublished approvals pinned to a missing or different revision and stops their publication jobs. Calendar takes the same file lock as the publisher before recording a narrower audience or marking an attachment as detaching. It retires decision proposals for the departing Meeting at that point. Finishing a partial detach leaves current reviews for the remaining Meetings intact.
+
+Before its final Helix read, the writer lists the proposal revisions that the checkpoint would supersede. It compares that list and the attachment ledger again under the file lock in Postgres. If either changed, the writer retries from fresh reads. This protects proposals created against a newer live revision while its checkpoint is still pending. The Helix read stays outside the Postgres transaction.
 
 ## The meeting_approval ledger
 
@@ -158,6 +183,12 @@ The AI SDK validates structured output against `meetingExtractionSchema`. Garden
 
 Garden keeps the first copy of each decision or action. Duplicate checks ignore spacing in every string field. Other differences remain distinct. Two different tasks can share the same quote.
 
+## Transactional notes changes
+
+When a new notes body is saved, the same Postgres transaction records one extraction row for its content hash. The first row for a file is eligible only when its attached Meeting started within the previous 72 hours. A file with no eligible first row never starts extraction later. Once a file has an eligible row, later text saves can add rows for new hashes. The Calendar sync Workflow processes only queued rows and rows marked for resubmission. A submitted row stays terminal until an audience-only revision retires its pending proposals and marks the current hash for resubmission. That path uses the saved findings and does not call the model again. A submission refused because the notes, their audience or their Meeting changed leaves the row for the next sync. Deleting the notes Document clears the saved findings.
+
+The Workflow uses one durable step per notes document. A provider error throws from that step so the Workflow can retry. Permanent extraction errors and proposal refusals are recorded on the row. One document failure does not stop the remaining document steps. Logs contain counts and reason codes only.
+
 [gTrex](https://github.com/orhung/gtrex) (MIT) is the reference for ignoring spacing when checking quotes. Garden uses none of its code.
 
 ## Who owns a finding
@@ -212,5 +243,7 @@ Follow the [meeting source verification path](../../../.agents/skills/verify/fea
 - The live test can fail a right answer that names the recipient in the deliverable.
 - Refresh depends on the lead’s Calendar staying connected. Calendar lead replacement requires another member’s active copy to sync.
 - Shared-drive notes are skipped because they expose no individual owner for the organizer check.
+- Garden does not extract notes whose Meeting started more than 72 hours before the file’s first saved version. It does not backfill those Meetings.
 - Calendars synced before notes storage need a one-time full resync to discover older attached notes. Before [PR #530](https://github.com/Flow-Research/garden/pull/530), Garden did not detect real Gemini notes titles at all.
-- Full Drive sync, other notes providers, embeddings, automatic extraction and review of findings are separate work.
+- Full Drive sync, other notes providers and embeddings remain separate work.
+- The sharing card counts people from the Meeting's `Attendees:` line, which separates names with commas. A name that contains a comma, such as “Doe, Jane”, counts as two people, so a 1:1 can miss its **Small meeting** label. Fixing it means changing how that line is written on every Meeting in the Brain.

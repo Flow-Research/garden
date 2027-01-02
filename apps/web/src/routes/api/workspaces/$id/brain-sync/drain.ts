@@ -1,3 +1,4 @@
+import { runBrainPublishDrain } from '@/lib/server/brain-publish/run'
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { forbidden, notFound } from '@/lib/server/control-plane'
@@ -31,6 +32,17 @@ export const Route = createFileRoute('/api/workspaces/$id/brain-sync/drain')({
           workspaceId: params.id,
           budgetMs: 0,
         })
+        if (result.isOk()) {
+          const publication = await runBrainPublishDrain(
+            appContext.env,
+            params.id,
+          )
+          if (publication.isErr())
+            return Response.json(
+              { error: 'Brain publication drain failed' },
+              { status: 502 },
+            )
+        }
         return result.match({
           ok: (summary) => Response.json(summary),
           err: (error) => {

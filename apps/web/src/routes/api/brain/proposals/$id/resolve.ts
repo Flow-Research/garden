@@ -5,6 +5,8 @@ import { z } from 'zod'
 import { Kind, WorkspaceId } from '@garden/brain/domain'
 import { Brain } from '@garden/brain/services/brain'
 import { makeWebBrainLive } from '@garden/brain/services/web'
+import { resolveMeetingReview } from '@/lib/server/brain-publish/review'
+import { runBrainPublishDrain } from '@/lib/server/brain-publish/run'
 import { archiveInboxItemsByKey } from '@garden/db/inbox'
 import { requireAppRequestContext } from '@/lib/server/context'
 import type { AppRequestContext } from '@/lib/server/context'
@@ -15,7 +17,10 @@ import type { AppEnv } from '@/lib/server/env'
 import { parseJsonBody } from '@/lib/server/validation/common'
 
 const resolveBodySchema = z
-  .object({ action: z.enum(['approve', 'reject']) })
+  .object({
+    action: z.enum(['approve', 'reject']),
+    reviewVersion: z.number().int().nonnegative().optional(),
+  })
   .strict()
 
 const archiveForUser = async (args: {
@@ -68,6 +73,10 @@ export const resolveBrainProposal = async ({
     return json({ error: 'Proposal not found' }, 404)
   }
 
+  if (row.assignedReviewerId !== workspaceContext.session.user.id) {
+    return json({ error: 'Proposal not found' }, 404)
+  }
+
   if (
     row.scope.kind === 'user' &&
     row.scope.userId !== workspaceContext.session.user.id
@@ -76,12 +85,26 @@ export const resolveBrainProposal = async ({
   }
 
   const action = bodyResult.value.action
+  if (row.proposalType === 'knowledge' && row.status !== 'pending') {
+    return json({ error: 'This proposal is no longer awaiting review' }, 409)
+  }
+  if (
+    action === 'approve' &&
+    row.proposalType === 'knowledge' &&
+    row.kind.trim().toLowerCase() === 'decision'
+  ) {
+    return json(
+      { error: 'This decision needs a new proposal with meeting evidence.' },
+      409,
+    )
+  }
   const env = appEnv as AppEnv & {
     HELIX_URL?: string
     HELIX_API_KEY?: string
   }
   const approveLayer =
-    action === 'approve' && env.HELIX_URL !== undefined
+    (action === 'approve' || row.proposalType !== 'knowledge') &&
+    env.HELIX_URL !== undefined
       ? makeWebBrainLive({
           baseUrl: env.HELIX_URL,
           apiKey: env.HELIX_API_KEY,
@@ -91,6 +114,25 @@ export const resolveBrainProposal = async ({
       : null
   if (action === 'approve' && approveLayer === null) {
     return json({ error: 'Brain is not configured' }, 503)
+  }
+  if (row.proposalType !== 'knowledge') {
+    if (!approveLayer) return json({ error: 'Brain is not configured' }, 503)
+    const result = await resolveMeetingReview({
+      db,
+      row: { ...row, proposalType: row.proposalType },
+      layer: approveLayer,
+      userId: workspaceContext.session.user.id,
+      action,
+      reviewVersion: bodyResult.value.reviewVersion,
+    })
+    if (action === 'approve' && result.isOk())
+      appContext.waitUntil(
+        runBrainPublishDrain(appContext.env, workspaceContext.workspaceId),
+      )
+    return result.match({
+      ok: (value) => json({ ok: true, ...value }),
+      err: (error) => json({ error: error.message }, error.status),
+    })
   }
 
   const status = action === 'approve' ? 'approved' : 'rejected'

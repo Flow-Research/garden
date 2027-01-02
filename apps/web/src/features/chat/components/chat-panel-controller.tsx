@@ -766,7 +766,6 @@ export function ConnectedChatPanelInteraction({
       className={className}
       panelTitle={currentTitle}
       panelDescription={panelDescription}
-      primaryIssueId={activeSession.primary_issue_id ?? null}
       primaryIssue={activeSession.primaryIssue}
       onClose={onClose}
       sessionId={sessionId}
@@ -959,7 +958,6 @@ function ShellFrame({
   onOpenAttachment,
   panelDescription,
   panelTitle,
-  primaryIssueId = null,
   primaryIssue = null,
   sessionId = null,
   sidePanel,
@@ -971,7 +969,6 @@ function ShellFrame({
   onOpenAttachment?: (attachment: ChatHeaderAttachment) => void
   panelDescription?: string | null
   panelTitle: string
-  primaryIssueId?: string | null
   primaryIssue?: AgentChatSession['primaryIssue']
   sessionId?: string | null
   sidePanel?: React.ReactNode
@@ -988,9 +985,10 @@ function ShellFrame({
                 <div className="truncate font-prose text-sm font-semibold">
                   {panelTitle}
                 </div>
-                {primaryIssueId ? (
+                {/* Null when the owner cannot see the linked issue. */}
+                {primaryIssue ? (
                   <IssueMentionCard
-                    issueId={primaryIssueId}
+                    issueId={primaryIssue.id}
                     issue={primaryIssue}
                   />
                 ) : null}

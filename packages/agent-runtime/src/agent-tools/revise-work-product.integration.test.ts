@@ -99,6 +99,8 @@ describe('revise_work_product (integration)', () => {
         hostName: agentId,
       }),
       recordResolution: () => {},
+      recordUncertainChild: () => {},
+      hasUncertainChild: () => false,
       captureAnalytics: () => {},
     } as unknown as IssueRunToolContext
     return createReviseWorkProductTool(context)
