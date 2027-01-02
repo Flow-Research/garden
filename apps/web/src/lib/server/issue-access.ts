@@ -1,15 +1,18 @@
 import { and, eq } from 'drizzle-orm'
+import { z } from 'zod'
 import { canViewTeamIssue } from '@garden/db/team-issue-visibility'
 import type { AppRequestContext } from '@/lib/server/context'
 import { getDb, schema, type Db } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
 import {
+  badRequest,
   forbidden,
   notFound,
   requireSession,
   unauthorized,
 } from './control-plane'
 import { isWorkspaceManager, teamError } from './team-access'
+import { isWorkspaceIssue } from './workspace-refs'
 
 type RequestBoundary = Request | AppRequestContext
 
@@ -110,4 +113,74 @@ export async function requireIssueAccess(
     isWorkspaceManager: manager,
     isTeamOwner: team.ownerUserId === session.user.id,
   }
+}
+
+/**
+ * Loads the parent a caller wants to give an issue in `workspaceId`. The
+ * caller must be able to view it.
+ */
+export async function requireParentIssue(
+  appContext: AppRequestContext,
+  workspaceId: string,
+  parentId: string,
+): Promise<IssueAccess['issue'] | Response> {
+  if (!(await isWorkspaceIssue(await appContext.db(), workspaceId, parentId))) {
+    return badRequest('Parent issue is not in this workspace')
+  }
+  const access = await requireIssueAccess(appContext, parentId)
+  return access instanceof Response ? access : access.issue
+}
+
+/**
+ * A sub-task of a Team issue must be on the same Team, because an issue
+ * elsewhere is visible to people outside it. A parent without a Team accepts
+ * any sub-task: a Team only narrows who sees it.
+ */
+export function parentTeamMismatch(
+  parentTeamId: string | null,
+  teamId: string | null,
+): Response | null {
+  return parentTeamId && teamId !== parentTeamId
+    ? badRequest("A sub-task must be on its parent issue's Team")
+    : null
+}
+
+const runIdSchema = z.uuid()
+
+export interface RunAccess extends IssueAccess {
+  run: typeof schema.issueRun.$inferSelect
+}
+
+/**
+ * The authorization boundary for reading one issue run. Access follows the
+ * run's issue, through `requireIssueAccess`.
+ *
+ * Returns 401 without a session and 400 for a malformed ID. A missing run and
+ * a run the caller cannot reach return the same 404, so the response does not
+ * reveal which run IDs exist. The schema does not tie a run's workspace to its
+ * issue's workspace, so a run whose workspaces differ is also a 404.
+ */
+export async function requireRunAccess(
+  input: RequestBoundary,
+  runId: string,
+): Promise<RunAccess | Response> {
+  const session = await requireSession(input)
+  if (!session) return unauthorized()
+  if (!runIdSchema.safeParse(runId).success) return badRequest('Invalid run ID')
+
+  const db = await dbFor(input)
+  const [run] = await db
+    .select()
+    .from(schema.issueRun)
+    .where(eq(schema.issueRun.id, runId))
+  if (!run) return notFound('Run not found')
+
+  const access = await requireIssueAccess(input, run.issueId)
+  if (
+    access instanceof Response ||
+    access.issue.workspaceId !== run.workspaceId
+  ) {
+    return notFound('Run not found')
+  }
+  return { ...access, run }
 }

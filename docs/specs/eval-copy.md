@@ -675,7 +675,7 @@ Read each decision's entry for the reason.
 
 ### Still open
 
-- **Two repeats not proved:** Done-when check 10 has not been run. `packages/evals/promptfooconfig.yaml:35` sets `repeat: 1`. Run 50740238954 had one repeat of each of two different tasks, so it does not prove that two repeats of one task get separate IDs.
+- **Two repeats not proved:** Done-when check 10 has not been run on the eval target. `packages/evals/promptfooconfig.yaml` now repeats the uploaded brief task three times, so the next Evals run can prove it. Run 50740238954 had one repeat of each of two different tasks, so it does not prove that two repeats of one task get separate IDs.
 - **Step timeout margin not set from measurements:** decision 12's margin is still the five-minute starting value, `STEP_MARGIN_MS = 300_000` (`packages/evals/src/promptfoo/nightly-config.ts:12`). Across the 16 trials in the eight Evals runs from 16 to 21 Dec 2026 that reached a reset, resets took 9,987 to 15,768 ms. Someone still needs to set the margin from these measurements.
 - **Queued forever:** an issue run whose workflow fails before its first turn stays queued. [PR #612](https://github.com/Flow-Research/garden/pull/612) fixed the cause that exposed this behavior, missing agent permissions, but it did not fix the stuck status. Nothing moves the run to a failed state.
 

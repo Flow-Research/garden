@@ -1084,6 +1084,185 @@ describe('Calendar sync', () => {
     ).toEqual(['linked'])
   })
 
+  it('writes no event more than 30 days ahead in a full sync except a linked cancellation', async () => {
+    const day = 86_400_000
+    const at = (offset: number) => ({
+      dateTime: new Date(Date.now() + offset).toISOString(),
+    })
+    await database.db.insert(calendarEventLink).values(
+      ['linked-2040', 'linked-cancelled'].map((googleEventId) => ({
+        workspaceId,
+        userId,
+        calendarKey: primary.key,
+        googleEventId,
+        meetingKey: `gcal:${googleEventId}`,
+      })),
+    )
+    reader.mockReturnValueOnce(
+      page({
+        items: [
+          { id: 'recent', status: 'confirmed', start: at(-2 * day) },
+          { id: 'soon', status: 'confirmed', start: at(29 * day) },
+          { id: 'far', status: 'confirmed', start: at(40 * day) },
+          {
+            id: 'linked-2040',
+            status: 'confirmed',
+            start: { dateTime: '2040-07-16T16:00:00Z' },
+          },
+          { id: 'linked-cancelled', status: 'cancelled', start: at(60 * day) },
+          {
+            id: 'unlinked-cancelled',
+            status: 'cancelled',
+            start: at(60 * day),
+          },
+        ],
+        nextSyncToken: 'next',
+      }),
+    )
+    await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+    expect(
+      writeMeeting.mock.calls.map(([{ googleEventId }]) => googleEventId),
+    ).toEqual(['recent', 'soon', 'linked-cancelled'])
+  })
+
+  it('applies an incremental change to a linked far-future Meeting', async () => {
+    await seedCursor('existing')
+    const start = {
+      dateTime: new Date(Date.now() + 60 * 86_400_000).toISOString(),
+    }
+    await database.db.insert(calendarEventLink).values({
+      workspaceId,
+      userId,
+      calendarKey: primary.key,
+      googleEventId: 'moved-out',
+      meetingKey: 'gcal:moved-out',
+    })
+    reader.mockReturnValueOnce(
+      page({
+        items: [
+          { id: 'moved-out', status: 'confirmed', start },
+          { id: 'new-far', status: 'confirmed', start },
+        ],
+        nextSyncToken: 'next',
+      }),
+    )
+    await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+    expect(
+      writeMeeting.mock.calls.map(([{ googleEventId }]) => googleEventId),
+    ).toEqual(['moved-out'])
+  })
+
+  it('writes a skipped repeat once Google resends it with notes attached', async () => {
+    await seedCursor('existing')
+    const day = 86_400_000
+    reader.mockReturnValueOnce(
+      page({
+        items: [
+          {
+            id: 'weekly_1',
+            status: 'confirmed',
+            start: { dateTime: new Date(Date.now() + 40 * day).toISOString() },
+          },
+        ],
+        nextSyncToken: 'after-skip',
+      }),
+    )
+    await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+    expect(writeMeeting).not.toHaveBeenCalled()
+    getInstance.mockResolvedValueOnce({
+      status: async () => ({ status: 'complete' }),
+    })
+    // The occurrence has happened; Gemini attaching notes changes the event.
+    reader.mockReturnValueOnce(
+      page({
+        items: [
+          {
+            id: 'weekly_1',
+            status: 'confirmed',
+            start: { dateTime: new Date(Date.now() - 2 * day).toISOString() },
+            attachments: [
+              {
+                fileId: 'notes-file',
+                title: 'Weekly - Notes by Gemini',
+                mimeType: 'application/vnd.google-apps.document',
+              },
+            ],
+          },
+        ],
+        nextSyncToken: 'after-notes',
+      }),
+    )
+    await expect(runWorkflow(undefined, {}, 'second-run')).resolves.toEqual({
+      status: 'idle',
+    })
+    expect(reader).toHaveBeenLastCalledWith(primary.id, {
+      syncToken: 'after-skip',
+    })
+    expect(writeMeeting).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ googleEventId: 'weekly_1' }),
+    )
+  })
+
+  it('finishes a full sync over thousands of far-future repeats and reaches notes for a recent Meeting', async () => {
+    const day = 86_400_000
+    const pages = 60
+    for (let index = 0; index < pages; index += 1) {
+      const items = Array.from({ length: 50 }, (_, offset) => ({
+        id: `repeat_${index}_${offset}`,
+        status: 'confirmed',
+        start: {
+          dateTime: new Date(
+            Date.now() + (31 + index * 50 + offset) * day,
+          ).toISOString(),
+        },
+      }))
+      const last = index === pages - 1
+      reader.mockReturnValueOnce(
+        page({
+          items: last
+            ? [
+                ...items,
+                {
+                  id: 'recent',
+                  status: 'confirmed',
+                  start: {
+                    dateTime: new Date(Date.now() - 2 * day).toISOString(),
+                  },
+                },
+              ]
+            : items,
+          ...(last
+            ? { nextSyncToken: 'complete' }
+            : { nextPageToken: `page-${index + 2}` }),
+        }),
+      )
+    }
+    // The real writer records the attached notes; the notes sync reads them next.
+    writeMeeting.mockImplementation((input) =>
+      Effect.promise(async () => {
+        await database.db
+          .insert(meetingNotes)
+          .values(
+            notesRows([input.googleEventId], new Date(Date.now() - 2 * day)),
+          )
+        return { kind: 'processed' as const }
+      }),
+    )
+    mockNotesSources()
+    readDocument.mockReturnValue(Effect.succeed(null))
+    notesReader.mockReturnValue(Effect.succeed({ kind: 'unchanged' }))
+    await expect(runWorkflow()).resolves.toEqual({ status: 'idle' })
+    expect(await state()).toMatchObject({
+      status: 'idle',
+      syncToken: 'complete',
+    })
+    expect(reader).toHaveBeenCalledTimes(pages)
+    expect(
+      writeMeeting.mock.calls.map(([{ googleEventId }]) => googleEventId),
+    ).toEqual(['recent'])
+    expect(notesReader).toHaveBeenCalled()
+  })
+
   it('keeps the full sync pending when a missing event cannot be read', async () => {
     await seedCursor('expired')
     await database.db.insert(calendarEventLink).values({
