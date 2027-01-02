@@ -3,7 +3,7 @@ title: Dependency security baseline
 description: Patched dependency families, callback preservation, and required compatibility evidence.
 status: proposal
 owner: "@Umoren"
-last_reviewed: 2026-12-24
+last_reviewed: 2027-01-02
 ---
 
 ## Scope
@@ -27,7 +27,7 @@ Local checks use Node `22.22.2`.
 | `body-parser`     | `2.4.0`          |
 | `cron-parser`     | `5.10.1`         |
 | `fast-uri`        | `3.1.9`          |
-| `js-yaml`         | `4.3.2`          |
+| `js-yaml`         | `4.3.3`          |
 | `mammoth`         | `1.12.3`         |
 | `parse5`          | `8.1.1`          |
 | `qs`              | `6.16.2`         |
@@ -88,7 +88,7 @@ An override is a root `package.json` rule that makes pnpm install an exact versi
 | Dependency                 | Selected version | Parent that installs it                         |
 | -------------------------- | ---------------- | ----------------------------------------------- |
 | `brace-expansion` major 2  | `2.1.8`          | Archive directory reader through `minimatch@5` |
-| `brace-expansion` major 5  | `5.0.13`         | TypeORM and the archive utilities through `minimatch@11` |
+| `brace-expansion` major 5  | `5.1.6`          | TypeORM and the archive utilities through `minimatch@11` |
 | `isomorphic-git`           | `1.38.10`        | `@cloudflare/shell`                             |
 | `browserslist`             | `4.28.7`         | Babel                                           |
 | `nanoid` major 3           | `3.3.18`         | PostCSS                                         |
@@ -222,6 +222,40 @@ Mermaid and Ink declare ranges that include `es-toolkit@1.54.0`, so the lock fil
 The Hono advisory needs `4.13.26`. Version `4.13.28` also contains the later 4.x security fixes.
 
 The dependency checks send a Resend message without the renderer, refuse a Lambda `Host` header that changes the request path, and refuse code in the `es-toolkit` template options.
+
+### January 2 alert refresh
+
+Dependabot alerts 249 to 269 that were open on 2027-01-02 affect seven package families.
+
+| Dependency                         | Before    | Selected version | Parent that installs it                                          |
+| ---------------------------------- | --------- | ---------------- | ---------------------------------------------------------------- |
+| `glob`                             | `14.0.7`  | `15.0.14`        | TypeORM, the archive utilities, Promptfoo                        |
+| `minimatch` major 11               | `11.0.10` | `11.0.26`        | `glob`, Promptfoo                                                |
+| `@isaacs/nonrecursive-glob-match`  | `1.1.0`   | `1.1.15`         | `minimatch@11`                                                   |
+| `brace-expansion` major 5          | `5.0.13`  | `5.1.6`          | `minimatch@11`                                                   |
+| `js-yaml` major 4                  | `4.3.2`   | `4.3.3`          | The Executor OpenAPI plugin                                      |
+| `mongoose`                         | `9.13.2`  | `9.13.5`         | `natural` in Promptfoo                                           |
+| `ua-parser-js`                     | `2.0.10`  | `2.0.11`         | `@garden/web`, for the login session table                       |
+| `ws`                               | `8.23.1`  | `8.23.4`         | `@garden/evals`, Miniflare, Alchemy, Promptfoo and the AI clients |
+
+These versions replace the earlier `glob`, `minimatch` and `ws` selections on this page.
+
+Two of the `glob` advisories have no fixed release in major 14, so the overrides move to major 15.
+Major 15 removes the stream functions and Node 18 support. The installed parents call only `glob.sync`, `globSync`, `escape` and `hasMagic`.
+`minimatch@11.0.26` declares `brace-expansion@^5.1.6`. The `brace-expansion` override held `5.0.13`, so it moves in the same change.
+The filesystem MCP server keeps the same `glob` and `minimatch` overrides as Promptfoo.
+`natural` declares `mongoose@^9.2.1`, so the lock file selects the fixed release without an override.
+
+The dependency checks use the installed owners and fail on the earlier versions:
+
+- Each `glob` owner keeps an excluded file out of its results below a root with braces or a backslash, and when a pattern starts with an excluded directory.
+- Promptfoo's `minimatch` does not reuse a cached matcher for different options.
+- Promptfoo finds files below a directory whose name contains braces. It found none with `glob@14.0.7`.
+- Mongoose does not read options from an own `__proto__` key.
+- The OpenAPI YAML parser bounds aliases in a sequence key.
+- A WebSocket receiver does not retain the network buffer behind a small fragment.
+
+No check covers the other three `ws` advisories, the two `minimatch` memory advisories, the `minimatch` compile-time advisory or the `ua-parser-js` advisory. For these, the evidence is the installed version.
 
 ## Server functions
 

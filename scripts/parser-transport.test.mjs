@@ -132,6 +132,32 @@ test(
   },
 )
 
+test(
+  'the WebSocket receiver does not retain the network buffer behind a small fragment',
+  { timeout: fixtureTimeoutMs },
+  async (context) => {
+    const { WebSocket, WebSocketServer } = promptfooRequire('ws')
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    context.after(() => server.close())
+    await once(server, 'listening')
+    const received = new Promise((resolve) => {
+      server.on('connection', (socket) => {
+        socket.binaryType = 'fragments'
+        socket.on('message', resolve)
+      })
+    })
+    const client = new WebSocket(`ws://127.0.0.1:${server.address().port}`)
+    context.after(() => client.terminate())
+    await once(client, 'open')
+    client.send(Buffer.from('first'), { fin: false })
+    client.send(Buffer.from('last'), { fin: true })
+    const fragments = await received
+    assert.equal(Buffer.concat(fragments).toString(), 'firstlast')
+    // GHSA-rx28-c24h-x234: a view kept the whole socket read buffer alive.
+    assert.equal(fragments[0].buffer.byteLength, fragments[0].length)
+  },
+)
+
 test('AJV retains relative URI references through its installed URI parser', () => {
   const Ajv = codemodeRequire('ajv')
   const ajv = new Ajv({
@@ -184,6 +210,16 @@ test('the Executor OpenAPI YAML parser refuses an empty-merge sequence under its
     base: { a: 1 },
     value: { a: 1 },
   })
+})
+
+test('the Executor OpenAPI YAML parser bounds aliases in a sequence key', () => {
+  const yaml = openApiRequire('js-yaml')
+  const count = 1000
+  const source = `a: &a ${'z'.repeat(count)}\n? [${Array(count).fill('*a').join(',')}]\n: 1\n`
+  // GHSA-2xrw-5p2q-h55j: the key held every alias expansion, 1,000,999 characters here.
+  const [, key] = Object.keys(yaml.load(source))
+  assert.ok(key.length < count)
+  assert.deepEqual(yaml.load('? [a, b]\n: 1\n'), { 'a,b': 1 })
 })
 
 test('the MCP Express owner retains JSON and form parsing with bounded refusal', async (context) => {

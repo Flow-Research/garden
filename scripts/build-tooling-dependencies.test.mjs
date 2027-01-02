@@ -134,6 +134,59 @@ for (const [owner, glob] of globOwners) {
     )
   })
 
+  test(`${owner} keeps excluded files out of its results`, async (context) => {
+    const directory = await mkdtemp(join(tmpdir(), 'garden-glob-'))
+    context.after(() => rm(directory, { recursive: true, force: true }))
+
+    // GHSA-hp5p-9wvv-f553 and GHSA-c2rc-mfgr-7g6v: the root name changed the ignore pattern.
+    for (const [name, options] of [
+      ['root{7,8}', { windowsPathsNoEscape: true }],
+      ['root\\name', {}],
+    ]) {
+      const root = join(directory, name)
+      await mkdir(root)
+      await writeFile(join(root, 'keep.txt'), 'keep')
+      await writeFile(join(root, 'skip.log'), 'private')
+      assert.deepEqual(
+        glob.globSync('*', {
+          ...options,
+          cwd: root,
+          root,
+          ignore: ['/skip.log'],
+          platform: 'linux',
+        }),
+        ['keep.txt'],
+        name,
+      )
+    }
+
+    // GHSA-ph72-6qx5-m2gq: a directory name with glob magic leaked its children.
+    const parent = join(directory, 'parent')
+    await mkdir(join(parent, 'a[b]'), { recursive: true })
+    await writeFile(join(parent, 'a[b]', 'child.txt'), 'child')
+    assert.deepEqual(
+      glob.globSync('a*/**', { cwd: parent, includeChildMatches: false }),
+      ['a[b]'],
+    )
+
+    // GHSA-w4g8-mp59-hhc3: a literal path prefix skipped childrenIgnored().
+    const tree = join(directory, 'tree')
+    for (const folder of ['open', 'secret']) {
+      await mkdir(join(tree, folder), { recursive: true })
+      await writeFile(join(tree, folder, 'file.txt'), folder)
+    }
+    const ignore = {
+      ignored: () => false,
+      childrenIgnored: (path) => path.name === 'secret',
+    }
+    for (const pattern of ['secret/*', 'secret/file.txt', 'open/../secret/*']) {
+      assert.deepEqual(glob.globSync(pattern, { cwd: tree, ignore }), [])
+    }
+    assert.deepEqual(glob.globSync('open/*', { cwd: tree, ignore }), [
+      join('open', 'file.txt'),
+    ])
+  })
+
   test(`${owner} bounds amplified ignore patterns like search patterns`, () => {
     // GHSA-qxr8-q827-836c: 14 groups generate 16,384 rows, beyond glob's 10,000 limit.
     const pattern = Array.from(
@@ -174,6 +227,49 @@ test('Promptfoo minimatch escapes literal names without widening matches', () =>
   const pattern = `${matcher.escape('x\\*')}.{js,ts}`
   assert.equal(matcher.minimatch('x\\*.js', pattern), true)
   assert.equal(matcher.minimatch('x\\anything.js', pattern), false)
+})
+
+test('Promptfoo minimatch does not share a cached matcher between different options', () => {
+  const { minimatch } = promptfooRequire('minimatch')
+  // GHSA-2mvf-44v5-7m6v: options inherited through defaults() were not in the cache key.
+  const inherited = JSON.parse(
+    '{"__proto__":{"nocase":true},"braceExpandMax":50}',
+  )
+  minimatch.defaults(inherited)('ABC', 'abc*')
+  assert.equal(minimatch('ABC', 'abc*', { braceExpandMax: 50 }), false)
+  // GHSA-49wm-jrhm-7jr8: null and Infinity gave the same cache key.
+  minimatch('bx', '{a,b}x', { braceExpandMax: null })
+  assert.equal(minimatch('bx', '{a,b}x', { braceExpandMax: Infinity }), true)
+})
+
+test('Promptfoo loads files below a directory whose name contains braces', async (context) => {
+  const { escape, globSync } = promptfooRequire('glob')
+  const directory = await mkdtemp(join(tmpdir(), 'garden-promptfoo-'))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const root = join(directory, 'suite{1,2}')
+  await mkdir(root)
+  await writeFile(join(root, 'case.yaml'), 'case')
+  const options = { windowsPathsNoEscape: true }
+  assert.deepEqual(globSync(join(escape(root, options), '*.yaml'), options), [
+    join(root, 'case.yaml'),
+  ])
+})
+
+test('the Promptfoo Mongoose owner refuses inherited query and aggregate options', () => {
+  const mongoose = createRequire(promptfooRequire.resolve('natural'))(
+    'mongoose',
+  )
+  const Example = mongoose.model(
+    'DependencyCheck',
+    new mongoose.Schema({ name: String }),
+  )
+  const untrusted = () => JSON.parse('{"__proto__":{"lean":true}}')
+  // No database connection: Mongoose applies options before it runs a query.
+  assert.equal(Example.aggregate().option(untrusted()).options.lean, undefined)
+  const query = Example.find()
+  query.tailable(true, untrusted())
+  assert.equal(query.options.lean, undefined)
+  assert.equal(Example.find().setOptions({ limit: 3 }).getOptions().limit, 3)
 })
 
 // Preserve the raw entry name: ZIP libraries may sanitize traversal paths before writing.
