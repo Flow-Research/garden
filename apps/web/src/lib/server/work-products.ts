@@ -1105,6 +1105,10 @@ Documentation: not needed as a separate change. This pull request changes one fi
 
 INCONCLUSIVE. The evidence is Garden work product \`${args.workProduct.id}\`, approved in Garden, and the \`issue_run:work_product_applied\` event on its run. A reviewer should read the diff before merging.
 
+## Blast radius
+
+None. The pull request writes one file, \`${args.path}\`, and changes no code, permissions, data, or deployment.
+
 ## Risk and follow-up
 
 Merging stays a human step on GitHub. Review the file against the repository's conventions before merging.
