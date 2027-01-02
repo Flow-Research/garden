@@ -54,7 +54,7 @@ import {
   TooltipContent,
 } from '@garden/ui/components/ui/tooltip'
 import { ActorAvatar } from '../../common/actor-avatar'
-import type { UpdateIssueRequest } from '@garden/core/types'
+import type { Issue, UpdateIssueRequest } from '@garden/core/types'
 import { useSurfaceTabsStore } from '@garden/app-state/surface-tabs'
 import { buildIssueDeepLinkPath } from '@garden/core/issues/deep-link'
 import { ContextualComposer } from './contextual-composer'
@@ -124,6 +124,11 @@ interface IssueDetailProps {
   contextRailOpen?: boolean
 }
 
+/** The server refuses a sub-task on a different Team from its parent's. */
+function canBeSubTaskOf(child: Issue, parent: Issue) {
+  return !parent.team_id || child.team_id === parent.team_id
+}
+
 /**
  * Inline title editor. Shows the live `title` until the user focuses it, then
  * holds their draft, so a title changed elsewhere mid-session is never
@@ -191,7 +196,7 @@ export function IssueDetail({
     workspace,
     members,
     agents,
-    currentMemberRole,
+    assignRights,
     getActorName,
     uploadWithToast,
     issue,
@@ -262,21 +267,10 @@ export function IssueDetail({
   const [parentPickerOpen, setParentPickerOpen] = useState(false)
   const [childPickerOpen, setChildPickerOpen] = useState(false)
   const [createIssueOpen, setCreateIssueOpen] = useState(false)
-  const [createIssueData, setCreateIssueData] = useState<Record<
-    string,
-    unknown
-  > | null>(null)
-  const openCreateIssue = useCallback(
-    (data?: Record<string, unknown> | null) => {
-      setCreateIssueData(data ?? null)
-      setCreateIssueOpen(true)
-    },
-    [],
-  )
-  const closeCreateIssue = useCallback(() => {
-    setCreateIssueOpen(false)
-    setCreateIssueData(null)
-  }, [])
+  const openCreateSubIssue = () => {
+    assignRights.retryIfFailed()
+    setCreateIssueOpen(true)
+  }
 
   const {
     timeline,
@@ -519,12 +513,7 @@ export function IssueDetail({
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() =>
-                    openCreateIssue({
-                      parent_issue_id: issue.id,
-                      parent_issue_identifier: issue.identifier,
-                    })
-                  }
+                  onClick={() => openCreateSubIssue()}
                 >
                   <Plus className="size-3.5" />
                   <span className="hidden sm:inline">New Sub-task</span>
@@ -532,19 +521,10 @@ export function IssueDetail({
                 </Button>
                 <IssueActionsMenu
                   issue={issue}
-                  members={members}
-                  agents={agents}
-                  currentUserId={user?.id}
-                  currentMemberRole={currentMemberRole}
                   onUpdate={handleUpdateField}
                   onOpenChat={handleOpenChat}
                   openChatPending={openChatPending}
-                  onCreateSubIssue={() =>
-                    openCreateIssue({
-                      parent_issue_id: issue.id,
-                      parent_issue_identifier: issue.identifier,
-                    })
-                  }
+                  onCreateSubIssue={() => openCreateSubIssue()}
                   onSetParent={() => setParentPickerOpen(true)}
                   onAddSubIssue={() => setChildPickerOpen(true)}
                   onCopyLink={handleCopyLink}
@@ -622,6 +602,7 @@ export function IssueDetail({
               title="Set parent issue"
               description="Search for an issue to set as the parent of this issue"
               excludeIds={[id, ...childIssues.map((c) => c.id)]}
+              canSelect={(parent) => canBeSubTaskOf(issue, parent)}
               onSelect={(selected) => {
                 // The success toast waits for the request; it used to show
                 // before it, even when the update then failed.
@@ -649,6 +630,7 @@ export function IssueDetail({
                 ...(parentIssueId ? [parentIssueId] : []),
                 ...childIssues.map((c) => c.id),
               ]}
+              canSelect={(child) => canBeSubTaskOf(child, issue)}
               onSelect={(selected) => {
                 updateIssueMutation.mutate(
                   { id: selected.id, parent_issue_id: id },
@@ -878,12 +860,7 @@ export function IssueDetail({
                                 <button
                                   type="button"
                                   className="ml-auto inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
-                                  onClick={() =>
-                                    openCreateIssue({
-                                      parent_issue_id: issue.id,
-                                      parent_issue_identifier: issue.identifier,
-                                    })
-                                  }
+                                  onClick={() => openCreateSubIssue()}
                                   aria-label="Add sub-issue"
                                 >
                                   <Plus className="size-4" />
@@ -1156,8 +1133,21 @@ export function IssueDetail({
           )}
         </div>
       ) : null}
-      {createIssueOpen ? (
-        <CreateIssueModal onClose={closeCreateIssue} data={createIssueData} />
+      {createIssueOpen && issue ? (
+        // An issue without a Team is visible to the whole workspace, so a
+        // sub-task starts on its parent's Team. The assignee lock is read on
+        // every render because the Team can load after the form opens.
+        <CreateIssueModal
+          onClose={() => setCreateIssueOpen(false)}
+          data={{
+            parent_issue_id: issue.id,
+            parent_issue_identifier: issue.identifier,
+            ...(issue.team_id ? { team_id: issue.team_id } : {}),
+            ...(issue.team_id && !assignRights.canAssignOthers
+              ? { lock_assignee_user_id: user?.id }
+              : {}),
+          }}
+        />
       ) : null}
     </BoneyardSkeleton>
   )

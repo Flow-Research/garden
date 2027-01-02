@@ -39,7 +39,7 @@ Each agent gets at most one live run per issue. `startIssueRun` takes a Postgres
 
 If the runtime start fails after the row is written, `markStartFailed` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed`. The timeline, active-run panel, and Inbox use the same failure cause and approved copy. They do not show raw runtime errors.
 
-If the run's Workflow crashes later, for example because the agent's Durable Object runs out of memory on every try or cannot be reached, `RunWorkflow` fails the run through `failIssueRun` in `packages/server/src/issues/run-service.ts`. The agent uses the same function when it fails a run. It writes Postgres without calling the agent, marks the run `failed` with the classified cause, clears `issue.active_run_id` and appends `issue_run:failed`. The issue's own status does not change, and the Inbox shows the failed run like any other. A run that had already ended is left as it is.
+If the run's Workflow crashes later, for example because the agent's Durable Object runs out of memory on every try or cannot be reached, `RunWorkflow` fails the run through `failIssueRun` in `packages/server/src/issues/run-service.ts`. The agent uses the same function when it fails a run. It writes Postgres without calling the agent, marks the run `failed` with the classified cause, clears `issue.active_run_id` and appends `issue_run:failed` in one transaction. If the event cannot be saved, all three writes roll back so a retry can finish. The issue's own status does not change, and the Inbox shows the failed run like any other. A run that had already ended is left as it is.
 
 ## Failed runs show a cause and a next step
 
@@ -65,6 +65,8 @@ Readers parse older rows and event payloads at the boundary. A known legacy reas
 The Inbox may keep the `Run failed` label. Its body uses the failure title. A timeline row uses `agent run stopped: {title} {next step}`.
 
 `cancelIssueRun` sets `issue_run.cancel_requested_at` and sends a cancel event to the run's Workflow instance, which finalizes the row. Both `POST /api/issues/:id/cancel` and an issue status or assignee change that stops live runs go through it.
+
+A cancelled run stays cancelled. Every write to a run's status changes only a live run. The first write of a turn, which marks the run `running`, is one of them, so a cancel that lands after the turn read the run stops the turn before the model is called.
 
 A run can outlive its Workflow instance: Workflows may report the instance as not found, or it may already be `complete`, `errored`, or `terminated`. No workflow step will finalize such a run, so `cancelIssueRun` does it directly. It marks the run `cancelled` with `result_json.reason` set to `workflow_instance_missing` or `workflow_instance_terminal`, clears `issue.active_run_id`, appends `issue_run:cancelled`, and returns success. Inbox items derive from live run status, so they clear too. Any other Workflow error fails the cancel and leaves the run unchanged.
 
@@ -155,6 +157,22 @@ priority, and due date are editable badges below the description, alongside
 reactions and attachment upload. The header provides **New Sub-task**, the
 existing actions menu, and a properties toggle. The properties rail retains
 assignee, project, parent task, creation details, and debug usage information.
+
+**New Sub-task** on a Team issue opens the create form on the parent's Team. The
+sub-task holds work taken from the parent, and an issue without a Team is
+visible to the whole workspace. A normal Team member can only assign it to
+themselves, as on a [Team page](teams.md#team-members-work-the-whole-team-board).
+The form locks the assignee until the Team has loaded, and unlocks by itself if
+the person may assign others. The issue page and the board cards follow the same
+rule: a normal member is offered only themselves, and anyone who may assign
+others is offered the Team's people and active agents.
+
+A sub-task of a Team issue must be on that Team, and the person must be able to
+view the parent. `POST /api/issues` puts the sub-task on the parent's Team when
+the request names none. It rejects another Team, and so does
+`PUT /api/issues/:id` when it sets a new parent. An issue without a Team accepts
+any sub-task. **Set parent issue** and **Add sub-issue** leave out issues that cannot
+be linked. Moving a sub-task to another Team later keeps its parent.
 
 **Activity** shows work-product cards, then system activity such as status
 changes and run failures. Each agent reply also appears there as one
