@@ -1,9 +1,9 @@
 import type { AppRequestContext } from '@/lib/server/context'
 
-type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'
 
 /** The part of a TanStack Start file route that tests need. */
-type ServerRoute = { options: { server?: { handlers?: unknown } } }
+export type ServerRoute = { options: { server?: { handlers?: unknown } } }
 
 /**
  * Calls one method handler of a TanStack Start server route and returns its

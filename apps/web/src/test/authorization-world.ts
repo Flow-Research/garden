@@ -5,6 +5,7 @@ import type { TestDb } from '@garden/db/testing'
 import { createBetterAuth } from '@/lib/auth/instance'
 import { createAppRequestContext } from '@/lib/server/context'
 import type { AppEnv } from '@/lib/server/env'
+import { apiEndpoints } from '@/test/api-endpoints'
 import { invokeRouteHandler } from '@/test/route-handler'
 
 const ORIGIN = 'https://garden.test'
@@ -17,10 +18,9 @@ export type Person = { userId: string; cookie: string }
 /** Who sends a request, and which workspace its `X-Workspace-ID` names. */
 export type Caller = { person: Person | null; workspaceId: string }
 
-type RouteCall = {
-  route: Parameters<typeof invokeRouteHandler>[0]
-  method: Parameters<typeof invokeRouteHandler>[1]
-  path: string
+export type EndpointCall = {
+  /** A key of `apiEndpoints`, such as `GET /api/teams/$teamId`. */
+  endpoint: string
   params?: Record<string, string>
   body?: unknown
 }
@@ -80,17 +80,27 @@ export async function joinWorkspace(
 }
 
 /**
- * Calls a route with the request context the Worker builds, so the session,
+ * Calls an endpoint with the request context the Worker builds, so the session,
  * the workspace role, and the role's permissions all come from Better Auth and
  * the database. Nothing about the caller's authority is stubbed.
  */
-export async function callRoute(
+export async function callEndpoint(
   env: AppEnv,
   caller: Caller,
-  call: RouteCall,
+  call: EndpointCall,
 ): Promise<Response> {
-  const request = new Request(`${ORIGIN}${call.path}`, {
-    method: call.method,
+  const endpoint = apiEndpoints.get(call.endpoint)
+  if (!endpoint) throw new Error(`No such endpoint: ${call.endpoint}`)
+  const { route, method } = endpoint
+  const path = call.endpoint
+    .slice(method.length + 1)
+    .replace(/\$(\w+)/g, (_, name: string) => {
+      const value = call.params?.[name]
+      if (!value) throw new Error(`${call.endpoint} needs the ${name} param`)
+      return value
+    })
+  const request = new Request(`${ORIGIN}${path}`, {
+    method,
     headers: {
       'X-Workspace-ID': caller.workspaceId,
       origin: ORIGIN,
@@ -105,7 +115,7 @@ export async function callRoute(
   const context = createAppRequestContext(env, request, (promise) => {
     background.push(promise)
   })
-  return invokeRouteHandler(call.route, call.method, {
+  return invokeRouteHandler(route, method, {
     context,
     request,
     params: call.params,

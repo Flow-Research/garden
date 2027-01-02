@@ -4,22 +4,17 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as schema from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import type { AppEnv } from '@/lib/server/env'
+import { apiEndpoints } from '@/test/api-endpoints'
 import {
-  callRoute,
+  callEndpoint,
   joinWorkspace,
   seedWorkspace,
   signUp,
   type Caller,
+  type EndpointCall,
   type Person,
 } from '@/test/authorization-world'
-import { Route as IssuesRoute } from './issues'
-import { Route as IssueRoute } from './issues/$id'
-import { Route as TeamsRoute } from './teams'
-import { Route as TeamRoute } from './teams/$teamId'
-import { Route as TeamMembersRoute } from './teams/$teamId/members'
-import { Route as TeamMemberRoute } from './teams/$teamId/members/$membershipId'
-import { Route as TeamOwnerRoute } from './teams/$teamId/owner'
-import { Route as WorkspaceMemberRoute } from './workspaces/$id/members/$memberId'
+import { EXEMPT, PENDING } from './-authorization-inventory'
 
 const env = vi.hoisted(() => ({
   HYPERDRIVE: { connectionString: '' },
@@ -30,6 +25,11 @@ const env = vi.hoisted(() => ({
 const shared = vi.hoisted(() => ({ db: undefined as unknown }))
 
 vi.mock('@/lib/server/env', () => ({ appEnv: env }))
+
+// Loading every route pulls in the agent runtime, whose Durable Object classes
+// use decorators and `cloudflare:` modules that Node cannot load.
+vi.mock('@garden/agent-runtime', () => ({}))
+vi.mock('agents', () => ({ getAgentByName: vi.fn() }))
 
 // createIssue opens a pool it never closes, which would outlive the container.
 vi.mock('@garden/db/runtime', async (importOriginal) => {
@@ -83,11 +83,10 @@ type Resources = {
   workspaceIssueId: string
 }
 
-type RouteCase = {
-  name: string
-  route: Parameters<typeof callRoute>[2]['route']
-  method: Parameters<typeof callRoute>[2]['method']
-  path: (resources: Resources) => string
+type EndpointCase = {
+  endpoint: string
+  /** Tells apart cases that share an endpoint. */
+  variant?: string
   params?: (resources: Resources) => Record<string, string>
   body?: (resources: Resources) => unknown
   success: 200 | 201 | 204
@@ -202,86 +201,59 @@ async function workspaceRows() {
   }
 }
 
-const teamPath = (resources: Resources) => `/api/teams/${resources.teamId}`
 const teamParams = (resources: Resources) => ({ teamId: resources.teamId })
-const issuePath = (id: string) => `/api/issues/${id}`
 
-const CASES: RouteCase[] = [
+const CASES: EndpointCase[] = [
   {
-    name: 'GET /api/teams',
-    route: TeamsRoute,
-    method: 'GET',
-    path: () => '/api/teams',
+    endpoint: 'GET /api/teams',
     success: 200,
     allowed: [...WORKSPACE, 'outsiderViaB'],
     reaches: TEAM,
     reveals: (resources) => resources.teamId,
   },
   {
-    name: 'POST /api/teams',
-    route: TeamsRoute,
-    method: 'POST',
-    path: () => '/api/teams',
+    endpoint: 'POST /api/teams',
     body: () => ({ name: `New ${randomUUID()}` }),
     success: 201,
     allowed: [...MANAGERS, ...VIA_B],
     reaches: MANAGERS,
   },
   {
-    name: 'GET /api/teams/$teamId',
-    route: TeamRoute,
-    method: 'GET',
-    path: teamPath,
+    endpoint: 'GET /api/teams/$teamId',
     params: teamParams,
     success: 200,
     allowed: TEAM,
     reveals: (resources) => resources.teamName,
   },
   {
-    name: 'PATCH /api/teams/$teamId',
-    route: TeamRoute,
-    method: 'PATCH',
-    path: teamPath,
+    endpoint: 'PATCH /api/teams/$teamId',
     params: teamParams,
     body: () => ({ name: `Renamed ${randomUUID()}` }),
     success: 200,
     allowed: TEAM_MANAGERS,
   },
   {
-    name: 'DELETE /api/teams/$teamId',
-    route: TeamRoute,
-    method: 'DELETE',
-    path: (resources) => `/api/teams/${resources.emptyTeamId}`,
+    endpoint: 'DELETE /api/teams/$teamId',
     params: (resources) => ({ teamId: resources.emptyTeamId }),
     success: 204,
     allowed: MANAGERS,
   },
   {
-    name: 'GET /api/teams/$teamId/members',
-    route: TeamMembersRoute,
-    method: 'GET',
-    path: (resources) => `${teamPath(resources)}/members`,
+    endpoint: 'GET /api/teams/$teamId/members',
     params: teamParams,
     success: 200,
     allowed: TEAM,
     reveals: (resources) => resources.membershipId,
   },
   {
-    name: 'POST /api/teams/$teamId/members',
-    route: TeamMembersRoute,
-    method: 'POST',
-    path: (resources) => `${teamPath(resources)}/members`,
+    endpoint: 'POST /api/teams/$teamId/members',
     params: teamParams,
     body: () => ({ member_type: 'user', user_id: people.member.userId }),
     success: 201,
     allowed: TEAM_MANAGERS,
   },
   {
-    name: 'DELETE /api/teams/$teamId/members/$membershipId',
-    route: TeamMemberRoute,
-    method: 'DELETE',
-    path: (resources) =>
-      `${teamPath(resources)}/members/${resources.membershipId}`,
+    endpoint: 'DELETE /api/teams/$teamId/members/$membershipId',
     params: (resources) => ({
       teamId: resources.teamId,
       membershipId: resources.membershipId,
@@ -290,89 +262,70 @@ const CASES: RouteCase[] = [
     allowed: TEAM_MANAGERS,
   },
   {
-    name: 'PUT /api/teams/$teamId/owner',
-    route: TeamOwnerRoute,
-    method: 'PUT',
-    path: (resources) => `${teamPath(resources)}/owner`,
+    endpoint: 'PUT /api/teams/$teamId/owner',
     params: teamParams,
     body: () => ({ owner_user_id: people.teamMember.userId }),
     success: 200,
     allowed: MANAGERS,
   },
   {
-    name: 'GET /api/issues (Team issue)',
-    route: IssuesRoute,
-    method: 'GET',
-    path: () => '/api/issues',
+    endpoint: 'GET /api/issues',
+    variant: 'Team issue',
     success: 200,
     allowed: [...WORKSPACE, 'outsiderViaB'],
     reaches: TEAM,
     reveals: (resources) => resources.teamIssueId,
   },
   {
-    name: 'GET /api/issues (workspace issue)',
-    route: IssuesRoute,
-    method: 'GET',
-    path: () => '/api/issues',
+    endpoint: 'GET /api/issues',
+    variant: 'workspace issue',
     success: 200,
     allowed: [...WORKSPACE, 'outsiderViaB'],
     reaches: [...TEAM, 'exTeamMember', 'member'],
     reveals: (resources) => resources.workspaceIssueId,
   },
   {
-    name: 'POST /api/issues (workspace issue)',
-    route: IssuesRoute,
-    method: 'POST',
-    path: () => '/api/issues',
+    endpoint: 'POST /api/issues',
+    variant: 'workspace issue',
     body: () => ({ title: 'New' }),
     success: 201,
     allowed: [...MANAGERS, ...VIA_B],
     reaches: MANAGERS,
   },
   {
-    name: 'POST /api/issues (Team issue)',
-    route: IssuesRoute,
-    method: 'POST',
-    path: () => '/api/issues',
+    endpoint: 'POST /api/issues',
+    variant: 'Team issue',
     body: (resources) => ({ title: 'New', team_id: resources.teamId }),
     success: 201,
     allowed: TEAM,
   },
   {
-    name: 'GET /api/issues/$id (Team issue)',
-    route: IssueRoute,
-    method: 'GET',
-    path: (resources) => issuePath(resources.teamIssueId),
+    endpoint: 'GET /api/issues/$id',
+    variant: 'Team issue',
     params: (resources) => ({ id: resources.teamIssueId }),
     success: 200,
     allowed: TEAM,
     reveals: (resources) => resources.teamIssueId,
   },
   {
-    name: 'GET /api/issues/$id (workspace issue)',
-    route: IssueRoute,
-    method: 'GET',
-    path: (resources) => issuePath(resources.workspaceIssueId),
+    endpoint: 'GET /api/issues/$id',
+    variant: 'workspace issue',
     params: (resources) => ({ id: resources.workspaceIssueId }),
     success: 200,
     allowed: WORKSPACE,
     reveals: (resources) => resources.workspaceIssueId,
   },
   {
-    name: 'PUT /api/issues/$id (Team issue)',
-    route: IssueRoute,
-    method: 'PUT',
-    path: (resources) => issuePath(resources.teamIssueId),
+    endpoint: 'PUT /api/issues/$id',
+    variant: 'Team issue',
     params: (resources) => ({ id: resources.teamIssueId }),
     body: () => ({ title: 'After' }),
     success: 200,
     allowed: TEAM,
   },
   {
-    name: 'PUT /api/issues/$id (assign a Team issue to someone else)',
-    route: IssueRoute,
-    method: 'PUT',
-    path: (resources) => issuePath(resources.teamIssueId),
+    endpoint: 'PUT /api/issues/$id',
+    variant: 'assign a Team issue to someone else',
     params: (resources) => ({ id: resources.teamIssueId }),
     body: () => ({
       assignee_type: 'member',
@@ -382,29 +335,23 @@ const CASES: RouteCase[] = [
     allowed: TEAM_MANAGERS,
   },
   {
-    name: 'PUT /api/issues/$id (workspace issue)',
-    route: IssueRoute,
-    method: 'PUT',
-    path: (resources) => issuePath(resources.workspaceIssueId),
+    endpoint: 'PUT /api/issues/$id',
+    variant: 'workspace issue',
     params: (resources) => ({ id: resources.workspaceIssueId }),
     body: () => ({ title: 'After' }),
     success: 200,
     allowed: MANAGERS,
   },
   {
-    name: 'DELETE /api/issues/$id (Team issue)',
-    route: IssueRoute,
-    method: 'DELETE',
-    path: (resources) => issuePath(resources.teamIssueId),
+    endpoint: 'DELETE /api/issues/$id',
+    variant: 'Team issue',
     params: (resources) => ({ id: resources.teamIssueId }),
     success: 204,
     allowed: MANAGERS,
   },
   {
-    name: 'DELETE /api/issues/$id (workspace issue)',
-    route: IssueRoute,
-    method: 'DELETE',
-    path: (resources) => issuePath(resources.workspaceIssueId),
+    endpoint: 'DELETE /api/issues/$id',
+    variant: 'workspace issue',
     params: (resources) => ({ id: resources.workspaceIssueId }),
     success: 204,
     allowed: MANAGERS,
@@ -441,28 +388,74 @@ afterAll(async () => {
   await testDb?.cleanup()
 })
 
-describe.each(CASES)('$name', (routeCase) => {
+describe('API inventory', () => {
+  const covered = new Set(CASES.map(({ endpoint }) => endpoint))
+  const listed = [...covered, ...Object.keys(EXEMPT), ...PENDING]
+
+  it('accounts for every API route and method', () => {
+    const unlisted = [...apiEndpoints.keys()].filter(
+      (endpoint) => !listed.includes(endpoint),
+    )
+    expect(
+      unlisted,
+      'Add these endpoints to CASES in this file. See docs/guides/develop/run-tests.md.',
+    ).toEqual([])
+  })
+
+  it('lists no endpoint that does not exist', () => {
+    expect(listed.filter((endpoint) => !apiEndpoints.has(endpoint))).toEqual([])
+  })
+
+  it('lists each endpoint once', () => {
+    expect(
+      listed.filter((endpoint, index) => listed.indexOf(endpoint) !== index),
+      'Remove an endpoint from PENDING when CASES covers it.',
+    ).toEqual([])
+  })
+
+  it('finds no server handlers outside routes/api', () => {
+    const sources = import.meta.glob<string>(
+      ['../**/*.{ts,tsx}', '!../api/**', '!../**/-*'],
+      { eager: true, query: '?raw', import: 'default' },
+    )
+    expect(Object.keys(sources).length).toBeGreaterThan(0)
+    expect(
+      Object.keys(sources).filter((file) =>
+        /\b(handlers|createHandlers)\b/.test(sources[file] ?? ''),
+      ),
+    ).toEqual([])
+  })
+})
+
+describe.each(
+  CASES.map((endpointCase) => ({
+    ...endpointCase,
+    name: endpointCase.variant
+      ? `${endpointCase.endpoint} (${endpointCase.variant})`
+      : endpointCase.endpoint,
+  })),
+)('$name', (endpointCase) => {
   it.each(ACTORS)('%s', async (actor) => {
     const resources = await seedResources()
     const before = await workspaceRows()
 
-    const response = await callRoute(appEnv, callerFor(actor), {
-      route: routeCase.route,
-      method: routeCase.method,
-      path: routeCase.path(resources),
-      params: routeCase.params?.(resources),
-      body: routeCase.body?.(resources),
+    const response = await callEndpoint(appEnv, callerFor(actor), {
+      endpoint: endpointCase.endpoint,
+      params: endpointCase.params?.(resources),
+      body: endpointCase.body?.(resources),
     })
     const body = await response.text()
 
-    const allowed = routeCase.allowed.includes(actor)
+    const allowed = endpointCase.allowed.includes(actor)
     const denied = actor === 'anonymous' ? 401 : 403
-    expect(response.status, body).toBe(allowed ? routeCase.success : denied)
+    expect(response.status, body).toBe(allowed ? endpointCase.success : denied)
 
-    const reached = (routeCase.reaches ?? routeCase.allowed).includes(actor)
+    const reached = (endpointCase.reaches ?? endpointCase.allowed).includes(
+      actor,
+    )
     const after = await workspaceRows()
-    if (routeCase.reveals) {
-      expect(body.includes(routeCase.reveals(resources))).toBe(reached)
+    if (endpointCase.reveals) {
+      expect(body.includes(endpointCase.reveals(resources))).toBe(reached)
       expect(after).toEqual(before)
     } else if (reached) {
       expect(after).not.toEqual(before)
@@ -475,18 +468,20 @@ describe.each(CASES)('$name', (routeCase) => {
 // The sessions below stay signed in throughout: only the membership changes.
 describe('access follows membership changes on the next request', () => {
   const readIssue = (person: Person, id: string) =>
-    callRoute(
+    callEndpoint(
       appEnv,
       { person, workspaceId: workspaceA },
       {
-        route: IssueRoute,
-        method: 'GET',
-        path: issuePath(id),
+        endpoint: 'GET /api/issues/$id',
         params: { id },
       },
     )
-  const asOwner = (call: Parameters<typeof callRoute>[2]) =>
-    callRoute(appEnv, { person: people.owner, workspaceId: workspaceA }, call)
+  const asOwner = (call: EndpointCall) =>
+    callEndpoint(
+      appEnv,
+      { person: people.owner, workspaceId: workspaceA },
+      call,
+    )
 
   it('removing and re-adding a Team member', async () => {
     const resources = await seedResources()
@@ -494,9 +489,7 @@ describe('access follows membership changes on the next request', () => {
     expect((await readIssue(person, resources.teamIssueId)).status).toBe(200)
 
     const removed = await asOwner({
-      route: TeamMemberRoute,
-      method: 'DELETE',
-      path: `${teamPath(resources)}/members/${resources.membershipId}`,
+      endpoint: 'DELETE /api/teams/$teamId/members/$membershipId',
       params: {
         teamId: resources.teamId,
         membershipId: resources.membershipId,
@@ -509,9 +502,7 @@ describe('access follows membership changes on the next request', () => {
     )
 
     const added = await asOwner({
-      route: TeamMembersRoute,
-      method: 'POST',
-      path: `${teamPath(resources)}/members`,
+      endpoint: 'POST /api/teams/$teamId/members',
       params: teamParams(resources),
       body: { member_type: 'user', user_id: person.userId },
     })
@@ -532,9 +523,7 @@ describe('access follows membership changes on the next request', () => {
     expect((await readIssue(person, resources.teamIssueId)).status).toBe(200)
 
     const removed = await asOwner({
-      route: WorkspaceMemberRoute,
-      method: 'DELETE',
-      path: `/api/workspaces/${workspaceA}/members/${memberId}`,
+      endpoint: 'DELETE /api/workspaces/$id/members/$memberId',
       params: { id: workspaceA, memberId },
     })
     expect(removed.status).toBe(204)
@@ -549,13 +538,11 @@ describe('access follows membership changes on the next request', () => {
     const person = await signUp(testDb, appEnv, 'Former admin')
     const memberId = await joinWorkspace(testDb, workspaceA, person, 'admin')
     const rename = () =>
-      callRoute(
+      callEndpoint(
         appEnv,
         { person, workspaceId: workspaceA },
         {
-          route: IssueRoute,
-          method: 'PUT',
-          path: issuePath(resources.workspaceIssueId),
+          endpoint: 'PUT /api/issues/$id',
           params: { id: resources.workspaceIssueId },
           body: { title: 'Renamed' },
         },
@@ -563,9 +550,7 @@ describe('access follows membership changes on the next request', () => {
     expect((await rename()).status).toBe(200)
 
     const demoted = await asOwner({
-      route: WorkspaceMemberRoute,
-      method: 'PATCH',
-      path: `/api/workspaces/${workspaceA}/members/${memberId}`,
+      endpoint: 'PATCH /api/workspaces/$id/members/$memberId',
       params: { id: workspaceA, memberId },
       body: { role: 'member' },
     })
