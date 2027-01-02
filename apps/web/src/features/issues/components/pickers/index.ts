@@ -6,5 +6,5 @@ export {
 } from './property-picker'
 export { StatusPicker } from './status-picker'
 export { PriorityPicker } from './priority-picker'
-export { AssigneePicker, canAssignAgent } from './assignee-picker'
+export { AssigneePicker, useAssigneeOptions } from './assignee-picker'
 export { DueDatePicker } from './due-date-picker'

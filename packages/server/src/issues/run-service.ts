@@ -531,8 +531,7 @@ async function abortRunningIssueRunRuntime(args: {
   return Result.ok()
 }
 
-export async function appendIssueRunEvent(args: {
-  env: IssueRunEnv
+type IssueRunEventInput = {
   workspaceId: string
   issueId: string
   runId: string
@@ -541,39 +540,53 @@ export async function appendIssueRunEvent(args: {
   level?: IssueRunEvent['level']
   message?: string | null
   payload?: Record<string, unknown> | null
-}): Promise<ResultValue<IssueRunEvent, IssueRunServiceError>> {
+}
+
+type IssueRunTransaction = Parameters<
+  Parameters<ReturnType<typeof getDb>['transaction']>[0]
+>[0]
+
+/** Appends an event at the run's next `seq`, inside the caller's transaction. */
+async function insertIssueRunEvent(
+  tx: IssueRunTransaction,
+  input: IssueRunEventInput,
+) {
+  await tx.execute(sql`
+    select pg_advisory_xact_lock(hashtextextended(${input.runId}::text, 0))
+  `)
+  const [{ nextSeq }] = (await tx
+    .select({
+      nextSeq: sql<number>`cast(coalesce(max(${schema.issueRunEvent.seq}), 0) + 1 as int)`,
+    })
+    .from(schema.issueRunEvent)
+    .where(eq(schema.issueRunEvent.runId, input.runId))) as [
+    { nextSeq: number },
+  ]
+  const [event] = await tx
+    .insert(schema.issueRunEvent)
+    .values({
+      id: crypto.randomUUID(),
+      workspaceId: input.workspaceId,
+      issueId: input.issueId,
+      runId: input.runId,
+      seq: nextSeq,
+      eventType: input.eventType,
+      stream: input.stream ?? 'system',
+      level: input.level ?? 'info',
+      message: input.message ?? null,
+      payload: input.payload ?? null,
+    })
+    .returning()
+  return event
+}
+
+export async function appendIssueRunEvent(
+  args: IssueRunEventInput & { env: IssueRunEnv },
+): Promise<ResultValue<IssueRunEvent, IssueRunServiceError>> {
   const db = getDb(args.env)
   const result = await Result.tryPromise({
     try: async () =>
-      await db.transaction(async (tx) => {
-        await tx.execute(sql`
-          select pg_advisory_xact_lock(hashtextextended(${args.runId}::text, 0))
-        `)
-        const [{ nextSeq }] = (await tx
-          .select({
-            nextSeq: sql<number>`cast(coalesce(max(${schema.issueRunEvent.seq}), 0) + 1 as int)`,
-          })
-          .from(schema.issueRunEvent)
-          .where(eq(schema.issueRunEvent.runId, args.runId))) as [
-          { nextSeq: number },
-        ]
-        const [event] = await tx
-          .insert(schema.issueRunEvent)
-          .values({
-            id: crypto.randomUUID(),
-            workspaceId: args.workspaceId,
-            issueId: args.issueId,
-            runId: args.runId,
-            seq: nextSeq,
-            eventType: args.eventType,
-            stream: args.stream ?? 'system',
-            level: args.level ?? 'info',
-            message: args.message ?? null,
-            payload: args.payload ?? null,
-          })
-          .returning()
-        return event
-      }),
+      await db.transaction(async (tx) => await insertIssueRunEvent(tx, args)),
     catch: (cause) => serviceDbError('append issue run event', cause),
   })
   if (result.isErr()) return Result.err(result.error)
@@ -589,9 +602,9 @@ export async function appendIssueRunEvent(args: {
 }
 
 /**
- * Fails a live issue run, clears it from its issue and records
- * `issue_run:failed`. The run's agent calls it, and so does `RunWorkflow` when
- * the Workflow crashes, because that agent may be what crashed.
+ * Marks a live issue run failed, releases its issue, and records the failure
+ * event in one transaction. A retry skips terminal runs, so committing the
+ * status alone would prevent it from recovering a missing event.
  */
 export async function failIssueRun(
   env: Pick<IssueRunEnv, 'HYPERDRIVE'>,
@@ -599,65 +612,52 @@ export async function failIssueRun(
 ): Promise<ResultValue<{ closed: boolean }, IssueRunServiceError>> {
   const db = getDb(env)
   const now = new Date()
-  return Result.gen(async function* () {
-    const failedRun = yield* Result.await(
-      Result.tryPromise({
-        try: () =>
-          db.transaction(async (tx) => {
-            const [run] = await tx
-              .update(schema.issueRun)
-              .set({
-                status: 'failed',
-                error: input.failure.cause,
-                resultJson: {
-                  resolution: 'failed',
-                  failure: toPublicRunFailure(input.failure),
-                },
-                finishedAt: now,
-                updatedAt: now,
-              })
-              .where(
-                and(
-                  eq(schema.issueRun.id, input.runId),
-                  inArray(schema.issueRun.status, LIVE_RUN_STATUSES),
-                ),
-              )
-              .returning({
-                issueId: schema.issueRun.issueId,
-                workspaceId: schema.issueRun.workspaceId,
-              })
-            if (!run) return null
-            await tx
-              .update(schema.issue)
-              .set({ activeRunId: null, updatedAt: now })
-              .where(
-                and(
-                  eq(schema.issue.id, run.issueId),
-                  eq(schema.issue.activeRunId, input.runId),
-                ),
-              )
-            return run
-          }),
-        catch: (cause) => serviceDbError('force close failed issue run', cause),
+  const failure = toPublicRunFailure(input.failure)
+  return await Result.tryPromise({
+    try: async () =>
+      await db.transaction(async (tx) => {
+        const [run] = await tx
+          .update(schema.issueRun)
+          .set({
+            status: 'failed',
+            error: failure.cause,
+            resultJson: { resolution: 'failed', failure },
+            finishedAt: now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.issueRun.id, input.runId),
+              inArray(schema.issueRun.status, LIVE_RUN_STATUSES),
+            ),
+          )
+          .returning({
+            workspaceId: schema.issueRun.workspaceId,
+            issueId: schema.issueRun.issueId,
+          })
+        if (!run) return { closed: false }
+        await tx
+          .update(schema.issue)
+          .set({ activeRunId: null, updatedAt: now })
+          .where(
+            and(
+              eq(schema.issue.id, run.issueId),
+              eq(schema.issue.activeRunId, input.runId),
+            ),
+          )
+        const event = await insertIssueRunEvent(tx, {
+          workspaceId: run.workspaceId,
+          issueId: run.issueId,
+          runId: input.runId,
+          eventType: 'issue_run:failed',
+          level: 'error',
+          message: 'Run failed',
+          payload: runFailureEventPayloadSchema.parse({ failure }),
+        })
+        if (!event) throw new Error('Issue run event insert returned no row.')
+        return { closed: true }
       }),
-    )
-    if (!failedRun) return Result.ok({ closed: false })
-    yield* Result.await(
-      appendIssueRunEvent({
-        env,
-        workspaceId: failedRun.workspaceId,
-        issueId: failedRun.issueId,
-        runId: input.runId,
-        eventType: 'issue_run:failed',
-        stream: 'system',
-        level: 'error',
-        message: 'Run failed',
-        payload: runFailureEventPayloadSchema.parse({
-          failure: toPublicRunFailure(input.failure),
-        }),
-      }),
-    )
-    return Result.ok({ closed: true })
+    catch: (cause) => serviceDbError('fail issue run', cause),
   })
 }
 

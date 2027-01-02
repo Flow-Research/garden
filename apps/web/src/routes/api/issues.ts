@@ -1,5 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
+import {
+  parentTeamMismatch,
+  requireParentIssue,
+} from '@/lib/server/issue-access'
 import { appEnv } from '@/lib/server/env'
 import {
   authorizeTeamIssueCreate,
@@ -26,7 +30,6 @@ import {
 import {
   isProjectReferenceError,
   isWorkspaceProject,
-  isWorkspaceIssue,
   isWorkspaceParticipant,
 } from '@/lib/server/workspace-refs'
 import { serviceErrorResponse } from '@/lib/server/service-error-response'
@@ -135,19 +138,31 @@ export const Route = createFileRoute('/api/issues')({
         const body = bodyResult.value
         const db = await appContext.db()
 
-        if (typeof body.team_id === 'string') {
+        const parent = body.parent_issue_id
+          ? await requireParentIssue(
+              appContext,
+              workspaceId,
+              body.parent_issue_id,
+            )
+          : null
+        if (parent instanceof Response) return parent
+        const teamId = body.team_id ?? parent?.teamId ?? null
+        const mismatch = parent && parentTeamMismatch(parent.teamId, teamId)
+        if (mismatch) return mismatch
+
+        if (teamId) {
           // Team-scoped create: normal Team members may create issues without
           // workspace issueManage. requireTeamAccess keeps the HTTP access
           // envelope (401/404/TEAM_ACCESS_DENIED); the Team create rules
           // themselves live in the issue service, and run here first so they
-          // win over the generic assignee/parent checks below.
-          const teamAccess = await requireTeamAccess(appContext, body.team_id)
+          // win over the generic assignee check below.
+          const teamAccess = await requireTeamAccess(appContext, teamId)
           if (teamAccess instanceof Response) return teamAccess
           // Team create rules live in the issue service (`authorizeTeamIssueCreate`);
-          // run them here first so they win over the generic assignee/parent checks below.
+          // run them here first so they win over the generic assignee check below.
           const teamRules = await authorizeTeamIssueCreate(db, {
             workspaceId,
-            teamId: body.team_id,
+            teamId,
             createdBy: session.user.id,
             assigneeType:
               typeof body.assignee_id === 'string'
@@ -182,13 +197,6 @@ export const Route = createFileRoute('/api/issues')({
           }
         }
         if (
-          body.parent_issue_id &&
-          !(await isWorkspaceIssue(db, workspaceId, body.parent_issue_id))
-        ) {
-          return badRequest('Parent issue is not in this workspace')
-        }
-
-        if (
           body.project_id &&
           !(await isWorkspaceProject(db, workspaceId, body.project_id))
         ) {
@@ -211,7 +219,7 @@ export const Route = createFileRoute('/api/issues')({
                 : 'user'
               : null,
           assigneeId: body.assignee_id ?? null,
-          teamId: body.team_id ?? null,
+          teamId,
           parentId: body.parent_issue_id ?? null,
           projectId: body.project_id ?? null,
           dueDate: body.due_date ? new Date(body.due_date) : null,

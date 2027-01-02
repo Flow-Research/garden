@@ -2,8 +2,13 @@ import type { InboxItem } from '@garden/core/types'
 import type {
   MeetingApprovalDecision,
   MeetingApprovalReview,
+  MeetingApprovalSummary,
 } from '@/lib/server/validation/meeting-approval'
-import type { DecisionProposalReview } from '@/lib/server/validation/decision-proposal'
+import type {
+  DecisionProposalReview,
+  DecisionProposalSummary,
+} from '@/lib/server/validation/decision-proposal'
+import type { NeedsYouCounts } from '@/lib/server/validation/inbox-needs-you'
 import { getApiTransport } from './state'
 
 export function listInbox(params?: {
@@ -156,6 +161,16 @@ export function resolvePermissionRequest(args: {
   )
 }
 
+/** Titles for pending meeting sharing cards, read from the Brain per request. */
+export function listMeetingApprovalSummaries(
+  signal: AbortSignal,
+): Promise<MeetingApprovalSummary[]> {
+  return getApiTransport().request('/api/meetings/approvals/summaries', {
+    cache: 'no-store',
+    signal,
+  })
+}
+
 /** Loads private review content separately from persisted Inbox metadata. */
 export function getMeetingApproval(
   id: string,
@@ -182,4 +197,24 @@ export function resolveMeetingApproval(
     `/api/meetings/approvals/${encodeURIComponent(id)}/resolve`,
     { method: 'POST', body: JSON.stringify(decision) },
   )
+}
+
+/** Decision text for Inbox rows, read with the review screen's checks. */
+export function listDecisionProposalSummaries(
+  signal: AbortSignal,
+): Promise<DecisionProposalSummary[]> {
+  return getApiTransport().request('/api/brain/proposals/summaries', {
+    cache: 'no-store',
+    signal,
+  })
+}
+
+/** Needs you counts across the whole Inbox, not one page of it. */
+export function getNeedsYouCounts(
+  signal: AbortSignal,
+): Promise<NeedsYouCounts> {
+  return getApiTransport().request('/api/inbox/needs-you', {
+    cache: 'no-store',
+    signal,
+  })
 }

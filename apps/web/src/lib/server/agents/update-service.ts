@@ -12,6 +12,14 @@ export class AgentUpdateError extends TaggedError('AgentUpdateError')<{
   status: number
 }>() {}
 
+/** The agent saved, but its chat threads could not be listed for a refresh. */
+export class AgentThreadLookupError extends TaggedError(
+  'AgentThreadLookupError',
+)<{
+  message: string
+  cause: unknown
+}>() {}
+
 export type UpdateAgentBody = {
   name?: string
   description?: string | null
@@ -23,7 +31,7 @@ export type UpdateAgentBody = {
 export type UpdateAgentResult = {
   agent: ReturnType<typeof toAgent>
   hostName: string | null
-  threadIds: string[]
+  threadIds: ResultValue<string[], AgentThreadLookupError>
 }
 
 function buildUpdateValues(
@@ -54,8 +62,9 @@ function buildUpdateValues(
 
 /**
  * Updates an agent. Callers must check `agentManage` first. Returns the
- * agent's chat thread ids so the caller can refresh their prompt config; that
- * refresh does not roll back the update.
+ * agent's chat thread ids so the caller can refresh their prompt config. The
+ * update is already saved by then, so a failed thread lookup is reported in
+ * `threadIds` and never fails the update itself.
  */
 export async function updateWorkspaceAgent(input: {
   db: Db
@@ -88,13 +97,26 @@ export async function updateWorkspaceAgent(input: {
     )
   }
 
-  const threads = input.hostName
-    ? await listChatThreadIdsForAgent(input.db, input.agentId)
-    : []
+  const threadIds = input.hostName
+    ? await Result.tryPromise({
+        try: async () => {
+          const threads = await listChatThreadIdsForAgent(
+            input.db,
+            input.agentId,
+          )
+          return threads.map((thread) => thread.id)
+        },
+        catch: (cause) =>
+          new AgentThreadLookupError({
+            message: 'Failed to list agent chat threads',
+            cause,
+          }),
+      })
+    : Result.ok([])
 
   return Result.ok({
     agent: toAgent(agent),
     hostName: input.hostName,
-    threadIds: threads.map((thread) => thread.id),
+    threadIds,
   })
 }

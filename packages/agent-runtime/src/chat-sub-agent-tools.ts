@@ -6,7 +6,7 @@ import { createExecuteTool } from '@cloudflare/think/tools/execute'
 import type { Sandbox as SandboxDO } from '@cloudflare/sandbox'
 import { Result, type Result as ResultValue } from 'better-result'
 import { tool, type ToolSet } from 'ai'
-import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm'
 import { getPooledDb } from '@garden/db/runtime'
 import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import { z } from 'zod'
@@ -574,12 +574,7 @@ async function loadChatThreadContext(context: {
           eq(schema.organization.id, schema.chatThread.workspaceId),
         )
         .innerJoin(schema.agent, eq(schema.agent.id, schema.chatThread.agentId))
-        .where(
-          or(
-            eq(schema.chatThread.id, context.threadId),
-            eq(schema.chatThread.runtimeKey, context.threadId),
-          ),
-        )
+        .where(eq(schema.chatThread.id, context.threadId))
         .limit(1)
       return row ?? null
     },

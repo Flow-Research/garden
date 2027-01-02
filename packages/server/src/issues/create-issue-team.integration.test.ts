@@ -579,4 +579,132 @@ describe('createIssue Team rules (integration)', () => {
       expect([first.issue.number, second.issue.number]).toEqual([1, 2])
     })
   })
+
+  async function seedParent(s: Awaited<ReturnType<typeof seedScenario>>) {
+    const id = randomUUID()
+    await testDb.db.insert(schema.issue).values({
+      id,
+      workspaceId: s.workspaceId,
+      number: 1,
+      title: 'Parent',
+      createdBy: s.adminId,
+    })
+    return id
+  }
+
+  it('refuses a child whose parent moved to a Team before the insert', async () => {
+    const s = await seedScenario()
+    const parentId = await seedParent(s)
+    const mover = await testDb.pool.connect()
+    await mover.query('begin')
+    await mover.query('update issue set team_id = $1 where id = $2', [
+      s.teamId,
+      parentId,
+    ])
+    // The caller read the parent's Team before this move commits.
+    const creating = createIssue({
+      databaseUrl: testDb.databaseUrl,
+      workspaceId: s.workspaceId,
+      title: 'Child',
+      createdBy: s.adminId,
+      parentId,
+      teamId: null,
+      requireParentTeam: true,
+    })
+    await vi
+      .waitFor(async () => {
+        const { rows } = await testDb.pool.query(
+          `select 1 from pg_stat_activity where wait_event_type = 'Lock'`,
+        )
+        expect(rows).toHaveLength(1)
+      })
+      .then(() => mover.query('commit'))
+      .finally(async () => {
+        // Closing the connection also rolls back a move that did not commit.
+        mover.release(true)
+        await creating
+      })
+
+    const result = await creating
+    expect(result.isErr() && result.error.code).toBe('validation_failed')
+    const children = await testDb.db
+      .select()
+      .from(schema.issue)
+      .where(eq(schema.issue.parentId, parentId))
+    expect(children).toEqual([])
+  })
+
+  it('checks a new child with a caller-supplied id against its parent Team', async () => {
+    const s = await seedScenario()
+    const parentId = await seedParent(s)
+    await testDb.db
+      .update(schema.issue)
+      .set({ teamId: s.teamId })
+      .where(eq(schema.issue.id, parentId))
+
+    const result = await createIssue({
+      databaseUrl: testDb.databaseUrl,
+      id: randomUUID(),
+      workspaceId: s.workspaceId,
+      title: 'Child',
+      createdBy: s.adminId,
+      parentId,
+      teamId: null,
+      requireParentTeam: true,
+    })
+
+    expect(result.isErr() && result.error.code).toBe('validation_failed')
+    const children = await testDb.db
+      .select()
+      .from(schema.issue)
+      .where(eq(schema.issue.parentId, parentId))
+    expect(children).toEqual([])
+  })
+
+  it('returns the existing child when a retry sees a changed parent Team', async () => {
+    const s = await seedScenario()
+    const parentId = await seedParent(s)
+    const input = {
+      databaseUrl: testDb.databaseUrl,
+      id: randomUUID(),
+      workspaceId: s.workspaceId,
+      title: 'Child',
+      createdBy: s.adminId,
+      parentId,
+      teamId: null,
+      requireParentTeam: true,
+    }
+    const first = (await createIssue(input)).unwrap()
+    await testDb.db
+      .update(schema.issue)
+      .set({ teamId: s.teamId })
+      .where(eq(schema.issue.id, parentId))
+
+    expect((await createIssue(input)).unwrap()).toEqual({
+      kind: 'existing',
+      issue: first.issue,
+    })
+  })
+
+  it('saves nothing when the issue prefix cannot be read', async () => {
+    const s = await seedScenario()
+    await testDb.pool.query(
+      'alter table organization rename column issue_prefix to issue_prefix_hidden',
+    )
+    const result = await create({
+      workspaceId: s.workspaceId,
+      teamId: s.teamId,
+      createdBy: s.adminId,
+    }).finally(() =>
+      testDb.pool.query(
+        'alter table organization rename column issue_prefix_hidden to issue_prefix',
+      ),
+    )
+    expect(result.isErr() && result.error.code).toBe('db_error')
+    const issues = await testDb.db
+      .select()
+      .from(schema.issue)
+      .where(eq(schema.issue.workspaceId, s.workspaceId))
+    expect(issues).toEqual([])
+  })
 })
