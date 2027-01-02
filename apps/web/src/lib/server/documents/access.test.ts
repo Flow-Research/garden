@@ -41,8 +41,8 @@ const accessRow = {
   filename: 'brief.md',
   fileType: 'md',
   hostName: 'agent-host',
-  ownerUserId: 'owner-1',
   threadId: 'thread-1',
+  threadOwnerUserId: 'user-1',
   workspaceId: 'ws-1',
 }
 
@@ -77,7 +77,22 @@ describe('getChatDocumentAccess', () => {
     expect(mocks.notFound).toHaveBeenCalledWith('Document not found')
   })
 
-  it('returns 403 when the caller is neither member nor owner', async () => {
+  it('returns 404 when the caller does not own the chat', async () => {
+    mocks.requireSession.mockResolvedValue(session)
+    mocks.getDocumentAccessRow.mockResolvedValue({
+      ...accessRow,
+      threadOwnerUserId: 'owner-1',
+    })
+    mocks.isDocumentWorkspaceMember.mockResolvedValue(true)
+
+    const result = await getChatDocumentAccess(appContext(), 'doc-1')
+
+    expect(result).toBeInstanceOf(Response)
+    expect(mocks.notFound).toHaveBeenCalledWith('Document not found')
+    expect(mocks.isDocumentWorkspaceMember).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when the chat owner left the workspace', async () => {
     mocks.requireSession.mockResolvedValue(session)
     mocks.getDocumentAccessRow.mockResolvedValue(accessRow)
     mocks.isDocumentWorkspaceMember.mockResolvedValue(false)
@@ -104,28 +119,7 @@ describe('getChatDocumentAccess', () => {
     )
   })
 
-  it('allows the document owner without workspace membership', async () => {
-    const db = { tag: 'db' }
-    mocks.requireSession.mockResolvedValue({
-      user: { id: 'owner-1' },
-    })
-    mocks.getDocumentAccessRow.mockResolvedValue(accessRow)
-    mocks.isDocumentWorkspaceMember.mockResolvedValue(false)
-
-    const result = await getChatDocumentAccess(appContext(db), 'doc-1')
-
-    expect(result).toEqual({
-      db,
-      row: {
-        ...accessRow,
-        hostName: 'agent-host',
-        threadId: 'thread-1',
-      },
-      session: { user: { id: 'owner-1' } },
-    })
-  })
-
-  it('returns access for a workspace member', async () => {
+  it('returns access for the chat owner who is still a member', async () => {
     const db = { tag: 'db' }
     mocks.requireSession.mockResolvedValue(session)
     mocks.getDocumentAccessRow.mockResolvedValue(accessRow)

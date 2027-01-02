@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { brainSyncCrons, deploymentTargets } from '../../../deploy-targets.mjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppEnv } from '@/lib/server/env'
 import type * as IssueRunReconciler from '@/lib/server/issue-run-reconciler'
@@ -15,10 +16,12 @@ const harness = vi.hoisted(() => ({
   reconcile: vi.fn(),
   modelHealthCheck: vi.fn(),
   calendarSync: vi.fn(),
+  meetingExpiry: vi.fn(),
 }))
 
 vi.mock('@tanstack/react-start/server-entry', () => ({ default: {} }))
 vi.mock('agents', async () => ({
+  Agent: class {},
   routeAgentRequest: harness.routeAgentRequest,
   parseSubAgentPath: (
     await import(
@@ -43,6 +46,7 @@ vi.mock('./calendar-sync-workflow', () => ({
 vi.mock('@/lib/server/meeting-source/schedule', async (importOriginal) => ({
   ...(await importOriginal<typeof CalendarSchedule>()),
   scheduleCalendarSyncs: harness.calendarSync,
+  scheduleMeetingAccessExpiry: harness.meetingExpiry,
 }))
 vi.mock('./decide-analysis-workflow', () => ({
   DecideAnalysisWorkflow: class {},
@@ -89,7 +93,6 @@ const OTHER_MEMBER = '0c8b5c10-0000-4000-8000-000000000002'
 const AGENT = '0c8b5c10-0000-4000-8000-000000000003'
 const WORKSPACE = '0c8b5c10-0000-4000-8000-000000000004'
 const THREAD = '0c8b5c10-0000-4000-8000-000000000005'
-const RUNTIME = '0c8b5c10-0000-4000-8000-000000000006'
 let hostCounter = 0
 let hostName: string
 let memberPresent: boolean
@@ -117,7 +120,7 @@ beforeEach(() => {
   memberPresent = true
   thread = {
     id: THREAD,
-    runtimeKey: RUNTIME,
+    runtimeKey: THREAD,
     ownerUserId: OWNER,
     agentId: AGENT,
     workspaceId: WORKSPACE,
@@ -159,7 +162,7 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 const internalHeaders = {
-  'x-cf-agents-subagent-url': `https://garden.test/agents/agent-d-o/shared/sub/chat-sub-agent/${RUNTIME}`,
+  'x-cf-agents-subagent-url': `https://garden.test/agents/agent-d-o/shared/sub/chat-sub-agent/${THREAD}`,
   'x-partykit-props': '{"untrusted":true}',
   'x-partykit-room': 'foreign-room',
   'x-partykit-namespace': 'foreign-namespace',
@@ -287,12 +290,12 @@ describe('public SDK routing metadata boundary', () => {
     const proof = sdkHandshake()
     expect(
       (
-        await request(`/sub/chat-sub-agent/${RUNTIME}`, {
+        await request(`/sub/chat-sub-agent/${THREAD}`, {
           headers: {
             ...internalHeaders,
             'x-cf-agents-subagent-url': internalHeaders[
               'x-cf-agents-subagent-url'
-            ].replace(RUNTIME, OTHER_MEMBER),
+            ].replace(THREAD, OTHER_MEMBER),
             Upgrade: 'websocket',
           },
         })
@@ -300,44 +303,40 @@ describe('public SDK routing metadata boundary', () => {
     ).toBe(200)
     expect(harness.threadReads).toHaveBeenCalledOnce()
     expect(proof.guard).toHaveBeenCalledOnce()
-    expect(proof.resolveChild).toHaveBeenCalledWith('ChatSubAgent', RUNTIME)
+    expect(proof.resolveChild).toHaveBeenCalledWith('ChatSubAgent', THREAD)
     expect(proof.forwarded).toHaveBeenCalledOnce()
     expect(proof.received[0]?.headers.get('x-cf-agents-subagent-url')).toBe(
-      `https://garden.test/agents/agent-d-o/${hostName}/sub/chat-sub-agent/${RUNTIME}`,
+      `https://garden.test/agents/agent-d-o/${hostName}/sub/chat-sub-agent/${THREAD}`,
     )
     expect(proof.received[0]?.headers.get('x-partykit-props')).toBeNull()
   })
 })
 
 describe('private chat facet authorization at the Worker boundary', () => {
-  it.each([THREAD, RUNTIME])(
-    'allows the owner through thread id/runtime key %s',
-    async (name) => {
-      const response = await request(`/sub/chat-sub-agent/${name}/get-messages`)
-      expect(response.status).toBe(200)
-      expect(await response.text()).toBe('routed')
-      expect(harness.threadReads).toHaveBeenCalledOnce()
-      expect(harness.routeAgentRequest).toHaveBeenCalledOnce()
-    },
-  )
+  it('allows the owner through the thread id', async () => {
+    const response = await request(`/sub/chat-sub-agent/${THREAD}/get-messages`)
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('routed')
+    expect(harness.threadReads).toHaveBeenCalledOnce()
+    expect(harness.routeAgentRequest).toHaveBeenCalledOnce()
+  })
 
-  it.each(
-    [THREAD, RUNTIME].flatMap((name) =>
-      [
-        { label: 'read', tail: '/get-messages', init: undefined },
-        { label: 'send', tail: '', init: { method: 'POST', body: '{}' } },
-        {
-          label: 'connect',
-          tail: '',
-          init: { headers: { Upgrade: 'websocket' } },
-        },
-      ].map((operation) => ({ ...operation, name })),
-    ),
-  )(
-    'refuses another same-workspace member trying to $label through $name',
-    async ({ tail, init, name }) => {
+  it.each([
+    { label: 'read', tail: '/get-messages', init: undefined },
+    { label: 'send', tail: '', init: { method: 'POST', body: '{}' } },
+    {
+      label: 'connect',
+      tail: '',
+      init: { headers: { Upgrade: 'websocket' } },
+    },
+  ])(
+    'refuses another same-workspace member trying to $label',
+    async ({ tail, init }) => {
       harness.session.mockResolvedValue({ user: { id: OTHER_MEMBER } })
-      const response = await request(`/sub/chat-sub-agent/${name}${tail}`, init)
+      const response = await request(
+        `/sub/chat-sub-agent/${THREAD}${tail}`,
+        init,
+      )
       expect(response.status).toBe(404)
       expect(harness.parentReads).toHaveBeenCalledOnce()
       expect(harness.routeAgentRequest).not.toHaveBeenCalled()
@@ -349,7 +348,7 @@ describe('private chat facet authorization at the Worker boundary', () => {
     expect((await request('')).status).toBe(200)
     harness.routeAgentRequest.mockClear()
     expect(
-      (await request(`/sub/chat-sub-agent/${RUNTIME}/get-messages`)).status,
+      (await request(`/sub/chat-sub-agent/${THREAD}/get-messages`)).status,
     ).toBe(404)
     expect(harness.parentReads).toHaveBeenCalledTimes(2)
     expect(harness.threadReads).toHaveBeenCalledOnce()
@@ -361,7 +360,7 @@ describe('private chat facet authorization at the Worker boundary', () => {
     async (field) => {
       if (thread) thread[field] = OTHER_MEMBER
       expect(
-        (await request(`/sub/chat-sub-agent/${RUNTIME}/get-messages`)).status,
+        (await request(`/sub/chat-sub-agent/${THREAD}/get-messages`)).status,
       ).toBe(404)
       expect(harness.routeAgentRequest).not.toHaveBeenCalled()
     },
@@ -370,7 +369,7 @@ describe('private chat facet authorization at the Worker boundary', () => {
   it('rejects an unknown thread', async () => {
     thread = null
     expect(
-      (await request(`/sub/chat-sub-agent/${RUNTIME}/get-messages`)).status,
+      (await request(`/sub/chat-sub-agent/${THREAD}/get-messages`)).status,
     ).toBe(404)
     expect(harness.routeAgentRequest).not.toHaveBeenCalled()
   })
@@ -380,7 +379,7 @@ describe('private chat facet authorization at the Worker boundary', () => {
     harness.session.mockResolvedValue(null)
     harness.routeAgentRequest.mockClear()
     expect(
-      (await request(`/sub/chat-sub-agent/${RUNTIME}/get-messages`)).status,
+      (await request(`/sub/chat-sub-agent/${THREAD}/get-messages`)).status,
     ).toBe(401)
     expect(harness.threadReads).not.toHaveBeenCalled()
     expect(harness.routeAgentRequest).not.toHaveBeenCalled()
@@ -391,7 +390,7 @@ describe('private chat facet authorization at the Worker boundary', () => {
     memberPresent = false
     harness.routeAgentRequest.mockClear()
     expect(
-      (await request(`/sub/chat-sub-agent/${RUNTIME}/get-messages`)).status,
+      (await request(`/sub/chat-sub-agent/${THREAD}/get-messages`)).status,
     ).toBe(404)
     expect(harness.parentReads).toHaveBeenCalledTimes(2)
     expect(harness.routeAgentRequest).not.toHaveBeenCalled()
@@ -402,14 +401,14 @@ describe('private chat facet authorization at the Worker boundary', () => {
       throw new Error('database unavailable')
     })
     expect(
-      (await request(`/sub/chat-sub-agent/${RUNTIME}/get-messages`)).status,
+      (await request(`/sub/chat-sub-agent/${THREAD}/get-messages`)).status,
     ).toBe(404)
     expect(harness.routeAgentRequest).not.toHaveBeenCalled()
   })
 
   it.each([
-    `/sub/unknown/wrapper/sub/chat-sub-agent/${RUNTIME}/get-messages`,
-    `/sub/issue-run-sub-agent/${RUNTIME}/sub/chat-sub-agent/${RUNTIME}/get-messages`,
+    `/sub/unknown/wrapper/sub/chat-sub-agent/${THREAD}/get-messages`,
+    `/sub/issue-run-sub-agent/${THREAD}/sub/chat-sub-agent/${THREAD}/get-messages`,
     `/sub/chat-sub-agent/%ZZ/get-messages`,
   ])(
     'refuses unsupported chat target %s before runtime dispatch',
@@ -421,8 +420,8 @@ describe('private chat facet authorization at the Worker boundary', () => {
 
   it.each([
     '',
-    `/sub/issue-run-sub-agent/${RUNTIME}`,
-    `/sub/automation-run-sub-agent/${RUNTIME}`,
+    `/sub/issue-run-sub-agent/${THREAD}`,
+    `/sub/automation-run-sub-agent/${THREAD}`,
   ])('retains workspace-member access to nonchat route %s', async (path) => {
     harness.session.mockResolvedValue({ user: { id: OTHER_MEMBER } })
     expect((await request(path)).status).toBe(200)
@@ -436,7 +435,7 @@ const { ISSUE_RUN_RECONCILE_CRON } =
 const { MODEL_HEALTH_CHECK_CRON } =
   await import('@/lib/server/model-health-check')
 
-const { CALENDAR_SYNC_CRON } =
+const { CALENDAR_SYNC_CRON, MEETING_ACCESS_EXPIRY_CRON } =
   await import('@/lib/server/meeting-source/schedule')
 
 describe('scheduled', () => {
@@ -481,8 +480,9 @@ describe('scheduled', () => {
     expect(harness.reconcile).not.toHaveBeenCalled()
   })
 
-  it('dispatches Calendar sync using the scheduled delivery time', async () => {
-    await fire(CALENDAR_SYNC_CRON)
+  it('dispatches Calendar sync every five minutes using the scheduled delivery time', async () => {
+    await fire('*/5 * * * *')
+    expect(harness.meetingExpiry).not.toHaveBeenCalled()
 
     expect(harness.calendarSync).toHaveBeenCalledWith(
       expect.anything(),
@@ -506,11 +506,18 @@ describe('scheduled', () => {
     )
   })
 
-  it('runs no job for an unknown cron', async () => {
+  it('runs only access expiry on its independent hourly cron', async () => {
+    await fire('0 * * * *')
+    expect(harness.meetingExpiry).toHaveBeenCalledOnce()
+    expect(harness.calendarSync).not.toHaveBeenCalled()
+  })
+
+  it('logs an unknown cron without running a job', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await fire('1 2 3 4 5')
+    expect(harness.meetingExpiry).not.toHaveBeenCalled()
 
-    await fire('*/5 * * * *')
-
+    expect(harness.calendarSync).not.toHaveBeenCalled()
     expect(harness.reconcile).not.toHaveBeenCalled()
     expect(harness.modelHealthCheck).not.toHaveBeenCalled()
     expect(error).toHaveBeenCalledWith(
@@ -519,13 +526,18 @@ describe('scheduled', () => {
   })
 
   it('deploys exactly the crons that have jobs', () => {
-    const jobs = [
+    const sharedJobs = [
       ISSUE_RUN_RECONCILE_CRON,
       MODEL_HEALTH_CHECK_CRON,
       CALENDAR_SYNC_CRON,
+      MEETING_ACCESS_EXPIRY_CRON,
     ].sort()
     const wrangler = readFileSync(
       new URL('../wrangler.jsonc', import.meta.url),
+      'utf8',
+    )
+    const containers = readFileSync(
+      new URL('../wrangler.containers.jsonc', import.meta.url),
       'utf8',
     )
     const alchemy = readFileSync(
@@ -537,7 +549,26 @@ describe('scheduled', () => {
         .map((match) => match[1])
         .sort()
 
-    expect(crons(wrangler, /"crons":\s*\[([^\]]*)\]/)).toEqual(jobs)
-    expect(crons(alchemy, /crons:\s*\[([^\]]*)\]/)).toEqual(jobs)
+    // Local development keeps the shared crons and never drains the Brain.
+    expect(crons(wrangler, /"crons":\s*\[([^\]]*)\]/)).toEqual(sharedJobs)
+    const calendarJobs = [CALENDAR_SYNC_CRON, MEETING_ACCESS_EXPIRY_CRON].sort()
+    expect(crons(containers, /"crons":\s*\[([^\]]*)\]/)).toEqual(
+      expect.arrayContaining(calendarJobs),
+    )
+    expect(
+      crons(
+        alchemy,
+        /crons:\s*\[([\s\S]*?)\.\.\.\(deployTarget\.brainSyncCron/,
+      ),
+    ).toEqual(sharedJobs)
+    expect(
+      crons(alchemy, /calendarSyncEnabled\s*\?\s*\[([^\]]*)\]\s*:\s*\[\]/),
+    ).toEqual(calendarJobs)
+    expect(alchemy).toContain('deployTarget.brainSyncCron')
+    for (const target of Object.values(deploymentTargets)) {
+      if (target.brainSyncCron !== null) {
+        expect(brainSyncCrons).toContain(target.brainSyncCron)
+      }
+    }
   })
 })

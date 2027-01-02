@@ -4,9 +4,15 @@ import {
   ensureBrainRunHistory,
   loadBrainRunAuthority,
   type BrainRunOrigin,
+  isTransientBrainAuthorityFailure,
 } from './brain-run-authority'
 import { ensureIssueBrainAudience } from './issue-brain-audience'
-import { issueIdFromFacetName } from './issue-agent-context'
+import {
+  hiddenChildIssuesNote,
+  issueIdFromFacetName,
+  loadAssignableAgents,
+  loadContextChildIssues,
+} from './issue-agent-context'
 import type {
   ChatResponseResult,
   ToolCallContext,
@@ -16,12 +22,7 @@ import { hasToolCall, type ToolSet, type UIMessage } from 'ai'
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
 import { and, asc, desc, eq, inArray } from 'drizzle-orm'
 import { classifyConnectorError } from '@garden/core/connectors/errors'
-import {
-  runFailure,
-  runFailureEventPayloadSchema,
-  toPublicRunFailure,
-  type RunFailure,
-} from '@garden/core/runs/failure'
+import { runFailure, type RunFailure } from '@garden/core/runs/failure'
 import { createGardenLogger, errorFields } from '@garden/observability/logger'
 import {
   GARDEN_ANALYTICS_EVENTS,
@@ -40,10 +41,14 @@ import {
 import type { IssueStatus } from '@garden/core/types/issue'
 import type { IssueRunStatus } from '@garden/core/types/issue-run'
 import * as schema from '@garden/db/schema'
+import { failIssueRun } from '@garden/server/issues/run-service'
 import issueInteractionSkillMarkdown from './skills/issue-interaction/SKILL.md?raw'
 import { createAskQuestionTool } from './agent-tools/ask-question'
 import { createAttachSourceBindingTool } from './agent-tools/attach-source-binding'
-import { createCreateChildIssueTool } from './agent-tools/create-child-issue'
+import {
+  childIssueMayExist,
+  createCreateChildIssueTool,
+} from './agent-tools/create-child-issue'
 import { createCreateWorkProductTool } from './agent-tools/create-work-product'
 import {
   IssueRunToolError,
@@ -60,6 +65,7 @@ import { createReadAttachmentTool } from './agent-tools/read-attachment'
 import { createReadSourceTool } from './agent-tools/read-source'
 import { createReviseWorkProductTool } from './agent-tools/revise-work-product'
 import { createUpdateIssueStatusTool } from './agent-tools/update-issue-status'
+import { toolResultChars } from './tool-result-size'
 import {
   createUpdatePlanTool,
   readIssueRunPlan,
@@ -125,7 +131,7 @@ const ISSUE_RUN_TERMINAL_TOOL_STOP_CONDITIONS = [
   hasToolCall('create_work_product'),
   hasToolCall('revise_work_product'),
   hasToolCall('mark_blocked'),
-  hasToolCall('create_child_issue'),
+  childIssueMayExist,
 ]
 
 let cachedIssueInteractionSkillMarkdown: string | null = null
@@ -186,6 +192,8 @@ export class IssueRunSubAgent extends RunSubAgentBase<
   private currentRunState: IssueRunToolState | null = null
   private currentTriggerReason = ''
   private resolutionActions = new Set<IssueRunResolutionAction>()
+  /** Outlives a turn, because the resolution guard can start another one. */
+  private uncertainChildRunId: string | null = null
 
   private brainInjectionAllowed = false
 
@@ -227,7 +235,9 @@ export class IssueRunSubAgent extends RunSubAgentBase<
         )
         if (binding.isErr())
           throw this.runError({
-            code: 'runtime_failed',
+            code: isTransientBrainAuthorityFailure(binding.error)
+              ? 'database_failed'
+              : 'runtime_failed',
             message: binding.error.message,
           })
         const access = await this.ensureBrainGrantHistory({
@@ -241,7 +251,9 @@ export class IssueRunSubAgent extends RunSubAgentBase<
         })
         if (access.isErr())
           throw this.runError({
-            code: 'runtime_failed',
+            code: isTransientBrainAuthorityFailure(access.error)
+              ? 'database_failed'
+              : 'runtime_failed',
             message: access.error.message,
           })
       },
@@ -416,6 +428,12 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       catch: (cause) => cause,
     })
     if (grant.isErr()) {
+      // A failed query is retried by the Workflow step; a refusal is final.
+      if (
+        IssueRunSubAgentError.is(grant.error) &&
+        grant.error.code === 'database_failed'
+      )
+        throw grant.error
       console.info('agent_runtime.brain_summary_denied', {
         runId,
         reason: 'brain_summary_authority_unavailable',
@@ -473,9 +491,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       },
       catch: (cause) => this.dbError('read issue run summary', cause),
     })
-    if (result.isErr()) {
-      return { workspaceId: null, ownerUserId: null, summary: '' }
-    }
+    if (result.isErr()) throw result.error
     return result.value
   }
 
@@ -705,6 +721,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
         tool_call_id: ctx.toolCallId,
         ok,
         duration_ms: ctx.durationMs,
+        result_chars: ctx.success ? toolResultChars(ctx.output) : undefined,
         error: ctx.success
           ? stringValue(output?.error)
           : ctx.error instanceof Error
@@ -827,6 +844,12 @@ export class IssueRunSubAgent extends RunSubAgentBase<
           this.resolutionActions.add(action)
         }
       },
+      recordUncertainChild: () => {
+        this.uncertainChildRunId = this.currentRunState?.runId ?? null
+      },
+      hasUncertainChild: () =>
+        this.uncertainChildRunId !== null &&
+        this.uncertainChildRunId === this.currentRunState?.runId,
       mcp: {
         ensureConnections: async () => await this.ensureMcpConnectionsForTool(),
         listTools: (filter) => this.mcp.listTools(filter),
@@ -979,32 +1002,8 @@ export class IssueRunSubAgent extends RunSubAgentBase<
             .from(schema.issueSourceBinding)
             .where(eq(schema.issueSourceBinding.issueId, runRow.issue.id))
             .orderBy(desc(schema.issueSourceBinding.updatedAt)),
-          db
-            .select({
-              id: schema.issue.id,
-              number: schema.issue.number,
-              title: schema.issue.title,
-              status: schema.issue.status,
-              assigneeType: schema.issue.assigneeType,
-              assigneeId: schema.issue.assigneeId,
-            })
-            .from(schema.issue)
-            .where(eq(schema.issue.parentId, runRow.issue.id))
-            .orderBy(asc(schema.issue.number)),
-          db
-            .select({
-              id: schema.agent.id,
-              name: schema.agent.name,
-              roleTitle: schema.agent.roleTitle,
-            })
-            .from(schema.agent)
-            .where(
-              and(
-                eq(schema.agent.workspaceId, runRow.issue.workspaceId),
-                inArray(schema.agent.status, ['active', 'pending_approval']),
-              ),
-            )
-            .orderBy(asc(schema.agent.name)),
+          loadContextChildIssues(db, runRow.issue),
+          loadAssignableAgents(db, runRow.issue, runRow.agent.ownerUserId),
         ])
 
         const authorIds = [
@@ -1121,6 +1120,8 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       await ensureBrainRunHistory({
         identity: `${origin.runKind}:${origin.workspaceId}:${origin.agentId}:${origin.ownerUserId}`,
         permissions: authority.value.permissions,
+        // Issue runs read with the org audience, so their history has no Teams.
+        teamIds: [],
         exposeTool,
         marker: this.getConfig<{ brainGrantHistory?: unknown }>()
           ?.brainGrantHistory,
@@ -1204,14 +1205,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
     runs: Array<typeof schema.issueRun.$inferSelect>
     workProducts: Array<typeof schema.issueWorkProduct.$inferSelect>
     sourceBindings: Array<typeof schema.issueSourceBinding.$inferSelect>
-    childIssues: Array<{
-      id: string
-      number: number
-      title: string
-      status: string | null
-      assigneeType: string | null
-      assigneeId: string | null
-    }>
+    childIssues: Awaited<ReturnType<typeof loadContextChildIssues>>
     availableAgents: Array<{
       id: string
       name: string
@@ -1280,7 +1274,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       title_snapshot: binding.titleSnapshot ?? null,
     }))
 
-    const children = input.childIssues.map((child) => ({
+    const children = input.childIssues.visible.map((child) => ({
       id: child.id,
       identifier: issueIdentifier(child.number),
       title: child.title,
@@ -1290,6 +1284,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
     }))
 
     const availableAgents = input.availableAgents.map((agent) => ({
+      id: agent.id,
       name: agent.name,
       role: agent.roleTitle ?? 'Workspace agent',
     }))
@@ -1316,7 +1311,13 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       renderSection('Work products', renderJson(workProducts)),
       renderSection('Previous live plan', renderJson(previousPlan ?? [])),
       renderSection('Source bindings', renderJson(sourceBindings)),
-      renderSection('Child issues', renderJson(children)),
+      renderSection(
+        'Child issues',
+        [
+          renderJson(children),
+          hiddenChildIssuesNote(input.childIssues.hiddenCount),
+        ].join('\n\n'),
+      ),
       renderSection('Available agents', renderJson(availableAgents)),
     ].join('\n\n')
   }
@@ -1344,7 +1345,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
 
   protected async markRunStarted(
     loaded: LoadedTurnContext,
-  ): Promise<ResultValue<void, RunSubAgentError>> {
+  ): Promise<ResultValue<boolean, RunSubAgentError>> {
     const now = new Date()
     const result = await Result.tryPromise({
       try: async () =>
@@ -1363,7 +1364,19 @@ export class IssueRunSubAgent extends RunSubAgentBase<
               ),
             )
             .returning({ id: schema.issueRun.id })
-          if (!startedRun) return false
+          if (!startedRun) {
+            const [liveRun] = await tx
+              .select({ id: schema.issueRun.id })
+              .from(schema.issueRun)
+              .where(
+                and(
+                  eq(schema.issueRun.id, loaded.run.id),
+                  inArray(schema.issueRun.status, LIVE_RUN_STATUSES),
+                ),
+              )
+              .limit(1)
+            return liveRun ? ('already_live' as const) : ('not_live' as const)
+          }
 
           await tx
             .update(schema.issue)
@@ -1376,12 +1389,13 @@ export class IssueRunSubAgent extends RunSubAgentBase<
               updatedAt: now,
             })
             .where(eq(schema.issue.id, loaded.runState.issueId))
-          return true
+          return 'started' as const
         }),
       catch: (cause) => this.dbError('mark issue run started', cause),
     })
     if (result.isErr()) return Result.err(result.error)
-    if (!result.value) return Result.ok()
+    if (result.value !== 'started')
+      return Result.ok(result.value === 'already_live')
 
     const db = getIssueRunDb(this.env.HYPERDRIVE.connectionString)
     const eventResult = await appendIssueRunEvent({
@@ -1410,23 +1424,31 @@ export class IssueRunSubAgent extends RunSubAgentBase<
         started_at: (loaded.run.startedAt ?? now).toISOString(),
       },
     )
-    return Result.ok()
+    return Result.ok(true)
   }
 
   protected async markRunResumed(
     loaded: LoadedTurnContext,
-  ): Promise<ResultValue<void, RunSubAgentError>> {
+  ): Promise<ResultValue<boolean, RunSubAgentError>> {
     const now = new Date()
     const result = await Result.tryPromise({
       try: async () => {
-        await this.getDb()
+        const [resumedRun] = await this.getDb()
           .update(schema.issueRun)
           .set({ status: 'running', updatedAt: now })
-          .where(eq(schema.issueRun.id, loaded.run.id))
+          .where(
+            and(
+              eq(schema.issueRun.id, loaded.run.id),
+              inArray(schema.issueRun.status, LIVE_RUN_STATUSES),
+            ),
+          )
+          .returning({ id: schema.issueRun.id })
+        return Boolean(resumedRun)
       },
       catch: (cause) => this.dbError('mark issue run resumed', cause),
     })
     if (result.isErr()) return Result.err(result.error)
+    if (!result.value) return Result.ok(false)
 
     const db = getIssueRunDb(this.env.HYPERDRIVE.connectionString)
     const eventResult = await appendIssueRunEvent({
@@ -1447,7 +1469,7 @@ export class IssueRunSubAgent extends RunSubAgentBase<
       )
     }
 
-    return Result.ok()
+    return Result.ok(true)
   }
 
   private async enforceResolutionGuard(
@@ -1808,70 +1830,16 @@ export class IssueRunSubAgent extends RunSubAgentBase<
     if (runStateResult.isErr()) return Result.err(runStateResult.error)
 
     const run = runStateResult.value
-    const db = this.getDb()
-    const now = new Date()
-
-    const writeResult = await Result.tryPromise({
-      try: async () =>
-        await db.transaction(async (tx) => {
-          const [failedRun] = await tx
-            .update(schema.issueRun)
-            .set({
-              status: 'failed',
-              error: failure.cause,
-              resultJson: {
-                resolution: 'failed',
-                failure: toPublicRunFailure(failure),
-              },
-              finishedAt: now,
-              updatedAt: now,
-            })
-            .where(
-              and(
-                eq(schema.issueRun.id, runId),
-                inArray(schema.issueRun.status, LIVE_RUN_STATUSES),
-              ),
-            )
-            .returning({ id: schema.issueRun.id })
-          if (!failedRun) return false
-
-          await tx
-            .update(schema.issue)
-            .set({ activeRunId: null, updatedAt: now })
-            .where(
-              and(
-                eq(schema.issue.id, run.issueId),
-                eq(schema.issue.activeRunId, run.runId),
-              ),
-            )
-          return true
-        }),
-      catch: (cause) => this.dbError('force close failed issue run', cause),
-    })
-    if (writeResult.isErr()) return Result.err(writeResult.error)
-    if (!writeResult.value) return Result.ok()
-
-    const eventDb = getIssueRunDb(this.env.HYPERDRIVE.connectionString)
-    const eventResult = await appendIssueRunEvent({
-      db: eventDb,
-      run,
-      eventType: 'issue_run:failed',
-      stream: 'system',
-      level: 'error',
-      message: 'Run failed',
-      payload: runFailureEventPayloadSchema.parse({
-        failure: toPublicRunFailure(failure),
-      }),
-    })
-    if (eventResult.isErr()) {
+    const closed = await failIssueRun(this.env, { runId, failure })
+    if (closed.isErr())
       return Result.err(
         new IssueRunSubAgentError({
           code: 'database_failed',
-          message: eventResult.error.message,
-          cause: eventResult.error,
+          message: closed.error.message,
+          cause: closed.error,
         }),
       )
-    }
+    if (!closed.value.closed) return Result.ok()
 
     this.captureRunProduct(run, GARDEN_ANALYTICS_EVENTS.issueRunFailed, {
       cause: failure.cause,

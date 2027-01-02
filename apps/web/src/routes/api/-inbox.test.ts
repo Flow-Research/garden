@@ -59,6 +59,7 @@ describe('GET /api/inbox brain proposals', () => {
       id: proposalId,
       workspaceId,
       runId: 'run-1',
+      assignedReviewerId: ownerId,
       claimHash: 'hash-1',
       claim: 'Alice prefers short replies.',
       kind: 'preference',

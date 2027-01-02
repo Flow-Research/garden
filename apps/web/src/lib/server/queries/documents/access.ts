@@ -5,14 +5,15 @@ export type DocumentAccessRow = {
   filename: string
   fileType: string
   hostName: string | null
-  ownerUserId: string
   threadId: string | null
+  threadOwnerUserId: string
   workspaceId: string
 }
 
 /**
  * Document row joined to its chat thread agent host. Null when the document
- * id is missing or the thread/agent join fails.
+ * id is missing or the thread/agent join fails. Joins match workspace so a
+ * document recorded under another workspace never looks present.
  */
 export async function getDocumentAccessRow(
   db: Db,
@@ -23,16 +24,25 @@ export async function getDocumentAccessRow(
       filename: schema.document.filename,
       fileType: schema.document.fileType,
       hostName: schema.agent.hostName,
-      ownerUserId: schema.document.ownerUserId,
       threadId: schema.document.threadId,
+      threadOwnerUserId: schema.chatThread.ownerUserId,
       workspaceId: schema.document.workspaceId,
     })
     .from(schema.document)
     .innerJoin(
       schema.chatThread,
-      eq(schema.document.threadId, schema.chatThread.id),
+      and(
+        eq(schema.document.threadId, schema.chatThread.id),
+        eq(schema.document.workspaceId, schema.chatThread.workspaceId),
+      ),
     )
-    .innerJoin(schema.agent, eq(schema.chatThread.agentId, schema.agent.id))
+    .innerJoin(
+      schema.agent,
+      and(
+        eq(schema.chatThread.agentId, schema.agent.id),
+        eq(schema.chatThread.workspaceId, schema.agent.workspaceId),
+      ),
+    )
     .where(eq(schema.document.id, documentId))
     .limit(1)
   return row ?? null

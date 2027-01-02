@@ -533,6 +533,104 @@
       "when": 1796825527644,
       "tag": "0075_projects",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796967234235,
+      "tag": "0076_brain_sync_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1796967238750,
+      "tag": "0077_brain_sync_triggers",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1797225759025,
+      "tag": "0078_plain_storm",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1797257035847,
+      "tag": "0079_chat_message_ratings",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797496746296,
+      "tag": "0080_calendar_notes_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1797496983644,
+      "tag": "0081_meeting_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797496983645,
+      "tag": "0082_executor_risk_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797839913845,
+      "tag": "0083_curious_devos",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797841803139,
+      "tag": "0084_cynical_misty_knight",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1797843986169,
+      "tag": "0085_perpetual_unus",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1797956632986,
+      "tag": "0086_backfill_brain_proposal_reviewers",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1797962300393,
+      "tag": "0087_supersede_legacy_decisions",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1798113224344,
+      "tag": "0088_sad_tarot",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1798185505841,
+      "tag": "0089_chat_runtime_isolation",
+      "breakpoints": true
     }
   ]
 }

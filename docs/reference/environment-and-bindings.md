@@ -3,7 +3,7 @@ title: Environment variables and Worker bindings
 description: Every binding and environment variable the Garden web Worker uses, with its type, purpose, and where the code reads it.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-17
 ---
 
 The Garden web Worker is declared twice. `apps/web/wrangler.jsonc` configures local development. `alchemy.run.ts` provisions the deployed Worker for each target in `deploy-targets.mjs`. The runtime type for both is `AppEnv` in `apps/web/src/lib/server/env.ts`. Node tooling validates a subset through `parseServerEnv` and `getServerEnv` in `packages/env/src/index.ts`.
@@ -60,9 +60,10 @@ Deployed resource names come from `deploy-targets.mjs`. See [Deploy targets](./d
 | --------------- | ------------------------------------------ | ------------------------------------------------------------- |
 | `0 */12 * * *`  | `scheduledJobs` in `apps/web/src/server.ts` | Calls `reconcile(env)` to repair stale issue-run ledger state. |
 | `0 8 * * *`     | `scheduledJobs` in `apps/web/src/server.ts` | Calls `runModelHealthCheck(env)`. See [Model health check](../concepts/features/model-health-check.md). |
-| `0 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Starts Calendar sync for members with a connected account, then expires Meeting access that Calendar no longer confirms. See [Google Calendar meeting source](../concepts/features/meeting-source.md). |
+| `*/5 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Starts [Calendar sync](../concepts/features/meeting-source.md) for connected members. At minute 00 UTC it also retries failed calendars. Notes refresh picks up overdue hourly and daily checks after a busy run. |
+| `0 * * * *` | `scheduledJobs` in `apps/web/src/server.ts` | Checks expired Meeting access in an independent hourly invocation. |
 
-The base schedules in `apps/web/wrangler.jsonc` and `alchemy.run.ts` match `scheduledJobs`, as checked by `apps/web/src/server.test.ts`. Alchemy omits the Calendar schedule and `CALENDAR_SYNC_WORKFLOW` on preview because preview shares staging's Postgres but has its own Executor credentials. A Cron pattern with no job logs `scheduled.unknown_cron` and runs nothing.
+The base schedules in `apps/web/wrangler.jsonc` and `alchemy.run.ts` match `scheduledJobs`, as checked by `apps/web/src/server.test.ts`. Alchemy omits both Calendar schedules and `CALENDAR_SYNC_WORKFLOW` on preview because preview shares staging's Postgres but has its own Executor credentials. A Cron pattern with no job logs `scheduled.unknown_cron` and runs nothing.
 
 ## Runtime variables and secrets
 
@@ -95,7 +96,7 @@ The Required column means the Worker fails to deploy or validate without the val
 | `SLACK_CLIENT_ID`             | Var    | No                   | Slack OAuth client id.                                              | `packages/connectors/src/oauth.ts`                       |
 | `SLACK_CLIENT_SECRET`         | Secret | No                   | Slack OAuth client secret.                                          | `packages/connectors/src/oauth.ts`                       |
 | `DISCORD_CLIENT_ID`           | Var    | No                   | Discord install client id.                                          | `apps/web/src/lib/server/discord-install.ts`             |
-| `DISCORD_CLIENT_SECRET`       | Secret | No                   | Discord client secret.                                              | `apps/web/src/lib/server/env.ts`                         |
+| `DISCORD_CLIENT_SECRET`       | Secret | No                   | Discord client secret.                                              | `apps/web/src/lib/server/discord-install.ts`             |
 | `DISCORD_BOT_TOKEN`           | Secret | No                   | Discord bot token for connector calls.                              | `packages/connectors/src/discord/services.ts`            |
 | `DISCORD_PUBLIC_KEY`          | Var    | No                   | Discord interaction signature key.                                  | `apps/web/src/lib/server/env.ts`                         |
 | `DISCORD_BOT_PERMISSIONS`     | Var    | No                   | Permission integer for the Discord install link.                    | `apps/web/src/lib/server/discord-install.ts`             |
@@ -109,7 +110,11 @@ The Required column means the Worker fails to deploy or validate without the val
 | `VITE_PUBLIC_POSTHOG_PROJECT_TOKEN` | Var | Yes in deployed Workers | PostHog project token for browser and Worker events.          | `packages/observability/src/analytics/client.ts`         |
 | `VITE_PUBLIC_POSTHOG_HOST`    | Var    | Yes in deployed Workers | PostHog host.                                                    | `packages/observability/src/analytics/client.ts`         |
 
-"Pair, optional" means `optionalCredentialPairIsConfigured` in `deploy-env.mjs` requires both values or neither. "No" GitHub and Slack values are bound only when the deploy environment sets them. `alchemy.run.ts` does not bind the `DISCORD_*` values.
+"Pair, optional" means `optionalCredentialPairIsConfigured` in `deploy-env.mjs` requires both values or neither. "No" GitHub, Slack, and Discord values are bound only when the deploy environment sets them.
+
+Of the Discord settings, only `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` are forwarded to the Worker as env bindings. `DISCORD_BOT_PERMISSIONS` and `DISCORD_PUBLIC_KEY` are still excluded — setting them in the deploy environment has no effect on the Worker.
+
+Discord installation requires `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` from the same Discord application; the deploy rejects a partial or blank set (including whitespace-only values), and an entirely empty set binds none of them. Omitting the values does not revoke a Worker secret Cloudflare already holds: omitted Worker secrets are preserved by a deployment, so `DISCORD_CLIENT_SECRET` and `DISCORD_BOT_TOKEN` stay on the Worker until deleted in the Cloudflare dashboard, and the retained bot token still authorizes Discord tool calls in agent runs. That application must register `<origin>/api/discord/setup` as an OAuth2 redirect URI. For `garden-dev` the redirect URI is `https://garden-dev.flow-research.workers.dev/api/discord/setup`.
 
 ## GitHub App URLs per environment
 

@@ -22,6 +22,7 @@ const PERMISSION_CHECKS = [
   'updateIssueSubscription(',
   'requireTeamManage(',
   'requireTeamOwnerTransfer(',
+  'requireMeetingApproval(',
 ]
 
 const MEMBER_LEVEL_ROUTES: Record<string, string> = {
@@ -60,6 +61,8 @@ const MEMBER_LEVEL_ROUTES: Record<string, string> = {
   'chat/threads/$id/documents.ts': 'chat threads are private to their owner',
   'chat/threads/$id/primary-issue.ts':
     'chat threads are private to their owner',
+  'chat/threads/$id/ratings.ts':
+    'getThreadAccess limits ratings to the chat owner with workspace access',
   'debug-stream.ts': "refreshes debug data for the caller's own session",
   'executor/preview.ts': 'read-only preview of a catalog integration',
   'executor/decide/diagnose.ts':
@@ -80,6 +83,8 @@ const MEMBER_LEVEL_ROUTES: Record<string, string> = {
     'members update and delete their own Gmail drafts',
   'brain/proposals/$id/resolve.ts':
     'workspace members approve or reject shared brain proposals',
+  'brain/proposals/$id/edit.ts':
+    'the assigned reviewer edits only their own pending brain proposal',
 }
 
 function routeFiles(dir: string): string[] {

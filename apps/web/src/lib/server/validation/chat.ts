@@ -11,7 +11,6 @@ export { parseJsonBody, parseSearchParams }
 
 export const createChatThreadBodySchema = z
   .object({
-    id: uuidSchema.optional(),
     title: z.string().trim().optional(),
     agent_id: uuidSchema.optional(),
     exclude_thread_ids: z.array(uuidSchema).optional(),
@@ -32,6 +31,17 @@ export const updateChatThreadBodySchema = z
     (value) => Object.keys(value).length > 0,
     'No valid chat thread changes submitted',
   )
+
+export const chatMessageRatingBodySchema = z
+  .object({
+    messageId: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((id) => !id.includes('\u0000'), 'Message ID cannot contain NUL'),
+    rating: z.enum(['up', 'down']).nullable(),
+  })
+  .strict()
 
 export const toolApprovalBodySchema = z
   .object({

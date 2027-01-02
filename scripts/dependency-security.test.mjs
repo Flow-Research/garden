@@ -6,6 +6,39 @@ import { fromJSON, toJSON, toJSONAsync, createPlugin } from 'seroval'
 const require = createRequire(import.meta.url)
 const proxyaddr = require('proxy-addr')
 const { quote } = require('shell-quote')
+const protobuf = createRequire(require.resolve('onnx-proto'))('protobufjs')
+
+test('the ONNX Protobuf runtime refuses reads beyond a nested message boundary', () => {
+  const Outer = protobuf
+    .parse(
+      'syntax="proto3"; message Outer { Inner inner=1; } message Inner { string text=1; }',
+    )
+    .root.lookupType('Outer')
+  const valid = Outer.encode({ inner: { text: 'abc' } }).finish()
+  assert.equal(Outer.decode(valid).inner.text, 'abc')
+  assert.throws(
+    () => Outer.decode([0x0a, 0x02, 0x0a, 0x03, 0x61, 0x62, 0x63]),
+    RangeError,
+  )
+})
+
+test('the ONNX Protobuf runtime bounds recursive Any conversion', () => {
+  const Any = protobuf.Root.fromJSON(
+    protobuf.common['google/protobuf/any.proto'],
+  ).lookupType('google.protobuf.Any')
+  let reads = 0
+  const recursive = {
+    get '@type'() {
+      // Stop a vulnerable runtime before it exhausts the JavaScript stack.
+      assert.ok(++reads <= 10, 'Any wrapper exceeded bounded probe')
+      return 'type.googleapis.com/google.protobuf.Any'
+    },
+  }
+  assert.throws(
+    () => Any.fromObject(recursive, protobuf.util.recursionLimit),
+    /max depth exceeded/,
+  )
+})
 
 test('ONNX model schemas round-trip through their installed Protobuf runtime', () => {
   const transformersRequire = createRequire(
@@ -121,4 +154,79 @@ test('Shell quoting rejects a line terminator after a comment without running a 
     )
   }
   assert.equal(quote(['echo', 'two words']), "echo 'two words'")
+})
+
+test('Hono refuses a Lambda Host header that rewrites the request path', async () => {
+  const mcpRequire = createRequire(
+    import.meta.resolve('@modelcontextprotocol/sdk/server/mcp.js'),
+  )
+  const { Hono } = mcpRequire('hono')
+  const { handle } = mcpRequire('hono/aws-lambda')
+  const app = new Hono()
+  app.get('/public', (context) => context.text('public'))
+  app.get('/admin', (context) => context.text('admin'))
+  const request = (host) =>
+    handle(app)({
+      httpMethod: 'GET',
+      path: '/public',
+      headers: { host },
+      body: null,
+      isBase64Encoded: false,
+      requestContext: { elb: { targetGroupArn: 'arn:test' } },
+    })
+  const valid = await request('garden.example')
+  assert.equal(valid.statusCode, 200)
+  assert.equal(valid.body, 'public')
+  assert.equal((await request('x/admin#')).statusCode, 400)
+})
+
+test('es-toolkit templates refuse code in compile options', () => {
+  const { template } = createRequire(import.meta.resolve('mermaid'))(
+    'es-toolkit/compat',
+  )
+  assert.equal(
+    template('Hello <%= name %>')({ name: 'Garden' }),
+    'Hello Garden',
+  )
+  const probe = 'gardenTemplateProbe'
+  const assignment = `globalThis.${probe} = true`
+  const injected = `a = (${assignment})`
+  assert.throws(() => template('ok', { variable: injected }), /`variable`/)
+  assert.throws(
+    () => template('ok', { imports: { [injected]: 1 } }),
+    /`imports`/,
+  )
+  // U+2028 ends a JavaScript line comment, so it can end the sourceURL line.
+  template('ok', { sourceURL: `x\u2028${assignment}` })
+  assert.equal(globalThis[probe], undefined)
+})
+
+test('Resend sends explicit HTML and text without the optional React renderer', async (t) => {
+  const webRequire = createRequire(
+    new URL('../apps/web/package.json', import.meta.url),
+  )
+  const { Resend } = webRequire('resend')
+  assert.throws(
+    () =>
+      createRequire(webRequire.resolve('resend')).resolve(
+        '@react-email/render',
+      ),
+    { code: 'MODULE_NOT_FOUND' },
+  )
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ id: 'email_1' }),
+  )
+  const message = {
+    from: 'garden@example.com',
+    to: 'person@example.com',
+    subject: 'Subject',
+    html: '<p>Hello</p>',
+    text: 'Hello',
+  }
+  const response = await new Resend('re_test').emails.send(message)
+  assert.deepEqual(response.data, { id: 'email_1' })
+  assert.equal(fetchMock.mock.callCount(), 1)
+  const body = JSON.parse(fetchMock.mock.calls[0].arguments[1].body)
+  assert.equal(body.html, message.html)
+  assert.equal(body.text, message.text)
 })

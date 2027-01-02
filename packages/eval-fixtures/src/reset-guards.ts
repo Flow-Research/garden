@@ -1,6 +1,7 @@
 import { Result } from 'better-result'
 import { helixUrlRefusal } from '../../../deploy-targets.mjs'
 import { checkEvalDatabaseUrl, EvalTargetRefused } from './database-identity.ts'
+import { describeResetError } from './reset-error.ts'
 import { evalDatabaseIdentity, evalTarget } from './eval-target.ts'
 
 export const EVAL_HELIX_MARKER = {
@@ -46,25 +47,55 @@ export function checkResetTarget(
     ] as const
 
     yield* Result.await(
-      Result.tryPromise({
-        try: () => readers.checkWorkspaces(databaseUrl),
-        catch: () =>
-          new EvalTargetRefused({
-            check: 'database_reachable',
-            message: 'Could not read the eval database.',
-          }),
-      }).then((result) => result.andThen((verdict) => verdict)),
+      Result.tryPromise(
+        {
+          try: () => readers.checkWorkspaces(databaseUrl),
+          catch: describeResetError,
+        },
+        {
+          retry: {
+            times: 2,
+            delayMs: 500,
+            backoff: 'constant',
+            shouldRetry: (error) => error.retryable,
+          },
+        },
+      ).then((result) =>
+        result
+          .mapError(
+            ({ reason }) =>
+              new EvalTargetRefused({
+                check: 'database_reachable',
+                message: 'Could not read the eval database: ' + reason + '.',
+              }),
+          )
+          .andThen((verdict) => verdict),
+      ),
     )
 
     const markers = yield* Result.await(
-      Result.tryPromise({
-        try: () => readers.readHelixMarkers(helixUrl),
-        catch: () =>
-          new EvalTargetRefused({
-            check: 'helix_reachable',
-            message: 'Could not read the eval Helix marker.',
-          }),
-      }),
+      Result.tryPromise(
+        {
+          try: () => readers.readHelixMarkers(helixUrl),
+          catch: describeResetError,
+        },
+        {
+          retry: {
+            times: 2,
+            delayMs: 500,
+            backoff: 'constant',
+            shouldRetry: (error) => error.retryable,
+          },
+        },
+      ).then((result) =>
+        result.mapError(
+          ({ reason }) =>
+            new EvalTargetRefused({
+              check: 'helix_reachable',
+              message: 'Could not read the eval Helix marker: ' + reason + '.',
+            }),
+        ),
+      ),
     )
     yield* checkHelixMarker(markers)
 

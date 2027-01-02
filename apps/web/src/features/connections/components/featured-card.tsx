@@ -12,6 +12,8 @@ export function FeaturedCard({
   busy,
   onInspect,
   onManage,
+  onConnectDrive,
+  connectingDrive = false,
 }: {
   entry: ProviderCardEntry
   integration: ExecutorIntegrationItem | null
@@ -19,6 +21,8 @@ export function FeaturedCard({
   busy: boolean
   onInspect: () => void
   onManage: () => void
+  onConnectDrive?: () => void
+  connectingDrive?: boolean
 }) {
   const cardRef = useRef<HTMLLIElement>(null)
   useEffect(() => {
@@ -87,6 +91,16 @@ export function FeaturedCard({
           </span>
         ) : null}
       </div>
+      {onConnectDrive ? (
+        <Button
+          variant="link"
+          className="mt-2 h-auto justify-start whitespace-normal p-0 text-left text-xs"
+          disabled={connectingDrive}
+          onClick={onConnectDrive}
+        >
+          Connect Google Drive to bring in meeting notes
+        </Button>
+      ) : null}
     </li>
   )
 }

@@ -8,8 +8,12 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import {
-  inboxKeys,
   inboxListOptions,
+  meetingApprovalOptions,
+  meetingApprovalSummariesOptions,
+  decisionProposalSummariesOptions,
+  needsYouCountsOptions,
+  refreshInboxAndCount,
   groupInboxItems,
   type InboxThread,
 } from '@/lib/inbox/queries'
@@ -17,7 +21,6 @@ import { gmailListOptions } from '@/lib/gmail/queries'
 import type {
   GmailDraftSummary,
   GmailEmailSummary,
-  GmailView,
 } from '@/lib/api/gmail-contract'
 import { useMarkInboxRead, useArchiveInbox } from '@/lib/inbox/mutations'
 import { api } from '@/lib/api'
@@ -35,11 +38,23 @@ import { Button } from '@garden/ui/components/ui/button'
 import { useIsMobile } from '@garden/ui/hooks/use-mobile'
 import { InboxListItemV2 } from './inbox-list-item'
 import { typeLabels } from './inbox-detail-label'
+import { InboxListHeaderV2 } from './inbox-headers/inbox-header-v2'
 import {
-  InboxListHeaderV2,
-  type InboxFilter,
-} from './inbox-headers/inbox-header-v2'
+  needsYouCount,
+  needsYouSections,
+  NEEDS_YOU_GROUPS,
+  NEEDS_YOU_GROUP_LABELS,
+  placeOfThread,
+  updateThreads,
+} from '@/lib/inbox/sections'
+import {
+  readInboxView,
+  writeInboxView,
+  type InboxTab,
+  type InboxView,
+} from '../inbox-view'
 import { InboxFooter } from './inbox-footer'
+import { InboxComposeDialog } from './inbox-compose-dialog'
 import { GmailDetail, GmailErrorState, GmailListItem } from './gmail-views'
 import { InboxNotificationDetailV2 } from './inbox-details/inbox-notification-detail'
 
@@ -279,24 +294,21 @@ function InboxEmptyState({
   )
 }
 
-const INBOX_FILTER_PARAMS: Record<InboxFilter, string | null> = {
-  All: null,
-  Unread: 'unread',
-  'In draft': 'drafts',
-  Sent: 'sent',
-}
-
-function inboxFilterFromParam(param: string | null): InboxFilter {
-  const match = (Object.keys(INBOX_FILTER_PARAMS) as InboxFilter[]).find(
-    (filter) => INBOX_FILTER_PARAMS[filter] === param,
+function ListSection({
+  label,
+  children,
+}: {
+  label: string
+  children: React.ReactNode
+}) {
+  return (
+    <section aria-label={label}>
+      <h3 className="px-3 pt-3 pb-1.5 text-xs font-semibold text-muted-foreground">
+        {label}
+      </h3>
+      <div className="divide-y divide-border border-t">{children}</div>
+    </section>
   )
-  return match ?? 'All'
-}
-
-function gmailViewForMode(mode: InboxFilter): GmailView | null {
-  if (mode === 'In draft') return 'drafts'
-  if (mode === 'Sent') return 'sent'
-  return null
 }
 
 function focusForInboxItem(item: InboxItem): string | null {
@@ -339,9 +351,8 @@ export function InboxPage() {
   const { searchParams, replace, push, back } = useNavigation()
   const { openIssue } = useSurfaceNavigation()
   const selectedKey = searchParams.get('item') ?? ''
-  // The filter lives in the URL (?filter=), so it can be linked and survives
-  // a reload; it used to reset to All.
-  const mode = inboxFilterFromParam(searchParams.get('filter'))
+  // The tab lives in the URL, so it can be linked and survives a reload.
+  const urlView = readInboxView(searchParams)
   const isMobile = useIsMobile()
   // On mobile, opening an item pushes a history entry, so Back returns to
   // the list instead of leaving the inbox.
@@ -358,25 +369,15 @@ export function InboxPage() {
   // Bumped on every view switch. A page that comes back for an older request
   // is dropped; it used to be appended to whichever view was showing by then.
   const loadMoreRequestRef = useRef(0)
-  const unreadsOnly = mode === 'Unread'
-  const gmailView = gmailViewForMode(mode)
 
   const setSelectedKey = useCallback(
-    (
-      key: string,
-      item?: InboxItem | null,
-      options?: { filter?: InboxFilter },
-    ) => {
+    (key: string, item?: InboxItem | null, options?: { view?: InboxView }) => {
       if (typeof window === 'undefined') return
       const url = new URL(window.location.href)
       if (key) url.searchParams.set('item', key)
       else url.searchParams.delete('item')
 
-      if (options?.filter !== undefined) {
-        const param = INBOX_FILTER_PARAMS[options.filter]
-        if (param) url.searchParams.set('filter', param)
-        else url.searchParams.delete('filter')
-      }
+      if (options?.view) writeInboxView(url, options.view)
 
       if (item?.issue_id) url.searchParams.set('issue', item.issue_id)
       else url.searchParams.delete('issue')
@@ -395,19 +396,67 @@ export function InboxPage() {
   const wsId = useWorkspaceId()
   const inboxQuery = useQuery(inboxListOptions(wsId))
   const queryItems = inboxQuery.data ?? NO_INBOX_ITEMS
-  const gmailQuery = useQuery(gmailListOptions(wsId, gmailView))
   const allThreads = useMemo(() => groupInboxItems(queryItems), [queryItems])
+  // An `?item=` link opens the tab that holds the item.
+  const linkedThread = selectedKey
+    ? (allThreads.find((thread) => thread.id === selectedKey) ??
+      allThreads.find((thread) =>
+        thread.items.some((item) => item.id === selectedKey),
+      ))
+    : undefined
+  const tab: InboxTab = linkedThread
+    ? placeOfThread(linkedThread) === 'updates'
+      ? 'updates'
+      : 'needs'
+    : urlView.tab
+  const view: InboxView = { ...urlView, tab }
+  const gmailView = tab === 'email' ? view.mail : null
+  const gmailQuery = useQuery(gmailListOptions(wsId, gmailView))
+  const summariesQuery = useQuery(
+    meetingApprovalSummariesOptions(
+      wsId,
+      queryItems.some((item) => item.type === 'meeting_approval'),
+    ),
+  )
+  const meetingSummaries = useMemo(
+    () =>
+      new Map(
+        (summariesQuery.data ?? []).map((summary) => [summary.id, summary]),
+      ),
+    [summariesQuery.data],
+  )
+  const decisionsQuery = useQuery(
+    decisionProposalSummariesOptions(
+      wsId,
+      queryItems.some(
+        (item) =>
+          item.type === 'brain_proposal' &&
+          item.details?.proposal_type === 'decision',
+      ),
+    ),
+  )
+  const decisionSummaries = useMemo(
+    () =>
+      new Map(
+        (decisionsQuery.data ?? []).map((summary) => [summary.id, summary]),
+      ),
+    [decisionsQuery.data],
+  )
 
   const { getActorName } = useActorName()
 
+  const query = search.trim().toLowerCase()
   const items = useMemo(() => {
-    const query = search.trim().toLowerCase()
     return allThreads.filter((thread) => {
-      if (unreadsOnly && thread.read) return false
+      if (view.unreadOnly && thread.read) return false
       if (!query) return true
       const haystack = thread.items
         .flatMap((item) => [
           item.title,
+          meetingSummaries.get(item.details?.approval_id ?? '')?.title ?? '',
+          decisionSummaries.get(item.details?.proposal_id ?? '')?.claim ?? '',
+          decisionSummaries.get(item.details?.proposal_id ?? '')
+            ?.meetingTitle ?? '',
           item.body ?? '',
           typeLabels[item.type] ?? '',
           getActorName(
@@ -419,7 +468,52 @@ export function InboxPage() {
         .toLowerCase()
       return haystack.includes(query)
     })
-  }, [allThreads, search, unreadsOnly, getActorName])
+  }, [
+    allThreads,
+    query,
+    view.unreadOnly,
+    getActorName,
+    meetingSummaries,
+    decisionSummaries,
+  ])
+  const sections = useMemo(() => needsYouSections(items), [items])
+  const updates = useMemo(() => updateThreads(items), [items])
+  // Counts come from the server so they cover the whole Inbox; the loaded
+  // list is only a fallback until they arrive.
+  const countsQuery = useQuery(needsYouCountsOptions(wsId))
+  const needsYou = countsQuery.data?.total ?? needsYouCount(allThreads)
+  // A group is truncated when the server counts more than the list loaded,
+  // whatever the Unread only toggle hides. A group with no loaded rows still
+  // shows, so waiting work past the list's limit never reads as none.
+  const loadedByGroup = useMemo(
+    () =>
+      new Map(
+        needsYouSections(allThreads).map((section) => [
+          section.group,
+          section.threads.length,
+        ]),
+      ),
+    [allThreads],
+  )
+  // The server places a thread by all its items, the list only by the ones it
+  // loaded, so one thread can count in different groups. A group with no
+  // loaded rows shows only when whole threads are missing from the list.
+  const unloadedWaiting = needsYou - needsYouCount(allThreads)
+  const needsYouGroups = NEEDS_YOU_GROUPS.map((group) => {
+    const loaded = loadedByGroup.get(group) ?? 0
+    return {
+      group,
+      label: NEEDS_YOU_GROUP_LABELS[group],
+      threads:
+        sections.find((section) => section.group === group)?.threads ?? [],
+      loaded,
+      total: Math.max(countsQuery.data?.groups[group] ?? 0, loaded),
+    }
+  }).filter(
+    (group) =>
+      group.threads.length > 0 ||
+      (!view.unreadOnly && unloadedWaiting > 0 && group.total > group.loaded),
+  )
 
   const isDesktop = useIsDesktop()
 
@@ -433,7 +527,6 @@ export function InboxPage() {
     ) ??
     null
   const selected = selectedThread?.summary ?? null
-  const unreadCount = allThreads.filter((thread) => !thread.read).length
 
   const gmailItems = useMemo(() => {
     const seen = new Set<string>()
@@ -463,12 +556,14 @@ export function InboxPage() {
       : null
   const hasSelection = selected !== null || selectedGmail !== null
 
-  const handleModeChange = (next: InboxFilter) => {
-    loadMoreRequestRef.current += 1
-    setMoreItems([])
-    setMoreCursor(null)
-    setLoadingMore(false)
-    setSelectedKey('', null, { filter: next })
+  const handleViewChange = (next: InboxView) => {
+    if (next.tab === 'email' || view.tab === 'email') {
+      loadMoreRequestRef.current += 1
+      setMoreItems([])
+      setMoreCursor(null)
+      setLoadingMore(false)
+    }
+    setSelectedKey('', null, { view: next })
   }
 
   const handleLoadMore = () => {
@@ -502,12 +597,19 @@ export function InboxPage() {
     if (!open) setEditingDraftId(null)
   }
 
-  const footer = (
-    <InboxFooter
-      composeOpen={composeOpen}
-      onComposeOpenChange={handleComposeOpenChange}
+  // Starting an email belongs to the Email tab. The composer stays mounted so
+  // a draft survives a tab switch.
+  const footer =
+    gmailView !== null ? (
+      <div className="bg-background/30 px-3 py-2">
+        <InboxFooter onNewEmail={() => openComposer(null)} />
+      </div>
+    ) : null
+  const composer = (
+    <InboxComposeDialog
+      open={composeOpen}
+      onOpenChange={handleComposeOpenChange}
       draftId={editingDraftId}
-      onNewEmail={() => openComposer(null)}
     />
   )
 
@@ -518,10 +620,7 @@ export function InboxPage() {
     mutationFn: ({ issueId, content }: { issueId: string; content: string }) =>
       api.createComment(issueId, content),
     onSuccess: (_comment, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: inboxKeys.list(wsId),
-        exact: true,
-      })
+      void refreshInboxAndCount(queryClient, wsId)
       queryClient.invalidateQueries({
         queryKey: issueKeys.detail(wsId, variables.issueId),
         exact: true,
@@ -584,15 +683,18 @@ export function InboxPage() {
 
   const listHeader = (
     <InboxListHeaderV2
-      unreadCount={unreadCount}
       search={search}
       onSearchChange={setSearch}
-      activeFilter={mode}
-      onFilterChange={handleModeChange}
-      onPrefetchFilter={(filter) => {
-        const view = gmailViewForMode(filter)
-        if (view) void queryClient.prefetchQuery(gmailListOptions(wsId, view))
-      }}
+      view={view}
+      needsYouCount={needsYou}
+      onTabChange={(next) => handleViewChange({ ...view, tab: next })}
+      onUnreadOnlyChange={(unreadOnly) =>
+        handleViewChange({ ...view, unreadOnly })
+      }
+      onMailChange={(mail) => handleViewChange({ ...view, mail })}
+      onPrefetchMail={(mail) =>
+        void queryClient.prefetchQuery(gmailListOptions(wsId, mail))
+      }
     />
   )
 
@@ -607,9 +709,9 @@ export function InboxPage() {
     />
   ) : gmailItems.length === 0 ? (
     <InboxEmptyState
-      title={mode === 'In draft' ? 'No drafts' : 'No sent messages'}
+      title={view.mail === 'drafts' ? 'No drafts' : 'No sent messages'}
       body={
-        mode === 'In draft'
+        view.mail === 'drafts'
           ? 'Drafts you save from the composer will appear here.'
           : 'Messages you send will appear here.'
       }
@@ -621,7 +723,7 @@ export function InboxPage() {
           <GmailListItem
             key={item.id}
             item={item}
-            badge={mode === 'In draft' ? 'Draft' : undefined}
+            badge={view.mail === 'drafts' ? 'Draft' : undefined}
             isSelected={item.id === selectedKey}
             onClick={() => setSelectedKey(item.id)}
           />
@@ -643,6 +745,32 @@ export function InboxPage() {
     </>
   )
 
+  const renderRow = (thread: InboxThread) => (
+    <InboxListItemV2
+      key={thread.id}
+      item={thread.summary}
+      eventCount={thread.items.length}
+      meetingSummary={meetingSummaries.get(
+        thread.summary.details?.approval_id ?? '',
+      )}
+      decisionSummary={decisionSummaries.get(
+        thread.summary.details?.proposal_id ?? '',
+      )}
+      isSelected={thread.id === selectedThread?.id}
+      onPreload={() => {
+        const item = thread.summary
+        const approvalId = item.details?.approval_id
+        if (item.type === 'meeting_approval' && approvalId) {
+          void queryClient.prefetchQuery(
+            meetingApprovalOptions(item, approvalId),
+          )
+        }
+      }}
+      onClick={() => handleSelect(thread)}
+      onArchive={() => handleArchive(thread)}
+    />
+  )
+
   const listBody =
     gmailView !== null ? (
       gmailListBody
@@ -657,35 +785,69 @@ export function InboxPage() {
         onRetry={() => void inboxQuery.refetch()}
         retrying={inboxQuery.isFetching}
       />
-    ) : items.length === 0 ? (
-      allThreads.length === 0 ? (
-        <InboxEmptyState
-          title="No messages"
-          body="You don't have any messages in your inbox"
-        />
-      ) : (
+    ) : query ? (
+      // Search looks across Needs you and Updates, so a match is never
+      // hidden behind the other tab.
+      sections.length === 0 && updates.length === 0 ? (
         <InboxEmptyState
           title="Nothing matches"
-          body={
-            unreadsOnly
-              ? 'No unread notifications. Toggle Unreads off to see everything.'
-              : 'No notifications match that search. Try a different query.'
-          }
+          body="No notifications match that search. Try a different query."
         />
+      ) : (
+        <>
+          {sections.length > 0 && (
+            <ListSection label="Needs you">
+              {sections.flatMap((section) => section.threads).map(renderRow)}
+            </ListSection>
+          )}
+          {updates.length > 0 && (
+            <ListSection label="Updates">{updates.map(renderRow)}</ListSection>
+          )}
+        </>
       )
-    ) : (
-      <div className="divide-y divide-border">
-        {items.map((thread) => (
-          <InboxListItemV2
-            key={thread.id}
-            item={thread.summary}
-            eventCount={thread.items.length}
-            isSelected={thread.id === selectedThread?.id}
-            onClick={() => handleSelect(thread)}
-            onArchive={() => handleArchive(thread)}
+    ) : tab === 'needs' ? (
+      needsYouGroups.length === 0 ? (
+        view.unreadOnly && needsYou > 0 ? (
+          <InboxEmptyState
+            title="Nothing unread"
+            body="Everything waiting for you has been read. Turn off Unread only to see it."
           />
-        ))}
-      </div>
+        ) : (
+          <InboxEmptyState
+            title="Nothing needs you right now"
+            body="New questions, approvals and decisions will show up here."
+          />
+        )
+      ) : (
+        needsYouGroups.map((section) => (
+          <ListSection
+            key={section.group}
+            label={`${section.label} · ${section.total}`}
+          >
+            {section.threads.map(renderRow)}
+            {section.total > section.loaded && (
+              <p className="px-3 py-2 text-xs text-muted-foreground">
+                {view.unreadOnly
+                  ? 'More waiting items are older than what the Inbox has loaded.'
+                  : section.loaded === 0
+                    ? `${section.total} waiting, older than what the Inbox has loaded.`
+                    : `Showing the ${section.loaded} newest of ${section.total}.`}
+              </p>
+            )}
+          </ListSection>
+        ))
+      )
+    ) : updates.length === 0 ? (
+      <InboxEmptyState
+        title={view.unreadOnly ? 'Nothing unread' : 'No updates'}
+        body={
+          view.unreadOnly
+            ? 'Turn off Unread only to see every update.'
+            : 'Comments, mentions and run results will show up here.'
+        }
+      />
+    ) : (
+      <div className="divide-y divide-border">{updates.map(renderRow)}</div>
     )
 
   const detailContent =
@@ -721,8 +883,8 @@ export function InboxPage() {
     ) : (
       <div className="flex min-h-[calc(100dvh-120px)] w-full items-center justify-center">
         <InboxEmptyState
-          title="No messages"
-          body="Once any new message is sent it'll be documented"
+          title="Nothing open"
+          body="Pick something from the list to see it here"
           icon={
             <div className="bg-muted size-20 flex items-center justify-center rounded-full text-muted-foreground shrink-0">
               <MailOpen strokeWidth={0.5} size={35} />
@@ -752,12 +914,14 @@ export function InboxPage() {
           </Button>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto">{detailContent}</div>
+        {composer}
       </div>
     ) : (
       <div className="flex flex-1 flex-col min-h-0">
         {listHeader}
         <div className="flex-1 min-h-0 overflow-y-auto">{listBody}</div>
-        <div className="bg-background/30 px-3 py-2">{footer}</div>
+        {footer}
+        {composer}
       </div>
     )
   }
@@ -770,7 +934,8 @@ export function InboxPage() {
         <div className="flex min-w-0 flex-1 flex-col">
           {listHeader}
           <div className="flex-1 min-h-0 overflow-y-auto">{listBody}</div>
-          <div className="bg-background/30 px-3 py-2">{footer}</div>
+          {footer}
+          {composer}
         </div>
 
         {/* Sheet, not a hand-built overlay: it traps focus, closes on
@@ -819,7 +984,8 @@ export function InboxPage() {
         <div className="flex h-full w-full flex-col">
           {listHeader}
           <div className="flex-1 min-h-0 overflow-y-auto">{listBody}</div>
-          <div className="bg-background/30 px-3 py-2">{footer}</div>
+          {footer}
+          {composer}
         </div>
       </div>
       <div className="flex flex-1 min-w-0 min-h-0 flex-col">

@@ -1,4 +1,7 @@
-import { hasToolCall, type UIMessage } from 'ai'
+import { type StopCondition, type ToolSet, type UIMessage } from 'ai'
+import { and, eq } from 'drizzle-orm'
+import type { Db } from '@garden/db/runtime'
+import * as schema from '@garden/db/schema'
 import { z } from 'zod'
 import {
   decideGeneratedFiles,
@@ -11,15 +14,27 @@ export const DECIDE_ANALYZE_TOOL_KEY = `${EXECUTOR_TOOL_KEY_PREFIX}decide_analyz
 
 export const DECIDE_ANALYSIS_RESULT_KIND = 'decide_analysis_result'
 
+/** The result of a Decide call that accepted a run, not a refused one. */
+export const decideAnalysisStartedOutputSchema = z.object({
+  isError: z.literal(false).optional(),
+  structuredContent: z.object({ run_id: z.string().min(1) }),
+})
+
 /**
- * Ends the turn in the step that started a Decide run. Before, the turn kept
- * going after the start, so the model slept, started a second paid run, and
- * redid the analysis in the sandbox. The answer now arrives in a later
- * delivery turn.
+ * Ends the turn in the step where Decide accepted a run, because the answer
+ * arrives in a later delivery turn. A refused start does not count: no run is
+ * waiting, so the model keeps the turn to explain the refusal.
  */
-export const stopAfterDecideAnalysisStarts = hasToolCall(
-  DECIDE_ANALYZE_TOOL_KEY,
-)
+export const stopAfterDecideAnalysisStarts: StopCondition<ToolSet> = ({
+  steps,
+}) =>
+  steps.some((step) =>
+    step.toolResults.some(
+      (result) =>
+        result.toolName === DECIDE_ANALYZE_TOOL_KEY &&
+        decideAnalysisStartedOutputSchema.safeParse(result.output).success,
+    ),
+  )
 
 /**
  * The tools a chat turn may call. Before, a delivery turn only lost the
@@ -129,4 +144,42 @@ export function decideAnalysisDeliveryMessage(
     },
     parts: [{ type: 'text', text }],
   }
+}
+
+/**
+ * Loads one Decide run with the chat that owns it now. A Workflow's payload
+ * keeps the chat ID from when the run started, and migration 0089 gave some
+ * chats a new ID, so the run row decides where the answer goes. The chat must
+ * still have the run's owner and agent.
+ */
+export async function loadDecideAnalysisDelivery(
+  db: Db,
+  input: { runId: string; attempt: number },
+) {
+  const [run] = await db
+    .select({
+      runId: schema.decideAnalysisRun.id,
+      attempt: schema.decideAnalysisRun.attempt,
+      status: schema.decideAnalysisRun.status,
+      resultJson: schema.decideAnalysisRun.resultJson,
+      errorJson: schema.decideAnalysisRun.errorJson,
+      runtimeKey: schema.chatThread.runtimeKey,
+    })
+    .from(schema.decideAnalysisRun)
+    .innerJoin(
+      schema.chatThread,
+      and(
+        eq(schema.chatThread.id, schema.decideAnalysisRun.threadId),
+        eq(schema.chatThread.ownerUserId, schema.decideAnalysisRun.ownerUserId),
+        eq(schema.chatThread.agentId, schema.decideAnalysisRun.agentId),
+      ),
+    )
+    .where(
+      and(
+        eq(schema.decideAnalysisRun.id, input.runId),
+        eq(schema.decideAnalysisRun.attempt, input.attempt),
+      ),
+    )
+    .limit(1)
+  return run ?? null
 }

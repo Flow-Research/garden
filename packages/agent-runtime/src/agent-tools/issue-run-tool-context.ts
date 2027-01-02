@@ -76,6 +76,9 @@ export type IssueRunToolContext = {
   storageSql: SqlStorage
   getRunState: () => IssueRunToolState | null
   recordResolution: (action: IssueRunResolutionAction) => void
+  /** Marks this run as having a child issue that may or may not be saved. */
+  recordUncertainChild: () => void
+  hasUncertainChild: () => boolean
   captureAnalytics: (
     event: GardenAnalyticsEventName,
     properties: Record<string, unknown>,

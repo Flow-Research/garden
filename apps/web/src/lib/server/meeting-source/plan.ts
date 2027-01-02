@@ -1,6 +1,6 @@
 import { MAX_MEMBERS_SCOPE_USER_IDS } from '@garden/brain/domain/scope'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
-import { isGeminiNotesTitle } from '../google-drive-reader'
+import { isGeminiDriveNotesTitle } from '../google-drive-reader'
 
 type WorkspaceMember = { readonly id: string; readonly name: string }
 type CalendarPerson = NonNullable<GoogleCalendarEvent['attendees']>[number]
@@ -13,7 +13,9 @@ type MeetingDetails = {
   readonly externalNames: readonly string[]
   readonly externalCount: number
   readonly hasGeminiNotes: boolean
+  readonly notesFileIds: readonly string[]
   readonly isOrganizer: boolean
+  readonly organizerUserId: string | null
   readonly guestsHidden: boolean
   readonly attendeesIncomplete: boolean
   readonly body: string
@@ -47,13 +49,51 @@ export type MeetingPlan =
 
 const googleDocMimeType = 'application/vnd.google-apps.document'
 
-// A body holds one line per field, so titles and names must not add lines.
-const cleanText = (value: string | undefined) =>
-  (value ?? '')
-    .replace(
-      /(?:"[^"\r\n]+"|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+)@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*/gu,
-      '',
+const isGeminiCalendarAttachmentTitle = (title: string) =>
+  title === 'Notes by Gemini' || isGeminiDriveNotesTitle(title)
+
+const hasMeetTnfmCalendarParam = (fileUrl: string | undefined) => {
+  const query = fileUrl?.split('?')[1]?.split('#', 1)[0] ?? ''
+  return new URLSearchParams(query).get('usp') === 'meet_tnfm_calendar'
+}
+
+export const calendarNotesAttachmentNearMissMetrics = (
+  event: GoogleCalendarEvent,
+) => {
+  const nearMisses = (event.attachments ?? []).filter((attachment) => {
+    const title = attachment.title ?? ''
+    return (
+      attachment.mimeType === googleDocMimeType &&
+      title.toLowerCase().includes('gemini') &&
+      !isGeminiCalendarAttachmentTitle(title)
     )
+  })
+  const withMeetTnfmCalendarParam = nearMisses.filter(({ fileUrl }) =>
+    hasMeetTnfmCalendarParam(fileUrl),
+  ).length
+  return {
+    nearMissCount: nearMisses.length,
+    withMeetTnfmCalendarParamCount: withMeetTnfmCalendarParam,
+    anyWithMeetTnfmCalendarParam: withMeetTnfmCalendarParam > 0,
+  }
+}
+
+// Matches a whole local-part run, with or without a domain, so a long token is
+// scanned once instead of once per suffix; runs without a domain are kept. A
+// domain is a host name or an IPv4 or IPv6 address literal, and a quoted local
+// part may hold backslash-escaped characters (RFC 5321 4.1.2, 4.1.3).
+const emailOrLocalRun =
+  /"(?:[^"\\\r\n]|\\.)+"@(?:\[(?:IPv6:)?[\dA-Fa-f.:]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(@(?:\[(?:IPv6:)?[\dA-Fa-f.:]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*))?/gu
+
+/** Removes invite email syntax without changing whitespace in notes. */
+export const removeEmails = (value: string) =>
+  value.replace(emailOrLocalRun, (match, domain?: string) =>
+    match.startsWith('"') || domain !== undefined ? '' : match,
+  )
+
+// A Meeting body holds one line per field, so titles and names must not add lines.
+const cleanText = (value: string | undefined) =>
+  removeEmails(value ?? '')
     .replace(/\s+/g, ' ')
     .trim()
 
@@ -113,10 +153,11 @@ export function planMeeting(
   let selfDeclined = false
   const organizerEmail = event.organizer?.email?.toLowerCase()
   const ownsOrganizerCopy = event.organizer?.self === true
-  const isOrganizer =
-    ownsOrganizerCopy &&
-    organizerEmail !== undefined &&
-    membersByEmail.get(organizerEmail)?.id === syncingUserId
+  const organizerUserId =
+    organizerEmail === undefined
+      ? null
+      : (membersByEmail.get(organizerEmail)?.id ?? null)
+  const isOrganizer = ownsOrganizerCopy && organizerUserId === syncingUserId
   const guestsHidden = event.guestsCanSeeOtherGuests === false
   const attendeesIncomplete =
     event.attendeesOmitted === true || (guestsHidden && !ownsOrganizerCopy)
@@ -172,12 +213,18 @@ export function planMeeting(
   ]
   const externalNames = externalGuests.filter(Boolean).sort()
   const externalCount = externalGuests.length - externalNames.length
-  const hasGeminiNotes =
-    event.attachments?.some(
+  const notesAttachments =
+    event.attachments?.filter(
       (attachment) =>
         attachment.mimeType === googleDocMimeType &&
-        isGeminiNotesTitle(attachment.title ?? ''),
-    ) ?? false
+        isGeminiCalendarAttachmentTitle(attachment.title ?? ''),
+    ) ?? []
+  const hasGeminiNotes = notesAttachments.length > 0
+  const notesFileIds = [
+    ...new Set(
+      notesAttachments.flatMap(({ fileId }) => (fileId ? [fileId] : [])),
+    ),
+  ]
   const title = cleanText(event.summary)
   const attendees = [
     ...[...memberNames.values()].map(cleanText).filter(Boolean).sort(),
@@ -195,7 +242,9 @@ export function planMeeting(
     externalNames,
     externalCount,
     hasGeminiNotes,
+    notesFileIds,
     isOrganizer,
+    organizerUserId,
     guestsHidden,
     attendeesIncomplete,
     body:
@@ -218,4 +267,32 @@ export function planMeeting(
     return { kind: 'skip', reason: 'solo_without_notes', reconcile: meeting }
   }
   return { kind: 'meeting', ...meeting }
+}
+
+const ATTENDEES_PREFIX = 'Attendees: '
+const EXTERNAL_COUNT = /^\+ (\d+) external guests?$/
+
+/**
+ * Reads back the attendee line `planMeeting` writes into a Meeting body.
+ * Returns null when the body has none, which `planMeeting` does when the guest
+ * list is incomplete or hidden, so callers never guess a number.
+ */
+export function meetingPeople(
+  body: string | undefined,
+): { count: number; names: string[] } | null {
+  const line = body
+    ?.split('\n')
+    .find((value) => value.startsWith(ATTENDEES_PREFIX))
+  if (line === undefined) return null
+  const names: string[] = []
+  let count = 0
+  for (const entry of line.slice(ATTENDEES_PREFIX.length).split(', ')) {
+    const external = EXTERNAL_COUNT.exec(entry)
+    if (external) count += Number(external[1])
+    else if (entry) {
+      names.push(entry.replace(/ \(external\)$/, ''))
+      count += 1
+    }
+  }
+  return { count, names }
 }

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { GoogleCalendarEvent } from '../google-calendar-reader'
-import { planMeeting } from './plan'
+import {
+  calendarNotesAttachmentNearMissMetrics,
+  planMeeting,
+  removeEmails,
+  meetingPeople,
+} from './plan'
 
 const ada = { id: 'ada', name: 'Ada' }
 const tunde = { id: 'tunde', name: 'Tunde' }
@@ -70,7 +75,11 @@ describe('planMeeting', () => {
       key: 'gcal:calendar-uid@google.com',
       memberUserIds: [ada.id, tunde.id],
     })
-    expect(organizerCopy).toMatchObject({ isOrganizer: true })
+    expect(organizerCopy).toMatchObject({
+      isOrganizer: true,
+      organizerUserId: ada.id,
+    })
+    expect(guestCopy).toMatchObject({ organizerUserId: ada.id })
     expect(guestCopy).toEqual({ ...organizerCopy, isOrganizer: false })
   })
 
@@ -275,6 +284,7 @@ describe('planMeeting', () => {
     expect(planMeeting(event, ada.id, members)).toMatchObject({
       kind: 'meeting',
       memberUserIds: [tunde.id],
+      organizerUserId: null,
       externalCount: 1,
     })
     expect(
@@ -343,7 +353,7 @@ describe('planMeeting', () => {
     })
   })
 
-  it('requires a Gemini notes title suffix and Google Docs MIME type for a solo event', () => {
+  it('accepts Calendar attachment forms and Google Docs MIME type for a solo event', () => {
     const event = { ...baseEvent, attendees: undefined }
     const withAttachment = (title: string, mimeType = documentMimeType) =>
       planMeeting(
@@ -355,6 +365,12 @@ describe('planMeeting', () => {
         members,
       )
 
+    expect(withAttachment('Notes by Gemini')).toMatchObject({
+      kind: 'meeting',
+      hasGeminiNotes: true,
+      notesFileIds: ['note-document'],
+    })
+
     for (const title of [
       'Weekly Garden Onboarding Session - 2026/12/07 10:58 WAT - Notes by Gemini',
       'Product & Engineering Sync (Garden, Workstream, Research Platform) - 2026/12/03 17:00 WAT - Notes by Gemini',
@@ -364,6 +380,7 @@ describe('planMeeting', () => {
         kind: 'meeting',
         memberUserIds: [ada.id],
         hasGeminiNotes: true,
+        notesFileIds: ['note-document'],
       })
     }
 
@@ -377,9 +394,103 @@ describe('planMeeting', () => {
         reason: 'solo_without_notes',
       })
     }
+    expect(withAttachment('Notes by Gemini', 'text/plain')).toMatchObject({
+      kind: 'skip',
+      reason: 'solo_without_notes',
+    })
+  })
+
+  it('returns only count and boolean fields for attachment near misses', () => {
+    const metrics = calendarNotesAttachmentNearMissMetrics({
+      ...baseEvent,
+      attachments: [
+        {
+          title: 'Draft Gemini notes',
+          mimeType: documentMimeType,
+          fileUrl: 'https://calendar.example/event?x=1&usp=meet_tnfm_calendar',
+        },
+        {
+          title: 'Project Gemini Archive',
+          mimeType: documentMimeType,
+          fileUrl: 'https://calendar.example/event?x=1',
+        },
+        {
+          title: 'Agenda Gemini',
+          mimeType: 'application/pdf',
+          fileUrl: 'https://calendar.example/event?usp=meet_tnfm_calendar',
+        },
+      ],
+    })
+
+    expect(metrics).toEqual({
+      nearMissCount: 2,
+      withMeetTnfmCalendarParamCount: 1,
+      anyWithMeetTnfmCalendarParam: true,
+    })
     expect(
-      withAttachment('Planning - Notes by Gemini', 'text/plain'),
-    ).toMatchObject({ kind: 'skip', reason: 'solo_without_notes' })
+      Object.values(metrics).every(
+        (value) => typeof value === 'number' || typeof value === 'boolean',
+      ),
+    ).toBe(true)
+  })
+
+  it('returns only matching attachment IDs, skipping missing IDs without changing qualification', () => {
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          attendees: undefined,
+          attachments: [
+            { title: 'Planning - Notes by Gemini', mimeType: documentMimeType },
+          ],
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({ kind: 'meeting', hasGeminiNotes: true, notesFileIds: [] })
+
+    expect(
+      planMeeting(
+        {
+          ...baseEvent,
+          attachments: [
+            {
+              fileId: 'first',
+              title: 'Planning - Notes by Gemini',
+              mimeType: documentMimeType,
+            },
+            {
+              fileId: 'first',
+              title: 'Planning - Notes by Gemini',
+              mimeType: documentMimeType,
+            },
+            {
+              fileId: 'second',
+              title: 'Followup - Notes by Gemini',
+              mimeType: documentMimeType,
+            },
+            {
+              fileId: 'prefix',
+              title: 'Notes by Gemini - Planning',
+              mimeType: documentMimeType,
+            },
+            { fileId: 'agenda', title: 'Agenda', mimeType: documentMimeType },
+            {
+              fileId: 'pdf',
+              title: 'Planning - Notes by Gemini',
+              mimeType: 'application/pdf',
+            },
+            {
+              fileId: '',
+              title: 'Planning - Notes by Gemini',
+              mimeType: documentMimeType,
+            },
+          ],
+        },
+        ada.id,
+        members,
+      ),
+    ).toMatchObject({ kind: 'meeting', notesFileIds: ['first', 'second'] })
   })
 
   it('keeps an invite with external guests visible to the member only', () => {
@@ -492,4 +603,74 @@ describe('planMeeting', () => {
       })
     },
   )
+})
+
+describe('removeEmails', () => {
+  it('removes plain and quoted addresses and keeps line breaks', () => {
+    expect(
+      removeEmails(
+        'Ada <ada@example.test>\n"Tunde Bello"@example.test said hi\nx.y+z@a-b.c.d.',
+      ),
+    ).toBe('Ada <>\n said hi\n.')
+  })
+
+  it('removes an address inside a quoted phrase that is not an address', () => {
+    expect(removeEmails('"write to ada@example.test" today')).toBe(
+      '"write to " today',
+    )
+  })
+
+  it('removes addresses with IPv4 and IPv6 literal domains', () => {
+    expect(
+      removeEmails(
+        'Ada <ada@[192.0.2.1]>\n"Tunde Bello"@[IPv6:2001:db8::1] said hi\n',
+      ),
+    ).toBe('Ada <>\n said hi\n')
+  })
+
+  it.each([
+    String.raw`"a\"b"@example.com`,
+    String.raw`"a\\b"@example.com`,
+    String.raw`"a\"b"@[192.0.2.1]`,
+    String.raw`"a\\b\"c"@[IPv6:2001:db8::1]`,
+  ])(
+    'removes the whole address with escaped quoted local part %s',
+    (address) => {
+      expect(removeEmails(address)).toBe('')
+      expect(removeEmails(`x ${address} y\nnext ${address}\r\nend`)).toBe(
+        'x  y\nnext \r\nend',
+      )
+    },
+  )
+
+  it('keeps a long token without an address in linear time', () => {
+    const token = 'a'.repeat(1_000_000)
+    expect(removeEmails(`${token}\n${token}@`)).toBe(`${token}\n${token}@`)
+    const open = 'a@[a'.repeat(250_000)
+    expect(removeEmails(open)).toBe(open)
+    const escaped = String.raw`"a\"`.repeat(250_000)
+    expect(removeEmails(escaped)).toBe(escaped)
+  })
+})
+
+describe('meetingPeople', () => {
+  it('counts members, named guests and unnamed guests', () => {
+    expect(
+      meetingPeople(
+        'Roadmap\nTime: x\nAttendees: Ada, Tunde, Jane Doe (external), + 2 external guests',
+      ),
+    ).toEqual({ count: 5, names: ['Ada', 'Tunde', 'Jane Doe'] })
+  })
+
+  it('counts a one-to-one meeting', () => {
+    expect(meetingPeople('Check-in\nTime: x\nAttendees: Ada, Tobi')).toEqual({
+      count: 2,
+      names: ['Ada', 'Tobi'],
+    })
+  })
+
+  it('gives no number when the guest list is incomplete', () => {
+    expect(meetingPeople('Partner call\nTime: x')).toBeNull()
+    expect(meetingPeople(undefined)).toBeNull()
+  })
 })

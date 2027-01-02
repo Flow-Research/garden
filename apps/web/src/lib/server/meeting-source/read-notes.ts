@@ -13,6 +13,7 @@ type MeetingNotesInput = {
   readonly workspaceId: string
   readonly memberIds: readonly string[]
   readonly fileId: string
+  readonly organizerEmail: string
   readonly lastModifiedTime?: string | null
 }
 
@@ -26,7 +27,13 @@ const sanitizeStorageFailure = (error: GoogleDriveReadError | StorageFailure) =>
 /** Reads Gemini notes using only the caller's ordered list of eligible members. */
 export const readMeetingNotes = Effect.fn('MeetingSource.readNotes')(function* (
   env: ExecutorRuntimeEnv,
-  { workspaceId, memberIds, fileId, lastModifiedTime }: MeetingNotesInput,
+  {
+    workspaceId,
+    memberIds,
+    fileId,
+    organizerEmail,
+    lastModifiedTime,
+  }: MeetingNotesInput,
 ) {
   let failure: GoogleDriveReadError | undefined
   for (const memberId of memberIds) {
@@ -34,7 +41,11 @@ export const readMeetingNotes = Effect.fn('MeetingSource.readNotes')(function* (
       env,
       { tenant: workspaceId, subject: memberId },
       (executor) =>
-        readGoogleDriveNotes(executor, { fileId, lastModifiedTime }),
+        readGoogleDriveNotes(executor, {
+          fileId,
+          organizerEmail,
+          lastModifiedTime,
+        }),
     ).pipe(Effect.mapError(sanitizeStorageFailure), Effect.result)
 
     if (Result.isFailure(result)) {

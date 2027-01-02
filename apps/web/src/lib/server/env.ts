@@ -34,6 +34,7 @@ export type AppEnv = AgentModelEnv & {
   AgentDO: RequiredEnvBinding<'AgentDO'>
   AUTOMATION_TRIGGER: RequiredEnvBinding<'AUTOMATION_TRIGGER'>
   WORKSPACE_REALTIME: RequiredEnvBinding<'WORKSPACE_REALTIME'>
+  BRAIN_SYNC_TICKER: RequiredEnvBinding<'BRAIN_SYNC_TICKER'>
   Sandbox: RequiredEnvBinding<'Sandbox'>
   RUN_WORKFLOW: RequiredEnvBinding<'RUN_WORKFLOW'>
   /** Absent on preview, where Calendar sync is off. */
@@ -66,6 +67,8 @@ export type AppEnv = AgentModelEnv & {
   EXA_API_KEY?: string
   HELIX_URL?: string
   HELIX_API_KEY?: string
+  /** Deploy target key from deploy-targets.mjs; unset in local development. */
+  DEPLOY_TARGET?: 'staging' | 'dev' | 'preview' | 'eval'
 }
 
 // The custom Worker entry receives the authoritative Cloudflare bindings as the

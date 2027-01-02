@@ -1,5 +1,6 @@
 import { Result } from 'better-result'
 import { z } from 'zod'
+import { isEvalWorkspaceSlug } from '../../../../deploy-targets.mjs'
 import { issueRunStatusSchema } from '../index.ts'
 import { GardenEvalError } from './errors.ts'
 
@@ -31,6 +32,7 @@ const runResponseSchema = z.object({
   run: z.object({
     id: z.string().uuid(),
     issue_id: z.string().uuid(),
+    agent_id: z.string().uuid(),
     workspace_id: z.string().uuid(),
     status: issueRunStatusSchema,
     usage: runUsageResponseSchema.nullable(),
@@ -81,9 +83,11 @@ type GardenApiConfig = {
   baseUrl: string
   sessionCookie: string
   fetch?: typeof fetch
+  signal?: AbortSignal
 }
 
 type JsonRequest<TSchema extends z.ZodType> = {
+  signal?: AbortSignal
   operation:
     | 'create_issue'
     | 'start_issue_run'
@@ -117,7 +121,7 @@ async function requestJson<TSchema extends z.ZodType>(
 ): Promise<Result<z.output<TSchema>, GardenEvalError>> {
   return Result.gen(async function* () {
     const remainingMs = input.deadlineAt - Date.now()
-    if (remainingMs <= 0) {
+    if (remainingMs <= 0 || input.signal?.aborted) {
       return Result.err(
         new GardenEvalError({
           stage: input.stage,
@@ -131,7 +135,12 @@ async function requestJson<TSchema extends z.ZodType>(
       )
     }
 
-    const signal = AbortSignal.timeout(remainingMs)
+    const timeout = AbortSignal.timeout(remainingMs)
+    const signal = input.signal
+      ? AbortSignal.any([input.signal, timeout])
+      : timeout
+    // Only errors after dispatch can leave a workflow whose start is uncertain.
+    const mayHaveStarted = input.operation === 'start_issue_run'
     const response = yield* Result.await(
       Result.tryPromise({
         try: () =>
@@ -143,17 +152,15 @@ async function requestJson<TSchema extends z.ZodType>(
         catch: (cause) =>
           new GardenEvalError({
             stage: input.stage,
-            code:
-              signal.aborted ||
-              (cause instanceof Error && cause.name === 'TimeoutError')
-                ? 'deadline_reached'
-                : 'network_error',
+            // A transport can time out by itself long before the deadline.
+            code: signal.aborted ? 'deadline_reached' : 'network_error',
             message: `Garden API request failed during ${input.operation}.`,
             invalidReason: input.invalidReason,
             issueId: input.issueId,
             threadId: input.threadId,
             runId: input.runId,
             cause,
+            cleanupUnconfirmed: mayHaveStarted,
           }),
       }),
     )
@@ -168,6 +175,7 @@ async function requestJson<TSchema extends z.ZodType>(
           issueId: input.issueId,
           threadId: input.threadId,
           runId: input.runId,
+          cleanupUnconfirmed: mayHaveStarted && response.status >= 500,
         }),
       )
     }
@@ -178,13 +186,17 @@ async function requestJson<TSchema extends z.ZodType>(
         catch: (cause) =>
           new GardenEvalError({
             stage: input.stage,
-            code: 'invalid_json',
-            message: `Garden API returned invalid JSON during ${input.operation}.`,
+            // The deadline can also end a reply whose body is still arriving.
+            code: signal.aborted ? 'deadline_reached' : 'invalid_json',
+            message: signal.aborted
+              ? `Garden API request failed during ${input.operation}.`
+              : `Garden API returned invalid JSON during ${input.operation}.`,
             invalidReason: input.invalidReason,
             issueId: input.issueId,
             threadId: input.threadId,
             runId: input.runId,
             cause,
+            cleanupUnconfirmed: mayHaveStarted,
           }),
       }),
     )
@@ -199,6 +211,7 @@ async function requestJson<TSchema extends z.ZodType>(
           issueId: input.issueId,
           threadId: input.threadId,
           runId: input.runId,
+          cleanupUnconfirmed: mayHaveStarted,
         }),
       )
     }
@@ -214,7 +227,15 @@ async function requestJson<TSchema extends z.ZodType>(
  */
 export function createGardenApiClient(config: GardenApiConfig) {
   const baseUrl = new URL(config.baseUrl)
-  const fetcher = config.fetch ?? fetch
+  const transport = config.fetch ?? fetch
+  const fetcher: typeof fetch = (input, init) =>
+    transport(input, {
+      ...init,
+      signal:
+        config.signal && init?.signal
+          ? AbortSignal.any([config.signal, init.signal])
+          : (config.signal ?? init?.signal),
+    })
 
   return {
     /** Confirms the configured workspace and agent before a trial writes data. */
@@ -239,7 +260,7 @@ export function createGardenApiClient(config: GardenApiConfig) {
           ),
         )
         const workspace = workspaces.find((row) => row.id === input.workspaceId)
-        if (!workspace || !/^garden-eval(?:-|$)/i.test(workspace.slug)) {
+        if (!workspace || !isEvalWorkspaceSlug(workspace.slug)) {
           return Result.err(
             new GardenEvalError({
               stage: 'fixture_setup',
@@ -341,6 +362,7 @@ export function createGardenApiClient(config: GardenApiConfig) {
       return requestJson(
         {
           operation: 'start_issue_run',
+          signal: config.signal,
           stage: 'garden_execution',
           invalidReason: 'garden_execution_failed',
           issueId: input.issueId,
@@ -391,7 +413,6 @@ export function createGardenApiClient(config: GardenApiConfig) {
      * `POST /api/chat/threads` and `toChatThread`.
      */
     createChatThread(input: {
-      threadId: string
       workspaceId: string
       agentId: string
       title: string
@@ -404,7 +425,6 @@ export function createGardenApiClient(config: GardenApiConfig) {
           operation: 'create_chat_thread',
           stage: 'fixture_setup',
           invalidReason: 'fixture_setup_failed',
-          threadId: input.threadId,
           url: new URL(
             `/api/chat/threads?workspace_id=${encodeURIComponent(input.workspaceId)}`,
             baseUrl,
@@ -418,7 +438,6 @@ export function createGardenApiClient(config: GardenApiConfig) {
               cookie: config.sessionCookie,
             },
             body: JSON.stringify({
-              id: input.threadId,
               title: input.title,
               agent_id: input.agentId,
             }),

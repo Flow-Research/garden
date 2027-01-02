@@ -36,6 +36,13 @@ export interface DeploymentTarget {
   readonly environment: 'production' | 'development'
   readonly bindConfiguredBetterAuthUrl: boolean
   readonly emptyBucketsOnDestroy: boolean
+  /** Brain sync drain cron, or null for no drain cron on this target. */
+  readonly brainSyncCron: string | null
+  /**
+   * Seconds the Brain sync ticker waits between drains, or null for no
+   * ticker. A target with a ticker needs a cron to arm it.
+   */
+  readonly brainSyncTickSeconds: number | null
   readonly helixUrlEnv?: string
   readonly helixApiKeyEnv?: string
   readonly helixHostSha256?: string
@@ -47,6 +54,9 @@ export interface DeploymentTarget {
 export const deploymentTargets: Readonly<
   Record<'staging' | 'dev' | 'preview' | 'eval', DeploymentTarget>
 >
+
+/** Every distinct non-null `brainSyncCron`. */
+export const brainSyncCrons: readonly string[]
 
 export function deploymentTargetFromEnv(value?: string): DeploymentTarget
 
@@ -61,3 +71,7 @@ export function helixEnvForTarget(
   target: DeploymentTarget,
   env?: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv
+
+export const EVAL_WORKSPACE_SLUG: string
+export const EVAL_WORKSPACE_SLUG_PREFIX: string
+export function isEvalWorkspaceSlug(slug: string): boolean

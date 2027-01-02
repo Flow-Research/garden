@@ -19,3 +19,5 @@ export * from './github.js'
 export * from './discord.js'
 
 export * from './calendar.js'
+export * from './brain-sync.js'
+export * from './brain-publish.js'

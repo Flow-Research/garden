@@ -17,6 +17,15 @@ Garden deploys with Alchemy. `alchemy.run.ts` declares the resources. `deploy-ta
 | `preview` | Manual only | `garden-preview`    | `preview`     | `garden-preview` | `garden-preview-tail`  | `development` | No              |
 | `eval`    | Manual only (GitHub Actions) | `garden-eval` | `eval` | `garden-eval` | `garden-eval-tail` | `development` | Yes |
 
+Each target also sets `brainSyncCron`, the Brain sync drain schedule ([Brain sync](../concepts/features/brain-sync.md)). The field is required; `null` means no drain cron. `scripts/verify-deploy-config.mjs` enforces it. The Worker receives the target key as `DEPLOY_TARGET`.
+
+| Target    | `brainSyncCron`  |
+| --------- | ---------------- |
+| `staging` | `* * * * *`      |
+| `dev`     | `*/30 * * * *`   |
+| `preview` | `null`           |
+| `eval`    | `null`           |
+
 The `staging` target keeps the `garden-production` stack and `production` stage so that Alchemy keeps ownership of the existing resources.
 
 ## Resources per target

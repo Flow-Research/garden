@@ -81,9 +81,9 @@ describe('list screens on a failed load', () => {
       .mockResolvedValueOnce({ automations: [] })
     renderScreen(<AutomationsPage />)
 
-    expect(screen.queryByText('No automations yet')).toBeNull()
-    await expectLoadErrorThenRetry('Could not load automations.')
-    expect(screen.getByText('No automations yet')).toBeInTheDocument()
+    expect(screen.queryByText('No workflows yet')).toBeNull()
+    await expectLoadErrorThenRetry('Could not load workflows.')
+    expect(screen.getByText('No workflows yet')).toBeInTheDocument()
   })
 
   it('members', async () => {
@@ -115,14 +115,14 @@ describe('detail pages on a failed load', () => {
     api.getAutomation.mockRejectedValueOnce(serverError())
     const view = renderScreen(<AutomationDetailPage automationId="auto-1" />)
     expect(
-      await screen.findByText('Could not load this automation.'),
+      await screen.findByText('Could not load this workflow.'),
     ).toBeInTheDocument()
-    expect(screen.queryByText('Automation not found')).toBeNull()
+    expect(screen.queryByText('Workflow not found')).toBeNull()
     view.unmount()
 
     api.getAutomation.mockRejectedValueOnce(notFound())
     renderScreen(<AutomationDetailPage automationId="auto-1" />)
-    expect(await screen.findByText('Automation not found')).toBeInTheDocument()
+    expect(await screen.findByText('Workflow not found')).toBeInTheDocument()
   })
 
   it('agent: retry on a server error, "not found" only for a 404', async () => {

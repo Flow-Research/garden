@@ -307,6 +307,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         owner,
         'new-run',
         new Date(),
+        cursor.runId,
       )
       expect(claimedCursor).toMatchObject({ ...cursor, runId: 'new-run' })
       await expect(
@@ -335,7 +336,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           {
             ...brain,
             addItem,
-            readMeetingByCanonicalKey: (...args) =>
+            readNoteByCanonicalKey: (...args) =>
               Effect.promise(() =>
                 beginCalendarSync(
                   db,
@@ -345,7 +346,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
                   'new-run',
                 ),
               ).pipe(
-                Effect.andThen(() => brain.readMeetingByCanonicalKey(...args)),
+                Effect.andThen(() => brain.readNoteByCanonicalKey(...args)),
               ),
           },
           { ...cursor, runId: 'new-run' },
@@ -484,6 +485,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         await expect(links()).resolves.toHaveLength(1)
         for (const member of audience) {
           await expect(read(meetingId, member.id)).resolves.toMatchObject({
+            attendeeUserIds: audience.map(({ id }) => id).sort(),
             scope: membersScope(audience.map(({ id }) => id)),
             origin: { actor: { _tag: 'Human', userId: ada.id } },
           })
@@ -548,6 +550,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         await write(ada.id, changed)
 
         await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
+          attendeeUserIds: [ada.id],
           scope: membersScope([ada.id]),
         })
         await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
@@ -602,6 +605,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await write(ada.id, original)
       await expect(read(itemId, tunde.id)).resolves.toBeNull()
       await expect(read(itemId, third.id)).resolves.toMatchObject({
+        attendeeUserIds: [ada.id, third.id].sort(),
         scope: membersScope([ada.id, third.id]),
       })
       await expect(attendeeKeys(itemId)).resolves.toEqual(
@@ -643,6 +647,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         [],
       )
       await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
+        attendeeUserIds: [ada.id],
         scope: membersScope([ada.id]),
       })
       await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual([
@@ -674,6 +679,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
       await write(ada.id, before)
       await expect(read(link.meetingItemId, tunde.id)).resolves.toMatchObject({
+        attendeeUserIds: [ada.id, tunde.id].sort(),
         scope: membersScope([ada.id, tunde.id]),
       })
       await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual(
@@ -718,6 +724,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       readCopy.mockImplementation(async (id) => planCopy(event(id), id))
       await write(tunde.id, guestCopy)
       await expect(read(link.meetingItemId, tunde.id)).resolves.toMatchObject({
+        attendeeUserIds: [ada.id, tunde.id].sort(),
         scope: membersScope([ada.id, tunde.id]),
       })
     })
@@ -761,21 +768,27 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
       await expect(
         Effect.runPromise(
-          brain.readMeetingByCanonicalKey(
-            WorkspaceId.make(randomUUID()),
-            link.meetingKey,
-          ),
+          brain.readNoteByCanonicalKey({
+            tenantId: WorkspaceId.make(randomUUID()),
+            key: link.meetingKey,
+            type: 'meeting',
+          }),
         ),
       ).resolves.toBeNull()
       await expect(
         Effect.runPromise(
-          brain.readMeetingByCanonicalKey(workspaceId, personSourceKey(ada.id)),
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: personSourceKey(ada.id),
+            type: 'meeting',
+          }),
         ),
       ).resolves.toBeNull()
       await write(tunde.id, declinedCopy)
 
       await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
       await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
+        attendeeUserIds: [ada.id],
         scope: membersScope([ada.id]),
       })
       await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual([
@@ -799,6 +812,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
       await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
       await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
+        attendeeUserIds: [ada.id],
         scope: membersScope([ada.id]),
         body: expect.stringContaining('Attendees: Ada'),
       })
@@ -855,7 +869,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await write(ada.id, accepted)
       await expect(
         Effect.runPromise(
-          brain.readMeetingByCanonicalKey(workspaceId, link.meetingKey),
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: link.meetingKey,
+            type: 'meeting',
+          }),
         ),
       ).resolves.toMatchObject({ scope: membersScope([ada.id]) })
     })
@@ -886,7 +904,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             await write(ada.id)
             await expect(
               Effect.runPromise(
-                brain.readMeetingByCanonicalKey(workspaceId, `gcal:${uid}`),
+                brain.readNoteByCanonicalKey({
+                  tenantId: workspaceId,
+                  key: `gcal:${uid}`,
+                  type: 'meeting',
+                }),
               ),
             ).resolves.not.toBeNull()
             currentAdaCopy = {
@@ -909,7 +931,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await expect(links()).resolves.toHaveLength(2)
       await expect(
         Effect.runPromise(
-          brain.readMeetingByCanonicalKey(workspaceId, `gcal:${uid}`),
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: `gcal:${uid}`,
+            type: 'meeting',
+          }),
         ),
       ).resolves.toBeNull()
     })
@@ -981,8 +1007,8 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             args[0].type === 'meeting'
               ? recorded('addItem', () => brain.addItem(...args))
               : brain.addItem(...args),
-          readMeetingByCanonicalKey: (...args) =>
-            recorded('read', () => brain.readMeetingByCanonicalKey(...args)),
+          readNoteByCanonicalKey: (...args) =>
+            recorded('read', () => brain.readNoteByCanonicalKey(...args)),
           deleteMeeting: (...args) =>
             recorded('delete', () => brain.deleteMeeting(...args)),
           neighborhood: (...args) =>
@@ -1009,7 +1035,11 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         )
         await expect(
           Effect.runPromise(
-            brain.readMeetingByCanonicalKey(workspaceId, `gcal:${uid}`),
+            brain.readNoteByCanonicalKey({
+              tenantId: workspaceId,
+              key: `gcal:${uid}`,
+              type: 'meeting',
+            }),
           ),
         ).resolves.toBeNull()
         expect(open).toEqual({
@@ -1062,6 +1092,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           await write(ada.id, invited, writer)
           expect(ran()).toBe(true)
           await expect(read(itemId)).resolves.toMatchObject({
+            attendeeUserIds: [ada.id],
             scope: membersScope([ada.id]),
           })
           await expect(attendeeKeys(itemId)).resolves.toEqual([
@@ -1091,11 +1122,16 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         readCopy.mockImplementation(async (id) => planCopy(current(id), id))
         const meeting = () =>
           Effect.runPromise(
-            brain.readMeetingByCanonicalKey(workspaceId, `gcal:${uid}`),
+            brain.readNoteByCanonicalKey({
+              tenantId: workspaceId,
+              key: `gcal:${uid}`,
+              type: 'meeting',
+            }),
           )
         const { writer, ran } = beforeFirst(brain, 'addItem', async () => {
           await write(tunde.id, current(tunde.id))
           await expect(meeting()).resolves.toMatchObject({
+            attendeeUserIds: [tunde.id],
             scope: membersScope([tunde.id]),
           })
           response = 'declined'
@@ -1139,14 +1175,15 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           })
         await write(ada.id, hidden(ada.id), {
           ...brain,
-          readMeetingByCanonicalKey: (...args) =>
-            Effect.tap(brain.readMeetingByCanonicalKey(...args), () =>
+          readNoteByCanonicalKey: (...args) =>
+            Effect.tap(brain.readNoteByCanonicalKey(...args), () =>
               Effect.sync(() => {
                 decided = true
               }),
             ),
         })
         await expect(read(itemId)).resolves.toMatchObject({
+          attendeeUserIds: [ada.id, tunde.id].sort(),
           scope: membersScope([ada.id, tunde.id]),
         })
         expect((await links()).map((row) => row.meetingItemId)).toEqual([
@@ -1235,6 +1272,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         )
         expect(ran()).toBe(true)
         await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+          attendeeUserIds: [ada.id, tunde.id].sort(),
           scope: membersScope([ada.id, tunde.id]),
         })
         await expect(attendeeKeys(itemId)).resolves.toEqual(
@@ -1263,6 +1301,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       })
 
       await expect(read(link.meetingItemId)).resolves.toMatchObject({
+        attendeeUserIds: [ada.id, tunde.id].sort(),
         scope: membersScope([ada.id, tunde.id]),
       })
     })
@@ -1303,6 +1342,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         ])
         await write(tunde.id, tundeCopy)
         await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+          attendeeUserIds: [ada.id, tunde.id].sort(),
           scope: membersScope([ada.id, tunde.id]),
         })
 
@@ -1314,6 +1354,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         await write(ada.id, incompleteChange)
         expect((await read(itemId))?.body).not.toContain('Attendees')
         await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+          attendeeUserIds: [ada.id, tunde.id].sort(),
           scope: membersScope([ada.id, tunde.id]),
         })
         await expect(read(itemId, third.id)).resolves.toBeNull()
@@ -1384,6 +1425,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         const itemId = (await links())[0]?.meetingItemId
         if (itemId == null) throw new Error('Missing calendar link')
         await expect(read(itemId)).resolves.toMatchObject({
+          attendeeUserIds: [ada.id, tunde.id, third.id].sort(),
           scope: membersScope([ada.id, tunde.id, third.id]),
         })
 
@@ -1420,6 +1462,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         const audience =
           leadResponse === 'declined' ? [third.id] : [ada.id, third.id]
         await expect(read(itemId)).resolves.toMatchObject({
+          attendeeUserIds: [...audience].sort(),
           scope: membersScope(audience),
         })
         await expect(read(itemId, tunde.id)).resolves.toBeNull()
@@ -1468,6 +1511,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       if (itemId == null) throw new Error('Missing calendar link')
       await expect(read(itemId)).resolves.toMatchObject({
         label: 'Renamed',
+        attendeeUserIds: [ada.id, tunde.id].sort(),
         scope: membersScope([ada.id, tunde.id]),
       })
     })
@@ -1511,6 +1555,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await setTundeSync(new Date())
       await write(tunde.id, hidden(tunde.id))
       await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+        attendeeUserIds: [ada.id, tunde.id].sort(),
         scope: membersScope([ada.id, tunde.id]),
       })
     })
@@ -1599,7 +1644,9 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             lastSyncedAt: new Date(dayAgo().getTime() + 60_000),
           })
           await expire()
-          await expect(read(itemId)).resolves.toMatchObject({ scope: audience })
+          await expect(read(itemId)).resolves.toMatchObject({
+            scope: audience,
+          })
 
           await setSync(tunde.id, { lastSyncedAt: dayAgo() })
           await expire()
@@ -1639,11 +1686,14 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             lastSyncedAt: new Date(hoursAgo(48).getTime() + 60_000),
           })
           await expire()
-          await expect(read(itemId)).resolves.toMatchObject({ scope: audience })
+          await expect(read(itemId)).resolves.toMatchObject({
+            scope: audience,
+          })
 
           await setSync(tunde.id, { lastSyncedAt: hoursAgo(48) })
           await expire()
           await expect(read(itemId)).resolves.toMatchObject({
+            attendeeUserIds: [ada.id],
             scope: membersScope([ada.id]),
           })
           await expect(read(itemId, tunde.id)).resolves.toBeNull()
@@ -1683,6 +1733,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         await setSync(tunde.id, fullSyncSince(dayAgo()))
         await expire()
         await expect(read(itemId)).resolves.toMatchObject({
+          attendeeUserIds: [ada.id],
           scope: membersScope([ada.id]),
         })
       })
@@ -1775,6 +1826,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         )?.meetingItemId
         if (restored == null) throw new Error('Missing restored Meeting')
         await expect(read(restored)).resolves.toMatchObject({
+          attendeeUserIds: [tunde.id],
           scope: membersScope([tunde.id]),
         })
       })
@@ -1829,11 +1881,13 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         await write(ada.id, { id: copy(ada.id).id, status: 'cancelled' })
         // Tunde's live copy is still active, so only Ada left.
         await expect(read(itemId)).resolves.toMatchObject({
+          attendeeUserIds: [tunde.id],
           scope: membersScope([tunde.id]),
         })
         await write(tunde.id, { id: copy(tunde.id).id, status: 'cancelled' })
         await expect(read(itemId)).resolves.toMatchObject({
           summary: 'Cancelled',
+          attendeeUserIds: [tunde.id],
           scope: membersScope([tunde.id]),
         })
         await expire()
@@ -1951,6 +2005,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         label: organizerCopy.summary,
         body: expect.stringContaining(organizerCopy.start.dateTime),
         origin: { actor: { _tag: 'Human', userId: third.id } },
+        attendeeUserIds: [tunde.id, third.id].sort(),
         scope: membersScope([tunde.id, third.id]),
       })
       await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual(
@@ -2035,6 +2090,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         await expect(read(itemId, tunde.id)).resolves.toMatchObject({
           label: newLead.summary,
           origin: { actor: { _tag: 'Human', userId: tunde.id } },
+          attendeeUserIds: [...audience].sort(),
           scope: membersScope(audience),
         })
         if (change !== 'disconnects')
@@ -2074,6 +2130,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await write(ada.id, mismatch)
       await expect(read(itemId, ada.id)).resolves.toBeNull()
       await expect(read(itemId, tunde.id)).resolves.toMatchObject({
+        attendeeUserIds: [tunde.id],
         scope: membersScope([tunde.id]),
       })
       await expect(attendeeKeys(itemId)).resolves.toEqual([
@@ -2147,13 +2204,19 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         planCopy,
         readCopy,
       } = await setup(testDb.db, 0, 'ada')
-      const organizerCopy = { ...event(ada.id), guestsCanSeeOtherGuests: false }
+      const organizerCopy = {
+        ...event(ada.id),
+        guestsCanSeeOtherGuests: false,
+      }
       readCopy.mockResolvedValue(planCopy(organizerCopy, ada.id))
       await write(ada.id, organizerCopy)
       const [link] = await links()
       if (link?.meetingItemId == null) throw new Error('Missing calendar link')
       const meeting = await read(link.meetingItemId, tunde.id)
-      expect(meeting).toMatchObject({ scope: membersScope([ada.id, tunde.id]) })
+      expect(meeting).toMatchObject({
+        attendeeUserIds: [ada.id, tunde.id].sort(),
+        scope: membersScope([ada.id, tunde.id]),
+      })
       expect(meeting?.body).not.toContain('Attendees')
       await expect(attendeeKeys(link.meetingItemId)).resolves.toEqual(
         [personSourceKey(ada.id), personSourceKey(tunde.id)].sort(),
@@ -2322,6 +2385,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
               for (const invitee of audience) {
                 await expect(read(itemId, invitee.id)).resolves.toMatchObject({
                   id: itemId,
+                  attendeeUserIds: audience.map(({ id }) => id).sort(),
                   scope: membersScope(audience.map(({ id }) => id)),
                   summary: 'Cancelled',
                   body: `Status: cancelled\n${original?.body}`,
@@ -2421,6 +2485,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
 
       await write(ada.id)
       await expect(read(meetingId, tunde.id)).resolves.toMatchObject({
+        attendeeUserIds: [ada.id, tunde.id].sort(),
         scope: membersScope([ada.id, tunde.id]),
       })
       await expect(attendeeKeys(meetingId)).resolves.toEqual(
@@ -2431,6 +2496,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await write(ada.id, { id: event(ada.id).id, status: 'cancelled' })
       await expect(read(meetingId, ada.id)).resolves.toMatchObject({
         summary: 'Cancelled',
+        attendeeUserIds: [ada.id],
         scope: membersScope([ada.id]),
       })
       await expect(read(meetingId, tunde.id)).resolves.toBeNull()
@@ -2484,6 +2550,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         )
         await expect(read(link.meetingItemId, ada.id)).resolves.toMatchObject({
           summary: '',
+          attendeeUserIds: [ada.id],
           scope: membersScope([ada.id]),
         })
         await expect(read(link.meetingItemId, tunde.id)).resolves.toBeNull()
@@ -2518,6 +2585,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await write(tunde.id, cancellation)
       await expect(read(itemId, ada.id)).resolves.toMatchObject({
         summary: '',
+        attendeeUserIds: [ada.id],
         scope: membersScope([ada.id]),
       })
       await expect(read(itemId, tunde.id)).resolves.toBeNull()
@@ -2538,6 +2606,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       await write(ada.id, { id: event(ada.id).id, status: 'cancelled' })
       await expect(read(itemId, tunde.id)).resolves.toMatchObject({
         summary: '',
+        attendeeUserIds: [tunde.id],
         scope: membersScope([tunde.id]),
         origin: { actor: { _tag: 'Human', userId: ada.id } },
       })
@@ -2546,6 +2615,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       expect(readCopy).not.toHaveBeenCalled()
       await expect(read(itemId, tunde.id)).resolves.toMatchObject({
         summary: 'Cancelled',
+        attendeeUserIds: [tunde.id],
         scope: membersScope([tunde.id]),
       })
       await expect(read(itemId, ada.id)).resolves.toBeNull()
@@ -2629,7 +2699,13 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       ])
       await write(ada.id, { id: copy.id, status: 'cancelled' })
       await expect(
-        Effect.runPromise(brain.readMeetingByCanonicalKey(workspaceId, key)),
+        Effect.runPromise(
+          brain.readNoteByCanonicalKey({
+            tenantId: workspaceId,
+            key: key,
+            type: 'meeting',
+          }),
+        ),
       ).resolves.toMatchObject({ summary: 'Cancelled' })
       await expect(links()).resolves.toMatchObject([{ cancelled: true }])
     })

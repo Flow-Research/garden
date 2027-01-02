@@ -16,6 +16,7 @@ const chatResponseFrameSchema = z.object({
   body: z.string(),
   done: z.boolean(),
   error: z.boolean().optional(),
+  outcome: z.string().optional(),
 })
 
 const textDeltaSchema = z.object({
@@ -31,7 +32,10 @@ type ChatSocketInput = {
   prompt: string
   documentContext: string
   deadlineAt: number
+  /** How long to wait for Garden to end the turn after a cancel request. */
+  cancelConfirmMs: number
   threadId: string
+  signal?: AbortSignal
 }
 
 /**
@@ -44,7 +48,7 @@ export function sendGardenChatTurn(
   input: ChatSocketInput,
 ): Promise<Result<{ text: string }, GardenEvalError>> {
   const remainingMs = input.deadlineAt - Date.now()
-  if (remainingMs <= 0) {
+  if (remainingMs <= 0 || input.signal?.aborted) {
     return Promise.resolve(
       Result.err(
         new GardenEvalError({
@@ -82,9 +86,14 @@ export function sendGardenChatTurn(
     let historySynced = false
     let requestSent = false
     let responseText = ''
+    let cancelling:
+      | { code: string; message: string; confirmTimer: NodeJS.Timeout }
+      | undefined
 
     const cleanup = () => {
       clearTimeout(timeout)
+      if (cancelling) clearTimeout(cancelling.confirmTimer)
+      input.signal?.removeEventListener('abort', onAbort)
       client.removeEventListener('message', onMessage)
       client.removeEventListener('close', onClose)
       client.removeEventListener('error', onError)
@@ -94,11 +103,39 @@ export function sendGardenChatTurn(
     const finish = (result: Result<{ text: string }, GardenEvalError>) => {
       if (settled) return
       settled = true
-      if (
-        result.isErr() &&
-        requestSent &&
-        client.readyState === WebSocket.OPEN
-      ) {
+      cleanup()
+      resolve(result)
+    }
+
+    const failure = (
+      code: string,
+      message: string,
+      cleanupUnconfirmed: boolean,
+    ) =>
+      Result.err(
+        new GardenEvalError({
+          stage: 'garden_execution',
+          code,
+          message,
+          invalidReason: 'garden_execution_failed',
+          threadId: input.threadId,
+          cleanupUnconfirmed,
+        }),
+      )
+
+    const endCancel = (confirmed: boolean) => {
+      if (!cancelling) return
+      finish(failure(cancelling.code, cancelling.message, !confirmed))
+    }
+
+    // Think answers a cancel by ending the turn with a final `done` frame for
+    // the request. A `recovering` outcome means Garden scheduled a retry, so
+    // the turn has not stopped.
+    const fail = (code: string, message: string) => {
+      if (settled || cancelling) return
+      if (!requestSent) return finish(failure(code, message, false))
+      const sent =
+        client.readyState === WebSocket.OPEN &&
         Result.try(() =>
           client.send(
             JSON.stringify({
@@ -106,24 +143,16 @@ export function sendGardenChatTurn(
               type: 'cf_agent_chat_request_cancel',
             }),
           ),
-        )
+        ).isOk()
+      if (!sent) return finish(failure(code, message, true))
+      clearTimeout(timeout)
+      input.signal?.removeEventListener('abort', onAbort)
+      cancelling = {
+        code,
+        message,
+        confirmTimer: setTimeout(() => endCancel(false), input.cancelConfirmMs),
       }
-      cleanup()
-      resolve(result)
     }
-
-    const fail = (code: string, message: string) =>
-      finish(
-        Result.err(
-          new GardenEvalError({
-            stage: 'garden_execution',
-            code,
-            message,
-            invalidReason: 'garden_execution_failed',
-            threadId: input.threadId,
-          }),
-        ),
-      )
 
     const dispatch = () => {
       if (!identified || !historySynced || requestSent || settled) return
@@ -186,6 +215,24 @@ export function sendGardenChatTurn(
 
       const responseFrame = chatResponseFrameSchema.safeParse(parsed.value)
       if (!responseFrame.success || responseFrame.data.id !== requestId) return
+      if (cancelling) {
+        if (
+          responseFrame.data.done &&
+          responseFrame.data.outcome !== 'recovering'
+        )
+          endCancel(true)
+        return
+      }
+      if (responseFrame.data.error && responseFrame.data.done) {
+        finish(
+          failure(
+            'chat_turn_failed',
+            'Garden returned an error for the chat turn.',
+            false,
+          ),
+        )
+        return
+      }
       if (responseFrame.data.error) {
         fail('chat_turn_failed', 'Garden returned an error for the chat turn.')
         return
@@ -206,13 +253,18 @@ export function sendGardenChatTurn(
     }
 
     const onClose = () =>
-      fail(
-        'chat_socket_closed',
-        'Garden closed the chat connection before the turn ended.',
-      )
+      cancelling
+        ? endCancel(false)
+        : fail(
+            'chat_socket_closed',
+            'Garden closed the chat connection before the turn ended.',
+          )
     const onError = () =>
-      fail('chat_socket_error', 'The Garden chat connection failed.')
+      cancelling
+        ? endCancel(false)
+        : fail('chat_socket_error', 'The Garden chat connection failed.')
 
+    const onAbort = () => fail('deadline_reached', 'The eval step was aborted.')
     const timeout = setTimeout(
       () =>
         fail(
@@ -221,6 +273,11 @@ export function sendGardenChatTurn(
         ),
       remainingMs,
     )
+    input.signal?.addEventListener('abort', onAbort, { once: true })
+    if (input.signal?.aborted) {
+      onAbort()
+      return
+    }
     client.addEventListener('message', onMessage)
     client.addEventListener('close', onClose)
     client.addEventListener('error', onError)

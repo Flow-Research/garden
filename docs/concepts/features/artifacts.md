@@ -2,8 +2,8 @@
 title: Garden has three kinds of artifact and no unified model yet
 description: How document artifacts, issue work products, and sandbox previews differ, how live document editing reaches parity with Cloudflare Workspace Docs, and where each kind stops.
 status: current
-owner: "@Umoren"
-last_reviewed: 2026-11-30
+owner: '@Umoren'
+last_reviewed: 2027-01-02
 ---
 
 Agents produce three kinds of output that people review: document artifacts, issue work products, and sandbox files with previews. Each has its own storage and its own limits. They are not one artifact system.
@@ -14,13 +14,13 @@ A document artifact is a file, such as a DOCX or PDF, that a chat agent generate
 
 - Postgres stores metadata in `document` and `document_version` (`packages/db/src/schema/documents.ts`).
 - The R2 `FILES` bucket stores the bytes.
-- Routes under `/api/documents/:id/` serve display, DOCX, metadata, versions, and the live artifact. Metadata and thread attachment listing go through `lib/server/documents` + `queries/documents`; access stays session/membership gated before agent-host byte RPCs.
+- Routes under `/api/documents/:id/` serve display, DOCX, metadata, versions, and the live artifact. Metadata and thread attachment listing go through `lib/server/documents` + `queries/documents`; access stays session, chat-owner, and membership gated before agent-host byte RPCs.
 - `GardenArtifact` and `DocumentArtifact` in `apps/web/src/features/artifacts` render them.
 - Chat agents use the `listDocuments`, `readDocument`, `findInDocument`, `generateDocx`, and `editDocument` tools from `packages/agent-runtime/src/documents/document-tools.ts`.
 
 `readDocument` returns text for PDF, DOCX, XLSX, and plain-text files, and image data for images. PDFs are parsed with `unpdf`, the serverless pdfjs build that runs in workerd; plain `pdfjs-dist` needs browser globals such as `DOMMatrix` and fails in the agent Worker. PDF text keeps `[Page N]` markers so `findInDocument` can cite pages. When extraction fails, the tool returns a `reason` of `unreadable` (encrypted or damaged), `no_text` (scanned, no text layer), or `unsupported` (for example legacy `.doc`), with a message that tells the agent to ask the user to paste the text or upload a text-based copy. The parser detail is logged as `[documents] text extraction failed`, not shown to the model. OCR for scanned PDFs is not built.
 
-Document artifacts are owned by one chat thread. `workspace_id` controls access but does not make a document a shared workspace file. The data model is specific to documents, so it does not fit generated web apps, images, or code bundles.
+Document artifacts are owned by one chat thread, and only that chat's owner can open them. The document routes and the live document API apply the chat rule from `getThreadAccess`. Someone who does not own the chat gets a 404, so the document looks missing. The chat's owner gets a 403 after leaving the workspace. `getChatDocumentAccess` in `apps/web/src/lib/server/documents/access.ts` and `authorize` in `document-artifacts-service.ts` enforce it. `workspace_id` scopes the document but does not make it a shared workspace file. The data model is specific to documents, so it does not fit generated web apps, images, or code bundles.
 
 ## Live document editing matches Cloudflare Workspace Docs
 

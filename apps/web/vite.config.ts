@@ -114,9 +114,16 @@ const workerNodeBuiltins = [
 const workerNodeBuiltinPaths = Object.fromEntries(
   workerNodeBuiltins.map((specifier) => [specifier, `node:${specifier}`]),
 )
+const evalBuild = process.env.GARDEN_DEPLOY_TARGET === 'eval'
 const rootEnv = loadEnv(process.env.NODE_ENV ?? 'development', rootDir, '')
 for (const [key, value] of Object.entries(rootEnv)) {
   process.env[key] ??= value
+}
+if (evalBuild) {
+  // Vite loads the root env again for client replacement. Empty overrides
+  // keep inherited product analytics out of both client and Worker bundles.
+  process.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN = ''
+  process.env.VITE_PUBLIC_POSTHOG_HOST = ''
 }
 
 const enableDevtools =
@@ -141,7 +148,8 @@ const postHogReleaseVersion = [
   process.env.GITHUB_SHA,
 ].find((value) => value !== undefined && value.trim() !== '')
 const gardenReleaseVersion = postHogReleaseVersion ?? 'development'
-const requirePostHogSourcemaps = process.env.GARDEN_REQUIRE_POSTHOG === '1'
+const requirePostHogSourcemaps =
+  !evalBuild && process.env.GARDEN_REQUIRE_POSTHOG === '1'
 const baseLogger = createLogger()
 
 function isSandboxInfoLog(message: unknown) {
@@ -292,6 +300,14 @@ const config = defineConfig({
             }),
           ],
           output: {
+            // The Worker's source text counts against its 128 MB isolate limit,
+            // and one character above U+00FF doubles the size of its whole file.
+            // https://developers.cloudflare.com/workers/platform/limits/#memory
+            // The Agents SDK resolves sub-agents by `constructor.name`, so
+            // minifying must keep names.
+            minify: true,
+            keepNames: true,
+            charset: 'ascii',
             paths: workerNodeBuiltinPaths,
           },
         },

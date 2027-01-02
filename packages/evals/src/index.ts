@@ -18,16 +18,17 @@ const taskSuiteSchema = z.enum([
 ])
 
 /**
- * Limits authenticated eval traffic to local Garden or the dev deployment.
+ * Limits authenticated eval traffic to local Garden or the dedicated eval deployment.
  * The CLI checked this before, but direct runner callers did not. This shared
  * schema now checks both paths. Reference: `runner/garden-api.ts`.
  */
-const evalTargetUrlSchema = z.url().refine((value) => {
+export const evalTargetUrlSchema = z.url().refine((value) => {
   const url = new URL(value)
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-  const gardenDevHost = url.hostname === 'garden-dev.flow-research.workers.dev'
+  const gardenEvalHost =
+    url.hostname === 'garden-eval.flow-research.workers.dev'
   return (
-    ((gardenDevHost && url.protocol === 'https:') ||
+    ((gardenEvalHost && url.protocol === 'https:' && url.port === '') ||
       (loopback && url.protocol === 'http:')) &&
     url.pathname === '/' &&
     !url.search &&
@@ -81,6 +82,12 @@ export const taskDefinitionSchema = z
     title: z.string().min(1),
     prompt: z.string().min(1),
     input: z.json(),
+    /**
+     * The time limit for one trial, without its reset. Set it from measured
+     * trials. A task without one gets the suite's limit, which is also the
+     * most that any task can have.
+     */
+    deadlineMs: evalConfigurationSchema.shape.deadlineMs.optional(),
     capabilities: z
       .object({
         connectors: z.array(z.string().min(1)),
@@ -356,6 +363,42 @@ const trialCheckSchema = z
     criterionId: z.string().min(1),
     passed: z.boolean(),
     evidenceReferences: z.array(evidenceReferenceSchema),
+    details: z
+      .discriminatedUnion('kind', [
+        z
+          .object({
+            kind: z.literal('code_gate_rejected'),
+            reason: z.enum([
+              'missing_owner',
+              'missing_expected_date',
+              'other_written_date',
+            ]),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('jev_scored'),
+            probability: z.number().min(0).max(1),
+            modelVersion: z.string().min(1),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('jev_unavailable'),
+            reason: z.enum([
+              'missing_credentials',
+              'deadline_expired',
+              'request_failed',
+              'http_error',
+              'invalid_response',
+              'model_version_mismatch',
+            ]),
+            modelVersion: z.string().min(1).optional(),
+            probability: z.number().min(0).max(1).optional(),
+          })
+          .strict(),
+      ])
+      .optional(),
   })
   .strict()
 
@@ -364,6 +407,8 @@ const trialInvalidReasonSchema = z.enum([
   'garden_execution_failed',
   'required_evidence_unavailable',
   'grader_execution_failed',
+  'grader_unsure',
+  'grader_unavailable',
   'unsupported_environment',
 ])
 
@@ -552,6 +597,7 @@ export type TaskSuite = z.infer<typeof taskSuiteSchema>
 export type EvalConfiguration = z.infer<typeof evalConfigurationSchema>
 export type TrialIdentity = z.infer<typeof trialIdentitySchema>
 export type IssueRunStatus = z.infer<typeof issueRunStatusSchema>
+export type TrialCheck = z.infer<typeof trialCheckSchema>
 export type IssueRunEvidenceBundle = z.infer<
   typeof issueRunEvidenceBundleSchema
 >

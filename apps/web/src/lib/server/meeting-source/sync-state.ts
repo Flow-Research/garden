@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { Db } from '@garden/db/runtime'
 import { calendarSyncState as state } from '@garden/db/schema'
 import { calendarSyncStateSelectSchema } from '@garden/db/validation'
@@ -81,31 +81,30 @@ function cursorFilter(owner: CalendarOwner, expected: CalendarCursor) {
   )
 }
 
-/** Returns the Workflow that last claimed this member's sync and has not finished it. */
-export async function unfinishedCalendarRun(db: Db, owner: CalendarOwner) {
+/** Read the observed owner even when its event sync has already finished. */
+export async function lastCalendarRun(db: Db, owner: CalendarOwner) {
   const [row] = await db
-    .select({ runId: state.runId })
+    .select({ runId: state.runId, status: state.status })
     .from(state)
-    .where(and(ownerFilter(owner), eq(state.status, 'syncing')))
-  return row?.runId ?? null
+    .where(ownerFilter(owner))
+  return row
 }
 
-/**
- * Claims the member's calendar cursor for this Workflow without resetting the window.
- * Returns null when a run other than `endedRunId` holds an unfinished claim.
- */
+/** Claim only the observed Calendar run, allowing a replay of this same claim. */
 export async function beginCalendarSync(
   db: Db,
   owner: CalendarOwner,
   runId: string,
   now: Date,
-  endedRunId: string | null = null,
+  observedRunId: string | null,
 ) {
   const [row] = await db
     .insert(state)
     .values({
       ...owner,
       runId,
+      // A first sync owes a full scan even if its initial Workflow fails.
+      fullNotesThrough: new Date(0),
       windowStart: calendarWindowStart(now),
       status: 'syncing',
     })
@@ -113,9 +112,8 @@ export async function beginCalendarSync(
       target: [state.workspaceId, state.userId],
       set: { runId, status: 'syncing', lastError: null },
       setWhere: or(
-        ne(state.status, 'syncing'),
         eq(state.runId, runId),
-        sql`${state.runId} is not distinct from ${endedRunId}`,
+        sql`${state.runId} is not distinct from ${observedRunId}`,
       ),
     })
     .returning()

@@ -25,9 +25,9 @@ class DocumentAccessLookupError extends TaggedError(
 }>() {}
 
 /**
- * Session + workspace membership gate for chat-thread document routes.
- * Returns a Response on auth/access failure; otherwise the row needed to
- * call the agent host for bytes/versions.
+ * Session + chat-owner + workspace membership gate for chat-thread document
+ * routes. Returns a Response on auth/access failure; otherwise the row needed
+ * to call the agent host for bytes/versions.
  */
 export async function getChatDocumentAccess(
   appContext: AppRequestContext,
@@ -47,6 +47,12 @@ export async function getChatDocumentAccess(
   }
   const accessRow = rowResult.value
   if (!accessRow) return notFound('Document not found')
+  // A chat document belongs to its chat. Like getThreadAccess, someone who
+  // does not own the chat gets a 404, and an owner who left the workspace
+  // gets a 403. Both checks must pass.
+  if (accessRow.threadOwnerUserId !== session.user.id) {
+    return notFound('Document not found')
+  }
 
   const memberResult = await Result.tryPromise({
     try: () =>
@@ -63,9 +69,7 @@ export async function getChatDocumentAccess(
     )
     return serviceUnavailable('The database is unavailable. Try again shortly.')
   }
-  if (!memberResult.value && accessRow.ownerUserId !== session.user.id) {
-    return forbidden('Document access denied')
-  }
+  if (!memberResult.value) return forbidden('Document access denied')
 
   if (!accessRow.threadId || !accessRow.hostName) {
     return notFound('Document agent workspace not found')
