@@ -310,8 +310,28 @@ describe('Inbox meeting approvals', () => {
     label: 'Planning - Notes by Gemini',
     body: 'Notes for review',
     preview: {
-      lead: { kind: 'summary' as const, text: 'The team agreed the date.' },
-      decisions: ['Launch on 12 January'],
+      lead: {
+        kind: 'summary' as const,
+        takeaway: 'The team agreed the date.',
+        topics: [{ title: 'Testing', body: 'Sign-up is tested first.' }],
+      },
+      decisions: [
+        {
+          kind: 'decided' as const,
+          label: 'Aligned',
+          items: [{ title: 'Launch date', text: 'Launch on 12 January.' }],
+        },
+        {
+          kind: 'discussing' as const,
+          label: 'Needs Further Discussion',
+          items: [{ title: null, text: 'Pricing for the second plan' }],
+        },
+        {
+          kind: 'other' as const,
+          label: 'Parked for Q2',
+          items: [{ title: null, text: 'Hiring plan' }],
+        },
+      ],
     },
     modifiedTime: '2026-12-11T10:01:00.000Z',
   }
@@ -435,17 +455,32 @@ describe('Inbox meeting approvals', () => {
   it('opens on Gemini’s Summary and Decisions with the full notes closed', async () => {
     nav.setSearch(`item=${item.id}`)
     renderInbox([item])
-    expect(await screen.findByText('Summary')).toBeInTheDocument()
-    expect(screen.getByText('The team agreed the date.')).toBeVisible()
-    expect(screen.getByText('Launch on 12 January')).toBeVisible()
+    expect(await screen.findByText('The team agreed the date.')).toBeVisible()
+    expect(screen.getByText('Testing')).toBeVisible()
+    expect(screen.getByText('Sign-up is tested first.')).toBeVisible()
+    const headings = screen
+      .getAllByRole('heading', { level: 4 })
+      .map((heading) => heading.textContent)
+    expect(headings).toEqual(
+      expect.arrayContaining([
+        'Decided',
+        'Still being discussed',
+        'Parked for Q2',
+      ]),
+    )
+    expect(headings.indexOf('Decided')).toBeLessThan(
+      headings.indexOf('Still being discussed'),
+    )
+    expect(screen.queryByText('Aligned')).toBeNull()
+    expect(screen.queryByText('Needs Further Discussion')).toBeNull()
+    expect(screen.getByText('Launch date')).toBeVisible()
+    expect(screen.getByText('Launch on 12 January.')).toBeVisible()
+    expect(screen.getByText('Pricing for the second plan')).toBeVisible()
     expect(screen.getByText(/Ada, Tobi, Zainab and 3 others/)).toBeVisible()
     expect(
       screen.getByText(
-        'only the people invited to every one of these meetings',
+        /^Only the people invited to every one of these meetings can see these notes now\. Sharing shows the full notes to everyone in the workspace\.$/,
       ),
-    ).toBeVisible()
-    expect(
-      screen.getByText(/everyone in the\s+workspace, with the full notes/),
     ).toBeVisible()
     expect(screen.getByText(review.body)).not.toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Read full notes' }))
@@ -462,7 +497,10 @@ describe('Inbox meeting approvals', () => {
         .slice(0, 1)
         .map((m) => ({ ...m, people: null })),
       preview: {
-        lead: { kind: 'excerpt', text: 'Zainab walked through the screens.' },
+        lead: {
+          kind: 'excerpt',
+          paragraphs: ['Zainab walked through the screens.'],
+        },
         decisions: [],
       },
     })
@@ -471,10 +509,14 @@ describe('Inbox meeting approvals', () => {
     expect(await screen.findByText('From the notes')).toBeInTheDocument()
     expect(screen.queryByText('Summary')).toBeNull()
     expect(screen.queryByText('Decisions')).toBeNull()
+    expect(screen.queryByText('Decided')).toBeNull()
+    expect(screen.getByText('Zainab walked through the screens.')).toBeVisible()
     expect(
       screen.getByText('Guest list incomplete', { exact: false }),
     ).toBeVisible()
-    expect(screen.getByText('the people invited who use Garden')).toBeVisible()
+    expect(
+      screen.getByText(/^The people invited who use Garden can see/),
+    ).toBeVisible()
   })
 
   it('decides only on the listed Meetings while others still sync', async () => {
