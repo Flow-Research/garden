@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Issue } from '@garden/core/types'
 import { WorkspaceIdProvider } from '@garden/app-state/hooks'
@@ -39,6 +39,7 @@ function renderMention(seed?: (queryClient: QueryClient) => void) {
       </WorkspaceIdProvider>
     </QueryClientProvider>,
   )
+  return queryClient
 }
 
 describe('IssueMentionCard', () => {
@@ -54,6 +55,19 @@ describe('IssueMentionCard', () => {
     )
     expect(await screen.findByText(/Fix login/)).toBeInTheDocument()
     expect(api.getIssue).not.toHaveBeenCalled()
+  })
+
+  it('shows a plain reference when the viewer cannot read the issue', async () => {
+    api.getIssue.mockRejectedValue(new Error('Issue access denied'))
+    const queryClient = renderMention()
+    // The card looks the same while loading, so wait for the denial itself.
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(issueKeys.detail('ws-1', 'issue-1'))?.status,
+      ).toBe('error'),
+    )
+    expect(screen.getByRole('button')).toHaveTextContent('issue-1')
+    expect(screen.queryByText(/Fix login/)).not.toBeInTheDocument()
   })
 
   it('fetches just the issue, not the whole list, when nothing is cached', async () => {

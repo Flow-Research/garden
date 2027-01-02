@@ -1,35 +1,6 @@
-import { z } from 'zod'
+import { meetingExtractionSchema } from '@garden/db/validation'
 
-const text = z
-  .string()
-  .min(1)
-  // Some structured-output engines treat JSON Schema patterns as whole-string matches.
-  .refine((value) => /\S/.test(value))
-const attribution = {
-  ownerWording: text.nullable(),
-  evidence: text,
-}
-
-const decision = z.strictObject({
-  ...attribution,
-  outcome: text,
-  project: text.nullable(),
-})
-
-const actionItem = z.strictObject({
-  ...attribution,
-  deliverable: text,
-  recipients: z.array(text),
-  purpose: text.nullable(),
-  dependencies: z.array(text),
-  deadline: text.nullable(),
-})
-
-/** Raw meeting findings before identity resolution or review. */
-export const meetingExtractionSchema = z.strictObject({
-  decisions: z.array(decision),
-  actionItems: z.array(actionItem),
-})
+export { meetingExtractionSchema } from '@garden/db/validation'
 
 /** Checks raw findings against the saved Document body without changing quoted text. */
 export function meetingExtractionForNotes(notes: string) {

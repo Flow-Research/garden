@@ -145,16 +145,17 @@ describe('chat read_run Team visibility', () => {
   })
 
   async function openChat(ownerUserId: string) {
-    const runtimeKey = randomUUID()
+    const threadId = randomUUID()
     await testDb.db.insert(schema.chatThread).values({
+      id: threadId,
       workspaceId,
       ownerUserId,
       agentId,
-      runtimeKey,
+      runtimeKey: threadId,
       title: 'Chat',
     })
     const tools = createChatSubAgentTools({
-      threadId: runtimeKey,
+      threadId,
       databaseUrl: testDb.databaseUrl,
       ctx: {} as DurableObjectState,
       documentFiles: {} as ChatToolsInput['documentFiles'],

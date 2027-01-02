@@ -1,0 +1,8 @@
+# Cloudflare applies these rules to static asset responses only, never to
+# responses from the Worker (SSR HTML, /api).
+# https://developers.cloudflare.com/workers/static-assets/headers/
+#
+# Vite writes only content-hashed files to /assets/, and public/ has no
+# assets/ folder, so a new build always changes these URLs.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

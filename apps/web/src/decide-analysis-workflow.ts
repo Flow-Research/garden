@@ -388,7 +388,6 @@ export class DecideAnalysisWorkflow extends WorkflowEntrypoint<
       return
     }
     if (status !== 'completed' && status !== 'failed') return
-    const { threadId } = owner
     const published = await Result.tryPromise({
       try: () =>
         step.do<{ delivered: boolean }>(`publish-${attempt}`, async () => {
@@ -396,7 +395,6 @@ export class DecideAnalysisWorkflow extends WorkflowEntrypoint<
             this.env.AgentDO.idFromName(agentRuntimeName),
           )
           const { delivered } = await agent.deliverDecideAnalysisResult({
-            threadId,
             runId,
             attempt,
           })

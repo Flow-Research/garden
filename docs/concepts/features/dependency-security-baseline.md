@@ -3,7 +3,7 @@ title: Dependency security baseline
 description: Patched dependency families, callback preservation, and required compatibility evidence.
 status: proposal
 owner: "@Umoren"
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-24
 ---
 
 ## Scope
@@ -25,12 +25,18 @@ Local checks use Node `22.22.2`.
 | `@fastify/busboy` | `3.2.7`          |
 | `@xmldom/xmldom`  | `0.8.15`         |
 | `body-parser`     | `2.4.0`          |
+| `cron-parser`     | `5.10.1`         |
 | `fast-uri`        | `3.1.9`          |
 | `js-yaml`         | `4.3.2`          |
+| `mammoth`         | `1.12.3`         |
+| `parse5`          | `8.1.1`          |
 | `qs`              | `6.16.2`         |
 | `smol-toml`       | `1.9.1`          |
 | `undici` major 7  | `7.30.1`         |
 | `undici` major 8  | `8.12.2`         |
+
+The web app and automation runtime share `cron-parser` for schedule validation and execution.
+Document projection and both HTML utilities (`hast-util-from-html` and `hast-util-raw`) resolve the same version of `parse5`.
 
 `body-parser@2.4.0` declares `qs@^6.16.1` and Express declares `qs@^6.14.0`.
 One override gives both owners `qs@6.16.2`.
@@ -60,7 +66,8 @@ A timeout cannot stop this synchronous parse, and a size limit alone does not he
 Regression tests run five crafted inputs through each DOCX path and require each import to finish within one second.
 The unpatched parser takes 5 to 25 seconds on each input.
 The parser transport test loads Mammoth's own xmldom and checks each patched path directly.
-It checks the first diagnostic, the two unclosed constructs, and the scaling of `normalize()`.
+It checks the first diagnostic, the two unclosed constructs, and the number of child index writes during `normalize()`.
+For 2,000 and 16,000 text runs, the patched parser writes each surviving child index once.
 
 The HTTP fixtures bind only to loopback addresses and use synthetic header values.
 TLS encrypts a network connection.
@@ -87,19 +94,23 @@ An override is a root `package.json` rule that makes pnpm install an exact versi
 | `nanoid` major 3           | `3.3.18`         | PostCSS                                         |
 | `source-map-js`            | `1.2.2`          | PostCSS                                         |
 | `postcss`                  | `8.5.26`         | Vite                                            |
-| `vite`                     | `8.2.4`          | `@garden/web` and Vitest                        |
+| `semver` major 6           | `6.3.2`          | Babel                                           |
+| `semver` major 7           | `7.8.6`          | Sharp and Executor                              |
+| `vite`                     | `8.2.6`          | `@garden/web` and Vitest                        |
 | `launch-editor`            | `2.14.2`         | TanStack devtools                               |
 | `sharp`                    | `0.35.5`         | Miniflare, the embedding library, root scripts  |
 
 The `brace-expansion` versions are the newest release of each branch.
 The first patched releases still have an open moderate advisory.
-All workspace packages now use one Vite version. The web build moved from Vite `8.0.16` to `8.2.4`, which uses Rolldown `1.2`.
-Vite `8.2.4` declares `postcss@^8.5.26`, so the PostCSS override moved from `8.5.23` to `8.5.26`.
-Vite `8.2.4` reads path aliases only from the TypeScript project that includes the importing file.
+All workspace packages now use one Vite version. The web build moved from Vite `8.0.16` to `8.2.6`, which uses Rolldown `1.2`.
+Vite `8.2.6` declares `postcss@^8.5.26`, so the PostCSS override moved from `8.5.23` to `8.5.26`.
+Vite `8.2.6` reads path aliases only from the TypeScript project that includes the importing file.
 The root `apps/web/tsconfig.json` now references `apps/web/tsconfig.test.json`, so web test files keep the `@/` aliases. The typecheck commands are unchanged.
 One Sharp version replaces the two earlier versions. Both Miniflare versions declare Sharp `0.35.2`, so `0.35.5` is in their branch.
 The embedding library `@xenova/transformers` declares Sharp `^0.32.0`. Sharp was already outside that range. A test reads and resizes an image through that library.
-The Vite and `launch-editor` advisory applies to Windows only. The local checks are the production build and the Vitest suites, not an exploit test.
+Vite 8.2.6 addresses [remote code execution on network-exposed development servers](https://github.com/advisories/GHSA-p4f5-76q4-ffq7).
+Both semver branches fix [excessive work when parsing ranges](https://github.com/advisories/GHSA-rfgr-cjwv-66j6).
+The earlier `launch-editor` advisory applies to Windows only. The local checks are the production build and the Vitest suites, not an exploit test.
 
 The compatibility tests use the installed owners.
 Each `minimatch` owner expands valid brace sets and returns from the nested brace inputs in the advisories.
@@ -120,7 +131,7 @@ The December advisory fixes below later raise DOMPurify and move the Prisma dev 
 
 | Dependency                     | Before    | Selected version | Parent that installs it                                    |
 | ------------------------------ | --------- | ---------------- | ---------------------------------------------------------- |
-| `hono`                         | `4.12.34` | `4.13.23`        | Cloudflare Sandbox, the MCP SDK, the Prisma dev server     |
+| `hono`                         | `4.12.34` | `4.13.28`        | Cloudflare Sandbox, the MCP SDK, the Prisma dev server     |
 | `@hono/node-server` major 2    | `2.0.10`  | `2.1.11`         | The MCP SDK                                                |
 | `dompurify`                    | `3.4.13`  | `3.4.18`         | Mermaid and PostHog                                        |
 | `ip-address`                   | `10.3.1`  | `10.7.7`         | `express-rate-limit`                                       |
@@ -192,6 +203,25 @@ ExcelJS uses `unzipper@0.12.5` for the sibling-prefix traversal fix. The [adviso
 The glob checks verify absolute ignores under a directory whose name contains braces and bound amplification in ignore patterns. Promptfoo's matcher also preserves literal names beginning with `!` or `#`, braces and escaped wildcard characters. The transport checks resolve Hono through Promptfoo and exercise request-path refusal and a failed asynchronous WebSocket upgrade.
 
 The published ONNX schema contains static generated decoders; the Protobuf runtime update does not regenerate them or rewrite the browser bundles mentioned above. Those decoders still lack nested-message boundary enforcement. Garden's local embedding path selects the fixed model identifier `Xenova/all-MiniLM-L6-v2`; callers supply text, not model bytes. Loading remote or cached model assets remains an upstream trust boundary. A clean package audit does not prove those embedded decoders have been repaired.
+
+### December 24 alert refresh
+
+Dependabot alerts 241 to 248 affect three package families.
+
+| Dependency   | Before    | Selected version | Parent that installs it                              |
+| ------------ | --------- | ---------------- | ---------------------------------------------------- |
+| `domutils`   | `3.2.2`   | Not installed    | `@react-email/render`, an optional peer of Resend    |
+| `es-toolkit` | `1.45.1`  | `1.54.0`         | Mermaid, and Ink in the Alchemy CLI                  |
+| `hono`       | `4.13.23` | `4.13.28`        | Cloudflare Sandbox, the MCP SDK, the Prisma dev server |
+
+The fixed `domutils` release is in major 4, and `htmlparser2@8` declares major 3. No major 3 release has the fix.
+Resend loads `@react-email/render` only when a caller passes a `react` email body. Garden passes explicit `html` and `text`, so the override `resend>@react-email/render` removes the optional peer and its parser packages.
+To send a `react` email body later, first remove that override and select a renderer without the vulnerable `domutils`.
+
+Mermaid and Ink declare ranges that include `es-toolkit@1.54.0`, so the lock file selects it without an override.
+The Hono advisory needs `4.13.26`. Version `4.13.28` also contains the later 4.x security fixes.
+
+The dependency checks send a Resend message without the renderer, refuse a Lambda `Host` header that changes the request path, and refuse code in the `es-toolkit` template options.
 
 ## Server functions
 

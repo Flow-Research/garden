@@ -3,7 +3,7 @@ title: Issues are the shared ledger of work for people and agents
 description: How an issue becomes an agent run, where that run's events and outputs live, and how issues connect to chat and the Inbox.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-27
 ---
 
 An issue is a unit of work that a person or an agent owns. The UI calls issues Tasks and shows them at `/tasks`. Assigning an issue to an agent turns it into a run: the agent works on the issue in the background, records what it did, and returns reviewable outputs to the same issue.
@@ -37,7 +37,9 @@ When you assign an issue to an agent and start it, the work passes through four 
 
 Each agent gets at most one live run per issue. `startIssueRun` takes a Postgres advisory lock on the issue ID, then checks for a live run by the same agent before it inserts. A second start for that agent, from a double click, a retry, or another actor, returns `{ kind: 'already_running', runId }` with the existing run, and no second row or Workflow is created. A waiting run is resumed instead (`resumed`). The Workflow instance ID is the run ID, so retrying the runtime start for the same run cannot create a second instance. Different agents can each run on the same issue, for example after a comment mentions them.
 
-If the runtime start fails after the row is written, `markStartFailed` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed`. The timeline, active-run panel, Inbox, and chat transcript use the same failure cause and approved copy. They do not show raw runtime errors.
+If the runtime start fails after the row is written, `markStartFailed` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed`. The timeline, active-run panel, and Inbox use the same failure cause and approved copy. They do not show raw runtime errors.
+
+If the run's Workflow crashes later, for example because the agent's Durable Object runs out of memory on every try or cannot be reached, `RunWorkflow` fails the run through `failIssueRun` in `packages/server/src/issues/run-service.ts`. The agent uses the same function when it fails a run. It writes Postgres without calling the agent, marks the run `failed` with the classified cause, clears `issue.active_run_id` and appends `issue_run:failed` in one transaction. If the event cannot be saved, all three writes roll back so a retry can finish. The issue's own status does not change, and the Inbox shows the failed run like any other. A run that had already ended is left as it is.
 
 ## Failed runs show a cause and a next step
 
@@ -63,6 +65,8 @@ Readers parse older rows and event payloads at the boundary. A known legacy reas
 The Inbox may keep the `Run failed` label. Its body uses the failure title. A timeline row uses `agent run stopped: {title} {next step}`.
 
 `cancelIssueRun` sets `issue_run.cancel_requested_at` and sends a cancel event to the run's Workflow instance, which finalizes the row. Both `POST /api/issues/:id/cancel` and an issue status or assignee change that stops live runs go through it.
+
+A cancelled run stays cancelled. Every write to a run's status changes only a live run. The first write of a turn, which marks the run `running`, is one of them, so a cancel that lands after the turn read the run stops the turn before the model is called.
 
 A run can outlive its Workflow instance: Workflows may report the instance as not found, or it may already be `complete`, `errored`, or `terminated`. No workflow step will finalize such a run, so `cancelIssueRun` does it directly. It marks the run `cancelled` with `result_json.reason` set to `workflow_instance_missing` or `workflow_instance_terminal`, clears `issue.active_run_id`, appends `issue_run:cancelled`, and returns success. Inbox items derive from live run status, so they clear too. Any other Workflow error fails the cancel and leaves the run unchanged.
 
@@ -104,13 +108,37 @@ Each time the agent lists or reads issues, Garden checks the [chat owner's curre
 
 `read_run` checks the same access before returning run details. An issue identifier selects the latest run, and a run UUID selects that specific run. Both lookups return `Issue not found.` if the target is missing or the owner cannot see the issue.
 
-A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores the link, `/api/chat/threads/:id/primary-issue` sets it, and the chat title bar shows the issue as a pill. From an issue's detail header you can open an agent chat about that issue. Issue mentions in chat messages render as links through `MentionAwareAnchor` in `apps/web/src/components/ai-elements/message.tsx`.
+A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores the link, `/api/chat/threads/:id/primary-issue` sets it, and the chat title bar shows the issue as a pill. Linking a chat needs [access to the issue](teams.md#team-members-work-the-whole-team-board), and the chat list checks that access again each time it loads. If the owner can no longer see the issue, the chat stays in the list without the issue's identifier, title, or status, and its title bar shows no pill. A chat opened from an issue takes its title from the issue each time the list loads, so losing access changes it to "Issue chat". A title the owner typed stays, and so does an issue title saved by an [older chat](../../reference/known-gaps.md). Linking to an issue that is missing, hidden, or in another workspace returns the same `Issue not found` from `POST /api/chat/threads`. A linked chat does not copy the issue's run messages. Open the issue to read its run timeline. From an issue's detail header you can open an agent chat about that issue. Issue mentions in chat messages render as links through `MentionAwareAnchor` in `apps/web/src/components/ai-elements/message.tsx`.
 
-## The Inbox is computed, not stored
+## How Inbox refreshes saved notifications
 
-The Inbox has no table of items. `apps/web/src/lib/server/inbox-compute.ts` computes it on each request from approvals, mentions, blockers, and failed runs. It includes agent comments and comments by other users, and leaves out your own. Permission requests join through `agent.workspace_id`, so each workspace sees only its own approvals. Mentions match with `commentMentionsUserSql()`, a JSON containment query on `issue_comment.mentions` backed by the `issue_comment_mentions_gin` index. `matchMentions()` in `packages/server/src/issues/server.ts` fills that column: composer links (`mention://member/<id>`, `mention://user/<id>`, `mention://agent/<id>`) resolve by id, limited to members and active or pending agents of the workspace, and typed `@name` tokens still match by name or email alias. Dismissing an item writes an `inbox_dismissal` row.
+`apps/web/src/lib/server/inbox-compute.ts` refreshes saved `inbox_item` rows from approvals, mentions, blockers, and failed runs. It includes agent comments and comments by other users, and leaves out your own. Permission requests join through `agent.workspace_id`, so each workspace sees only its own approvals. Mentions match with `commentMentionsUserSql()`, a JSON containment query on `issue_comment.mentions` backed by the `issue_comment_mentions_gin` index. `matchMentions()` in `packages/server/src/issues/server.ts` fills that column: composer links (`mention://member/<id>`, `mention://user/<id>`, `mention://agent/<id>`) resolve by id, limited to members and active or pending agents of the workspace, and typed `@name` tokens still match by name or email alias.
 
-Computing the Inbox keeps it consistent with the data it summarizes. An item disappears when its cause is resolved, with no second record to clean up.
+Inbox uses one Postgres snapshot to find active notifications and archive stale ones. This keeps a change in [Team access](./teams.md#team-members-work-the-whole-team-board) during a refresh from marking a hidden mention as read. If a concurrent update causes a serialization failure, Inbox retries the entire refresh once with a fresh snapshot. After the transaction commits, Inbox checks current access again before returning saved notifications.
+
+Inbox refresh creates a card for every active [Brain proposal](./brain-write-approval.md) assigned to the reviewer, even when more than 100 newer proposals exist. The 100-card limit applies when reading the list. A stored Decision card holds only the title "Review a decision from a meeting" and its publish state: waiting, saving or couldn't save. It contains no claim, Meeting title, supporting passage or link names. The Inbox list reads the claim and Meeting title separately, with the review's checks, as [Brain write approval](./brain-write-approval.md) describes. Opening the card loads the details through one authorized read that checks the reviewer, the proposal and current access to the Meeting and its notes. When the source changed or access was lost, the card says the decision is no longer available to review. When HelixDB is unavailable, it shows an error with a retry. Approval keeps the card visible until the publisher saves the Decision and all approved links. Rejection archives it immediately. Single-item and bulk archive skip active Decision cards, stale reconciliation keeps them unarchived, and a refresh restores a Decision card that an older client archived early.
+
+When text or audience changes replace the notes revision, pending proposals and unpublished approvals tied to a different or missing revision leave the Inbox. Proposals already checked against the live revision stay reviewable.
+
+## Inbox sorts by what needs you
+
+The Inbox has three tabs. **Needs you** opens first and holds every item that waits for the person's answer, read or unread. **Updates** holds everything else. **Email** holds Gmail drafts and sent mail, as before.
+
+`INBOX_ITEM_PLACES` in `apps/web/src/lib/inbox/sections.ts` places every `InboxItemType`. Its `satisfies Record<InboxItemType, …>` makes a new type fail the typecheck until someone places it. Placement is by type, not `severity`, because mentions and assigned tasks are `action_required` too.
+
+| Group in Needs you | Item types |
+| --- | --- |
+| Questions for you | `waiting_for_input`, `agent_blocked` |
+| Actions to approve | `review_requested` |
+| Decisions to check | `brain_proposal`, decisions and other knowledge alike |
+| Work to review | `wp_review` |
+| Notes to share | `meeting_approval` |
+
+Groups appear in that order, oldest first inside each, and an empty group is hidden. An issue thread goes to the first group any of its items belongs to, so a comment after a question leaves the question in Needs you.
+
+The Needs you number counts the whole Inbox, not the rows the list loaded. `GET /api/inbox/needs-you` runs `computeNeedsYouCounts`, which ranks each active item by the same map, takes each thread's best rank and counts threads per group. The tab, the sidebar badge and the Home page all show this number. The list still reads the newest 100 sharing cards and the newest 100 other cards, so a group can say "Showing the 100 newest of 4400." Anything that answers or removes an item (approving, rejecting, replying, archiving) refreshes the list first and the count second, through `refreshInboxAndCount`. The list read archives items answered elsewhere, so reading the count after it keeps the two in step. Marking an item as read does not change the count. Known gap: the server places a thread by all its items, but the list only sees the ones it loaded. When a thread's waiting item is older than the list's limit, the thread can appear under a different group than the count says. The list never shows the same thread twice.
+
+The URL keeps the view: `?tab=updates` or `?tab=email`. Old links still work: `?filter=drafts` and `?filter=sent` open Email, and `?filter=unread` turns on **Unread only**. An `?item=` link opens the tab that holds the item. Search looks across Needs you and Updates together. **+ Start Email** appears only on the Email tab, and with nothing open the right side reads "Pick something from the list to see it here".
 
 ## The UI polls active runs and listens for issue events
 
@@ -129,6 +157,22 @@ priority, and due date are editable badges below the description, alongside
 reactions and attachment upload. The header provides **New Sub-task**, the
 existing actions menu, and a properties toggle. The properties rail retains
 assignee, project, parent task, creation details, and debug usage information.
+
+**New Sub-task** on a Team issue opens the create form on the parent's Team. The
+sub-task holds work taken from the parent, and an issue without a Team is
+visible to the whole workspace. A normal Team member can only assign it to
+themselves, as on a [Team page](teams.md#team-members-work-the-whole-team-board).
+The form locks the assignee until the Team has loaded, and unlocks by itself if
+the person may assign others. The issue page and the board cards follow the same
+rule: a normal member is offered only themselves, and anyone who may assign
+others is offered the Team's people and active agents.
+
+A sub-task of a Team issue must be on that Team, and the person must be able to
+view the parent. `POST /api/issues` puts the sub-task on the parent's Team when
+the request names none. It rejects another Team, and so does
+`PUT /api/issues/:id` when it sets a new parent. An issue without a Team accepts
+any sub-task. **Set parent issue** and **Add sub-issue** leave out issues that cannot
+be linked. Moving a sub-task to another Team later keeps its parent.
 
 **Activity** shows work-product cards, then system activity such as status
 changes and run failures. Each agent reply also appears there as one

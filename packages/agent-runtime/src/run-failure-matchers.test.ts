@@ -8,6 +8,16 @@ describe('runtime run failure matchers', () => {
     ).toBe('subrequest_limit')
   })
 
+  it('matches the Cloudflare memory limit message', () => {
+    expect(
+      classifyRunFailure({
+        error: new Error(
+          "Durable Object's isolate exceeded its memory limit and was reset.",
+        ),
+      }).cause,
+    ).toBe('memory_limit')
+  })
+
   it('preserves Workers AI model retirement detection for code 5028', () => {
     expect(
       classifyRunFailure({

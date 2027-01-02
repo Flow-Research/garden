@@ -5,6 +5,7 @@ import {
   registerBrainRunHooks,
   agentId,
   allowedMarker,
+  automationRecord,
   brainAuthorizationHeaders,
   brainRequests,
   database,
@@ -547,8 +548,12 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           expect(JSON.stringify(harness!.getLogs())).toContain(
             'agent_runtime.brain_output_denied',
           )
-        } else
+        } else {
           expect(JSON.stringify(record!.resultJson)).toContain(allowedMarker)
+          expect((await automationRecord(input.runId)).trace).toContainEqual(
+            expect.objectContaining({ kind: 'turn_started' }),
+          )
+        }
         expect(externalEffects).toHaveLength(0)
       }, 90000)
 

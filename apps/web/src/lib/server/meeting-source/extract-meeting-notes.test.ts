@@ -43,6 +43,7 @@ describe('extractMeetingNotes', () => {
             additionalProperties: false,
           }),
         }),
+        reasoning_effort: 'none',
         max_tokens: DEFAULT_AGENT_MODEL_PROFILE.maxOutputTokens,
         tools: undefined,
       }),
@@ -306,7 +307,9 @@ describe('extractMeetingNotes', () => {
     expect(result).toMatchObject({ status: 'ok', value: expected })
     const [url, init] = request.mock.calls[0] ?? []
     expect(url).toBe('https://example.invalid/v1/chat/completions')
-    expect(JSON.parse(String(init?.body))).toMatchObject({
+    const body = JSON.parse(String(init?.body))
+    expect(body).not.toHaveProperty('reasoning_effort')
+    expect(body).toMatchObject({
       model: 'fixture-model',
       max_tokens: 1024,
       response_format: {
