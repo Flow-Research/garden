@@ -29,6 +29,7 @@ import {
   issueCommentAuthorTypeValues,
   issueDbAssigneeTypeValues,
   issuePriorityValues,
+  issueReactionActorTypeValues,
   issueRunEventLevelValues,
   issueRunEventStreamValues,
   issueRunStatusValues,
@@ -325,6 +326,59 @@ export const issueSubscriber = pgTable(
     check(
       'issue_subscriber_reason_check',
       sql`${table.reason} in (${sqlValueList(issueSubscriberReasonValues)})`,
+    ),
+  ],
+)
+
+/**
+ * Emoji reactions on an issue or on one of its comments. A row targets exactly
+ * one of `issue_id` and `comment_id`, and an actor holds at most one row per
+ * emoji on a target, so adding the same reaction twice changes nothing.
+ * Deleting the issue or comment removes its reactions.
+ */
+export const issueReaction = pgTable(
+  'issue_reaction',
+  {
+    id: uuid('id').primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    issueId: uuid('issue_id').references(() => issue.id, {
+      onDelete: 'cascade',
+    }),
+    commentId: uuid('comment_id').references(() => issueComment.id, {
+      onDelete: 'cascade',
+    }),
+    actorType: text('actor_type').notNull(),
+    actorId: uuid('actor_id').notNull(),
+    emoji: text('emoji').notNull(),
+    createdAt: timestamp('created_at', {
+      mode: 'date',
+      withTimezone: true,
+    })
+      .notNull()
+      .default(sql`now()`),
+  },
+  (table) => [
+    uniqueIndex('issue_reaction_issue_actor_emoji_unique').on(
+      table.issueId,
+      table.actorType,
+      table.actorId,
+      table.emoji,
+    ),
+    uniqueIndex('issue_reaction_comment_actor_emoji_unique').on(
+      table.commentId,
+      table.actorType,
+      table.actorId,
+      table.emoji,
+    ),
+    check(
+      'issue_reaction_target_check',
+      sql`(${table.issueId} is not null) <> (${table.commentId} is not null)`,
+    ),
+    check(
+      'issue_reaction_actor_type_check',
+      sql`${table.actorType} in (${sqlValueList(issueReactionActorTypeValues)})`,
     ),
   ],
 )

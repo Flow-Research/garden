@@ -4,12 +4,18 @@ import {
   commentBodySchema,
   parseJsonBody,
 } from '@/lib/server/validation/issues'
-import { badRequest, notFound } from '@/lib/server/control-plane'
+import type { Reaction } from '@garden/core/types/comment'
+import {
+  badRequest,
+  groupCommentReactions,
+  notFound,
+} from '@/lib/server/control-plane'
 import { requireIssueAccess } from '@/lib/server/issue-access'
 import { publishWorkspaceEvent } from '@/lib/server/realtime'
 import {
   deleteIssueCommentById,
   getIssueCommentById,
+  listCommentReactionRows,
   updateIssueCommentBody,
 } from '@/lib/server/queries/issues'
 
@@ -17,14 +23,17 @@ import {
  * Maps an issue_comment row to the public comment DTO.
  * `authorId` is null for connector comments (schema check constraint).
  */
-function toComment(row: {
-  id: string
-  issueId: string
-  authorType: string
-  authorId: string | null
-  body: string
-  createdAt: Date | null
-}) {
+function toComment(
+  row: {
+    id: string
+    issueId: string
+    authorType: string
+    authorId: string | null
+    body: string
+    createdAt: Date | null
+  },
+  reactions: Reaction[] = [],
+) {
   const createdAt = (row.createdAt ?? new Date()).toISOString()
   const authorType =
     row.authorType === 'user'
@@ -41,7 +50,7 @@ function toComment(row: {
     content: row.body,
     type: 'comment',
     parent_id: null,
-    reactions: [],
+    reactions,
     attachments: [],
     created_at: createdAt,
     updated_at: new Date().toISOString(),
@@ -94,7 +103,10 @@ export const Route = createFileRoute('/api/comments/$id')({
             },
           }),
         )
-        return Response.json(toComment(updatedComment))
+        const reactions = groupCommentReactions(
+          await listCommentReactionRows(db, [updatedComment.id]),
+        ).get(updatedComment.id)
+        return Response.json(toComment(updatedComment, reactions))
       },
       DELETE: async ({ context, params }) => {
         const appContext = requireAppRequestContext(context)

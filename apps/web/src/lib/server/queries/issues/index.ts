@@ -30,6 +30,14 @@ export {
   type SearchWorkspaceIssuesQuery,
 } from './search'
 export {
+  addReactionRow,
+  removeReactionRow,
+  listIssueReactionRows,
+  listCommentReactionRows,
+  type ReactionActor,
+  type ReactionTarget,
+} from './reactions'
+export {
   listIssueSubscriberRows,
   addIssueSubscriberRows,
   assigneeToSubscriberType,

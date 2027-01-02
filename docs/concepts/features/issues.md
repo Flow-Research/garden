@@ -190,6 +190,22 @@ the top right. Reactions and Reply sit below the body, followed by an inset
 divider. Collapse and expand live in the action menu alongside existing copy,
 edit, and delete actions. Comment bodies, metadata, and actions wrap on phones.
 
+Reactions on a task and on its comments are saved in the `issue_reaction`
+table (`packages/db/src/reactions.ts`). Each row targets either the issue or
+one comment, never both. A person holds at most one row per emoji on a target,
+so `POST /api/issues/$id/reactions` and `POST /api/comments/$id/reactions`
+return the existing row when the same emoji is added twice. `DELETE` on the
+same routes removes the caller's row for the emoji in the body and leaves other
+people's reactions alone. The routes trim `emoji` and return a 400 unless it is
+1 to 32 characters long. They do not check that the text is an emoji, so a
+direct API call can store a short word. Task detail (`GET /api/issues/$id`),
+the issue returned by an edit and its `issue:updated` event, the comment list,
+the timeline, and an edited comment all return the stored reactions. Issue
+lists, search results, and the agent's paged comment reads still return an
+empty list. Deleting the task or comment deletes its reactions. Reactions do
+not notify anyone or publish a realtime event yet, so another viewer sees a new
+reaction on their next refetch.
+
 Agent runs, questions, approvals, plans, and reviewable outputs stay above the
 tabs so either view can reach them. Composer instructions describe an agent run
 only when the task is assigned to an agent. Tasks without an agent use a normal

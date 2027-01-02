@@ -125,6 +125,7 @@ export const issueWorkProductReviewStateValues = [
 ] as const
 
 export const issueSubscriberUserTypeValues = ['member', 'agent'] as const
+export const issueReactionActorTypeValues = ['member', 'agent'] as const
 export const issueSubscriberReasonValues = [
   'creator',
   'assignee',
