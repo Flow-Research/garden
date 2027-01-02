@@ -57,7 +57,7 @@ On the server, each thread is its own `ChatSubAgent` facet. Garden never switche
 
 ## Linked tasks add owner-visible context
 
-When a chat links to a task, each turn adds the task identifier, title, status, and description to the system context. The server checks visibility as the chat owner, using the same Team access rule as `read_issue`. A task the owner cannot see, or a missing task, adds no context. The description is capped at 1,000 characters, with `(description truncated)` added when needed.
+Each turn reads the chat's current linked task and adds its UUID, identifier, title, status, and description to system context. The server checks visibility as the chat owner, using the same Team access rule as `read_issue`. A task the owner cannot see, or a missing task, adds no context. The description is capped at 1,000 characters, with `(description truncated)` added when needed. The context tells the agent to use `read_issue` for the full description. If the context lookup fails, the server logs a warning and continues the turn without task context.
 
 ## Chat hosts several feature surfaces
 

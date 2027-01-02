@@ -2190,7 +2190,6 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
         id: schema.chatThread.id,
         workspaceId: schema.chatThread.workspaceId,
         ownerUserId: schema.chatThread.ownerUserId,
-        primaryIssueId: schema.chatThread.primaryIssueId,
         agentId: schema.chatThread.agentId,
         agentPermissions: schema.agent.permissions,
       })
@@ -2228,14 +2227,24 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       ctx.body.document_context.trim()
         ? ctx.body.document_context.trim()
         : null
-    const linkedIssueContext = identity?.primaryIssueId
+    const linkedIssueContextResult = identity
       ? await loadLinkedChatIssueContext({
           databaseUrl: this.env.HYPERDRIVE.connectionString,
           workspaceId: identity.workspaceId,
           viewerUserId: identity.ownerUserId,
-          issueId: identity.primaryIssueId,
+          threadId: identity.id,
         })
       : null
+    const linkedIssueContext = linkedIssueContextResult?.match({
+      ok: (context) => context,
+      err: (error) => {
+        agentRuntimeLogger.warn('chat.linked_issue_context_failed', {
+          agentName: this.name,
+          errorMessage: error.message,
+        })
+        return null
+      },
+    }) ?? null
     const userAttachments = latestUserAttachments(ctx.messages)
     const userText = latestUserText(ctx.messages)
     // `ctx.messages` are model messages without UI metadata, so the hand-off
