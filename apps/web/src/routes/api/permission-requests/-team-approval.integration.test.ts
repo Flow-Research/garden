@@ -71,10 +71,11 @@ describe('Team owner approvals (integration)', () => {
     requestId: string
     userId: string
     role: FakeRole
+    approved?: boolean
   }) {
     const url = `https://garden.test/api/permission-requests/${args.requestId}/resolve`
     const request = jsonRequest(url, args.workspaceId, 'POST', {
-      approved: true,
+      approved: args.approved ?? true,
     })
     return handlerFor(
       ResolveRoute,
@@ -107,6 +108,59 @@ describe('Team owner approvals (integration)', () => {
     })
     expect(response.status).toBe(200)
     expect(await statusOf(requestId)).toBe('approved')
+  })
+
+  it.each(['approved', 'denied'])(
+    'keeps the original decision when the request is already %s',
+    async (decision) => {
+      const approved = decision === 'approved'
+      const { fixture, technicalOwnerId, financeOwnerId, requestId } =
+        await seed()
+      const request = { workspaceId: fixture.workspaceId, requestId }
+      const owner = {
+        ...request,
+        userId: technicalOwnerId,
+        role: 'member',
+      } as const
+      const first = await resolveAs({ ...owner, approved })
+      expect(first.status).toBe(200)
+
+      const adminRetry = await resolveAs({
+        ...request,
+        userId: fixture.adminId,
+        role: 'admin',
+        approved: !approved,
+      })
+      const ownerRetry = await resolveAs({ ...owner, approved })
+      const otherTeam = await resolveAs({
+        ...request,
+        userId: financeOwnerId,
+        role: 'member',
+      })
+      expect(adminRetry.status).toBe(409)
+      expect(ownerRetry.status).toBe(409)
+      expect(otherTeam.status).toBe(403)
+      expect(await ownerRetry.json()).toEqual({
+        error: 'This approval was already decided',
+      })
+      expect(await statusOf(requestId)).toBe(decision)
+      const audit = await testDb.db
+        .select({ status: schema.toolCallAudit.resultStatus })
+        .from(schema.toolCallAudit)
+        .where(eq(schema.toolCallAudit.toolCallId, `call-${requestId}`))
+      expect(audit).toEqual([{ status: decision }])
+    },
+  )
+
+  it('returns 404 for a missing request ID', async () => {
+    const fixture = await seedWorkspace(testDb)
+    const response = await resolveAs({
+      workspaceId: fixture.workspaceId,
+      requestId: randomUUID(),
+      userId: fixture.adminId,
+      role: 'admin',
+    })
+    expect(response.status).toBe(404)
   })
 
   it('refuses another Team owner', async () => {
