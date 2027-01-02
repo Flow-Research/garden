@@ -53,6 +53,7 @@ import { Workspace as ShellWorkspace } from '@cloudflare/shell'
 import { createAITools } from '@cloudflare/computer/tools/ai-sdk'
 import { getSandbox, type Sandbox as SandboxDO } from '@cloudflare/sandbox'
 import { getPooledDb } from '@garden/db/runtime'
+import { loadLinkedChatIssueContext } from '@garden/server/issues/server'
 import { and, eq } from 'drizzle-orm'
 import { Result, TaggedError } from 'better-result'
 import { Effect, Layer, ManagedRuntime, Option, Schema, Stream } from 'effect'
@@ -2189,6 +2190,7 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
         id: schema.chatThread.id,
         workspaceId: schema.chatThread.workspaceId,
         ownerUserId: schema.chatThread.ownerUserId,
+        primaryIssueId: schema.chatThread.primaryIssueId,
         agentId: schema.chatThread.agentId,
         agentPermissions: schema.agent.permissions,
       })
@@ -2226,6 +2228,14 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       ctx.body.document_context.trim()
         ? ctx.body.document_context.trim()
         : null
+    const linkedIssueContext = identity?.primaryIssueId
+      ? await loadLinkedChatIssueContext({
+          databaseUrl: this.env.HYPERDRIVE.connectionString,
+          workspaceId: identity.workspaceId,
+          viewerUserId: identity.ownerUserId,
+          issueId: identity.primaryIssueId,
+        })
+      : null
     const userAttachments = latestUserAttachments(ctx.messages)
     const userText = latestUserText(ctx.messages)
     // `ctx.messages` are model messages without UI metadata, so the hand-off
@@ -2305,6 +2315,7 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
     const systemAdditions = [
       integrationDirective,
       documentContext,
+      linkedIssueContext,
       explicitSkillContext,
     ]
       .filter((part): part is string => Boolean(part?.trim()))
