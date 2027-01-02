@@ -11,7 +11,10 @@ import {
   type TeamAgentArea,
   type TeamPolicyToolTarget,
 } from '@garden/core/teams/agent-policy'
-import { extractExecutorToolRefsFromInput } from './executor-codemode'
+import {
+  extractExecutorSystemToolsFromInput,
+  extractExecutorToolRefsFromInput,
+} from './executor-codemode'
 import { EXECUTOR_TOOL_KEY_PREFIX } from './runtime-mcp-controller'
 
 const GITHUB_HOSTED_TOOL_PREFIX = 'tool_githubmcp_'
@@ -146,18 +149,31 @@ export function isChatToolAllowed(
  * Checks the connectors an Executor call names against Team policy. The
  * Executor tool is visible whenever the Connections area is on, so a blocked
  * connector or risk class can only be caught once the call's code names it.
+ * Unregistered Executor slugs are evaluated against a null connectorId (the
+ * Team policy target still carries the connections area and blocks if the
+ * area is turned off).
  */
 export function evaluateExecutorCallTeamPolicy(
   teamPolicy: EffectiveTeamAgentPolicy,
   input: unknown,
 ): ToolPermissionDecision {
-  for (const ref of extractExecutorToolRefsFromInput(input)) {
-    const connector = getConnectorByExecutorSlug(ref.executorSlug)
-    if (!connector) continue
+  const refs = extractExecutorToolRefsFromInput(input)
+  // Executor's own tools change connections and policies, and belong to no
+  // connector a Team could name.
+  if (extractExecutorSystemToolsFromInput(input).length > 0) {
     const decision = evaluateTeamToolPolicy(teamPolicy, {
       area: 'connections',
-      connectorId: connector.id,
-      riskClass: connector.tools[ref.tool]?.riskClass ?? null,
+      connectorId: null,
+      riskClass: 'destructive',
+    })
+    if (!decision.allowed) return decision
+  }
+  for (const ref of refs) {
+    const connector = getConnectorByExecutorSlug(ref.executorSlug)
+    const decision = evaluateTeamToolPolicy(teamPolicy, {
+      area: 'connections',
+      connectorId: connector?.id ?? null,
+      riskClass: connector?.tools[ref.tool]?.riskClass ?? 'destructive',
     })
     if (!decision.allowed) return decision
   }

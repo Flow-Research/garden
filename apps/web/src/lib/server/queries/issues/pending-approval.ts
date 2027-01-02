@@ -1,5 +1,6 @@
 import { and, desc, eq } from 'drizzle-orm'
 import { schema, type Db } from '@/lib/server/db'
+import { notExpired } from '@/lib/server/permission-request'
 
 /**
  * Loads the newest pending permission request for an issue run.
@@ -24,6 +25,7 @@ export async function loadPendingApprovalRequestForRun(
       and(
         eq(schema.permissionRequest.runId, activeRunId),
         eq(schema.permissionRequest.status, 'pending'),
+        notExpired(),
       ),
     )
     .orderBy(desc(schema.permissionRequest.requestedAt))

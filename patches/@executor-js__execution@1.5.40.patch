@@ -1,7 +1,9 @@
 diff --git a/dist/chunk-WOUJU2ZK.js b/dist/chunk-WOUJU2ZK.js
+index d269dda87f371cb8dd3e65a81f575aa9680e7b32..62081ba86778a1b195e06fa5024096e3938d7bdb 100644
 --- a/dist/chunk-WOUJU2ZK.js
 +++ b/dist/chunk-WOUJU2ZK.js
-@@ -146,7 +146,21 @@
+@@ -145,6 +145,20 @@ var expectedToolFailure = (value) => {
+   }
    if (Predicate.isTagged(value, "ToolInvocationError")) {
      const cause = value.cause;
 +    if (Predicate.isTagged(cause, "McpInvocationError")) {
@@ -21,5 +23,16 @@ diff --git a/dist/chunk-WOUJU2ZK.js b/dist/chunk-WOUJU2ZK.js
      if (isUserActionableError(cause)) {
        return {
          code: cause.code,
-         message: cause.userMessage
-       };
+diff --git a/dist/core.js b/dist/core.js
+index 459d786baa62eab1493d4b5762bc2e3919a97f2b..a5aaae1f502598b50c795de87cb96da183adebaf 100644
+--- a/dist/core.js
++++ b/dist/core.js
+@@ -43,7 +43,7 @@ var EXECUTE_SKILL_BODY = [
+   "- `return` is only for ordinary structured data. Returning a `ToolFile`, a `ToolResult`, an MCP content block, or a bare base64 string does not emit content to the MCP client.",
+   "- Some providers, including Gmail, return attachment bytes as a `ToolFile` with no public URL to hand off \u2014 the bytes themselves are the payload, so `emit(result.data)` to display it, or pass its base64 `data` as another tool's `bodyBase64` to forward it.",
+   "- If `tools.search()` returns `hasMore: true` and you didn't find what you need, fetch the next page: `tools.search({ query, offset: nextOffset, limit })`.",
+-  "- Always use the full address when calling tools: `tools.<integration>.<owner>.<connection>.<tool>(args)`. The `path` returned by `tools.search()` / `tools.describe.tool()` is already the exact path under `tools` \u2014 call `tools[path]` rather than guessing segments.",
++  "- Always use the full address when calling tools: `tools.<integration>.<owner>.<connection>.<tool>(args)`. The `path` returned by `tools.search()` / `tools.describe.tool()` is already the exact path under `tools` \u2014 write it out in full, as `tools.<path>(args)`, rather than guessing segments. A tool reached any other way, such as `tools[path]` or an alias, is refused.",
+   "- The `tools` object is a lazy proxy \u2014 enumerating it (`Object.keys(tools)`, spread, `for...in`) throws. Use `tools.search()` or `tools.executor.coreTools.connections.list({})` instead.",
+   '- Pass an object to system tools, e.g. `tools.search({ query: "..." })`, `tools.executor.coreTools.connections.list({})`, and `tools.describe.tool({ path })`.',
+   '- `tools.describe.tool()` returns compact TypeScript shapes. Use `inputTypeScript`, `outputTypeScript`, and `typeScriptDefinitions`. If the path doesn\'t resolve, the result carries `error: { code: "tool_not_found", suggestions }` \u2014 use a suggestion instead of retrying the same path.',

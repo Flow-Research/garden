@@ -105,6 +105,9 @@ describe('executor tool lifecycle logging', () => {
         },
         name: EXECUTOR_TOOL,
         serverId: 'executor',
+        _meta: {
+          garden: { paths: ['decide.user.decide.analyze'] },
+        },
       },
       {
         timeout: mcpRuntimeConfig.executorToolCallTimeoutMs,

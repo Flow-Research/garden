@@ -549,6 +549,8 @@ export async function upsertPermissionRequestInbox(args: {
       ),
     )
   if (!row || row.request.status !== 'pending') return
+  if (row.request.expiresAt && row.request.expiresAt.getTime() <= Date.now())
+    return
   if (
     row.issue &&
     (row.issue.status === 'done' || row.issue.status === 'cancelled')
@@ -570,7 +572,8 @@ export async function upsertPermissionRequestInbox(args: {
         issueId: row.request.issueId,
         issueStatus: row.issue?.status ?? null,
         title: `Approval needed${titleSuffix}`,
-        body: truncate(row.request.context),
+        // Names every tool the approval covers, so it is never cut.
+        body: row.request.context,
         actorType: 'agent',
         actorId: row.request.agentId,
         details: {

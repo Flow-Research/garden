@@ -21,6 +21,28 @@ type ContinuationInput = Parameters<
   ChatRuntime['continueAfterGardenApproval']
 >[0]
 
+/**
+ * The decision to send the SDK for one tool call, or null while the server
+ * still waits on another approver. The stored decision can differ from the
+ * click: someone else may have settled the call, or a request may have expired.
+ */
+function storedDecision(
+  result: Awaited<ReturnType<typeof resolveToolApproval>>,
+  toolCallId: string,
+): boolean | null {
+  const settled = result.settledToolCalls.find(
+    (call) => call.toolCallId === toolCallId,
+  )
+  if (settled) return settled.approved
+  if (
+    result.deniedToolCallIds.includes(toolCallId) ||
+    result.expiredToolCallIds.includes(toolCallId)
+  ) {
+    return false
+  }
+  return result.toolCallIds.includes(toolCallId) ? true : null
+}
+
 export function useToolApprovals({
   sessionId,
   messages,
@@ -147,70 +169,69 @@ export function useToolApprovals({
         ...new Set([...current, ...group.toolCallIds]),
       ])
 
-      const result = await resolveToolApproval({
-        approved,
-        threadId: sessionId,
-        ...(group.permissionRequestId
-          ? { permissionRequestId: group.permissionRequestId }
-          : { toolCallId: group.toolCallIds[0] ?? '' }),
-      }).catch((cause: unknown) => {
-        setApprovalError(
-          cause instanceof Error ? cause.message : 'Failed to resolve approval',
-        )
-        return null
-      })
-
+      const recordDecision = (
+        target: { permissionRequestId: string } | { toolCallId: string },
+      ) =>
+        resolveToolApproval({
+          approved,
+          threadId: sessionId,
+          ...target,
+        }).catch((cause: unknown) => {
+          setApprovalError(
+            cause instanceof Error
+              ? cause.message
+              : 'Failed to resolve approval',
+          )
+          return null
+        })
       const clearResolving = () =>
         setResolvingToolCallIds((current) =>
           current.filter((id) => !group.toolCallIds.includes(id)),
         )
-
-      if (!result) {
-        releaseInFlight()
-        clearResolving()
-        return
-      }
-      if (currentSessionRef.current !== requestSessionId) {
-        releaseInFlight()
-        return
-      }
-
-      setResolvedApprovalIds((current) => [
-        ...new Set([...current, ...group.approvalIds]),
-      ])
+      const markResolved = (approvalIds: string[]) =>
+        setResolvedApprovalIds((current) => [
+          ...new Set([...current, ...approvalIds]),
+        ])
 
       if (group.permissionRequestId) {
-        // B1: REST recorded the approval, but the durable Think turn only
-        // resumes when we tell the agent — otherwise the approved sub-agent
-        // never spawns and the chat hangs "thinking".
-        await runContinuation({
-          approved,
+        const result = await recordDecision({
           permissionRequestId: group.permissionRequestId,
-          pendingAgentId: group.pendingAgentId ?? null,
         })
+        if (result && currentSessionRef.current === requestSessionId) {
+          markResolved(group.approvalIds)
+          // B1: REST recorded the approval, but the durable Think turn only
+          // resumes when we tell the agent — otherwise the approved sub-agent
+          // never spawns and the chat hangs "thinking".
+          await runContinuation({
+            approved,
+            permissionRequestId: group.permissionRequestId,
+            pendingAgentId: group.pendingAgentId ?? null,
+          })
+        }
       } else {
-        // B4: respond per (toolCallId → approvalId), keyed by the toolCallIds the
-        // server actually resolved — not by positional index, which mis-routes
-        // when the server returns a subset/reordered set for grouped calls.
-        const approvalByToolCallId = new Map<string, string>()
-        group.toolCallIds.forEach((toolCallId, index) => {
-          const approvalId = group.approvalIds[index]
-          if (toolCallId && approvalId) {
-            approvalByToolCallId.set(toolCallId, approvalId)
-          }
-        })
-        const targetToolCallIds =
-          result.toolCallIds.length > 0 ? result.toolCallIds : group.toolCallIds
-        for (const toolCallId of targetToolCallIds) {
-          const approvalId = approvalByToolCallId.get(toolCallId)
-          if (approvalId) {
-            addToolApprovalResponse?.({ id: approvalId, approved })
-          }
+        // The server decides one tool call per request, so a card that groups
+        // identical calls sends one each. Calls that fail or still wait on
+        // another approver stay unresolved and keep their card.
+        const answers = await Promise.all(
+          group.toolCallIds.map(async (toolCallId, index) => {
+            const result = await recordDecision({ toolCallId })
+            const approvalId = group.approvalIds[index]
+            const decision = result && storedDecision(result, toolCallId)
+            // A Deny click never runs a call, even one approved elsewhere.
+            return approvalId && decision !== null
+              ? [{ id: approvalId, approved: approved && decision }]
+              : []
+          }),
+        ).then((settled) => settled.flat())
+        if (currentSessionRef.current === requestSessionId) {
+          markResolved(answers.map((answer) => answer.id))
+          for (const answer of answers) addToolApprovalResponse?.(answer)
         }
       }
 
       releaseInFlight()
-      clearResolving()
+      // The resolving list was already reset if the user switched sessions.
+      if (currentSessionRef.current === requestSessionId) clearResolving()
     },
     [addToolApprovalResponse, resolvedApprovalIds, runContinuation, sessionId],
   )

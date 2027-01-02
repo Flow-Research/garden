@@ -110,10 +110,9 @@ describe('Executor capability sync', () => {
       expect(stored?.riskClass, `risk for ${tool.name}`).toBe(
         tool.name === 'gmail.users.messages.send'
           ? 'send_external'
-          : tool.name === 'gmail.users.messages.list' ||
-              tool.name === 'gmail.unlisted.write'
+          : tool.name === 'gmail.users.messages.list'
             ? 'write'
-            : 'read',
+            : 'destructive',
       )
       const grants = stored
         ? await testDb.db
@@ -127,12 +126,7 @@ describe('Executor capability sync', () => {
             )
         : []
       expect(grants.map((grant) => grant.trustLevel)).toEqual([
-        tool.name === 'gmail.users.messages.send'
-          ? 'ask'
-          : tool.name === 'gmail.users.messages.list' ||
-              tool.name === 'gmail.unlisted.write'
-            ? 'allow'
-            : 'auto',
+        tool.name === 'gmail.users.messages.list' ? 'allow' : 'ask',
       ])
     }
   })

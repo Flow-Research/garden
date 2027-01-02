@@ -1,5 +1,15 @@
 import { Result, TaggedError, type Result as ResultValue } from 'better-result'
-import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm'
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from 'drizzle-orm'
 import { canonicalJsonString } from '@garden/connectors/capabilities'
 import { schema, type Db } from './db'
 
@@ -18,6 +28,77 @@ type ConnectorWritePermissionRequestRow = PermissionRequestRow & {
   capabilityId: string
 }
 
+/**
+ * Capability sync expires pending requests when a tool disappears or its risk
+ * rises. An expired request is no longer decidable.
+ */
+export const notExpired = () =>
+  or(
+    isNull(schema.permissionRequest.expiresAt),
+    gt(schema.permissionRequest.expiresAt, new Date()),
+  )
+
+/**
+ * The deciding UPDATE must compare against the database clock. A JavaScript
+ * `new Date()` is fixed when the statement is built, so a capability-sync
+ * expiry that commits while the UPDATE waits on a row lock would still satisfy
+ * `expires_at > capturedAt` when PostgreSQL rechecks the predicate.
+ */
+const notExpiredInDatabase = () =>
+  or(
+    isNull(schema.permissionRequest.expiresAt),
+    sql`${schema.permissionRequest.expiresAt} > clock_timestamp()`,
+  )
+
+type ToolCallState = 'approved' | 'denied' | 'expired' | 'pending'
+
+/**
+ * A call runs only when every request for it is approved and still valid. One
+ * denial or one expiry settles the call against running, whatever its siblings
+ * say. Capability sync revokes an approval by expiring it, so an expired
+ * approval counts the same as an expired pending request.
+ */
+function toolCallState(
+  requests: Array<{ status: string; isExpired: boolean }>,
+): ToolCallState {
+  if (requests.some((request) => request.status === 'denied')) return 'denied'
+  // No rows means the requests were deleted under this decision; never run it.
+  if (requests.length === 0 || requests.some((request) => request.isExpired)) {
+    return 'expired'
+  }
+  return requests.some((request) => request.status === 'pending')
+    ? 'pending'
+    : 'approved'
+}
+
+/**
+ * The latest request per capability for one tool call. The runtime files a new
+ * request when a retried call finds its approval expired, and that new request
+ * replaces the expired one.
+ */
+function loadCallRequests(
+  db: Pick<ServerDb, 'selectDistinctOn'>,
+  call: { agentId: string; toolCallId: string },
+) {
+  return db
+    .selectDistinctOn([schema.permissionRequest.capabilityId], {
+      status: schema.permissionRequest.status,
+      isExpired: sql<boolean>`coalesce(${schema.permissionRequest.expiresAt} <= clock_timestamp(), false)`,
+    })
+    .from(schema.permissionRequest)
+    .where(
+      and(
+        eq(schema.permissionRequest.agentId, call.agentId),
+        eq(schema.permissionRequest.toolCallId, call.toolCallId),
+        eq(schema.permissionRequest.kind, 'connector_write'),
+      ),
+    )
+    .orderBy(
+      schema.permissionRequest.capabilityId,
+      desc(schema.permissionRequest.requestedAt),
+    )
+}
+
 export class PermissionRequestServiceError extends TaggedError(
   'PermissionRequestServiceError',
 )<{
@@ -32,7 +113,9 @@ export type ResolveConnectorWritePermissionInput = {
   actorUserId: string
   db: ServerDb
   issueId?: string
+  /** Decides this one request, as the Inbox card shows it. */
   permissionRequestId?: string
+  /** Decides every request for the call that the actor may decide. */
   toolCallId?: string
   /**
    * Set when the actor decides as a Team owner rather than as a workspace
@@ -44,12 +127,20 @@ export type ResolveConnectorWritePermissionInput = {
 
 export type ResolveConnectorWritePermissionOutcome = {
   permissionRequestIds: string[]
-  retryToolCalls: Array<{
-    argsJson: unknown
-    capabilityId: string
-    toolCallId: string
-  }>
+  /** Set when this approval cleared the call's last open request. */
   toolCallIds: string[]
+  deniedToolCallIds: string[]
+  pendingToolCallIds: string[]
+  /**
+   * The call was settled by a decision other than this caller's, such as a
+   * concurrent approver's. The client sends the SDK the stored decision.
+   */
+  settledToolCalls: Array<{ approved: boolean; toolCallId: string }>
+  /**
+   * A request for the call expired undecided, so the call can never be
+   * approved. The client rejects it so the SDK turn does not wait on it.
+   */
+  expiredToolCallIds: string[]
 }
 
 async function hashToolArgs(value: unknown) {
@@ -176,13 +267,13 @@ async function loadMatchingPendingRequests(args: {
         .where(
           and(
             eq(schema.permissionRequest.agentId, args.referenceRequest.agentId),
-            eq(
-              schema.permissionRequest.capabilityId,
-              args.referenceRequest.capabilityId,
-            ),
             eq(schema.permissionRequest.kind, 'connector_write'),
             isNotNull(schema.permissionRequest.capabilityId),
             eq(schema.permissionRequest.status, 'pending'),
+            eq(
+              schema.permissionRequest.toolCallId,
+              args.referenceRequest.toolCallId,
+            ),
             issueScope,
             args.teamId
               ? eq(schema.permissionRequest.teamId, args.teamId)
@@ -276,28 +367,30 @@ export async function resolveConnectorWritePermissionRequests(
   if (referenceRequestResult.isErr())
     return Result.err(referenceRequestResult.error)
 
-  const matchingRequestsResult = await loadMatchingPendingRequests({
-    db: input.db,
-    referenceRequest: referenceRequestResult.value,
-    teamId: input.teamId,
-  })
+  // An Inbox card names one capability, so it must not approve the siblings it
+  // does not show. The chat card shows the whole call.
+  const matchingRequestsResult = input.permissionRequestId
+    ? Result.ok([referenceRequestResult.value])
+    : await loadMatchingPendingRequests({
+        db: input.db,
+        referenceRequest: referenceRequestResult.value,
+        teamId: input.teamId,
+      })
   if (matchingRequestsResult.isErr())
     return Result.err(matchingRequestsResult.error)
 
-  const matchingRequests = matchingRequestsResult.value
-  const matchingRequestIds = matchingRequests.map((request) => request.id)
+  const reference = referenceRequestResult.value
+  const requestIds = matchingRequestsResult.value.map((request) => request.id)
   const resolvedAt = new Date()
-  const auditRowsResult = await buildResolutionAuditRows({
-    requests: matchingRequests,
-    workspaceId: input.workspaceId,
-    approved: input.approved,
-  })
-  if (auditRowsResult.isErr()) return Result.err(auditRowsResult.error)
-
-  const auditRows = auditRowsResult.value
   const updateResult = await Result.tryPromise({
     try: async () =>
       input.db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtext(${reference.agentId}), hashtext(${reference.toolCallId}))`,
+        )
+        // Recheck status and expiry in the UPDATE: another approver may have
+        // decided, or the request may have expired since the lookup. Only the
+        // rows this statement actually updates are audited and returned.
         const updated = await tx
           .update(schema.permissionRequest)
           .set({
@@ -305,16 +398,51 @@ export async function resolveConnectorWritePermissionRequests(
             resolvedBy: input.actorUserId,
             resolvedAt,
           })
-          .where(inArray(schema.permissionRequest.id, matchingRequestIds))
+          .where(
+            and(
+              inArray(schema.permissionRequest.id, requestIds),
+              eq(schema.permissionRequest.status, 'pending'),
+              notExpiredInDatabase(),
+            ),
+          )
           .returning({
+            id: schema.permissionRequest.id,
+            agentId: schema.permissionRequest.agentId,
             argsJson: schema.permissionRequest.argsJson,
             capabilityId: schema.permissionRequest.capabilityId,
             toolCallId: schema.permissionRequest.toolCallId,
           })
-        if (auditRows.length > 0) {
-          await tx.insert(schema.toolCallAudit).values(auditRows)
+        if (!input.approved && updated.length > 0) {
+          await tx
+            .update(schema.permissionRequest)
+            .set({ expiresAt: resolvedAt })
+            .where(
+              and(
+                eq(schema.permissionRequest.agentId, reference.agentId),
+                eq(schema.permissionRequest.toolCallId, reference.toolCallId),
+                eq(schema.permissionRequest.status, 'pending'),
+              ),
+            )
         }
-        return updated
+        const settledRequests = updated.flatMap((request) =>
+          request.capabilityId
+            ? [{ ...request, capabilityId: request.capabilityId }]
+            : [],
+        )
+        const auditRowsResult = await buildResolutionAuditRows({
+          requests: settledRequests,
+          workspaceId: input.workspaceId,
+          approved: input.approved,
+        })
+        if (auditRowsResult.isErr()) throw auditRowsResult.error
+        if (auditRowsResult.value.length > 0) {
+          await tx.insert(schema.toolCallAudit).values(auditRowsResult.value)
+        }
+        // The SDK answers a whole tool call, which can hold one request per
+        // capability and Team. Read every request back under the advisory lock
+        // so the answer follows the stored decisions, not only this caller's.
+        const callRequests = await loadCallRequests(tx, reference)
+        return { updated, callState: toolCallState(callRequests) }
       }),
     catch: (cause) =>
       cause instanceof PermissionRequestServiceError
@@ -328,22 +456,57 @@ export async function resolveConnectorWritePermissionRequests(
   })
   if (updateResult.isErr()) return Result.err(updateResult.error)
 
-  const retryToolCalls = updateResult.value.flatMap((request) =>
-    request.capabilityId
-      ? [
-          {
-            argsJson: request.argsJson,
-            capabilityId: request.capabilityId,
-            toolCallId: request.toolCallId,
-          },
-        ]
-      : [],
-  )
+  const { updated, callState } = updateResult.value
+  const { toolCallId } = reference
+  // This caller's decision settled the call only when it wrote a row and the
+  // call ended in the state it asked for. Otherwise the stored decision wins.
+  const isDecidedHere =
+    updated.length > 0 && callState === (input.approved ? 'approved' : 'denied')
+  const isSettledElsewhere =
+    !isDecidedHere && (callState === 'approved' || callState === 'denied')
 
   return Result.ok({
-    permissionRequestIds: matchingRequestIds,
-    retryToolCalls,
-    toolCallIds: updateResult.value.map((request) => request.toolCallId),
+    permissionRequestIds: updated.map((request) => request.id),
+    toolCallIds: isDecidedHere && input.approved ? [toolCallId] : [],
+    deniedToolCallIds: isDecidedHere && !input.approved ? [toolCallId] : [],
+    pendingToolCallIds: callState === 'pending' ? [toolCallId] : [],
+    settledToolCalls: isSettledElsewhere
+      ? [{ approved: callState === 'approved', toolCallId }]
+      : [],
+    expiredToolCallIds: callState === 'expired' ? [toolCallId] : [],
+  })
+}
+
+/**
+ * Reads how a call was settled without deciding anything, so the chat can
+ * resume after another approver settled it from the Inbox. Returns null while a
+ * request is still open or when the call has none. The caller must authorize
+ * access to the chat thread that made the call.
+ */
+export async function loadSettledToolCall(input: {
+  db: ServerDb
+  agentId: string
+  toolCallId: string
+}): Promise<
+  ResultValue<
+    Exclude<ToolCallState, 'pending'> | null,
+    PermissionRequestServiceError
+  >
+> {
+  return Result.tryPromise({
+    try: async () => {
+      const requests = await loadCallRequests(input.db, input)
+      if (requests.length === 0) return null
+      const state = toolCallState(requests)
+      return state === 'pending' ? null : state
+    },
+    catch: (cause) =>
+      new PermissionRequestServiceError({
+        code: 'database_failed',
+        status: 500,
+        message: 'Failed to load the stored approval decision',
+        cause,
+      }),
   })
 }
 
@@ -353,6 +516,10 @@ export async function resolveConnectorWritePermissionRequests(
  * `owner_user_id` is read here, at decision time, so open requests follow an
  * ownership transfer. Returns null when the actor owns no matching request's
  * Team, which leaves the decision to `permissionManage` holders.
+ *
+ * Expiry is deliberately not filtered here. A group can name an expired
+ * request as its reference while a live sibling still needs a decision, and
+ * the deciding UPDATE is what refuses to approve an expired row.
  */
 export async function teamOwnerApprovalScope(input: {
   db: ServerDb

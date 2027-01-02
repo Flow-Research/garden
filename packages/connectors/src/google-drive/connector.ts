@@ -32,6 +32,7 @@ export default defineConnector({
     ],
   },
   tools: {
+    // Friendly-name aliases
     create_file: {
       riskClass: 'write',
       requiredScopes: [driveFileScope],
@@ -59,6 +60,27 @@ export default defineConnector({
     search_files: {
       riskClass: 'read',
       requiredScopes: [driveReadonlyScope],
+    },
+    // Synced Executor tool names (drive.*)
+    'drive.files.get': {
+      riskClass: 'read',
+      requiredScopes: [driveReadonlyScope],
+    },
+    'drive.files.export': {
+      riskClass: 'read',
+      requiredScopes: [driveReadonlyScope],
+    },
+    'drive.files.list': {
+      riskClass: 'read',
+      requiredScopes: [driveReadonlyScope],
+    },
+    'drive.files.update': {
+      riskClass: 'write',
+      requiredScopes: [driveFileScope],
+    },
+    'drive.files.delete': {
+      riskClass: 'destructive',
+      requiredScopes: [driveFileScope],
     },
   },
 })

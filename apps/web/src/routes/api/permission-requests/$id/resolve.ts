@@ -249,6 +249,17 @@ export const Route = createFileRoute('/api/permission-requests/$id/resolve')({
           workspaceId: connectorRequest.workspaceId,
           itemKeys: [`approval:${connectorRequest.id}`],
         })
+        // The request expired, or another approver decided it, so this click
+        // changed nothing. Its card is closed because nobody can decide it now.
+        if (resolutionResult.value.permissionRequestIds.length === 0) {
+          return json(
+            {
+              error:
+                'This request expired or was already decided. Your choice was not recorded.',
+            },
+            409,
+          )
+        }
 
         return Response.json({
           ok: true,

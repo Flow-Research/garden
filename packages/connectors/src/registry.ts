@@ -2,6 +2,7 @@ import type { ConnectorSpec } from './sdk.ts'
 import discordConnector from './discord/connector'
 import githubConnector from './github/connector'
 import gmailConnector from './gmail/connector'
+import googleCalendarConnector from './google-calendar/connector'
 import googleDriveConnector from './google-drive/connector'
 import slackConnector from './slack/connector'
 
@@ -19,6 +20,7 @@ export const connectorRegistry = [
   discordConnector,
   githubConnector,
   gmailConnector,
+  googleCalendarConnector,
   googleDriveConnector,
   slackConnector,
 ] as const satisfies readonly ConnectorSpec[]

@@ -24,6 +24,7 @@ import type {
 } from '@garden/core/teams/agent-policy'
 import {
   GmailIcon,
+  GoogleCalendarIcon,
   GoogleDriveIcon,
   SlackIcon,
 } from '@garden/ui/components/icons'
@@ -85,6 +86,11 @@ const CONNECTOR_CARDS = {
   gmail: {
     Logo: GmailIcon,
     summary: 'Read, draft, and label email. Send with Gmail API access.',
+  },
+  'google-calendar': {
+    Logo: GoogleCalendarIcon,
+    summary:
+      'Read events and availability, create and update events, and delete.',
   },
   'google-drive': {
     Logo: GoogleDriveIcon,
