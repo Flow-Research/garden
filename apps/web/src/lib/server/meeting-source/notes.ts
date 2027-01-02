@@ -58,7 +58,7 @@ export const readNotesDocument = (
 
 // The quoted label is self-delimiting. Feed the body separately so large
 // notes need no second, JSON-escaped copy. Scope and links can change freely.
-const contentHash = (document: Pick<BrainItem, 'label' | 'body'>) =>
+export const notesContentHash = (document: Pick<BrainItem, 'label' | 'body'>) =>
   createHash('sha256')
     .update(JSON.stringify(document.label))
     .update(document.body ?? '')
@@ -74,7 +74,7 @@ export const readNotesVersion = (
     Effect.map((document) =>
       document?.occurredAt &&
       DateTime.formatIso(document.occurredAt) === row.modifiedTime &&
-      contentHash(document) === row.contentHash
+      notesContentHash(document) === row.contentHash
         ? { ...document, occurredAt: document.occurredAt }
         : null,
     ),
@@ -543,7 +543,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
               ...source,
               change: 'saved',
               modifiedTime: DateTime.formatIso(saved.occurredAt),
-              contentHash: contentHash(saved),
+              contentHash: notesContentHash(saved),
             })
             return 'saved' as const
           }
@@ -562,7 +562,7 @@ const reconcileFile = Effect.fn('MeetingNotes.reconcileFile')(function* (
       saved.occurredAt && {
         version: {
           modifiedTime: DateTime.formatIso(saved.occurredAt),
-          contentHash: contentHash(saved),
+          contentHash: notesContentHash(saved),
         },
       }),
   } as const

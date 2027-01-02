@@ -20,6 +20,7 @@ import {
 } from '@/lib/server/google-calendar-reader'
 import { failureFields } from '@/lib/server/meeting-source/failure-fields'
 import { publishPendingMeetingApprovals } from '@/lib/server/meeting-source/publish-approval'
+import { processMeetingExtraction } from '@/lib/server/meeting-source/process-extraction'
 import {
   calendarNotesAttachmentNearMissMetrics,
   planMeeting,
@@ -95,8 +96,8 @@ type PageResult =
 
 const syncFailed = 'Calendar sync failed after Workflow retries.'
 const reconnectRequired = 'Google Calendar needs reconnecting.'
-// Each missing event needs its own Google read, so a step handles fewer of
-// them than the 250 events in a listed page.
+// Each missing event needs its own Google read on top of its write, so a step
+// handles no more of them than a listed page holds (`calendarPageSize`).
 const missingEventsPerStep = 50
 
 type NotesMember = { id: string; name: string; email: string }
@@ -169,6 +170,20 @@ function notesPageKeys(
 function startsBeforeWindow(event: GoogleCalendarEvent, windowStart: Date) {
   const start = event.start?.dateTime ?? event.start?.date
   return start !== undefined && Date.parse(start) < windowStart.getTime()
+}
+
+/**
+ * Google expands repeating events years ahead, and writing each one costs
+ * Brain and database subrequests. Listing still reads every page so the sync
+ * token stays complete; only writes stop at this horizon. When an event
+ * changes later, such as Gemini attaching notes after it happens, Google sends
+ * it again and it is written then.
+ */
+const writeHorizonMs = 30 * 86_400_000
+
+function startsAfterHorizon(event: GoogleCalendarEvent, now: number) {
+  const start = event.start?.dateTime ?? event.start?.date
+  return start !== undefined && Date.parse(start) > now + writeHorizonMs
 }
 
 /** Reconciles one member's Calendar into Brain using a durable step for each page. */
@@ -384,6 +399,109 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
             ...failureFields(error.cause),
           }),
         )
+        const extractionRows = await Result.tryPromise(() =>
+          withDb(
+            this.env,
+            owner,
+            (db) =>
+              db
+                .selectDistinct({ extraction: schema.meetingExtraction })
+                .from(schema.meetingExtraction)
+                .innerJoin(
+                  schema.meetingNotes,
+                  and(
+                    eq(
+                      schema.meetingNotes.workspaceId,
+                      schema.meetingExtraction.workspaceId,
+                    ),
+                    eq(
+                      schema.meetingNotes.fileId,
+                      schema.meetingExtraction.fileId,
+                    ),
+                    eq(schema.meetingNotes.leadUserId, owner.userId),
+                    eq(schema.meetingNotes.detaching, false),
+                  ),
+                )
+                .where(
+                  and(
+                    eq(schema.meetingExtraction.workspaceId, owner.workspaceId),
+                    inArray(schema.meetingExtraction.state, [
+                      'queued',
+                      'resubmit',
+                    ]),
+                  ),
+                )
+                .orderBy(schema.meetingExtraction.createdAt),
+            'notes',
+          ),
+        )
+        if (extractionRows.isErr()) {
+          logger.warn('meeting_extraction.queue_read_failed', {
+            ...owner,
+            ...failureFields(extractionRows.error.cause),
+          })
+        }
+        for (const { extraction: row } of extractionRows.unwrapOr([])) {
+          const extractionResult = await Result.tryPromise(() =>
+            step.do(`meeting-extraction-${row.id}`, () =>
+              withDb(
+                this.env,
+                owner,
+                async (db) => {
+                  const processed = await Effect.runPromise(
+                    Effect.flatMap(Brain, (brain) =>
+                      Effect.tryPromise(() =>
+                        processMeetingExtraction({
+                          db,
+                          brain,
+                          env: this.env,
+                          workspaceId: owner.workspaceId,
+                          row,
+                        }),
+                      ),
+                    ).pipe(Effect.provide(this.brainLayer())),
+                  )
+                  if ('failed' in processed)
+                    logger.warn('meeting_extraction.failed', {
+                      ...owner,
+                      extractionId: row.id,
+                      failed: processed.failed,
+                      findings: 0,
+                      submitted: processed.submitted ?? 0,
+                      skippedByReason: {},
+                    })
+                  else if ('skipped' in processed && processed.skipped)
+                    logger.info('meeting_extraction.skipped', {
+                      ...owner,
+                      extractionId: row.id,
+                      reason: processed.skipped,
+                      findings: 0,
+                      submitted: 0,
+                      skippedByReason: { [processed.skipped]: 1 },
+                    })
+                },
+                'notes',
+              ),
+            ),
+          )
+          extractionResult.tapError((error) => {
+            const cause = error.cause
+            logger.warn('meeting_extraction.failed', {
+              ...owner,
+              extractionId: row.id,
+              failed:
+                cause instanceof Error &&
+                'reason' in cause &&
+                typeof cause.reason === 'string'
+                  ? cause.reason
+                  : 'workflow_error',
+              findings: 0,
+              submitted: 0,
+              skippedByReason: {},
+              ...failureFields(cause),
+            })
+          })
+        }
       }
       return execution.value
     }
@@ -829,12 +947,24 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
     events: readonly GoogleCalendarEvent[],
   ): Promise<'processed' | 'superseded'> {
     if (!(await calendarCursorMatches(db, owner, cursor))) return 'superseded'
+    const now = Date.now()
     const early = events.filter((event) =>
       startsBeforeWindow(event, cursor.windowStart),
     )
+    const late = events.filter((event) => startsAfterHorizon(event, now))
+    // A full sync lists every expansion, so it never rewrites a far-future
+    // event, even one an earlier run linked; cancelling a linked one costs one
+    // write, so that still happens. An incremental sync carries only changed
+    // events, so it applies every change to a linked one, including an
+    // attendee removed from a rescheduled Meeting.
+    const lateChecked =
+      cursor.syncToken === null
+        ? late.filter((event) => event.status === 'cancelled')
+        : late
+    const checked = [...early, ...lateChecked]
     const link = schema.calendarEventLink
     const linked =
-      early.length === 0
+      checked.length === 0
         ? []
         : await db
             .select({ id: link.googleEventId })
@@ -846,13 +976,21 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
                 eq(link.calendarKey, cursor.calendarKey),
                 inArray(
                   link.googleEventId,
-                  early.map(({ id }) => id),
+                  checked.map(({ id }) => id),
                 ),
               ),
             )
     // The window limits imports. Known Meetings still need their changes applied.
-    const skipped = new Set(early.map(({ id }) => id))
+    const skipped = new Set(checked.map(({ id }) => id))
     for (const { id } of linked) skipped.delete(id)
+    const lateCheckedIds = new Set(lateChecked.map(({ id }) => id))
+    const beyondHorizon = new Set(
+      late
+        .filter(
+          (event) => !lateCheckedIds.has(event.id) || skipped.has(event.id),
+        )
+        .map(({ id }) => id),
+    )
     const membersByEmail = new Map(
       members.map((member) => [member.email.toLowerCase(), member]),
     )
@@ -863,6 +1001,7 @@ export class CalendarSyncWorkflow extends WorkflowEntrypoint<
       Effect.gen(function* () {
         const brain = yield* Brain
         for (const event of events) {
+          if (beyondHorizon.has(event.id)) continue
           if (event.status !== 'cancelled' && skipped.has(event.id)) continue
           const plan = planMeeting(event, owner.userId, membersByEmail)
           const nearMissMetrics = calendarNotesAttachmentNearMissMetrics(event)

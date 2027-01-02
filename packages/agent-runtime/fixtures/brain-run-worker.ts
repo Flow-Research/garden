@@ -270,6 +270,7 @@ export default {
         '/start',
         '/automation-start',
         '/automation-crash',
+        '/issue-crash',
         '/automation-turn',
         '/issue-turn',
         '/writeback-origin',
@@ -901,15 +902,21 @@ export default {
       await agent.startAutomationRunWorkflow({ runId: input.runId })
       return Response.json({ started: input.runId })
     }
-    if (url.pathname === '/automation-crash') {
+    if (
+      url.pathname === '/automation-crash' ||
+      url.pathname === '/issue-crash'
+    ) {
+      const run =
+        url.pathname === '/issue-crash'
+          ? { kind: 'issue' as const, runId: input.runId, issueId: input.issueId }
+          : { kind: 'automation' as const, runId: input.runId }
       await env.RUN_WORKFLOW.create({
         id: input.runId,
         params: {
           __agentName: input.agentId,
           __agentBinding: input.agentBinding ?? 'AgentDO',
           __workflowName: 'RUN_WORKFLOW',
-          kind: 'automation',
-          runId: input.runId,
+          ...run,
         },
       })
       return Response.json({ started: input.runId })

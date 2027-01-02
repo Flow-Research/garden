@@ -10,6 +10,7 @@ import {
   notifyNotesChange,
 } from '@/lib/server/meeting-source/notes-change'
 import { drainBrainPublishJobs } from '@/lib/server/brain-publish/drain'
+import { Result } from 'better-result'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Cause, DateTime, Effect, Layer } from 'effect'
 import { HttpClientRequest, HttpClientResponse } from 'effect/unstable/http'
@@ -30,6 +31,11 @@ const mockLink = vi.hoisted(() => vi.fn())
 const mockNeighborhood = vi.hoisted(() => vi.fn())
 const mockNotes = vi.hoisted(() => vi.fn())
 const mockAddText = vi.hoisted(() => vi.fn())
+const mockRunBrainPublishDrain = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/server/brain-publish/run', () => ({
+  runBrainPublishDrain: mockRunBrainPublishDrain,
+}))
 
 vi.mock('@/lib/server/context', () => ({
   requireAppRequestContext: mockRequireAppRequestContext,
@@ -176,6 +182,9 @@ describe('resolveBrainProposal user scope', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     bindAppEnv({ HELIX_URL: 'http://localhost:6968' } as AppEnv)
+    mockRunBrainPublishDrain.mockResolvedValue(
+      Result.ok({ claimed: 1, published: 1 }),
+    )
     mockAddText.mockImplementation((input) =>
       Effect.succeed({
         id: ItemId.make('item-1'),
@@ -245,7 +254,6 @@ describe('resolveBrainProposal user scope', () => {
     expect(updates).toHaveLength(0)
     expect(mockAddText).not.toHaveBeenCalled()
   })
-
   it('leaves an unassigned proposal unavailable for approval', async () => {
     const { db, updates } = fakeDb({
       ...proposalRow(),
@@ -415,14 +423,25 @@ it('publishes only the reviewed version and retries the same approval after a tr
     reviewVersion: number,
     id = proposalId,
   ) =>
-    invokeRouteHandler(ResolveRoute, 'POST', {
-      context: {} as AppRequestContext,
-      params: { id },
-      request: new Request('https://garden.test/resolve', {
-        method: 'POST',
-        body: JSON.stringify({ action, reviewVersion }),
-      }),
-    })
+    (() => {
+      mockRequireAppRequestContext.mockReturnValueOnce({
+        db: async () => db,
+        env: { HELIX_URL: 'http://localhost:6968' } as AppEnv,
+        waitUntil: vi.fn(),
+      })
+      mockRequireWorkspaceContext.mockResolvedValueOnce({
+        session: { user: { id: ownerId } },
+        workspaceId,
+      })
+      return invokeRouteHandler(ResolveRoute, 'POST', {
+        context: {} as AppRequestContext,
+        params: { id },
+        request: new Request('https://garden.test/resolve', {
+          method: 'POST',
+          body: JSON.stringify({ action, reviewVersion }),
+        }),
+      })
+    })()
   const approve = (reviewVersion: number, id = proposalId) =>
     decide('approve', reviewVersion, id)
   expect((await edit(otherId)).status).toBe(409)
@@ -449,6 +468,7 @@ it('publishes only the reviewed version and retries the same approval after a tr
     decidedBy: ownerId,
     publishStatus: 'pending',
   })
+  expect(mockRunBrainPublishDrain).toHaveBeenCalledOnce()
   expect(
     await drainBrainPublishJobs({ db, brain, workspaceId: otherId }),
   ).toMatchObject({ claimed: 0 })

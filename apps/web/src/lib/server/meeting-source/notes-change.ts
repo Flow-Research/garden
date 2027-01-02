@@ -5,6 +5,7 @@ import {
   brainWriteProposal,
   meetingApproval as approval,
   meetingNotes,
+  meetingExtraction,
   calendarMeeting,
   member,
 } from '@garden/db/schema'
@@ -13,9 +14,11 @@ import {
   desc,
   eq,
   exists,
+  gte,
   inArray,
   isNotNull,
   isNull,
+  lte,
   ne,
   notExists,
   or,
@@ -371,6 +374,31 @@ const reviewChange: Handler = async (tx, event) => {
     event.fileKey,
     'revision' in event ? event.revision : undefined,
   )
+  // Retiring pending cards reschedules saved findings for the same text:
+  // an audience-only revision, a new Drive version with identical text, or
+  // an edit back to earlier text. A new hash gets its own row below.
+  const contentHash =
+    event.change === 'saved'
+      ? event.contentHash
+      : event.change === 'revised'
+        ? (await latestReview(tx, workspaceId, fileId))[0]?.contentHash
+        : undefined
+  if (contentHash)
+    await tx
+      .update(meetingExtraction)
+      .set({
+        state: sql`case when ${meetingExtraction.state} = 'queued' then 'queued' else 'resubmit' end`,
+        failureReason: null,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(meetingExtraction.workspaceId, workspaceId),
+          eq(meetingExtraction.fileId, fileId),
+          eq(meetingExtraction.contentHash, contentHash),
+          inArray(meetingExtraction.state, ['queued', 'resubmit', 'submitted']),
+        ),
+      )
   // An access rewrite changes the Brain revision without introducing a
   // Drive version for the meeting-sharing review.
   if (event.change === 'revised') return
@@ -398,6 +426,59 @@ const reviewChange: Handler = async (tx, event) => {
     return
   }
   await requestReview(tx, workspaceId, fileId, event, meetingKeys)
+}
+
+/**
+ * Notes for a meeting that started within this window ask for workspace
+ * sharing and for decision extraction. Older meetings stay with the people
+ * invited, so first connecting a calendar does not flood the Inbox.
+ */
+export const RECENT_MEETING_HOURS = 72
+
+/** True when an attached Meeting committed this Drive version of the file. */
+async function hasCheckpoint(
+  tx: Pick<Db, 'select'>,
+  workspaceId: string,
+  fileId: string,
+  modifiedTime: string,
+) {
+  const [row] = await tx
+    .select({ meetingKey: meetingNotes.meetingKey })
+    .from(meetingNotes)
+    .where(
+      and(
+        eq(meetingNotes.workspaceId, workspaceId),
+        eq(meetingNotes.fileId, fileId),
+        eq(meetingNotes.detaching, false),
+        sql`${meetingNotes.modifiedTime}::timestamptz = ${modifiedTime}::timestamptz`,
+      ),
+    )
+    .limit(1)
+  return row !== undefined
+}
+
+/** True when an attached meeting of this file started in the recent window. */
+async function startedRecently(
+  tx: Pick<Db, 'select'>,
+  workspaceId: string,
+  fileId: string,
+) {
+  const now = new Date()
+  const cutoff = new Date(now.getTime() - RECENT_MEETING_HOURS * 60 * 60 * 1000)
+  const [recent] = await tx
+    .select({ meetingKey: meetingNotes.meetingKey })
+    .from(meetingNotes)
+    .where(
+      and(
+        eq(meetingNotes.workspaceId, workspaceId),
+        eq(meetingNotes.fileId, fileId),
+        eq(meetingNotes.detaching, false),
+        gte(meetingNotes.occurredAt, cutoff),
+        lte(meetingNotes.occurredAt, now),
+      ),
+    )
+    .limit(1)
+  return recent !== undefined
 }
 
 /**
@@ -435,6 +516,7 @@ export async function leavePendingReview(
       fileId,
       pending,
       await attachedMeetingKeys(tx, workspaceId, fileId),
+      { replacesPending: true },
     )
 }
 
@@ -444,17 +526,21 @@ async function requestReview(
   fileId: string,
   { modifiedTime, contentHash }: NotesVersion,
   meetingKeys: readonly string[],
-  attachment = false,
+  { attachment = false, replacesPending = false } = {},
 ) {
   if (!meetingKeys.length) return
   const file = approvalFile(workspaceId, fileId)
   const [latest] = await latestReview(tx, workspaceId, fileId)
   // Only a committed checkpoint can introduce a Drive version. The Calendar
   // writer can extend a review to a new parent without another text export.
+  // Notes first saved for an older Meeting have no review row, so their Drive
+  // checkpoint on an attached Meeting proves the version instead.
   if (
     attachment &&
-    (latest?.modifiedTime !== modifiedTime ||
-      latest.contentHash !== contentHash)
+    (latest
+      ? latest.modifiedTime !== modifiedTime ||
+        latest.contentHash !== contentHash
+      : !(await hasCheckpoint(tx, workspaceId, fileId, modifiedTime)))
   )
     return
   if (latest && latest.modifiedTime > modifiedTime) return
@@ -479,6 +565,15 @@ async function requestReview(
     .limit(1)
   if (covered) return
 
+  // A request that replaces a waiting one keeps its place in the Inbox,
+  // whatever the Meeting's age.
+  const [waiting] = replacesPending
+    ? [true]
+    : await tx
+        .select({ id: approval.id })
+        .from(approval)
+        .where(and(file, eq(approval.status, 'pending')))
+        .limit(1)
   await tx
     .update(approval)
     .set({ status: 'superseded' })
@@ -498,6 +593,12 @@ async function requestReview(
         ),
       ),
     )
+  if (
+    !waiting &&
+    !(await startedRecently(tx, workspaceId, fileId)) &&
+    !(await hasPublishedParent(tx, workspaceId, fileId))
+  )
+    return
   await tx.insert(approval).values({
     workspaceId,
     fileId,
@@ -507,8 +608,50 @@ async function requestReview(
   })
 }
 
+const recordExtraction = async (tx: Transaction, event: MeetingNotesChange) => {
+  const fileId = event.fileKey.slice('gdrive:'.length)
+  // Findings quote the notes, so they go when the Document goes.
+  if (event.change === 'deleted') {
+    await tx
+      .update(meetingExtraction)
+      .set({ findings: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(meetingExtraction.workspaceId, event.workspaceId),
+          eq(meetingExtraction.fileId, fileId),
+        ),
+      )
+    return
+  }
+  if (event.change !== 'saved') return
+  const [earlier] = await tx
+    .select({ id: meetingExtraction.id })
+    .from(meetingExtraction)
+    .where(
+      and(
+        eq(meetingExtraction.workspaceId, event.workspaceId),
+        eq(meetingExtraction.fileId, fileId),
+      ),
+    )
+    .limit(1)
+  if (!earlier) {
+    if (!(await startedRecently(tx, event.workspaceId, fileId))) return
+  }
+  await tx
+    .insert(meetingExtraction)
+    .values({
+      workspaceId: event.workspaceId,
+      fileId,
+      contentHash: event.contentHash,
+    })
+    .onConflictDoNothing()
+}
+
 /** Register transaction-local consumers here. Handlers may write only their own ledger. */
-export const meetingNotesChangeHandlers: readonly Handler[] = [reviewChange]
+export const meetingNotesChangeHandlers: readonly Handler[] = [
+  reviewChange,
+  recordExtraction,
+]
 
 /** Deliver before committing the source checkpoint, while holding the file lock. */
 export async function notifyNotesChange(
@@ -548,7 +691,9 @@ export async function reviewNewAttachment(
   version: NotesVersion,
 ) {
   const keys = await attachedMeetingKeys(tx, workspaceId, fileId)
-  await requestReview(tx, workspaceId, fileId, version, keys, true)
+  await requestReview(tx, workspaceId, fileId, version, keys, {
+    attachment: true,
+  })
 }
 
 /** Restrict cleanup to snapshots that have lost every approved parent. */

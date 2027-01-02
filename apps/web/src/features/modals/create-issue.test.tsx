@@ -280,4 +280,34 @@ describe('CreateIssueModal', () => {
     expect(mockPush).not.toHaveBeenCalled()
     expect(mockToastDismiss).toHaveBeenCalledWith('toast-1')
   })
+  it('assigns the locked user, and nobody once the lock lifts', async () => {
+    const user = userEvent.setup()
+    const team = { team_id: 'team-1' }
+    const locked = { ...team, lock_assignee_user_id: 'user-1' }
+    const { rerender } = render(
+      <CreateIssueModal onClose={vi.fn()} data={locked} />,
+    )
+    await user.type(screen.getByPlaceholderText('Issue title'), 'Sub-task')
+    const submit = () =>
+      user.click(screen.getByRole('button', { name: 'Create Issue' }))
+
+    expect(screen.getByText('Assigned to you')).toBeInTheDocument()
+    await submit()
+    expect(mockCreateIssue).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        assignee_type: 'member',
+        assignee_id: 'user-1',
+      }),
+    )
+
+    rerender(<CreateIssueModal onClose={vi.fn()} data={team} />)
+    expect(screen.getByTestId('assignee-picker')).toBeInTheDocument()
+    await submit()
+    expect(mockCreateIssue).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        assignee_type: undefined,
+        assignee_id: undefined,
+      }),
+    )
+  })
 })
