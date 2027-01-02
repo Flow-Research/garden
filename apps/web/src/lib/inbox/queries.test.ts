@@ -1,4 +1,4 @@
-import { QueryClient } from '@tanstack/react-query'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import type { InboxItem } from '@garden/core/types'
 
@@ -11,7 +11,9 @@ vi.mock('@/lib/api', () => ({
 import {
   deduplicateInboxItems,
   groupInboxItems,
+  inboxKeys,
   inboxListOptions,
+  refreshInboxAndCount,
 } from './queries'
 
 function inboxItem(overrides: Partial<InboxItem>): InboxItem {
@@ -103,5 +105,52 @@ describe('inbox queries', () => {
     expect(groupInboxItems([first, second]).map((thread) => thread.id)).toEqual(
       ['item:first', 'item:second'],
     )
+  })
+})
+
+describe('refreshInboxAndCount', () => {
+  it('reads the count only after the list read has finished', async () => {
+    const qc = new QueryClient()
+    const events: string[] = []
+    let finishList: (() => void) | undefined
+    let listReads = 0
+    const list = new QueryObserver(qc, {
+      queryKey: inboxKeys.list('ws'),
+      queryFn: () => {
+        if (listReads++ === 0) return Promise.resolve([])
+        events.push('list started')
+        return new Promise<InboxItem[]>((resolve) => {
+          finishList = () => {
+            events.push('list finished')
+            resolve([])
+          }
+        })
+      },
+    })
+    let countReads = 0
+    const count = new QueryObserver(qc, {
+      queryKey: inboxKeys.needsYou('ws'),
+      queryFn: async () => {
+        if (countReads++ > 0) events.push('count read')
+        return countReads
+      },
+    })
+    const stopList = list.subscribe(() => undefined)
+    const stopCount = count.subscribe(() => undefined)
+    await vi.waitFor(() => {
+      expect(listReads).toBe(1)
+      expect(countReads).toBe(1)
+      expect(list.getCurrentResult().isFetching).toBe(false)
+    })
+
+    const refresh = refreshInboxAndCount(qc, 'ws')
+    await vi.waitFor(() => expect(events).toEqual(['list started']))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(events).toEqual(['list started'])
+    finishList?.()
+    await refresh
+    expect(events).toEqual(['list started', 'list finished', 'count read'])
+    stopList()
+    stopCount()
   })
 })

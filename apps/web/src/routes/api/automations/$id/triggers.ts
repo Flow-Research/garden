@@ -1,4 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
+import {
+  automationTriggerListSchema,
+  automationTriggerSchema,
+} from '@/lib/api/automations-contract'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { requireReturnedRow, schema } from '@/lib/server/db'
 import { appEnv } from '@/lib/server/env'
@@ -43,7 +47,10 @@ export const Route = createFileRoute('/api/automations/$id/triggers')({
           automationId: automation.id,
         })
         if (triggersResult.isErr()) return automationErr(triggersResult.error)
-        return automationOk(triggersResult.value.map(toAutomationTrigger))
+        return automationOk(
+          automationTriggerListSchema,
+          triggersResult.value.map(toAutomationTrigger),
+        )
       },
       POST: async ({ context, request, params }) => {
         const appContext = requireAppRequestContext(context)
@@ -109,7 +116,11 @@ export const Route = createFileRoute('/api/automations/$id/triggers')({
         )
         if (writeResult.isErr()) return automationErr(writeResult.error)
 
-        return automationOk(toAutomationTrigger(writeResult.value), 201)
+        return automationOk(
+          automationTriggerSchema,
+          toAutomationTrigger(writeResult.value),
+          201,
+        )
       },
     },
   },

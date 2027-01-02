@@ -19,6 +19,7 @@ export function IssuePickerDialog({
   title,
   description,
   excludeIds,
+  canSelect,
   onSelect,
 }: {
   open: boolean
@@ -26,11 +27,14 @@ export function IssuePickerDialog({
   title: string
   description: string
   excludeIds: string[]
+  /** Leaves out issues the server would refuse. */
+  canSelect: (issue: Issue) => boolean
   onSelect: (issue: Issue) => void
 }) {
   const { query, results, isLoading, setQuery, reset } = useIssueSearch({
     excludeIds,
   })
+  const choices = results.filter(canSelect)
 
   // Reset state when dialog opens/closes
   useEffect(() => {
@@ -58,7 +62,7 @@ export function IssuePickerDialog({
               Searching...
             </div>
           )}
-          {!isLoading && query.trim() && results.length === 0 && (
+          {!isLoading && query.trim() && choices.length === 0 && (
             <CommandEmpty>No issues found.</CommandEmpty>
           )}
           {!isLoading && !query.trim() && (
@@ -66,9 +70,9 @@ export function IssuePickerDialog({
               Type to search issues
             </div>
           )}
-          {results.length > 0 && (
+          {choices.length > 0 && (
             <CommandGroup>
-              {results.map((issue) => (
+              {choices.map((issue) => (
                 <CommandItem
                   key={issue.id}
                   value={issue.id}

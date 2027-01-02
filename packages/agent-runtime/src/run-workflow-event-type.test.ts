@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { getRunWorkflowTurnCompleteEventType } from './run-workflow'
 
+vi.mock('cloudflare:workers', () => ({ WorkflowEntrypoint: class {} }))
+
 vi.mock('agents/workflows', () => ({
   AgentWorkflow: class {},
 }))

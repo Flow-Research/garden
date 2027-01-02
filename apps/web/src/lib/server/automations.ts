@@ -3,8 +3,16 @@ import { Result, TaggedError, type Result as ResultValue } from 'better-result'
 import { CronExpressionParser } from 'cron-parser'
 import { startAutomationRun } from '@garden/server/automations/run-service'
 import { runFailureCauseSchema } from '@garden/core/runs/failure'
+import { runUsageSnapshotSchema } from '@garden/agent-runtime/src/run-usage'
 import { getDb, schema, type Db } from '@/lib/server/db'
 import type { AppEnv } from '@/lib/server/env'
+import type { z } from 'zod'
+import { createGardenLogger } from '@garden/observability/logger'
+
+const logger = createGardenLogger({
+  service: 'garden-staging',
+  component: 'automations-api',
+})
 
 type AutomationRow = typeof schema.automation.$inferSelect
 type AutomationTriggerRow = typeof schema.automationTrigger.$inferSelect
@@ -32,6 +40,7 @@ export class AutomationApiError extends TaggedError('AutomationApiError')<{
   code:
     | 'agent_not_found'
     | 'automation_not_found'
+    | 'contract_mismatch'
     | 'cron_error'
     | 'db_error'
     | 'dispatch_failed'
@@ -179,22 +188,6 @@ export function toAutomation(row: AutomationRow) {
   }
 }
 
-export function toAutomationListItem(
-  row: Pick<
-    AutomationRow,
-    'id' | 'title' | 'assigneeAgentId' | 'status' | 'lastRunAt'
-  > & { assigneeAgentName: string | null },
-) {
-  return {
-    id: row.id,
-    title: row.title,
-    assignee_agent_id: row.assigneeAgentId,
-    assignee_agent_name: row.assigneeAgentName,
-    status: row.status,
-    last_run_at: dateToIso(row.lastRunAt),
-  }
-}
-
 export function toAutomationTrigger(row: AutomationTriggerRow) {
   return {
     id: row.id,
@@ -216,6 +209,7 @@ export function toAutomationRun(
   options: { debug?: boolean } = {},
 ) {
   const resultJson = objectOrNull(row.resultJson)
+  const usage = runUsageSnapshotSchema.safeParse(row.usageJson)
   const cause = runFailureCauseSchema.safeParse(row.failureReason)
   const failure = cause.success ? { cause: cause.data } : null
   const run = {
@@ -233,6 +227,8 @@ export function toAutomationRun(
     created_at: dateToIso(row.createdAt),
     result_json: resultJson,
     decide_analysis_run_ids: [...(row.decideAnalysisRunIds ?? [])],
+    total_tokens: usage.success ? usage.data.total_tokens : null,
+    step_count: usage.success ? usage.data.step_count : null,
   }
 
   if (!options.debug) return run
@@ -243,8 +239,29 @@ export function toAutomationRun(
   }
 }
 
-export function automationOk(value: unknown, status = 200) {
-  return Response.json({ ok: true, value }, { status })
+/**
+ * Sends a success envelope after checking the value against the shared
+ * contract, so the server cannot send a shape the browser would reject.
+ */
+export function automationOk<T extends z.ZodType>(
+  contract: T,
+  value: unknown,
+  status = 200,
+) {
+  const parsed = contract.safeParse(value)
+  if (!parsed.success) {
+    logger.error('automation.response.contract_mismatch', {
+      paths: parsed.error.issues.map((issue) => issue.path.join('.')),
+    })
+    return automationErr(
+      automationError({
+        code: 'contract_mismatch',
+        message: 'Automation response did not match its contract',
+      }),
+      500,
+    )
+  }
+  return Response.json({ ok: true, value: parsed.data }, { status })
 }
 
 export function automationErr(

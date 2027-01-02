@@ -36,6 +36,11 @@ import {
   type GardenAnalyticsEventName,
 } from '@garden/observability/analytics/events'
 import { connectorRegistry } from '@garden/connectors'
+import {
+  appendAutomationTrace,
+  failAutomationRun,
+  type AutomationTraceEvent,
+} from '@garden/server/automations/run-service'
 import { connectorToolForName } from './chat-permissions'
 import {
   derivePermissions,
@@ -51,6 +56,7 @@ import { createSandboxTools } from './sandbox-tools'
 import { createWebTools, type WebToolsSqlValue } from './agent-tools/web'
 import { createBrainTools } from './agent-tools/brain'
 import type { RunUsageSnapshot } from './run-usage'
+import { toolResultChars } from './tool-result-size'
 import type { RunWorkflowWait } from './run-workflow'
 import {
   getDecideAnalysisFinishedEventType,
@@ -86,28 +92,6 @@ type AutomationRunEnv = RunSubAgentEnv & {
  * pause, naming the analysis whose outcome the turn hands to the agent.
  */
 type AutomationRunTurnInput = RunTurnInput & { decideRunId?: string }
-
-type AutomationTraceEvent = {
-  ts: string
-  kind:
-    | 'turn_started'
-    | 'tool_started'
-    | 'tool_finished'
-    | 'step_finished'
-    | 'run_completed'
-    | 'run_failed'
-  step?: number
-  toolName?: string
-  toolCallId?: string
-  durationMs?: number
-  ok?: boolean
-  finishReason?: string
-  textPreview?: string
-  inputPreview?: string
-  outputPreview?: string
-  error?: string
-  usage?: RunUsageSnapshot | null
-}
 
 type LoadedAutomationRunContext = {
   contextBlock: string
@@ -174,23 +158,6 @@ class AutomationRunSubAgentError extends TaggedError(
   'AutomationRunSubAgentError',
 )<RunSubAgentErrorFields>() {}
 
-function previewString(value: string, maxLength = 1200) {
-  const trimmed = value.trim()
-  return trimmed.length > maxLength
-    ? `${trimmed.slice(0, maxLength)}…`
-    : trimmed
-}
-
-function previewUnknown(value: unknown) {
-  if (typeof value === 'string') return previewString(value)
-  const result = Result.try({
-    try: () => JSON.stringify(value),
-    catch: () => null,
-  })
-  if (result.isErr() || result.value === null) return String(value)
-  return previewString(result.value)
-}
-
 function isActiveAutomationRunStatus(status: string) {
   return (ACTIVE_AUTOMATION_RUN_STATUSES as readonly string[]).includes(status)
 }
@@ -217,7 +184,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
   /** QA sweep closure controls for the current run; null for other automations. */
   private currentClosureControls: QaSweepClosureControls | null = null
   private currentLogContext: GardenLogFields | null = null
-  private currentTrace: AutomationTraceEvent[] = []
 
   /** Teams recorded with the injection exposure; null withholds injection. */
   private brainInjectionTeamIds: readonly string[] | null = null
@@ -359,7 +325,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       automationId: loaded.run.automationId,
       runId,
     }
-    this.currentTrace = []
   }
 
   protected observationIdentity(
@@ -506,8 +471,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       ts: new Date().toISOString(),
       kind: 'step_finished',
       finishReason: ctx.finishReason,
-      textPreview:
-        typeof ctx.text === 'string' ? previewString(ctx.text) : undefined,
       usage,
     })
   }
@@ -733,7 +696,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       step: ctx.stepNumber,
       toolName: ctx.toolName,
       toolCallId: ctx.toolCallId,
-      inputPreview: previewUnknown(ctx.input),
     })
 
     return undefined
@@ -767,8 +729,12 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
       toolCallId: ctx.toolCallId,
       durationMs: ctx.durationMs,
       ok: ctx.success,
-      outputPreview: ctx.success ? previewUnknown(ctx.output) : undefined,
-      error: ctx.success ? undefined : errorMessage(ctx.error),
+      resultChars: ctx.success ? toolResultChars(ctx.output) : undefined,
+      error: ctx.success
+        ? undefined
+        : ctx.error instanceof Error
+          ? ctx.error.name
+          : 'UnknownError',
     })
   }
 
@@ -1293,7 +1259,7 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
 
   protected async markRunStarted(
     loaded: LoadedAutomationRunContext,
-  ): Promise<ResultValue<void, RunSubAgentError>> {
+  ): Promise<ResultValue<boolean, RunSubAgentError>> {
     const now = new Date()
     const result = await Result.tryPromise({
       try: async () => {
@@ -1311,12 +1277,26 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
             ),
           )
           .returning({ id: schema.automationRun.id })
-        return Boolean(startedRun)
+        if (startedRun) return 'started' as const
+        const [liveRun] = await this.getDb()
+          .select({ id: schema.automationRun.id })
+          .from(schema.automationRun)
+          .where(
+            and(
+              eq(schema.automationRun.id, loaded.run.id),
+              inArray(
+                schema.automationRun.status,
+                ACTIVE_AUTOMATION_RUN_STATUSES,
+              ),
+            ),
+          )
+          .limit(1)
+        return liveRun ? ('already_live' as const) : ('not_live' as const)
       },
       catch: (cause) => this.dbError('mark automation run started', cause),
     })
     if (result.isErr()) return Result.err(result.error)
-    if (result.value) {
+    if (result.value === 'started') {
       this.captureRunProduct(
         loaded,
         GARDEN_ANALYTICS_EVENTS.automationRunStarted,
@@ -1326,16 +1306,16 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         },
       )
     }
-    return Result.ok()
+    return Result.ok(result.value !== 'not_live')
   }
 
   protected async markRunResumed(
     loaded: LoadedAutomationRunContext,
-  ): Promise<ResultValue<void, RunSubAgentError>> {
+  ): Promise<ResultValue<boolean, RunSubAgentError>> {
     const now = new Date()
     const result = await Result.tryPromise({
       try: async () => {
-        await this.getDb()
+        const [resumedRun] = await this.getDb()
           .update(schema.automationRun)
           .set({ status: 'running', updatedAt: now })
           .where(
@@ -1347,11 +1327,13 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
               ),
             ),
           )
+          .returning({ id: schema.automationRun.id })
+        return Boolean(resumedRun)
       },
       catch: (cause) => this.dbError('mark automation run resumed', cause),
     })
     if (result.isErr()) return Result.err(result.error)
-    return Result.ok()
+    return Result.ok(result.value)
   }
 
   /**
@@ -1359,36 +1341,23 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
    * Cloudflare Think already saves chat messages and emits telemetry, but the
    * automation detail page needs a simple run-local timeline for QA evals: tool
    * starts/finishes, step summaries, usage snapshots, and terminal status.
-   * The trace is intentionally lossy to avoid storing huge tool outputs or
-   * secrets; full connector/tool audits remain in `tool_call_audit`.
+   * Entries never hold tool input, tool output or model text, because
+   * `result_json` is readable by the workspace and outlives a revoked Brain
+   * grant. A failed tool saves only the error type; its message can carry
+   * input and is in the Worker logs under the same toolCallId. Full
+   * connector/tool audits remain in `tool_call_audit`.
    * References consulted: Cloudflare Agents Think lifecycle hooks and AI SDK
    * onStepFinish/tool-call docs.
    */
   private async recordTrace(runId: string | null, event: AutomationTraceEvent) {
     if (!runId) return
-    const nextTrace = [...this.currentTrace, event].slice(-80)
-    this.currentTrace = nextTrace
-
     const db = this.getDb()
     const result = await Result.tryPromise({
       try: async () => {
         await db
           .update(schema.automationRun)
           .set({
-            resultJson: sql`jsonb_set(
-              jsonb_set(
-                coalesce(${schema.automationRun.resultJson}, '{}'::jsonb),
-                '{observability,trace}',
-                coalesce(
-                  ${schema.automationRun.resultJson}->'observability'->'trace',
-                  '[]'::jsonb
-                ) || jsonb_build_array(${JSON.stringify(event)}::jsonb),
-                true
-              ),
-              '{observability,traceUpdatedAt}',
-              to_jsonb(${event.ts}::text),
-              true
-            )`,
+            resultJson: appendAutomationTrace(event),
             updatedAt: new Date(),
           })
           .where(
@@ -1464,11 +1433,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
         }),
       )
     }
-    await this.recordTrace(runId, {
-      ts: now.toISOString(),
-      kind: 'run_completed',
-      textPreview: previewString(output),
-    })
     const result = await Result.tryPromise({
       try: async () =>
         await db.transaction(async (tx) => {
@@ -1476,14 +1440,15 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
             .update(schema.automationRun)
             .set({
               status: 'completed',
-              resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || ${JSON.stringify(
-                {
-                  resolution: 'automation_completed',
-                  output,
-                  data: completion.data,
-                  source: completion.source,
-                },
-              )}::jsonb`,
+              resultJson: sql`${appendAutomationTrace({
+                ts: now.toISOString(),
+                kind: 'run_completed',
+              })} || ${JSON.stringify({
+                resolution: 'automation_completed',
+                output,
+                data: completion.data,
+                source: completion.source,
+              })}::jsonb`,
               completedAt: now,
               failureReason: null,
               error: null,
@@ -1599,66 +1564,20 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     failure: RunFailure,
     loaded?: LoadedAutomationRunContext,
   ): Promise<ResultValue<void, RunSubAgentError>> {
-    const db = this.getDb()
-    const now = new Date()
     this.logRunWarning('failed', {
       runId,
       cause: failure.cause,
       ...(failure.diagnostic ? { diagnostic: failure.diagnostic } : {}),
     })
-    await this.recordTrace(runId, {
-      ts: now.toISOString(),
-      kind: 'run_failed',
-      error: failure.cause,
-    })
-    const writeResult = await Result.tryPromise({
-      try: async () =>
-        await db.transaction(async (tx) => {
-          const [failedRun] = await tx
-            .update(schema.automationRun)
-            .set({
-              status: 'failed',
-              error: failure.cause,
-              resultJson: sql`coalesce(${schema.automationRun.resultJson}, '{}'::jsonb) || ${JSON.stringify(
-                {
-                  resolution: 'failed',
-                  reason: failure.cause,
-                },
-              )}::jsonb`,
-              completedAt: now,
-              failureReason: failure.cause,
-              updatedAt: now,
-            })
-            .where(
-              and(
-                eq(schema.automationRun.id, runId),
-                inArray(
-                  schema.automationRun.status,
-                  ACTIVE_AUTOMATION_RUN_STATUSES,
-                ),
-              ),
-            )
-            .returning({ automationId: schema.automationRun.automationId })
-          if (!failedRun) return false
-          await tx
-            .update(schema.automation)
-            .set({
-              lastRunAt: now,
-              updatedAt: now,
-              runCount: sql`${schema.automation.runCount} + 1`,
-              failureCount: sql`${schema.automation.failureCount} + 1`,
-            })
-            .where(eq(schema.automation.id, failedRun.automationId))
-          return true
-        }),
-      catch: (cause) =>
-        this.dbError('force close failed automation run', cause),
-    })
-    if (writeResult.isErr()) return Result.err(writeResult.error)
-    if (writeResult.value) {
+    const closeResult = await failAutomationRun(this.env, { runId, failure })
+    if (closeResult.isErr())
+      return Result.err(
+        this.dbError('force close failed automation run', closeResult.error),
+      )
+    if (closeResult.value.closed) {
       const properties = {
         cause: failure.cause,
-        completed_at: now.toISOString(),
+        completed_at: new Date().toISOString(),
       }
       if (loaded) {
         this.captureRunProduct(
@@ -1682,7 +1601,6 @@ export class AutomationRunSubAgent extends RunSubAgentBase<
     this.currentLogContext = null
     this.currentBrainOrigin = null
     this.brainInjectionTeamIds = null
-    this.currentTrace = []
   }
 
   protected async resolveMcpIdentity(): Promise<

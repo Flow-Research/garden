@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { inboxKeys } from '@/lib/inbox/queries'
+import { refreshInboxAndCount } from '@/lib/inbox/queries'
 import { issueKeys } from '@/lib/issues/queries'
 
 /**
@@ -48,6 +48,6 @@ export function useRunProgressInvalidation({
     refresh(issueKeys.detail(workspaceId, issueId))
     refresh(issueKeys.pendingApproval(issueId))
     refresh(issueKeys.list(workspaceId))
-    refresh(inboxKeys.list(workspaceId))
+    void refreshInboxAndCount(queryClient, workspaceId)
   }, [issueId, latestSeq, queryClient, runId, status, workspaceId])
 }

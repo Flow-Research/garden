@@ -165,18 +165,23 @@ describe('default agent recovery (Postgres and Better Auth)', () => {
     },
   )
   it.each([
-    { unexpected: true },
-    { agent_id: randomUUID() },
-    { primary_issue_id: randomUUID() },
-  ])(
-    'does not repair malformed or inaccessible chat $agent_id',
-    async (body) => {
-      const person = await actor('owner')
-      const before = await state(person.workspaceId)
-      expect([400, 403]).toContain((await invoke(person, body)).status)
-      expect(await state(person.workspaceId)).toEqual(before)
+    { name: 'a malformed body', body: { unexpected: true }, status: 400 },
+    {
+      name: 'an unknown agent',
+      body: { agent_id: randomUUID() },
+      status: 403,
     },
-  )
+    {
+      name: 'an unknown issue',
+      body: { primary_issue_id: randomUUID() },
+      status: 404,
+    },
+  ])('does not repair a chat with $name', async ({ body, status }) => {
+    const person = await actor('owner')
+    const before = await state(person.workspaceId)
+    expect((await invoke(person, body)).status).toBe(status)
+    expect(await state(person.workspaceId)).toEqual(before)
+  })
   it('uses explicit existing agent without provisioning a default', async () => {
     const person = await actor()
     const agentId = randomUUID()
