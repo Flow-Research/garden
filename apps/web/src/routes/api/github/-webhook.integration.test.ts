@@ -792,7 +792,18 @@ describe('POST /api/github/webhook (integration)', () => {
       })
       expect(harness.published).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ type: 'issue:created' }),
+          expect.objectContaining({
+            type: 'issue:created',
+            payload: {
+              issue: expect.objectContaining({
+                source_summary: {
+                  connector_id: 'github',
+                  display_ref: payload.issue.html_url,
+                  external_url: payload.issue.html_url,
+                },
+              }),
+            },
+          }),
         ]),
       )
 

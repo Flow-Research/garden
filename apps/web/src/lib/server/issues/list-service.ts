@@ -29,8 +29,8 @@ export async function listWorkspaceIssues(
     try: async () => {
       const page = await listWorkspaceIssuesQuery(db, input)
       return {
-        issues: page.rows.map((row) =>
-          toIssue(row, { issuePrefix: page.issuePrefix }),
+        issues: page.rows.map(({ issue, source }) =>
+          toIssue(issue, { issuePrefix: page.issuePrefix, source }),
         ),
         total: page.total,
       }

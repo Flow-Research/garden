@@ -1,7 +1,7 @@
 import { Result, TaggedError } from 'better-result'
 import { eq } from 'drizzle-orm'
 import type { TeamRepository } from '@garden/core/types'
-import { getWorkspaceIssuePrefix, toIssue } from '@/lib/server/control-plane'
+import { toIssue } from '@/lib/server/control-plane'
 import { schema, type Db } from '@/lib/server/db'
 import type { AppEnv } from '@/lib/server/env'
 import {
@@ -16,6 +16,7 @@ import {
   type GitHubIssueListCursor,
   type GitHubRequester,
 } from '@/lib/server/github-repositories'
+import { loadIssueMappingOptions } from '@/lib/server/queries/issues/issue-mapping'
 import { publishWorkspaceEvent } from '@/lib/server/realtime'
 
 export type GitHubRepoImportParams = { teamRepositoryId: string }
@@ -174,7 +175,7 @@ export async function importGitHubIssuePage(args: {
 
 /**
  * Publishes `issue:created` for issues a sync wrote, after their commit. The
- * issue prefix is read before anything is handed to `waitUntil`, because a
+ * mapping options are read before anything is handed to `waitUntil`, because a
  * request's database client closes when the response is sent.
  */
 export async function publishCreatedIssues(args: {
@@ -185,12 +186,15 @@ export async function publishCreatedIssues(args: {
   issues: readonly (typeof schema.issue.$inferSelect)[]
 }) {
   if (args.issues.length === 0) return
-  const issuePrefix = await getWorkspaceIssuePrefix(args.db, args.workspaceId)
+  const mappingOptions = await loadIssueMappingOptions(args.db, {
+    workspaceId: args.workspaceId,
+    issueIds: args.issues.map((issue) => issue.id),
+  })
   for (const issue of args.issues) {
     args.waitUntil(
       publishWorkspaceEvent(args.env, args.workspaceId, {
         type: 'issue:created',
-        payload: { issue: toIssue(issue, { issuePrefix }) },
+        payload: { issue: toIssue(issue, mappingOptions(issue.id)) },
       }),
     )
   }

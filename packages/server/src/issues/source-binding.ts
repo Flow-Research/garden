@@ -61,6 +61,29 @@ type IssueSourceBindingTx = Parameters<
 >[0]
 type IssueSourceBindingExecutor = IssueSourceBindingDb | IssueSourceBindingTx
 
+/** The binding columns behind an issue's `source_summary`. */
+export const issueSourceColumns = {
+  connectorId: schema.issueSourceBinding.connectorId,
+  sourceKind: schema.issueSourceBinding.sourceKind,
+  externalId: schema.issueSourceBinding.externalId,
+  externalUrl: schema.issueSourceBinding.externalUrl,
+  displayRef: schema.issueSourceBinding.displayRef,
+}
+
+export type IssueSource = Pick<
+  typeof schema.issueSourceBinding.$inferSelect,
+  keyof typeof issueSourceColumns
+>
+
+/**
+ * Puts the binding that represents an issue first. The `id` settles equal
+ * timestamps, so every read of an issue picks the same binding.
+ */
+export const currentIssueSourceFirst = [
+  desc(schema.issueSourceBinding.updatedAt),
+  desc(schema.issueSourceBinding.id),
+]
+
 /**
  * Resolves the issue-source-binding Drizzle client through Hyperdrive's pooled
  * connection string. Callers pass `env.HYPERDRIVE.connectionString`. Previously
@@ -99,6 +122,15 @@ function objectOrNull(value: unknown) {
     : null
 }
 
+/** Maps an issue's current source to the API's `source_summary`. */
+export function toIssueSourceSummary(source: IssueSource) {
+  return {
+    connector_id: source.connectorId,
+    display_ref: source.displayRef ?? sourceDisplayRef(source),
+    external_url: source.externalUrl,
+  }
+}
+
 function sourceDisplayRef(input: {
   sourceKind: string
   externalId: string
@@ -127,29 +159,26 @@ export function toIssueSourceBinding(
   }
 }
 
+/** Loads the source that represents an issue, or null when it has none. */
+export async function loadCurrentIssueSource(
+  executor: Pick<IssueSourceBindingExecutor, 'select'>,
+  issueId: string,
+): Promise<IssueSource | null> {
+  const [source] = await executor
+    .select(issueSourceColumns)
+    .from(schema.issueSourceBinding)
+    .where(eq(schema.issueSourceBinding.issueId, issueId))
+    .orderBy(...currentIssueSourceFirst)
+    .limit(1)
+  return source ?? null
+}
+
 async function refreshIssueSourceSummary(
   executor: IssueSourceBindingExecutor,
   issueId: string,
 ) {
-  const [binding] = await executor
-    .select({
-      displayRef: schema.issueSourceBinding.displayRef,
-      sourceKind: schema.issueSourceBinding.sourceKind,
-      externalId: schema.issueSourceBinding.externalId,
-      externalUrl: schema.issueSourceBinding.externalUrl,
-    })
-    .from(schema.issueSourceBinding)
-    .where(eq(schema.issueSourceBinding.issueId, issueId))
-    .orderBy(desc(schema.issueSourceBinding.updatedAt))
-    .limit(1)
-  const sourceSummary = binding
-    ? (binding.displayRef ??
-      sourceDisplayRef({
-        sourceKind: binding.sourceKind,
-        externalId: binding.externalId,
-        externalUrl: binding.externalUrl,
-      }))
-    : null
+  const source = await loadCurrentIssueSource(executor, issueId)
+  const sourceSummary = source ? toIssueSourceSummary(source).display_ref : null
 
   await executor
     .update(schema.issue)

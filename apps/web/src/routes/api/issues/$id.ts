@@ -7,12 +7,7 @@ import {
   parseJsonBody,
   updateIssueBodySchema,
 } from '@/lib/server/validation/issues'
-import {
-  badRequest,
-  getWorkspaceIssuePrefix,
-  notFound,
-  toIssue,
-} from '@/lib/server/control-plane'
+import { badRequest, notFound, toIssue } from '@/lib/server/control-plane'
 import {
   requireWorkspacePermission,
   workspacePermissions,
@@ -42,6 +37,7 @@ import {
   getOrganizationName,
   getUserEmail,
   isTeamAssigneeMember,
+  loadIssueMappingOptions,
   updateIssueRow,
   upsertIssueAssignmentInboxItem,
   type IssueRowUpdate,
@@ -59,11 +55,13 @@ export const Route = createFileRoute('/api/issues/$id')({
         const appContext = requireAppRequestContext(context)
         const access = await requireIssueAccess(appContext, params.id)
         if (access instanceof Response) return access
-        const issuePrefix = await getWorkspaceIssuePrefix(
-          access.db,
-          access.issue.workspaceId,
+        const mappingOptions = await loadIssueMappingOptions(access.db, {
+          workspaceId: access.issue.workspaceId,
+          issueIds: [access.issue.id],
+        })
+        return Response.json(
+          toIssue(access.issue, mappingOptions(access.issue.id)),
         )
-        return Response.json(toIssue(access.issue, { issuePrefix }))
       },
       PUT: async ({ context, request, params }) => {
         const appContext = requireAppRequestContext(context)

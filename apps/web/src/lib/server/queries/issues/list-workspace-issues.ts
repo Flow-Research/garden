@@ -1,6 +1,11 @@
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { teamIssueVisibilityCondition } from '@garden/db/team-issue-visibility'
 import type { Issue } from '@garden/core/types/issue'
+import {
+  currentIssueSourceFirst,
+  issueSourceColumns,
+  type IssueSource,
+} from '@garden/server/issues/source-binding'
 import { schema, type Db } from '@/lib/server/db'
 import { openIssuesCondition } from '@/lib/server/issue-list-filters'
 import { getWorkspaceIssuePrefix } from './issue-prefix'
@@ -26,7 +31,10 @@ export type ListWorkspaceIssuesQuery = {
 }
 
 export type ListWorkspaceIssuesResult = {
-  rows: Array<typeof schema.issue.$inferSelect>
+  rows: Array<{
+    issue: typeof schema.issue.$inferSelect
+    source: IssueSource | null
+  }>
   total: number
   issuePrefix: string
 }
@@ -79,9 +87,28 @@ export async function listWorkspaceIssuesQuery(
     .where(whereClause)
   const total = countRow?.count ?? 0
 
+  // A lateral join, because a list without a limit can hold more issues than
+  // one statement can take as bound IDs.
+  const currentSource = db
+    .select(issueSourceColumns)
+    .from(schema.issueSourceBinding)
+    .where(eq(schema.issueSourceBinding.issueId, schema.issue.id))
+    .orderBy(...currentIssueSourceFirst)
+    .limit(1)
+    .as('current_source')
   const query = db
-    .select()
+    .select({
+      issue: schema.issue,
+      source: {
+        connectorId: currentSource.connectorId,
+        sourceKind: currentSource.sourceKind,
+        externalId: currentSource.externalId,
+        externalUrl: currentSource.externalUrl,
+        displayRef: currentSource.displayRef,
+      },
+    })
     .from(schema.issue)
+    .leftJoinLateral(currentSource, sql`true`)
     .where(whereClause)
     .orderBy(
       desc(schema.issue.updatedAt),
