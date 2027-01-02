@@ -114,6 +114,11 @@ export const Route = createFileRoute('/api/issues/$id')({
           if (nextTeamId !== null) {
             const targetAccess = await requireTeamAccess(appContext, nextTeamId)
             if (targetAccess instanceof Response) return targetAccess
+            // A caller can belong to several workspaces, but an issue never
+            // leaves its own.
+            if (targetAccess.team.workspaceId !== existingIssue.workspaceId) {
+              return teamError(404, 'TEAM_NOT_FOUND', 'Team not found')
+            }
             const targetManager = isWorkspaceManager(
               targetAccess.workspaceMembership.role,
             )

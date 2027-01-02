@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 import * as schema from '@garden/db/schema'
@@ -947,6 +948,51 @@ describe('team issue access (integration)', () => {
       team_id: string | null
     }
     expect(movedOut.team_id).toBeNull()
+  })
+
+  it('refuses to move an issue to a Team in another workspace', async () => {
+    const { fixture, teamId, assignedIssueId, workspaceIssueId } =
+      await seedScenario()
+    const otherWorkspace = await seedWorkspace(testDb)
+    // The caller manages both workspaces, so only the workspace check can refuse.
+    await testDb.db.insert(schema.member).values({
+      id: randomUUID(),
+      organizationId: otherWorkspace.workspaceId,
+      userId: fixture.ownerId,
+      role: 'owner',
+    })
+    const foreignTeamId = await seedTeamRow(testDb, {
+      workspaceId: otherWorkspace.workspaceId,
+      name: 'Foreign',
+      ownerUserId: fixture.ownerId,
+      memberUserIds: [fixture.memberId],
+    })
+
+    for (const [issueId, currentTeamId] of [
+      [workspaceIssueId, null],
+      [assignedIssueId, teamId],
+    ] as const) {
+      const response = await callAs({
+        route: IssueRoute,
+        method: 'PUT',
+        url: `/api/issues/${issueId}`,
+        workspaceId: fixture.workspaceId,
+        userId: fixture.ownerId,
+        role: 'owner',
+        params: { id: issueId },
+        body: { team_id: foreignTeamId },
+      })
+      expect(response.status).toBe(404)
+      expect(await response.json()).toMatchObject({
+        code: 'TEAM_NOT_FOUND',
+        error: 'Team not found',
+      })
+      const [stored] = await testDb.db
+        .select({ teamId: schema.issue.teamId })
+        .from(schema.issue)
+        .where(eq(schema.issue.id, issueId))
+      expect(stored?.teamId).toBe(currentTeamId)
+    }
   })
 
   it('allows unassigned Team issues but keeps assignees inside the Team', async () => {
