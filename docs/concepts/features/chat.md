@@ -3,10 +3,18 @@ title: Chat opens one live connection per visible thread
 description: How a chat thread maps to a Think facet, how the web app connects to it, and why only the visible thread and one prewarmed thread hold sockets.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-25
 ---
 
-A chat thread is a conversation between you and one agent. Its metadata lives in the Postgres `chat_thread` table. Its messages live in a Think facet, `ChatSubAgent`, under the agent's `AgentDO`. The facet is named by `chat_thread.runtime_key`. For a thread linked to an issue, `runtime_key` equals the issue ID.
+A chat thread is a conversation between you and one agent. Its metadata lives in the Postgres `chat_thread` table. Its messages live in a Think facet, `ChatSubAgent`, under the agent's `AgentDO`. The facet is named by `chat_thread.runtime_key`, which always equals `chat_thread.id`.
+
+## Each chat is private to its owner
+
+The server creates every chat ID, because the ID also names the facet that stores the messages. `POST /api/chat/threads` refuses an ID from the caller, and database constraints refuse a key other than the chat's own ID (`chat_thread_runtime_key_is_id`) and a chat that takes its issue's ID (`chat_thread_id_is_not_issue_id`). Before it opens a facet, the Worker looks up that exact ID and checks its owner. The turn then uses the same owner's identity, Team policy, issue access and connectors.
+
+Several members can each have a chat about the same issue with the same agent. Their messages, files and tools stay separate. Opening a chat for an issue again with the same agent returns your existing one, even if you archived it. If the issue has moved to another agent, you get a new chat with that agent, and the earlier chat stays in your list. A chat never changes agent, because its messages live under that agent's `AgentDO`. The web app opens a chat it already has in its cache without waiting for the server. It then refreshes the list. If you deleted the chat, unlinked it, or linked it to another issue in another window, Garden opens the correct chat for the issue and agent.
+
+Migration `0089_chat_runtime_isolation` gave an empty facet to every older chat that ran on an issue's facet, because those could hold several members' messages. The chats and their issue links remain. Chats that used the issue ID as their own ID got a new one, so old links to them no longer open. A chat that already had its own facet keeps its messages, even if it was later linked to an issue it created. The [decision record](../../decisions/2026-12-chat-runtime-isolation.md) explains the choice and what to check after the deploy.
 
 ## The router decides which chat is visible
 
@@ -46,6 +54,10 @@ Some state belongs to one thread and resets when `sessionId` changes: approval e
 ## The server routes by facet, never by session swap
 
 On the server, each thread is its own `ChatSubAgent` facet. Garden never switches one Think instance between threads by mutating `this.session`. The [agent runtime](../architecture/agent-runtime.md) page explains the facet model.
+
+## Linked tasks add owner-visible context
+
+Each turn reads the chat's current linked task and adds its UUID, identifier, title, status, and description to system context. The server checks visibility as the chat owner, using the same Team access rule as `read_issue`. A task the owner cannot see, or a missing task, adds no context. The description is capped at 1,000 characters, with `(description truncated)` added when needed. The context tells the agent to use `read_issue` for the full description. If the context lookup fails, the server logs a warning and continues the turn without task context.
 
 ## Chat hosts several feature surfaces
 

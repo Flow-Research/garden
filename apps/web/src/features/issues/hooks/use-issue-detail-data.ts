@@ -11,6 +11,7 @@ import {
   issueUsageOptions,
 } from '@/lib/issues/queries'
 import { memberListOptions, agentListOptions } from '@/lib/workspace/queries'
+import { useTeamAssignRights } from '@/features/teams/use-team-assign-rights'
 import { useRecentIssuesStore } from '@garden/app-state/issues/stores/recent-issues-store'
 import { useIssueTimeline } from './use-issue-timeline'
 import { useIssueReactions } from './use-issue-reactions'
@@ -36,9 +37,6 @@ export function useIssueDetailData(issueId: string) {
   const wsId = useWorkspaceId()
   const { data: members = [] } = useQuery(memberListOptions(wsId))
   const { data: agents = [] } = useQuery(agentListOptions(wsId))
-  const currentMemberRole = members.find(
-    (member) => member.user_id === user?.id,
-  )?.role
   const { getActorName } = useActorName()
   const { uploadWithToast } = useAttachmentUpload()
 
@@ -65,6 +63,8 @@ export function useIssueDetailData(issueId: string) {
     issueQuery.isError && !issue && !isMissingError(issueQuery.error)
   const retryIssue = () => void issueQuery.refetch()
   const retryingIssue = issueQuery.isFetching
+
+  const assignRights = useTeamAssignRights(issue?.team_id)
 
   // Once per issue opened. Depending on the issue object as well rewrote the
   // persisted recent-visits list on every update to the issue.
@@ -100,7 +100,7 @@ export function useIssueDetailData(issueId: string) {
     wsId,
     members,
     agents,
-    currentMemberRole,
+    assignRights,
     getActorName,
     uploadWithToast,
     issue,

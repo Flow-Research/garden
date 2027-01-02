@@ -92,7 +92,7 @@ describe('brain write proposal contract', () => {
 
 it('bounds the lock wait of the similar-proposal migration', () => {
   const migration = readFileSync(
-    new URL('../../drizzle/0089_milky_sister_grimm.sql', import.meta.url),
+    new URL('../../drizzle/0090_milky_sister_grimm.sql', import.meta.url),
     'utf8',
   )
   expect(migration.split('--> statement-breakpoint')[0]?.trim()).toBe(

@@ -1,5 +1,5 @@
 {
-  "id": "53beac3b-1348-4ca9-9a2c-97636b7bb701",
+  "id": "5f2e7307-8734-4991-81eb-ffd96c7c53c4",
   "prevId": "5dbfe2ac-4f9c-4952-a3b9-9e6e5faf65d8",
   "version": "7",
   "dialect": "postgresql",
@@ -2125,27 +2125,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "chat_thread_runtime_idx": {
-          "name": "chat_thread_runtime_idx",
-          "columns": [
-            {
-              "expression": "runtime_kind",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "runtime_key",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -2209,6 +2188,14 @@
         "chat_thread_runtime_kind_check": {
           "name": "chat_thread_runtime_kind_check",
           "value": "\"chat_thread\".\"runtime_kind\" in ('chat', 'issue_run')"
+        },
+        "chat_thread_runtime_key_is_id": {
+          "name": "chat_thread_runtime_key_is_id",
+          "value": "\"chat_thread\".\"runtime_key\" = \"chat_thread\".\"id\""
+        },
+        "chat_thread_id_is_not_issue_id": {
+          "name": "chat_thread_id_is_not_issue_id",
+          "value": "\"chat_thread\".\"id\" is distinct from \"chat_thread\".\"primary_issue_id\""
         },
         "chat_thread_title_nonempty": {
           "name": "chat_thread_title_nonempty",
@@ -3450,12 +3437,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "similar_to_proposal_id": {
-          "name": "similar_to_proposal_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "assigned_reviewer_id": {
           "name": "assigned_reviewer_id",
           "type": "uuid",
@@ -3586,19 +3567,6 @@
             "id"
           ],
           "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "brain_write_proposal_similar_to_proposal_id_brain_write_proposal_id_fk": {
-          "name": "brain_write_proposal_similar_to_proposal_id_brain_write_proposal_id_fk",
-          "tableFrom": "brain_write_proposal",
-          "tableTo": "brain_write_proposal",
-          "columnsFrom": [
-            "similar_to_proposal_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "brain_write_proposal_assigned_reviewer_id_user_id_fk": {
