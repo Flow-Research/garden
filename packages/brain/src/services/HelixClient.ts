@@ -115,6 +115,7 @@ const runOnce = (
       if (error._tag === 'TimeoutError') {
         return new HelixError({
           message: `helix query timed out after ${REQUEST_TIMEOUT}`,
+          cause: error,
         })
       }
       return new HelixError({ message: 'helix request failed', cause: error })

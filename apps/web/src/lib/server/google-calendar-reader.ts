@@ -80,6 +80,14 @@ const pageSchema = z.object({
 
 const calendarSchema = z.object({ id: z.string().min(1) })
 
+/**
+ * One page is written inside one Workflow step, which Cloudflare stops after
+ * 10 minutes. garden-dev measured about 2.2 seconds per written event (250
+ * events took 8 to 10 minutes on 24 Dec 2026), so 50 events keep a step near
+ * 2 minutes.
+ */
+export const calendarPageSize = 50
+
 export type GoogleCalendarEvent = z.output<typeof eventSchema>
 export type GoogleCalendarPage = z.output<typeof pageSchema>
 export type GoogleCalendarCursor = { readonly pageToken?: string } & (
@@ -283,7 +291,7 @@ export function makeGoogleCalendarReader(
         {
           calendarId,
           singleEvents: true,
-          maxResults: 250,
+          maxResults: calendarPageSize,
           ...(cursor.pageToken === undefined
             ? {}
             : { pageToken: cursor.pageToken }),

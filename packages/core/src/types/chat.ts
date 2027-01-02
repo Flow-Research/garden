@@ -23,7 +23,6 @@ export interface ChatThreadRow {
 export interface AgentChatSession extends ChatThreadRow {
   status: 'idle' | 'submitted' | 'streaming' | 'error' | 'archived'
   unread: boolean
-  optimistic?: boolean
 }
 
 export interface ChatSession {

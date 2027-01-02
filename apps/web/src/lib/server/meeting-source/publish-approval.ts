@@ -10,6 +10,7 @@ import {
   attachedMeetingKeys,
   currentSubmission,
   lockNotesFile,
+  retireDecisionProposals,
 } from './notes-change'
 import { updateMeeting } from './write-meeting'
 
@@ -131,6 +132,12 @@ export const publishMeetingApproval = Effect.fn('MeetingApproval.publish')(
               ifRevision: previous === null ? null : (previous.revision ?? ''),
             },
           ),
+        )
+        await retireDecisionProposals(
+          tx,
+          workspaceId,
+          canonical.value,
+          snapshot.revision,
         )
         for (const meeting of meetings) {
           await Effect.runPromise(
