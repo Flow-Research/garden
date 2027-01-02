@@ -652,9 +652,44 @@ describe('team issue access (integration)', () => {
         assignee_id: null,
       })
 
-      expect(
-        await update('owner', assignedIssueId, { ...parent, title: 'Edited' }),
-      ).toEqual({ status: 200, parentId: otherTeamIssueId })
+      for (const parentId of [
+        otherTeamIssueId,
+        otherTeamIssueId.toUpperCase(),
+      ]) {
+        expect(
+          await update('owner', assignedIssueId, {
+            parent_issue_id: parentId,
+            title: 'Edited',
+          }),
+        ).toEqual({ status: 200, parentId: otherTeamIssueId })
+      }
+    })
+
+    it('refuses an issue as its own parent in either letter case', async () => {
+      const { fixture, assignedIssueId } = await setup()
+      const upperId = assignedIssueId.toUpperCase()
+
+      for (const [urlId, parentId] of [
+        [assignedIssueId, assignedIssueId],
+        [assignedIssueId, upperId],
+        [upperId, assignedIssueId],
+        [upperId, upperId],
+      ] as const) {
+        const response = await callAs({
+          route: IssueRoute,
+          method: 'PUT',
+          url: `/api/issues/${urlId}`,
+          workspaceId: fixture.workspaceId,
+          userId: fixture.ownerId,
+          role: 'owner',
+          params: { id: urlId },
+          body: { parent_issue_id: parentId },
+        })
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({
+          error: 'An issue cannot be its own parent',
+        })
+      }
     })
   })
 
@@ -855,6 +890,50 @@ describe('team issue access (integration)', () => {
       expect(otherResponse.status).toBe(403)
       expect(await otherResponse.json()).toMatchObject({
         code: 'ISSUE_TEAM_ACCESS_DENIED',
+      })
+    }
+  })
+
+  it('treats the current Team in uppercase as unchanged and still refuses member moves', async () => {
+    const { fixture, teamId, otherTeamIssueId } = await seedScenario()
+    const financeId = await seedTeamRow(testDb, {
+      workspaceId: fixture.workspaceId,
+      name: 'Finance',
+      ownerUserId: fixture.otherId,
+    })
+    const updateAsMember = (body: Record<string, unknown>) =>
+      callAs({
+        route: IssueRoute,
+        method: 'PUT',
+        url: `/api/issues/${otherTeamIssueId}`,
+        workspaceId: fixture.workspaceId,
+        userId: fixture.memberId,
+        role: 'member',
+        params: { id: otherTeamIssueId },
+        body,
+      })
+
+    for (const edit of [
+      { title: 'Edited' },
+      { assignee_type: 'member', assignee_id: fixture.memberId },
+    ]) {
+      const response = await updateAsMember({
+        ...edit,
+        team_id: teamId.toUpperCase(),
+      })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({
+        team_id: teamId,
+        ...edit,
+      })
+    }
+
+    for (const targetId of [financeId, financeId.toUpperCase()]) {
+      const response = await updateAsMember({ team_id: targetId })
+      expect(response.status).toBe(403)
+      expect(await response.json()).toMatchObject({
+        error:
+          'Only workspace managers and Team owners can move issues between Teams',
       })
     }
   })
