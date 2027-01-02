@@ -51,6 +51,7 @@ import {
 } from '@/lib/posthog-server'
 import type { Db } from '@/lib/server/db'
 import { sendPasswordResetEmail } from '@/lib/server/email/password-reset'
+import { sendAccountVerificationEmail } from '@/lib/server/email/verification'
 import { hasPasswordSignInMethod } from '@/lib/auth/sign-in-methods'
 
 export type GardenAuthEnv = Pick<
@@ -596,6 +597,11 @@ export function createBetterAuth(db: AuthDatabase, env: GardenAuthRuntime) {
     emailAndPassword: {
       enabled: true,
       revokeSessionsOnPasswordReset: true,
+      // No session exists until the address is confirmed, so an unverified
+      // password account cannot reach workspace or invitation routes (G-05).
+      // Sign-up returns `{ token: null, user }` and the same generic duplicate
+      // response for an existing email.
+      requireEmailVerification: true,
       sendResetPassword: async ({ user: resetUser, url }) => {
         await sendPasswordResetEmail({
           env,
@@ -604,6 +610,27 @@ export function createBetterAuth(db: AuthDatabase, env: GardenAuthRuntime) {
             id: resetUser.id,
             email: resetUser.email,
             name: resetUser.name,
+          },
+        })
+      },
+    },
+    emailVerification: {
+      // Verifying only flips `emailVerified`; the person then signs in, which
+      // keeps the sign-in screen as the single place that mints a session.
+      autoSignInAfterVerification: false,
+      sendOnSignUp: true,
+      // An unverified sign-in is rejected, so re-send the link instead of
+      // leaving the person with no way forward.
+      sendOnSignIn: true,
+      expiresIn: 60 * 60,
+      sendVerificationEmail: async ({ user: verificationUser, url }) => {
+        await sendAccountVerificationEmail({
+          env,
+          verificationUrl: url,
+          user: {
+            id: verificationUser.id,
+            email: verificationUser.email,
+            name: verificationUser.name,
           },
         })
       },

@@ -156,7 +156,7 @@ function readApiErrorCode(cause: unknown) {
 
 /**
  * Maps Better Auth accept failures to product outcomes. Source of codes:
- * better-auth 1.6.26 organization error-codes.mjs and the acceptInvitation
+ * better-auth 1.7.16 organization error-codes.mjs and the acceptInvitation
  * route in crud-invites.mjs.
  */
 function reasonFromAcceptError(cause: unknown): InvitationUnavailableReason {
@@ -166,7 +166,7 @@ function reasonFromAcceptError(cause: unknown): InvitationUnavailableReason {
     case 'ORGANIZATION_MEMBERSHIP_LIMIT_REACHED':
       return 'workspace_full'
     case 'EMAIL_VERIFICATION_REQUIRED_BEFORE_ACCEPTING_OR_REJECTING_INVITATION':
-      return 'configuration'
+      return 'email_unverified'
     default:
       return 'temporary'
   }
@@ -178,6 +178,11 @@ function reasonFromAcceptError(cause: unknown): InvitationUnavailableReason {
  * Order matters: membership is checked before invitation status so repeat
  * clicks on an already-accepted link reopen the workspace instead of failing,
  * while canceled/expired invites still stop sessions that never joined.
+ *
+ * A matching-email session must have a confirmed address before the invite is
+ * consumed. Without that gate, pre-registering someone else's email and
+ * clicking their invite link joined the workspace on an address the person did
+ * not control. See `docs/concepts/features/account-verification.md`.
  */
 export async function acceptInvitationWithSession(args: {
   auth: GardenAuth
@@ -220,6 +225,14 @@ export async function acceptInvitationWithSession(args: {
       invitationEmail: invitation.email,
       organizationName: invitation.organizationName,
       sessionEmail: session.user.email,
+    }
+  }
+
+  if (!session.user.emailVerified) {
+    return {
+      status: 'unavailable',
+      reason: 'email_unverified',
+      message: invitationUnavailableMessages.email_unverified,
     }
   }
 

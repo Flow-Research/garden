@@ -72,6 +72,51 @@ describe('createBetterAuth origin protection', () => {
   })
 })
 
+describe('createBetterAuth email verification policy', () => {
+  // One instance is enough: each test reads static options, never a session.
+  const auth = authFor(
+    new Request('https://garden.example/api/auth/sign-up/email'),
+  )
+
+  it('requires a confirmed address before password sign-in', () => {
+    expect(auth.options.emailAndPassword?.requireEmailVerification).toBe(true)
+    expect(auth.options.emailAndPassword?.enabled).toBe(true)
+  })
+
+  it('sends verification mail at sign-up and on rejected sign-in', () => {
+    expect(auth.options.emailVerification).toMatchObject({
+      autoSignInAfterVerification: false,
+      sendOnSignUp: true,
+      sendOnSignIn: true,
+      expiresIn: 60 * 60,
+    })
+    expect(auth.options.emailVerification?.sendVerificationEmail).toBeTypeOf(
+      'function',
+    )
+  })
+
+  it('fails loudly when verification mail cannot be sent without a Resend key', async () => {
+    const sendVerificationEmail =
+      auth.options.emailVerification?.sendVerificationEmail
+    expect(sendVerificationEmail).toBeDefined()
+
+    await expect(
+      sendVerificationEmail?.({
+        user: {
+          id: 'user-id',
+          email: 'person@example.com',
+          name: 'Person',
+          emailVerified: false,
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        },
+        url: 'https://garden.example/api/auth/verify-email?token=t',
+        token: 't',
+      }),
+    ).rejects.toThrow('RESEND_API_KEY is required to send email verification')
+  })
+})
+
 describe('createBetterAuth Google sign-in policy', () => {
   it('configures Google sign-in only from the dedicated auth credentials', () => {
     const auth = createBetterAuth(null as unknown as Db, {

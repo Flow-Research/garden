@@ -110,8 +110,7 @@ export const deploymentTargets = {
   },
   preview: {
     key: 'preview',
-    // Preview shares the live Postgres origin, so a drain would copy
-    // production rows into the preview Brain.
+    // Preview is a disposable test target, so Brain sync stays off there.
     brainSyncCron: null,
     brainSyncTickSeconds: null,
     branch: null,
@@ -127,9 +126,9 @@ export const deploymentTargets = {
     brainFilesBucket: 'org-brain-preview',
     databaseId: 'database-preview',
     databaseName: 'garden-database-preview',
-    // Explicit temporary compromise: preview shares the live Postgres origin.
-    // Cloudflare resources and Executor storage remain isolated.
-    databaseUrlEnv: 'DATABASE_URL',
+    // Preview has its own disposable Postgres database and credentials;
+    // databaseEnvForTarget refuses a URL that shares another target's server.
+    databaseUrlEnv: 'PREVIEW_DATABASE_URL',
     executorDatabaseId: 'executor-connectors-db-preview',
     executorDatabaseName: 'harnessy-connectors-preview',
     executorBlobsId: 'executor-blobs-preview',
@@ -261,13 +260,73 @@ export function deploymentTargetFromBranch(
   throw new Error('Automatic deploys require WORKERS_CI_BRANCH=main or dev')
 }
 
+const OTHER_DATABASE_URL_ENVS = [
+  'DATABASE_URL',
+  'DEV_DATABASE_URL',
+  'EVAL_DATABASE_URL',
+]
+
+const NEON_HOST_SUFFIX = '.neon.tech'
+
+/**
+ * Reduces a Postgres connection string to its server identity (lowercased host
+ * and effective port). Two URLs with the same server identity can reach the
+ * same database server even when their paths or query parameters differ.
+ *
+ * Neon serves one branch at two hostnames — the direct endpoint
+ * (`ep-x.region.aws.neon.tech`) and its pooled twin
+ * (`ep-x-pooler.region.aws.neon.tech`) — and both reach the same database, so
+ * Neon hosts collapse to the branch endpoint. Hosts pinned in a target's
+ * `neonHosts` map to that target's `neonEndpointId` for the same reason.
+ */
+function postgresServerIdentity(url) {
+  if (!URL.canParse(url)) return null
+  const parsed = new URL(url)
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    return null
+  }
+  if (!parsed.hostname) return null
+  if (
+    [...parsed.searchParams.keys()].some((key) =>
+      ['host', 'port'].includes(key.toLowerCase()),
+    )
+  ) {
+    return null
+  }
+  if (/%(?![0-9a-f]{2})/i.test(parsed.hostname)) return null
+  const host = parsed.hostname
+    .replace(/%([0-9a-f]{2})/gi, (_, hex) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    )
+    .toLowerCase()
+    .replace(/\.$/, '')
+  for (const target of Object.values(deploymentTargets)) {
+    if (
+      target.neonEndpointId &&
+      target.neonHosts?.some((pinned) => pinned.toLowerCase() === host)
+    ) {
+      return `neon:${target.neonEndpointId}`
+    }
+  }
+  if (host.endsWith(NEON_HOST_SUFFIX)) {
+    const [endpoint, ...rest] = host.split('.')
+    const branch = endpoint.endsWith('-pooler')
+      ? endpoint.slice(0, -'-pooler'.length)
+      : endpoint
+    return `neon:${branch}.${rest.join('.')}`
+  }
+  return `${host}:${parsed.port || '5432'}`
+}
+
 /**
  * Returns the deploy-process environment for a target's Postgres database.
- * Before: every target read the shared DATABASE_URL, so dev deploys could not
- * run migrations without migrating staging data. After: the target's
- * databaseUrlEnv is required and copied into DATABASE_URL, which drizzle-kit,
- * the Hyperdrive origin, and the Worker secret all read. A missing value
- * throws instead of falling back to the shared database.
+ * Before: every target read the shared DATABASE_URL, so dev and preview
+ * deploys could not run migrations without touching staging data. After: the
+ * target's databaseUrlEnv is required and copied into DATABASE_URL, which
+ * drizzle-kit, the Hyperdrive origin, and the Worker secret all read. A
+ * missing value throws instead of falling back to a shared database. Preview
+ * additionally refuses a URL that shares a Postgres server with staging, dev,
+ * or eval, so a preview deploy cannot read or migrate another target's data.
  */
 export function databaseEnvForTarget(target, env = process.env) {
   const url = env[target.databaseUrlEnv]
@@ -275,6 +334,23 @@ export function databaseEnvForTarget(target, env = process.env) {
     throw new Error(
       `${target.databaseUrlEnv} must be set to deploy ${target.workerName}`,
     )
+  }
+  if (target.key === 'preview') {
+    const previewServer = postgresServerIdentity(url)
+    if (!previewServer) {
+      throw new Error(
+        `${target.databaseUrlEnv} must be a postgres connection string to deploy ${target.workerName}`,
+      )
+    }
+    for (const otherEnv of OTHER_DATABASE_URL_ENVS) {
+      const otherUrl = env[otherEnv]
+      if (!otherUrl) continue
+      if (postgresServerIdentity(otherUrl) === previewServer) {
+        throw new Error(
+          `${target.databaseUrlEnv} must not share a Postgres server with ${otherEnv} to deploy ${target.workerName}`,
+        )
+      }
+    }
   }
   return { ...env, DATABASE_URL: url }
 }

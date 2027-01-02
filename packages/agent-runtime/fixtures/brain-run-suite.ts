@@ -863,6 +863,7 @@ export function registerBrainRunHooks() {
           GARDEN_OFFLINE: '1',
           ENVIRONMENT: 'test',
           BETTER_AUTH_SECRET: 'synthetic-fixture-only',
+          GARDEN_INTERNAL_SECRET: 'synthetic-fixture-internal-only',
           BETTER_AUTH_URL: 'http://fixture',
         },
       }

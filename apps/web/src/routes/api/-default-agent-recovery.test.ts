@@ -46,6 +46,11 @@ vi.mock('agents', () => ({
   },
 }))
 
+/** Sign-up sends a confirmation mail; this test has no Resend key. */
+vi.mock('@/lib/server/email/verification', () => ({
+  sendAccountVerificationEmail: vi.fn(async () => undefined),
+}))
+
 describe('default agent recovery (Postgres and Better Auth)', () => {
   let testDb: TestDb
   let env: AppEnv

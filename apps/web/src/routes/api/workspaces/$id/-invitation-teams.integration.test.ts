@@ -40,19 +40,40 @@ type SignedInUser = {
 /**
  * Signs a user up through the real Better Auth instance so invite creation,
  * permission checks, and acceptance all run against real sessions and rows.
+ * Sign-up no longer mints a session (`requireEmailVerification`), so this
+ * confirms the address and signs in for the cookie.
  */
-async function signUp(auth: Auth, email: string): Promise<SignedInUser> {
+async function signUp(
+  auth: Auth,
+  db: TestDb['db'],
+  email: string,
+): Promise<SignedInUser> {
   const result = (await auth.api.signUpEmail({
     body: { name: email, email, password: 'correct-horse-9' },
     returnHeaders: true,
   })) as { headers: Headers }
-  const cookie = result.headers
+  expect(
+    result.headers
+      .getSetCookie()
+      .filter((entry) => entry.startsWith('better-auth.session_token=')),
+  ).toHaveLength(0)
+
+  await db
+    .update(schema.user)
+    .set({ emailVerified: true })
+    .where(eq(schema.user.email, email))
+
+  const signedIn = (await auth.api.signInEmail({
+    body: { email, password: 'correct-horse-9' },
+    returnHeaders: true,
+  })) as { headers: Headers }
+  const cookie = signedIn.headers
     .getSetCookie()
     .map((entry) => entry.split(';')[0])
     .join('; ')
   const headers = new Headers({ cookie })
   const session = await auth.api.getSession({ headers })
-  if (!session) throw new Error('expected a session after sign-up')
+  if (!session) throw new Error('expected a session after verified sign-in')
   return { id: session.user.id, email, headers }
 }
 
@@ -154,10 +175,14 @@ describe('invitation Teams (integration)', () => {
       name: 'Acme',
       slug: `acme-${suffix}`,
     })
-    const owner = await signUp(auth, `owner-${suffix}@example.com`)
-    const admin = await signUp(auth, `admin-${suffix}@example.com`)
-    const teamOwner = await signUp(auth, `lead-${suffix}@example.com`)
-    const plain = await signUp(auth, `plain-${suffix}@example.com`)
+    const owner = await signUp(auth, testDb.db, `owner-${suffix}@example.com`)
+    const admin = await signUp(auth, testDb.db, `admin-${suffix}@example.com`)
+    const teamOwner = await signUp(
+      auth,
+      testDb.db,
+      `lead-${suffix}@example.com`,
+    )
+    const plain = await signUp(auth, testDb.db, `plain-${suffix}@example.com`)
     await addMember(workspaceId, owner, 'owner')
     await addMember(workspaceId, admin, 'admin')
     await addMember(workspaceId, teamOwner, 'member')
@@ -258,7 +283,7 @@ describe('invitation Teams (integration)', () => {
     const invitation = (await response.json()) as { id: string }
     expect(await invitationTeamIds(invitation.id)).toEqual([ws.engineeringId])
 
-    const invitee = await signUp(auth, email)
+    const invitee = await signUp(auth, testDb.db, email)
     expect(await accept(invitee, invitation.id)).toEqual({
       status: 'accepted',
       workspaceId: ws.workspaceId,
@@ -284,7 +309,7 @@ describe('invitation Teams (integration)', () => {
       team_ids: [ws.engineeringId, ws.financeId],
     })
     const invitation = (await response.json()) as { id: string }
-    const invitee = await signUp(auth, email)
+    const invitee = await signUp(auth, testDb.db, email)
 
     const first = await accept(invitee, invitation.id)
     const second = await accept(invitee, invitation.id)
@@ -303,7 +328,7 @@ describe('invitation Teams (integration)', () => {
       team_ids: [ws.engineeringId],
     })
     const invitation = (await response.json()) as { id: string }
-    const invitee = await signUp(auth, email)
+    const invitee = await signUp(auth, testDb.db, email)
     await addMember(ws.workspaceId, invitee, 'member')
 
     expect((await accept(invitee, invitation.id)).status).toBe('accepted')
@@ -369,7 +394,7 @@ describe('invitation Teams (integration)', () => {
     const response = await invite(ws.owner, ws.workspaceId, { email })
     const invitation = (await response.json()) as { id: string }
     expect(await invitationTeamIds(invitation.id)).toEqual([])
-    const invitee = await signUp(auth, email)
+    const invitee = await signUp(auth, testDb.db, email)
     await accept(invitee, invitation.id)
 
     expect(await teamMemberships(ws.financeId, invitee.id)).toHaveLength(0)
@@ -383,7 +408,7 @@ describe('invitation Teams (integration)', () => {
     const response = await invite(ws.owner, ws.workspaceId, { email })
     const invitation = (await response.json()) as { id: string }
     expect(await invitationTeamIds(invitation.id)).toEqual([])
-    const invitee = await signUp(auth, email)
+    const invitee = await signUp(auth, testDb.db, email)
     await accept(invitee, invitation.id)
 
     const rows = await testDb.db

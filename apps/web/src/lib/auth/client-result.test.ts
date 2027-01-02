@@ -86,4 +86,45 @@ describe('authClientOperation', () => {
       }),
     ).toBe('Could not unlink Google')
   })
+
+  it('keeps the machine code from a resolved Better Auth error', async () => {
+    const result = await authClientOperation({
+      fallbackMessage: 'Authentication failed',
+      operation: 'email-sign-in',
+      request: async () => ({
+        error: {
+          message: 'Email not verified',
+          code: 'EMAIL_NOT_VERIFIED',
+          status: 403,
+        },
+      }),
+    })
+
+    expect(
+      result.match({
+        ok: () => null,
+        err: (error) => error.code,
+      }),
+    ).toBe('EMAIL_NOT_VERIFIED')
+  })
+
+  it('reads the machine code from a rejected Better Fetch error body', async () => {
+    const rejection = Object.assign(new Error('Email not verified'), {
+      status: 403,
+      statusText: 'Forbidden',
+      error: { message: 'Email not verified', code: 'EMAIL_NOT_VERIFIED' },
+    })
+    const result = await authClientOperation({
+      fallbackMessage: 'Authentication failed',
+      operation: 'email-sign-in',
+      request: async () => await Promise.reject(rejection),
+    })
+
+    expect(
+      result.match({
+        ok: () => null,
+        err: (error) => ({ code: error.code, message: error.message }),
+      }),
+    ).toEqual({ code: 'EMAIL_NOT_VERIFIED', message: 'Email not verified' })
+  })
 })

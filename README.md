@@ -80,22 +80,33 @@ pnpm install --frozen-lockfile
 cp .env.example .env
 ```
 
-Then fill in the two required secrets in `.env`. Generate each one separately
-(run the command twice; don't reuse one value):
+Then fill in the three required secrets in `.env`. Generate each one separately
+(run the command three times; don't reuse one value):
 
 ```bash
 openssl rand -base64 32
 ```
 
-| Variable              | What to use                                          |
-| --------------------- | ---------------------------------------------------- |
-| `BETTER_AUTH_SECRET`  | First generated value                                |
-| `EXECUTOR_SECRET_KEY` | Second generated value                               |
+| Variable                 | What to use                                          |
+| ------------------------ | ---------------------------------------------------- |
+| `BETTER_AUTH_SECRET`     | First generated value                                |
+| `GARDEN_INTERNAL_SECRET` | Second generated value; Worker-to-Worker internal routes |
+| `EXECUTOR_SECRET_KEY`    | Third generated value                                |
 
 Everything else already has a working local default: `DATABASE_URL` points at
 the local Docker Postgres from step 3, and `BETTER_AUTH_URL` /
 `ENVIRONMENT` are preset. Connector and PostHog credentials are only needed
 for features you explicitly configure.
+
+Password registration now requires a confirmed email address, so signing up
+sends a confirmation link through Resend. Set `RESEND_API_KEY` to a Resend key
+whose account has the sender domain (`garden.flowresearch.tech`) verified, and
+follow the link to finish. For local-only testing you can skip mail entirely:
+sign up, then mark the local row verified before signing in.
+
+```sql
+UPDATE "user" SET email_verified = true WHERE email = 'you@example.com';
+```
 
 That's all the configuration offline mode needs. For standard mode you will
 also fill in `CLOUDFLARE_ACCOUNT_ID` — covered below.

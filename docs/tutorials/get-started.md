@@ -40,14 +40,15 @@ Copy the example file:
 cp .env.example .env
 ```
 
-Now generate two secrets:
+Now generate three secrets:
 
 ```bash
 openssl rand -base64 32
 openssl rand -base64 32
+openssl rand -base64 32
 ```
 
-You should see two different base64 strings. Put the first one in `BETTER_AUTH_SECRET` and the second one in `EXECUTOR_SECRET_KEY` in `.env`. Leave the other values as they are. Connector and PostHog values are optional for local work.
+Run the command three times and confirm the base64 strings are all different. Put them in `BETTER_AUTH_SECRET`, `GARDEN_INTERNAL_SECRET`, and `EXECUTOR_SECRET_KEY` in `.env`. Leave the other values as they are. Connector and PostHog values are optional for local work.
 
 Never commit `.env` or paste its values into an issue, a pull request, or a chat.
 
@@ -85,6 +86,12 @@ pnpm dev:offline
 You should see the Turbo terminal UI start `@garden/web`. When Vite prints its ready line, open [http://localhost:3000](http://localhost:3000).
 
 Create an account, then create a workspace. Garden creates a default agent named **Garden** in the new workspace.
+
+Password sign-up sends a confirmation link through Resend before the account can sign in. To use the link, set `RESEND_API_KEY` to a Resend key whose account has the sender domain (`garden.flowresearch.tech`) verified. For local-only testing you can skip mail: after signing up, mark the local row verified and sign in.
+
+```sql
+UPDATE "user" SET email_verified = true WHERE email = 'you@example.com';
+```
 
 Send one chat message to the agent. You should see a streamed reply from `qwen3:8b`. Your local checkout now works end to end.
 

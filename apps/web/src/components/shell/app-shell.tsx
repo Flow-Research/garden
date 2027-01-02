@@ -336,7 +336,10 @@ export function AppShell() {
     router.clearCache()
     clearWorkspace()
     toast.success('Signed out')
-    void navigate({ to: '/login', search: { redirect: undefined } })
+    void navigate({
+      to: '/login',
+      search: { redirect: undefined, verified: undefined },
+    })
   }, [clearWorkspace, logout, queryClient, navigate, router])
 
   const hasSession = Boolean(user)

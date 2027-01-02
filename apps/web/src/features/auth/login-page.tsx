@@ -13,6 +13,11 @@ import {
  * Owns Garden's public authentication surface and its account-mode state.
  * Privacy and terms now remain visible below the panel because `/login` is the
  * current landing page after `/` redirects unauthenticated visitors here.
+ *
+ * Password sign-up and password sign-in for an unconfirmed address both leave
+ * the person without a session (Better Auth `requireEmailVerification`), so
+ * those paths switch the panel into `check-email` instead of calling
+ * `onSuccess`. See `docs/concepts/features/account-verification.md`.
  */
 export function LoginPage({
   onSuccess,
@@ -24,6 +29,7 @@ export function LoginPage({
   redirectTarget,
   googleAuthEnabled = false,
   initialError,
+  verifiedMessage,
 }: {
   onSuccess: () => void
   googleAuthEnabled?: boolean
@@ -38,6 +44,8 @@ export function LoginPage({
    * forgot-password link so the recovery detour returns to the same flow.
    */
   redirectTarget?: string
+  /** Shown after the emailed verification link returns to the sign-in screen. */
+  verifiedMessage?: string
 }) {
   const [mode, setMode] = useState<'signin' | 'signup'>(initialMode)
   const [name, setName] = useState('')
@@ -46,6 +54,10 @@ export function LoginPage({
   const [error, setError] = useState(initialError ?? '')
   const [loading, setLoading] = useState(false)
   const [googleLoading, setGoogleLoading] = useState(false)
+  const [resending, setResending] = useState(false)
+  const [checkEmailFor, setCheckEmailFor] = useState<string | null>(null)
+
+  const postAuthTarget = redirectTarget ?? '/home'
 
   /**
    * Starts Google OAuth with the route's sanitized destination. Invitation
@@ -80,52 +92,106 @@ export function LoginPage({
     })
   }
 
-  const handleSubmit = (event: React.FormEvent) => {
+  const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
     setLoading(true)
     setError('')
 
-    const request =
-      mode === 'signin'
-        ? authClient.signIn.email({ email, password })
-        : authClient.signUp.email({ name, email, password })
+    const result = await authClientOperation({
+      fallbackMessage: 'Authentication failed',
+      operation: mode === 'signin' ? 'email-sign-in' : 'email-sign-up',
+      request: () =>
+        mode === 'signin'
+          ? authClient.signIn.email({
+              email,
+              password,
+              callbackURL: postAuthTarget,
+            })
+          : authClient.signUp.email({
+              name,
+              email,
+              password,
+              callbackURL: postAuthTarget,
+            }),
+    })
+    setLoading(false)
 
-    void request
-      .then((result) => {
-        if (result?.error) {
-          const message = result.error.message || 'Authentication failed'
-          setError(message)
-          toast.error(message)
+    await result.match({
+      ok: async (response) => {
+        // Under `requireEmailVerification`, Better Auth's sign-up returns
+        // `{ token: null, user }` for both a fresh and an existing address, and
+        // unverified sign-in throws `EMAIL_NOT_VERIFIED`. Only a real session
+        // token means the person is signed in; anything else belongs on the
+        // check-email screen.
+        const authenticatedUser = response.data?.user
+        if (!response.data?.token || !authenticatedUser) {
+          setCheckEmailFor(email)
+          // Sign-up can't tell a fresh address from an existing one (Better
+          // Auth returns the same generic payload), so this promise stays
+          // conditional rather than claiming a link was just sent.
+          toast.success(
+            'If that address needs confirming, a link is on its way',
+          )
           return
         }
 
-        const authenticatedUser = result.data?.user
-        if (authenticatedUser) {
-          postHogBrowserClient.identify(authenticatedUser.id, {
+        postHogBrowserClient.identify(authenticatedUser.id, {
+          email: authenticatedUser.email,
+          name: authenticatedUser.name,
+        })
+        capturePostHogBrowserEvent(
+          mode === 'signin'
+            ? GARDEN_ANALYTICS_EVENTS.userSignedIn
+            : GARDEN_ANALYTICS_EVENTS.userSignedUp,
+          {
             email: authenticatedUser.email,
             name: authenticatedUser.name,
-          })
-          capturePostHogBrowserEvent(
-            mode === 'signin'
-              ? GARDEN_ANALYTICS_EVENTS.userSignedIn
-              : GARDEN_ANALYTICS_EVENTS.userSignedUp,
-            {
-              email: authenticatedUser.email,
-              name: authenticatedUser.name,
-            },
-          )
-        }
-
+          },
+        )
         toast.success(mode === 'signin' ? 'Signed in' : 'Account created')
         onSuccess()
-      })
-      .catch((err: unknown) => {
-        const message =
-          err instanceof Error ? err.message : 'Authentication failed'
-        setError(message)
-        toast.error(message)
-      })
-      .finally(() => setLoading(false))
+      },
+      err: async (requestError) => {
+        if (requestError.code === 'EMAIL_NOT_VERIFIED') {
+          // Sign-in re-sends the link (`sendOnSignIn`), so the next step is
+          // reading the inbox rather than retrying the password.
+          setCheckEmailFor(email)
+          toast.success('Check your email to confirm your address')
+          return
+        }
+
+        setError(requestError.message)
+        toast.error(requestError.message)
+      },
+    })
+  }
+
+  /** Re-requests a link for an unconfirmed account without leaking existence. */
+  const handleResendVerification = async () => {
+    if (!checkEmailFor) return
+    setResending(true)
+
+    const result = await authClientOperation({
+      fallbackMessage: 'Could not send the confirmation email',
+      operation: 'send-verification-email',
+      request: () =>
+        authClient.sendVerificationEmail({
+          email: checkEmailFor,
+          callbackURL: postAuthTarget,
+        }),
+    })
+    setResending(false)
+
+    result.match({
+      ok: () => toast.success('Sent. Check your inbox again.'),
+      err: (requestError) => toast.error(requestError.message),
+    })
+  }
+
+  /** Returns from the check-email state to the form for the same address. */
+  const handleBackToForm = () => {
+    setCheckEmailFor(null)
+    setError('')
   }
 
   return (
@@ -148,12 +214,20 @@ export function LoginPage({
           modeLocked={lockedEmail}
           invitationStatusMessage={invitationStatusMessage}
           invitationWorkspaceName={invitationWorkspaceName}
+          verifiedMessage={verifiedMessage}
           redirectTarget={redirectTarget}
           onEmailChange={lockedEmail ? () => undefined : setEmail}
           onPasswordChange={setPassword}
           onToggleMode={() =>
             setMode((current) => (current === 'signin' ? 'signup' : 'signin'))
           }
+          checkEmail={{
+            email: checkEmailFor ?? email,
+            resending,
+            onResend: () => void handleResendVerification(),
+            onBack: handleBackToForm,
+          }}
+          checkingEmail={checkEmailFor !== null}
         />
       </main>
       <footer className="relative z-10 flex items-center justify-center gap-4 pt-3 text-xs text-muted-foreground">

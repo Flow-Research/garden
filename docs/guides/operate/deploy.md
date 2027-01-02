@@ -28,7 +28,7 @@ Run the manual commands below only when the automatic deploy is not enough.
 ## Prepare your shell
 
 1. Set Cloudflare credentials in the environment: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-2. Set every variable that `alchemy.run.ts` reads, including `DATABASE_URL`, `BETTER_AUTH_SECRET`, `EXECUTOR_SECRET_KEY`, `HELIX_URL`, `HELIX_API_KEY`, `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `VITE_PUBLIC_POSTHOG_PROJECT_TOKEN`, and `VITE_PUBLIC_POSTHOG_HOST`. [Environment variables and Worker bindings](../../reference/environment-and-bindings.md) lists them all.
+2. Set every variable that `alchemy.run.ts` reads, including `DATABASE_URL`, `BETTER_AUTH_SECRET`, `GARDEN_INTERNAL_SECRET`, `EXECUTOR_SECRET_KEY`, `HELIX_URL`, `HELIX_API_KEY`, `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `VITE_PUBLIC_POSTHOG_PROJECT_TOKEN`, and `VITE_PUBLIC_POSTHOG_HOST`. [Environment variables and Worker bindings](../../reference/environment-and-bindings.md) lists them all.
 3. If you changed deploy metadata, bindings, or deploy scripts, check the configuration:
 
    ```bash
@@ -45,9 +45,9 @@ Never print secret values or write them to tracked files. If a variable is missi
    NODE_OPTIONS=--max-old-space-size=8192 pnpm run deploy:preview
    ```
 
-   The script typechecks, then deploys `garden-preview`. Alchemy prints the Worker URL when it finishes.
+   Set `PREVIEW_DATABASE_URL` to a disposable preview Postgres database first. The script typechecks, refuses a URL that shares a Postgres server with staging, dev, or eval, applies pending migrations to that database, and then deploys `garden-preview`. Alchemy prints the Worker URL when it finishes.
 
-2. Open the Worker URL and test the change. The preview target shares the live Postgres origin, so use a test workspace and avoid destructive actions.
+2. Open the Worker URL and test the change. Preview has its own database and credentials, so its data and migrations do not touch staging, dev, or eval. GitHub App setup on preview still requires a signed-in user matching the signed setup state.
 3. Tear down the preview:
 
    ```bash
@@ -68,7 +68,7 @@ Set `DEV_DATABASE_URL` to the dev Neon branch first. The script typechecks, appl
 
 ## Deploy eval
 
-The **Evals** GitHub Actions workflow deploys the current `dev` commit to `garden-eval` from the `eval` environment, which holds every eval secret. Start it from the Actions tab with **Run workflow**. Set `reset` to `false` to deploy and check health only.
+The **Evals** GitHub Actions workflow deploys the current `dev` commit to `garden-eval` from the `eval` environment, which holds every eval secret, including `GARDEN_INTERNAL_SECRET`. Start it from the Actions tab with **Run workflow**. Set `reset` to `false` to deploy and check health only.
 
 To deploy eval from a shell instead, set `EVAL_DATABASE_URL`, `EVAL_HELIX_URL` and `EVAL_HELIX_API_KEY`, then run:
 
@@ -95,13 +95,15 @@ NODE_OPTIONS=--max-old-space-size=8192 pnpm run deploy
 
 The script typechecks, applies pending Postgres migrations with `deploy:migrate`, and then deploys `garden-staging`. If a migration fails, the script stops before Alchemy deploys code.
 
-Dev and staging each migrate their own database. Preview does not run migrations because it shares the staging database.
+Dev, preview, and staging each migrate their own database. Preview requires `PREVIEW_DATABASE_URL` and refuses a Postgres server shared with staging, dev, or eval.
 
 ## Configure an automatic deploy
 
 Workers Builds reads `DATABASE_URL` and the other secrets from build secrets on each Git trigger, not from Worker runtime secrets. Set build secrets on the production trigger and the non-production trigger separately. Turning on non-production builds copies plain variables only.
 
 The `dev` branch builds on the non-production trigger and needs `DEV_DATABASE_URL`. In the Cloudflare dashboard, open Workers & Pages, select the `garden-staging` Worker, go to Settings > Build > Variables and secrets, and add `DEV_DATABASE_URL` as a secret for non-production branches, with the dev Neon branch connection string as its value.
+
+Both Workers Builds triggers also need `GARDEN_INTERNAL_SECRET` as a build secret: Alchemy reads it for every target, and `/api/internal/*` routes reject missing values. Generate it separately from `BETTER_AUTH_SECRET`.
 
 Discord installation needs `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` from the same Discord application. A partial or blank set fails the deploy before upload; leave all three unset (or empty) to keep Discord disabled in the new deployment. Omitting them does not revoke credentials already on the Worker: Cloudflare preserves Worker secrets omitted from a deployment, so delete `DISCORD_CLIENT_SECRET` and `DISCORD_BOT_TOKEN` in the Worker's Settings > Variables and Secrets to remove them (the bot token also authorizes Discord tool calls in agent runs). `DISCORD_CLIENT_SECRET` and `DISCORD_BOT_TOKEN` must be saved as **build secrets** on each Workers Builds trigger (not plain variables). `DISCORD_CLIENT_ID` is a plain variable — it is visible to anyone who can read build settings, while secrets are obfuscated. That Discord application must also register `https://<host>/api/discord/setup` as an OAuth2 redirect URI; for `garden-dev` it is `https://garden-dev.flow-research.workers.dev/api/discord/setup`.
 

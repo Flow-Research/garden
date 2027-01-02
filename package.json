@@ -26,7 +26,7 @@
     "deploy:dev:alchemy": "GARDEN_DEPLOY_TARGET=dev ALCHEMY_TELEMETRY_DISABLED=1 alchemy deploy --stage dev --yes",
     "deploy:migrate": "pnpm --filter @garden/db db:migrate",
     "deploy:alchemy": "GARDEN_DEPLOY_TARGET=staging ALCHEMY_TELEMETRY_DISABLED=1 alchemy deploy --stage production --yes",
-    "deploy:preview": "pnpm typecheck && pnpm run deploy:preview:alchemy",
+    "deploy:preview": "pnpm typecheck && node scripts/deploy-preview.mjs",
     "deploy:preview:alchemy": "GARDEN_DEPLOY_TARGET=preview ALCHEMY_TELEMETRY_DISABLED=1 alchemy deploy --stage preview --yes",
     "deploy:eval": "pnpm typecheck && node scripts/deploy-eval.mjs",
     "deploy:eval:alchemy": "GARDEN_DEPLOY_TARGET=eval ALCHEMY_TELEMETRY_DISABLED=1 alchemy deploy --stage eval --yes",

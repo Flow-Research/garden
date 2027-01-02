@@ -5,6 +5,11 @@ import * as schema from '@garden/db/schema'
 import type { TestDb } from '@garden/db/testing'
 import { createBetterAuth } from '@/lib/auth/instance'
 import type { AppEnv } from '@/lib/server/env'
+import {
+  createVerifiedTestUser,
+  markEmailVerified,
+  sessionCookieFrom,
+} from '@/test/verified-user'
 
 export type WorkspaceRole = 'owner' | 'admin' | 'member'
 export const authTestOrigin = 'http://localhost:3000'
@@ -27,6 +32,9 @@ export function workspaceTestEnv(databaseUrl: string): AppEnv {
 /**
  * Exercise Garden's real auth adapter and role policy with isolated memberships
  * and signed session cookies. Mocked permission answers would miss policy drift.
+ * Better Auth now requires a confirmed address before it mints a session, so the
+ * fixture verifies the row and signs in rather than reading sign-up's empty
+ * cookie.
  */
 export async function seedWorkspaceActor(
   db: TestDb['db'],
@@ -34,22 +42,28 @@ export async function seedWorkspaceActor(
   role: WorkspaceRole | null = 'member',
 ) {
   const auth = createBetterAuth(db, env)
-  const response = await auth.api.signUpEmail({
+  const email = `${randomUUID()}@example.com`
+  const signUp = await auth.api.signUpEmail({
     body: {
-      email: `${randomUUID()}@example.com`,
+      email,
       name: 'Workspace actor',
       password: 'isolated-test-password',
     },
     asResponse: true,
   })
-  expect(response.status).toBe(200)
+  expect(signUp.status).toBe(200)
   const { user } = z
     .object({ user: z.object({ id: z.uuid() }) })
-    .parse(await response.json())
-  const cookie = response.headers
-    .getSetCookie()
-    .map((value) => value.split(';')[0])
-    .join('; ')
+    .parse(await signUp.json())
+  expect(signUp.headers.getSetCookie()).toHaveLength(0)
+
+  await markEmailVerified(db, email)
+  const signIn = await auth.api.signInEmail({
+    body: { email, password: 'isolated-test-password' },
+    asResponse: true,
+  })
+  expect(signIn.status).toBe(200)
+  const cookie = sessionCookieFrom(signIn)
   expect(cookie).toContain('better-auth.session_token=')
 
   const workspaceId = randomUUID()
@@ -69,3 +83,5 @@ export async function seedWorkspaceActor(
   }
   return { cookie, userId: user.id, workspaceId }
 }
+
+export { createVerifiedTestUser }

@@ -114,6 +114,7 @@ import {
 export type RunSubAgentEnv = Cloudflare.Env &
   AgentModelEnv & {
     BETTER_AUTH_SECRET: string
+    GARDEN_INTERNAL_SECRET: string
     BETTER_AUTH_URL: string
     HYPERDRIVE: Hyperdrive
     DISCORD_BOT_TOKEN?: string

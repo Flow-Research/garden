@@ -8,18 +8,12 @@ import {
 import { appEnv } from '@/lib/server/env'
 import { loadExecutorCatalog } from '@/lib/server/executor-runtime'
 import { executorRoutingCapabilities } from '@/lib/server/executor-engine/presets'
+import { isAuthorizedInternalRequest } from '@/lib/server/internal-auth'
 
 const ExecutorCatalogRequest = Schema.Struct({
   userId: Schema.String,
   workspaceId: Schema.String,
 })
-
-function isAuthorized(request: Request) {
-  return (
-    request.headers.get('x-garden-internal-secret') ===
-    appEnv.BETTER_AUTH_SECRET
-  )
-}
 
 /**
  * Exposes the request-scoped Executor catalog to the Chat Durable Object.
@@ -32,7 +26,12 @@ export const Route = createFileRoute('/api/internal/executor/catalog')({
   server: {
     handlers: {
       POST: async ({ request }) => {
-        if (!isAuthorized(request)) {
+        if (
+          !(await isAuthorizedInternalRequest(
+            request,
+            appEnv.GARDEN_INTERNAL_SECRET,
+          ))
+        ) {
           return Response.json({ error: 'Unauthorized' }, { status: 401 })
         }
 

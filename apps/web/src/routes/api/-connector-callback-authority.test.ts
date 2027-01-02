@@ -28,6 +28,11 @@ import {
 } from './-callback-auth-fixture'
 import { invokeRouteHandler } from '@/test/route-handler'
 
+/** Sign-up sends a confirmation mail; this test has no Resend key. */
+vi.mock('@/lib/server/email/verification', () => ({
+  sendAccountVerificationEmail: vi.fn(async () => undefined),
+}))
+
 const providers = ['github', 'discord'] as const
 type Provider = (typeof providers)[number]
 const routes = {
@@ -147,18 +152,22 @@ describe('connector callback authority (Postgres + Better Auth)', () => {
       eq(schema.member.userId, actor.userId),
     )
 
-  it('requires a matching browser session outside development', async () => {
-    const actor = await seedActor('owner')
-    const other = await seedActor('owner')
-    const query = await callbackQuery('github', actor)
-    const before = await writes()
-    expect(
-      (await invoke('github', { ...actor, cookie: '' }, query)).status,
-    ).toBe(401)
-    expect((await invoke('github', other, query)).status).toBe(401)
-    expect(await writes()).toEqual(before)
-    expect(http).not.toHaveBeenCalled()
-  })
+  it.each(['test', 'development'] as const)(
+    'requires a matching browser session in %s (including deployed preview)',
+    async (environment) => {
+      env.ENVIRONMENT = environment
+      const actor = await seedActor('owner')
+      const other = await seedActor('owner')
+      const query = await callbackQuery('github', actor)
+      const before = await writes()
+      expect(
+        (await invoke('github', { ...actor, cookie: '' }, query)).status,
+      ).toBe(401)
+      expect((await invoke('github', other, query)).status).toBe(401)
+      expect(await writes()).toEqual(before)
+      expect(http).not.toHaveBeenCalled()
+    },
+  )
 
   describe.each(providers)('%s', (provider) => {
     it.each(['test', 'development'] as const)(
@@ -302,10 +311,12 @@ describe('connector callback authority (Postgres + Better Auth)', () => {
           )
         })
         env.ENVIRONMENT = environment
+        // GitHub setup requires a matching session in every environment since
+        // G-03 removed the development bypass; Discord authorizes by signed
+        // state alone, so it never needs the cookie.
         const callbackActor = {
           ...actor,
-          cookie:
-            provider === 'github' && environment === 'test' ? actor.cookie : '',
+          cookie: provider === 'github' ? actor.cookie : '',
         }
         const response = await invoke(provider, callbackActor, query)
         expect(response.status).toBe(302)

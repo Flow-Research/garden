@@ -197,6 +197,7 @@ import { agentSandboxId, isTerminalSubmissionStatus } from './runtime-utils'
 type AgentRuntimeEnv = Cloudflare.Env &
   AgentModelEnv & {
     BETTER_AUTH_SECRET: string
+    GARDEN_INTERNAL_SECRET: string
     BETTER_AUTH_URL: string
     HYPERDRIVE: Hyperdrive
     DISCORD_BOT_TOKEN?: string
@@ -1794,6 +1795,17 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
       return cached.value
     }
 
+    const internalSecret = this.env.GARDEN_INTERNAL_SECRET
+    if (!internalSecret) {
+      agentRuntimeLogger.warn('chat.executor_catalog_unavailable', {
+        agentName: this.name,
+        errorMessage: 'GARDEN_INTERNAL_SECRET is not configured',
+        workspaceId: input.workspaceId,
+        userId: input.userId,
+      })
+      return null
+    }
+
     const result = await Result.tryPromise<ExecutorCatalog, string>({
       try: async () => {
         const response = await fetch(
@@ -1802,7 +1814,7 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-garden-internal-secret': this.env.BETTER_AUTH_SECRET,
+              'x-garden-internal-secret': internalSecret,
             },
             body: JSON.stringify(input),
           },

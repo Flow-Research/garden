@@ -192,7 +192,7 @@ export function ResetPasswordPage({
             toast.success('Password updated. Sign in with your new password.')
             void navigate({
               to: '/login',
-              search: { redirect: redirectTarget },
+              search: { redirect: redirectTarget, verified: undefined },
               replace: true,
             })
           },
@@ -314,7 +314,7 @@ function BackToSignIn({ redirectTarget }: { redirectTarget?: string }) {
     <FieldDescription className="text-center">
       <Link
         to="/login"
-        search={{ redirect: redirectTarget }}
+        search={{ redirect: redirectTarget, verified: undefined }}
         className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4"
       >
         <ArrowLeftIcon className="size-3.5" />

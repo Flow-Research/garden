@@ -8,6 +8,7 @@ import { LoginPage } from './login-page'
 const mockSignIn = vi.hoisted(() => vi.fn())
 const mockSignInSocial = vi.hoisted(() => vi.fn())
 const mockSignUp = vi.hoisted(() => vi.fn())
+const mockSendVerificationEmail = vi.hoisted(() => vi.fn())
 const mockToastSuccess = vi.hoisted(() => vi.fn())
 const mockToastError = vi.hoisted(() => vi.fn())
 
@@ -20,6 +21,7 @@ vi.mock('@/lib/auth/client', () => ({
     signUp: {
       email: mockSignUp,
     },
+    sendVerificationEmail: mockSendVerificationEmail,
   },
 }))
 
@@ -29,6 +31,12 @@ vi.mock('sonner', () => ({
     error: mockToastError,
   },
 }))
+
+const verifiedUser = {
+  id: 'user-1',
+  email: 'ada@example.com',
+  name: 'Ada Lovelace',
+}
 
 function renderLoginPage(props?: Partial<ComponentProps<typeof LoginPage>>) {
   const queryClient = new QueryClient({
@@ -55,6 +63,7 @@ describe('LoginPage', () => {
     mockSignIn.mockResolvedValue({})
     mockSignInSocial.mockResolvedValue({})
     mockSignUp.mockResolvedValue({})
+    mockSendVerificationEmail.mockResolvedValue({ data: { status: true } })
   })
 
   it('shows Google only when the provider is configured', () => {
@@ -131,6 +140,16 @@ describe('LoginPage', () => {
     ).toBeInTheDocument()
   })
 
+  it('shows the verification success line after the emailed link', () => {
+    renderLoginPage({
+      verifiedMessage: 'Email confirmed. Sign in to continue.',
+    })
+
+    expect(
+      screen.getByText('Email confirmed. Sign in to continue.'),
+    ).toBeInTheDocument()
+  })
+
   it('shows a resolved Google auth error and restores the button', async () => {
     const user = userEvent.setup()
     mockSignInSocial.mockResolvedValueOnce({
@@ -169,6 +188,9 @@ describe('LoginPage', () => {
 
   it('signs in with Better Auth and hands off to onSuccess', async () => {
     const user = userEvent.setup()
+    mockSignIn.mockResolvedValueOnce({
+      data: { token: 'session-token', user: verifiedUser },
+    })
     const { onSuccess } = renderLoginPage()
 
     await user.type(screen.getByLabelText(/email/i), 'ada@example.com')
@@ -179,8 +201,33 @@ describe('LoginPage', () => {
       expect(mockSignIn).toHaveBeenCalledWith({
         email: 'ada@example.com',
         password: 'password123',
+        callbackURL: '/home',
       })
       expect(onSuccess).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('preserves the invitation redirect through password sign-in', async () => {
+    const user = userEvent.setup()
+    const redirectTarget = '/invitations/9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'
+    mockSignIn.mockResolvedValueOnce({
+      data: { token: 'session-token', user: verifiedUser },
+    })
+    renderLoginPage({
+      initialEmail: 'invitee@example.com',
+      lockedEmail: true,
+      redirectTarget,
+    })
+
+    await user.type(screen.getByLabelText(/^password$/i), 'password123')
+    await user.click(screen.getByRole('button', { name: /^sign in$/i }))
+
+    await waitFor(() => {
+      expect(mockSignIn).toHaveBeenCalledWith({
+        email: 'invitee@example.com',
+        password: 'password123',
+        callbackURL: redirectTarget,
+      })
     })
   })
 
@@ -204,7 +251,7 @@ describe('LoginPage', () => {
     expect(emailInput).toHaveValue('invitee@example.com')
   })
 
-  it('switches to sign-up mode and creates an account', async () => {
+  it('switches to the check-email state after sign-up sends a link', async () => {
     const user = userEvent.setup()
     const { onSuccess } = renderLoginPage({ initialMode: 'signup' })
 
@@ -218,9 +265,139 @@ describe('LoginPage', () => {
         name: 'Ada Lovelace',
         email: 'ada@example.com',
         password: 'password123',
+        callbackURL: '/home',
       })
-      expect(onSuccess).toHaveBeenCalledTimes(1)
+      expect(screen.getByText(/check your email/i)).toBeInTheDocument()
     })
+    expect(
+      screen.getByText(
+        /if ada@example\.com needs confirming, a link is on its way/i,
+      ),
+    ).toBeInTheDocument()
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(mockToastSuccess).toHaveBeenCalledWith(
+      'If that address needs confirming, a link is on its way',
+    )
+  })
+
+  it('shows check-email when sign-up returns a user but no session token', async () => {
+    const user = userEvent.setup()
+    // `requireEmailVerification` makes Better Auth return `{ token: null, user }`
+    // for both a new and an existing address. A user object alone is not a
+    // session, so this must not navigate away.
+    mockSignUp.mockResolvedValueOnce({
+      data: { token: null, user: verifiedUser },
+    })
+    const { onSuccess } = renderLoginPage({ initialMode: 'signup' })
+
+    await user.type(screen.getByLabelText(/^name$/i), 'Ada Lovelace')
+    await user.type(screen.getByLabelText(/email/i), 'ada@example.com')
+    await user.type(screen.getByLabelText(/^password$/i), 'password123')
+    await user.click(screen.getByRole('button', { name: /create account/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/check your email/i)).toBeInTheDocument()
+    })
+    expect(onSuccess).not.toHaveBeenCalled()
+  })
+
+  it('resends the confirmation link from the check-email state', async () => {
+    const user = userEvent.setup()
+    renderLoginPage({ initialMode: 'signup' })
+
+    await user.type(screen.getByLabelText(/^name$/i), 'Ada Lovelace')
+    await user.type(screen.getByLabelText(/email/i), 'ada@example.com')
+    await user.type(screen.getByLabelText(/^password$/i), 'password123')
+    await user.click(screen.getByRole('button', { name: /create account/i }))
+
+    const resend = await screen.findByRole('button', {
+      name: /resend confirmation email/i,
+    })
+    await user.click(resend)
+
+    await waitFor(() => {
+      expect(mockSendVerificationEmail).toHaveBeenCalledWith({
+        email: 'ada@example.com',
+        callbackURL: '/home',
+      })
+      expect(
+        screen.getByRole('button', { name: /resend confirmation email/i }),
+      ).toBeEnabled()
+    })
+    expect(mockToastSuccess).toHaveBeenCalledWith(
+      'Sent. Check your inbox again.',
+    )
+  })
+
+  it('keeps the invitation redirect when resending after sign-up', async () => {
+    const user = userEvent.setup()
+    const redirectTarget = '/invitations/9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'
+    renderLoginPage({
+      initialEmail: 'invitee@example.com',
+      initialMode: 'signup',
+      lockedEmail: true,
+      redirectTarget,
+    })
+
+    await user.type(screen.getByLabelText(/^name$/i), 'Invitee')
+    await user.type(screen.getByLabelText(/^password$/i), 'password123')
+    await user.click(screen.getByRole('button', { name: /create account/i }))
+
+    await user.click(
+      await screen.findByRole('button', { name: /resend confirmation email/i }),
+    )
+
+    await waitFor(() => {
+      expect(mockSendVerificationEmail).toHaveBeenCalledWith({
+        email: 'invitee@example.com',
+        callbackURL: redirectTarget,
+      })
+    })
+  })
+
+  it('shows the check-email state when sign-in rejects an unverified account', async () => {
+    const user = userEvent.setup()
+    mockSignIn.mockResolvedValueOnce({
+      error: {
+        message: 'Email not verified',
+        code: 'EMAIL_NOT_VERIFIED',
+        status: 403,
+      },
+    })
+    const { onSuccess } = renderLoginPage()
+
+    await user.type(screen.getByLabelText(/email/i), 'ada@example.com')
+    await user.type(screen.getByLabelText(/^password$/i), 'password123')
+    await user.click(screen.getByRole('button', { name: /^sign in$/i }))
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          /if ada@example\.com needs confirming, a link is on its way/i,
+        ),
+      ).toBeInTheDocument()
+    })
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(mockToastError).not.toHaveBeenCalled()
+  })
+
+  it('returns from check-email to the sign-in form', async () => {
+    const user = userEvent.setup()
+    renderLoginPage({ initialMode: 'signup' })
+
+    await user.type(screen.getByLabelText(/^name$/i), 'Ada Lovelace')
+    await user.type(screen.getByLabelText(/email/i), 'ada@example.com')
+    await user.type(screen.getByLabelText(/^password$/i), 'password123')
+    await user.click(screen.getByRole('button', { name: /create account/i }))
+
+    await user.click(
+      await screen.findByRole('button', { name: /back to sign in/i }),
+    )
+
+    expect(
+      screen.getByRole('button', { name: /create account/i }),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText(/email/i)).toHaveValue('ada@example.com')
   })
 
   it('toggles password visibility', async () => {

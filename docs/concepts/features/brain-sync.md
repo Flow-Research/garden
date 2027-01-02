@@ -38,7 +38,7 @@ A change reaches the Brain within about 5 seconds of the save on `staging` and `
 
 `brainSyncCron` in `deploy-targets.mjs` stays as the backstop: every minute on `staging` and `dev`. Each cron run first makes sure the ticker is scheduled, then drains. After a deploy, or if the ticker's schedule is lost, the next cron run restores it and logs `brain_sync.ticker_armed`. A broken ticker costs at most a minute of latency, never data. The ticker and the cron keep the Neon compute awake on both targets. If that cost becomes a problem, raise `brainSyncTickSeconds` for the target.
 
-`preview` and `eval` have neither a ticker nor a cron. Preview shares the live Postgres origin. On `eval`, owners and admins call `POST /api/workspaces/:id/brain-sync/drain` to drain one batch of their workspace, so runs stay repeatable. That route does not exist on other targets. `scripts/verify-deploy-config.mjs` refuses a target without either field, a drain or ticker on `preview` or `eval`, a ticker without a cron, and a cron with no job.
+`preview` and `eval` have neither a ticker nor a cron. Preview is a disposable target with its own Postgres database. On `eval`, owners and admins call `POST /api/workspaces/:id/brain-sync/drain` to drain one batch of their workspace, so runs stay repeatable. That route does not exist on other targets. `scripts/verify-deploy-config.mjs` refuses a target without either field, a drain or ticker on `preview` or `eval`, a ticker without a cron, and a cron with no job.
 
 ## Known gaps
 

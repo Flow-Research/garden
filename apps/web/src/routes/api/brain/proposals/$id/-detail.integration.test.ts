@@ -1,7 +1,7 @@
 import { brainWriteProposal } from '@garden/db/schema'
 import { startTestDb, type TestDb } from '@garden/db/testing'
 import { and, eq } from 'drizzle-orm'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createAppRequestContext } from '@/lib/server/context'
 import type { AppEnv } from '@/lib/server/env'
 import { setup, helixUrl } from '@/test/meeting-notes'
@@ -13,6 +13,11 @@ import {
 } from '../../../-agent-recovery-fixture'
 import { Route } from './route'
 import { Route as SummariesRoute } from '../summaries'
+
+/** Sign-up sends a confirmation mail; this test has no Resend key. */
+vi.mock('@/lib/server/email/verification', () => ({
+  sendAccountVerificationEmail: vi.fn(async () => undefined),
+}))
 
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
   'decision proposal detail route with Postgres and Helix',

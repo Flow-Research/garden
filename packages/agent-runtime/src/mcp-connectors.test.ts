@@ -283,6 +283,7 @@ describe('RuntimeMcpController native installations', () => {
       name: 'chat:thread-1',
       env: {
         BETTER_AUTH_SECRET: 'secret',
+        GARDEN_INTERNAL_SECRET: 'internal-secret',
         BETTER_AUTH_URL: 'https://garden.test',
         DISCORD_BOT_TOKEN: 'bot-token',
         HYPERDRIVE: {
@@ -348,6 +349,7 @@ describe('RuntimeMcpController GitHub tools', () => {
       name: 'chat:thread-1',
       env: {
         BETTER_AUTH_SECRET: 'secret',
+        GARDEN_INTERNAL_SECRET: 'internal-secret',
         BETTER_AUTH_URL: 'https://garden.test',
         HYPERDRIVE: {
           connectionString: 'postgres://garden.test/db',
@@ -419,6 +421,7 @@ describe('RuntimeMcpController GitHub tools', () => {
       name: 'chat:thread-1',
       env: {
         BETTER_AUTH_SECRET: 'secret',
+        GARDEN_INTERNAL_SECRET: 'internal-secret',
         BETTER_AUTH_URL: 'https://garden.test',
         HYPERDRIVE: {
           connectionString: 'postgres://garden.test/db',
@@ -494,6 +497,7 @@ describe('RuntimeMcpController GitHub tools', () => {
       name: 'chat:thread-1',
       env: {
         BETTER_AUTH_SECRET: 'secret',
+        GARDEN_INTERNAL_SECRET: 'internal-secret',
         BETTER_AUTH_URL: 'https://garden.test',
         HYPERDRIVE: {
           connectionString: 'postgres://garden.test/db',
@@ -553,6 +557,7 @@ describe('RuntimeMcpController GitHub tools', () => {
       name: 'chat:thread-1',
       env: {
         BETTER_AUTH_SECRET: 'secret',
+        GARDEN_INTERNAL_SECRET: 'internal-secret',
         BETTER_AUTH_URL: 'https://garden.test',
         HYPERDRIVE: {
           connectionString: 'postgres://garden.test/db',

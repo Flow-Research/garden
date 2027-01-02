@@ -78,6 +78,8 @@ Garden records each Team in `invitation_team`. If the invite email fails, the ro
 
 Acceptance adds Team memberships after the workspace membership exists. It runs on the normal accept path and on the recovery path for a person who is already a member, and it skips Teams the person already belongs to, so a repeated accept leaves one row per Team. A canceled or rejected invite adds no Teams. If the Team write fails, the person still joins the workspace, and the server logs `invitation.join_teams_failed`.
 
+Acceptance also requires a confirmed email address. An unconfirmed password account that opens an invite gets `reason: 'email_unverified'` and joins nothing, and the invitation page offers a resend of the confirmation link. Google-first accounts are already confirmed by Google. See [Account verification](./account-verification.md).
+
 The invite form in **Settings › Members** has a Team picker. Leaving it empty means the invitee joins no Team.
 
 Team owners cannot invite people yet. Plain members do not hold Better Auth's `invitation:create` permission. A follow-up will grant Team owners that permission through Better Auth access control, rather than bypassing Better Auth.

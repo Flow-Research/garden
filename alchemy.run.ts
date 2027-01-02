@@ -24,7 +24,10 @@ import {
   optionalCredentialPairIsConfigured,
   validateOptionalDiscordCredentials,
 } from './deploy-env.mjs'
-import { deploymentTargetFromEnv } from './deploy-targets.mjs'
+import {
+  databaseEnvForTarget,
+  deploymentTargetFromEnv,
+} from './deploy-targets.mjs'
 
 const rootEnvPath = fileURLToPath(new URL('./.env', import.meta.url))
 if (existsSync(rootEnvPath)) loadEnvFile(rootEnvPath)
@@ -42,6 +45,9 @@ if (!process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CF_ACCOUNT_ID) {
 }
 
 const deployTarget = deploymentTargetFromEnv()
+// Fail before declaring resources when the target's database variable is
+// unset, or when preview would point at another target's Postgres server.
+databaseEnvForTarget(deployTarget, process.env)
 validateOptionalDiscordCredentials(process.env)
 const SANDBOX_IMAGE = 'docker.io/cloudflare/sandbox:0.12.4-python'
 
@@ -98,8 +104,8 @@ const decideAnalysisWorkflow = Cloudflare.WorkflowResource(
   },
 )
 
-// Preview shares staging Postgres but has its own Executor credentials, so a
-// Calendar sync there would overwrite staging's connections and sync cursor.
+// Preview is a disposable test target; Calendar sync stays off there so it
+// does not accumulate background work or connection state.
 const calendarSyncEnabled = deployTarget.key !== 'preview'
 
 const calendarSyncWorkflow = Cloudflare.WorkflowResource(
@@ -235,6 +241,7 @@ export const web = Cloudflare.Website.Vite(deployTarget.workerId, {
     // DEV_DATABASE_URL even when deploy:dev:alchemy runs without deploy-dev.mjs).
     DATABASE_URL: Config.redacted(deployTarget.databaseUrlEnv),
     BETTER_AUTH_SECRET: Config.redacted('BETTER_AUTH_SECRET'),
+    GARDEN_INTERNAL_SECRET: Config.redacted('GARDEN_INTERNAL_SECRET'),
     RESEND_API_KEY: Config.redacted('RESEND_API_KEY'),
     // Cloudflare does not expose existing Worker secret values. Omitting EXA
     // when the deploy environment lacks its plaintext value lets Workers retain

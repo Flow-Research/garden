@@ -105,7 +105,10 @@ export const acceptInvitationForCurrentUser = createServerFn({ method: 'POST' })
     if (!session) {
       throw redirect({
         to: '/login',
-        search: { redirect: `/invitations/${data.invitationId}` },
+        search: {
+          redirect: `/invitations/${data.invitationId}`,
+          verified: undefined,
+        },
       })
     }
 
