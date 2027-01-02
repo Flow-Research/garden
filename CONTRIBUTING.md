@@ -17,7 +17,8 @@ Garden uses a pstack-based contribution standard. Read the [contribution
 skill](.agents/skills/contribute/SKILL.md) before changing code, documentation,
 infrastructure, or product behavior. It applies to human contributors and
 agents. Pstack is the default tool for agents that have it, but Garden does not
-require pstack as a runtime dependency.
+require pstack as a runtime dependency. The [contribution principles](.agents/skills/contribute/principles/README.md)
+explain what each step checks, with examples from Garden code.
 
 Every pull request must state its outcome, checks, user-flow evidence when
 needed, known risk, and missing proof. Use `INCONCLUSIVE` when a user flow has
