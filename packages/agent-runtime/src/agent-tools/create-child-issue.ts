@@ -223,11 +223,10 @@ export function createCreateChildIssueTool(context: IssueRunToolContext) {
         }
       }
 
-      const childIssue = issueResult.value
+      const { issue: childIssue } = issueResult.value
       // The run is resolved from here on: a later failure must not make the
       // resolution guard ask for the same work again.
       context.recordResolution('create_child_issue')
-
       let childRun:
         | { kind: 'not_started' }
         | { kind: 'started'; run_id: string }
