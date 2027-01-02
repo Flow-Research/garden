@@ -312,12 +312,18 @@ export abstract class RunSubAgentBase<
     mode: RunTurnMode,
     input: TInput,
   ): Record<string, unknown>
+  /**
+   * Marks the run `running` for its first turn. Resolves to whether the run is
+   * still live, so a run cancelled since `loadTurnContext` stops before the
+   * model is called. A retried start finds the run already running: still live.
+   */
   protected abstract markRunStarted(
     loaded: TLoaded,
-  ): Promise<ResultValue<void, RunSubAgentError>>
+  ): Promise<ResultValue<boolean, RunSubAgentError>>
+  /** Marks a waiting run `running` again. Resolves to whether it is still live. */
   protected abstract markRunResumed(
     loaded: TLoaded,
-  ): Promise<ResultValue<void, RunSubAgentError>>
+  ): Promise<ResultValue<boolean, RunSubAgentError>>
   protected abstract setCancelRequested(
     runId: string,
     reason: string,
@@ -1145,6 +1151,8 @@ export abstract class RunSubAgentBase<
         ? await this.markRunStarted(loadedResult.value)
         : await this.markRunResumed(loadedResult.value)
     if (statusResult.isErr()) return Result.err(statusResult.error)
+    // A cancel can land between the boundary guards and this write.
+    if (!statusResult.value) return Result.ok({ kind: 'stopped' })
 
     this.currentRunId = input.runId
     this.currentPermissions = loadedResult.value.permissions

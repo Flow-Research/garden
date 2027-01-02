@@ -413,7 +413,6 @@ export function createGardenApiClient(config: GardenApiConfig) {
      * `POST /api/chat/threads` and `toChatThread`.
      */
     createChatThread(input: {
-      threadId: string
       workspaceId: string
       agentId: string
       title: string
@@ -426,7 +425,6 @@ export function createGardenApiClient(config: GardenApiConfig) {
           operation: 'create_chat_thread',
           stage: 'fixture_setup',
           invalidReason: 'fixture_setup_failed',
-          threadId: input.threadId,
           url: new URL(
             `/api/chat/threads?workspace_id=${encodeURIComponent(input.workspaceId)}`,
             baseUrl,
@@ -440,7 +438,6 @@ export function createGardenApiClient(config: GardenApiConfig) {
               cookie: config.sessionCookie,
             },
             body: JSON.stringify({
-              id: input.threadId,
               title: input.title,
               agent_id: input.agentId,
             }),

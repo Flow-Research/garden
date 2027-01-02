@@ -51,6 +51,10 @@ Every trigger, scheduled or manual, becomes one `automation_run` row and one `Ru
 
 A run's Workflow can fail, for example when the Agent Durable Object runs out of memory on every try, or cannot be reached at all. `RunWorkflow` then marks the run `failed` directly in Postgres, without calling that Durable Object, and throws the original error again so the Workflow instance shows as errored. The run shows why it stopped, and the next **Run now** is not skipped. A run that had already ended is left as it is.
 
+## A cancelled run does not start another turn
+
+A turn checks that its run is live when it loads, then marks it `running`. That write changes only a `queued` or `running` run. If the run was cancelled in between, for example by a `replace` policy, the turn stops before the model is called.
+
 ## The list shows each workflow's health from saved data
 
 `apps/web/src/lib/api/automations-contract.ts` holds one Zod schema for each automations API response. Every route checks its value with `automationOk(schema, value)` before sending it, and the browser parses every response with the same schema. A response that does not match is shown as an error, not as missing fields.

@@ -3,7 +3,7 @@ title: Issues are the shared ledger of work for people and agents
 description: How an issue becomes an agent run, where that run's events and outputs live, and how issues connect to chat and the Inbox.
 status: current
 owner: '@Umoren'
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 ---
 
 An issue is a unit of work that a person or an agent owns. The UI calls issues Tasks and shows them at `/tasks`. Assigning an issue to an agent turns it into a run: the agent works on the issue in the background, records what it did, and returns reviewable outputs to the same issue.
@@ -37,9 +37,9 @@ When you assign an issue to an agent and start it, the work passes through four 
 
 Each agent gets at most one live run per issue. `startIssueRun` takes a Postgres advisory lock on the issue ID, then checks for a live run by the same agent before it inserts. A second start for that agent, from a double click, a retry, or another actor, returns `{ kind: 'already_running', runId }` with the existing run, and no second row or Workflow is created. A waiting run is resumed instead (`resumed`). The Workflow instance ID is the run ID, so retrying the runtime start for the same run cannot create a second instance. Different agents can each run on the same issue, for example after a comment mentions them.
 
-If the runtime start fails after the row is written, `markStartFailed` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed`. The timeline, active-run panel, Inbox, and chat transcript use the same failure cause and approved copy. They do not show raw runtime errors.
+If the runtime start fails after the row is written, `markStartFailed` marks the run `failed` with cause `workflow_start_failed`, clears `issue.active_run_id`, and appends `issue_run:failed`. The timeline, active-run panel, and Inbox use the same failure cause and approved copy. They do not show raw runtime errors.
 
-If the run's Workflow crashes later, for example because the agent's Durable Object runs out of memory on every try or cannot be reached, `RunWorkflow` fails the run through `failIssueRun` in `packages/server/src/issues/run-service.ts`. The agent uses the same function when it fails a run. It writes Postgres without calling the agent, marks the run `failed` with the classified cause, clears `issue.active_run_id` and appends `issue_run:failed`. The issue's own status does not change, and the Inbox shows the failed run like any other. A run that had already ended is left as it is.
+If the run's Workflow crashes later, for example because the agent's Durable Object runs out of memory on every try or cannot be reached, `RunWorkflow` fails the run through `failIssueRun` in `packages/server/src/issues/run-service.ts`. The agent uses the same function when it fails a run. It writes Postgres without calling the agent, marks the run `failed` with the classified cause, clears `issue.active_run_id` and appends `issue_run:failed` in one transaction. If the event cannot be saved, all three writes roll back so a retry can finish. The issue's own status does not change, and the Inbox shows the failed run like any other. A run that had already ended is left as it is.
 
 ## Failed runs show a cause and a next step
 
@@ -65,6 +65,8 @@ Readers parse older rows and event payloads at the boundary. A known legacy reas
 The Inbox may keep the `Run failed` label. Its body uses the failure title. A timeline row uses `agent run stopped: {title} {next step}`.
 
 `cancelIssueRun` sets `issue_run.cancel_requested_at` and sends a cancel event to the run's Workflow instance, which finalizes the row. Both `POST /api/issues/:id/cancel` and an issue status or assignee change that stops live runs go through it.
+
+A cancelled run stays cancelled. Every write to a run's status changes only a live run. The first write of a turn, which marks the run `running`, is one of them, so a cancel that lands after the turn read the run stops the turn before the model is called.
 
 A run can outlive its Workflow instance: Workflows may report the instance as not found, or it may already be `complete`, `errored`, or `terminated`. No workflow step will finalize such a run, so `cancelIssueRun` does it directly. It marks the run `cancelled` with `result_json.reason` set to `workflow_instance_missing` or `workflow_instance_terminal`, clears `issue.active_run_id`, appends `issue_run:cancelled`, and returns success. Inbox items derive from live run status, so they clear too. Any other Workflow error fails the cancel and leaves the run unchanged.
 
@@ -106,7 +108,7 @@ Each time the agent lists or reads issues, Garden checks the [chat owner's curre
 
 `read_run` checks the same access before returning run details. An issue identifier selects the latest run, and a run UUID selects that specific run. Both lookups return `Issue not found.` if the target is missing or the owner cannot see the issue.
 
-A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores the link, `/api/chat/threads/:id/primary-issue` sets it, and the chat title bar shows the issue as a pill. From an issue's detail header you can open an agent chat about that issue. Issue mentions in chat messages render as links through `MentionAwareAnchor` in `apps/web/src/components/ai-elements/message.tsx`.
+A chat thread can also point at one issue. `chat_thread.primary_issue_id` stores the link, `/api/chat/threads/:id/primary-issue` sets it, and the chat title bar shows the issue as a pill. Linking a chat needs [access to the issue](teams.md#team-members-work-the-whole-team-board), and the chat list checks that access again each time it loads. If the owner can no longer see the issue, the chat stays in the list without the issue's identifier, title, or status, and its title bar shows no pill. A chat opened from an issue takes its title from the issue each time the list loads, so losing access changes it to "Issue chat". A title the owner typed stays, and so does an issue title saved by an [older chat](../../reference/known-gaps.md). Linking to an issue that is missing, hidden, or in another workspace returns the same `Issue not found` from `POST /api/chat/threads`. A linked chat does not copy the issue's run messages. Open the issue to read its run timeline. From an issue's detail header you can open an agent chat about that issue. Issue mentions in chat messages render as links through `MentionAwareAnchor` in `apps/web/src/components/ai-elements/message.tsx`.
 
 ## How Inbox refreshes saved notifications
 
@@ -155,6 +157,22 @@ priority, and due date are editable badges below the description, alongside
 reactions and attachment upload. The header provides **New Sub-task**, the
 existing actions menu, and a properties toggle. The properties rail retains
 assignee, project, parent task, creation details, and debug usage information.
+
+**New Sub-task** on a Team issue opens the create form on the parent's Team. The
+sub-task holds work taken from the parent, and an issue without a Team is
+visible to the whole workspace. A normal Team member can only assign it to
+themselves, as on a [Team page](teams.md#team-members-work-the-whole-team-board).
+The form locks the assignee until the Team has loaded, and unlocks by itself if
+the person may assign others. The issue page and the board cards follow the same
+rule: a normal member is offered only themselves, and anyone who may assign
+others is offered the Team's people and active agents.
+
+A sub-task of a Team issue must be on that Team, and the person must be able to
+view the parent. `POST /api/issues` puts the sub-task on the parent's Team when
+the request names none. It rejects another Team, and so does
+`PUT /api/issues/:id` when it sets a new parent. An issue without a Team accepts
+any sub-task. **Set parent issue** and **Add sub-issue** leave out issues that cannot
+be linked. Moving a sub-task to another Team later keeps its parent.
 
 **Activity** shows work-product cards, then system activity such as status
 changes and run failures. Each agent reply also appears there as one

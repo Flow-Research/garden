@@ -10,6 +10,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Issue, TimelineEntry } from '@garden/core/types'
 import { WorkspaceIdProvider } from '@garden/app-state/hooks'
+import { teamKeys } from '@/features/teams/queries'
 import type {
   MockContentEditorHandle,
   MockEditorProps,
@@ -173,6 +174,7 @@ vi.mock('../../projects/components/project-picker', () => ({
 // Mock api
 const mockApiObj = vi.hoisted(() => ({
   getIssue: vi.fn(),
+  getTeam: vi.fn(),
   listTimeline: vi.fn().mockResolvedValue([]),
   listComments: vi.fn().mockResolvedValue([]),
   createComment: vi.fn(),
@@ -214,6 +216,13 @@ const mockApiObj = vi.hoisted(() => ({
 vi.mock('@/lib/api', () => ({
   api: mockApiObj,
   getApi: () => mockApiObj,
+}))
+
+// Shows what the create form was opened with.
+vi.mock('../../modals/create-issue', () => ({
+  CreateIssueModal: ({ data }: { data?: Record<string, unknown> | null }) => (
+    <output data-testid="create-issue-data">{JSON.stringify(data)}</output>
+  ),
 }))
 
 // Mock recent issues store
@@ -1052,6 +1061,118 @@ describe('IssueDetail (shared)', () => {
     const approve = await screen.findByRole('button', { name: 'Approve' })
     expect(approve).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled()
+  })
+})
+
+describe('IssueDetail new sub-task', () => {
+  const teamIssue = { ...mockIssue, team_id: 'team-1' }
+
+  /** What the open form currently holds. */
+  const formData = () =>
+    JSON.parse(
+      screen.getByTestId('create-issue-data').textContent ?? '',
+    ) as Record<string, unknown>
+
+  /** Opens the create form from a button and returns what it was given. */
+  async function openSubTask(button = /^New Sub-task/) {
+    fireEvent.click(await screen.findByRole('button', { name: button }))
+    const form = await screen.findByTestId('create-issue-data')
+    return JSON.parse(form.textContent ?? '') as Record<string, unknown>
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    navigationSearch.value = ''
+    mockApiObj.getIssue.mockResolvedValue(teamIssue)
+    mockApiObj.getTeam.mockResolvedValue({
+      id: 'team-1',
+      can_manage: true,
+    })
+    mockApiObj.listTimeline.mockResolvedValue(mockTimeline)
+    mockApiObj.listIssueReactions.mockResolvedValue([])
+    mockApiObj.listIssueSubscribers.mockResolvedValue([])
+    mockApiObj.listChildIssues.mockResolvedValue({ issues: [] })
+  })
+
+  it.each([/^New Sub-task/, /^Add sub-issue$/])(
+    'keeps the sub-task on the parent Team from %s',
+    async (button) => {
+      mockApiObj.listChildIssues.mockResolvedValue({
+        issues: [{ ...teamIssue, id: 'issue-2', parent_issue_id: 'issue-1' }],
+      })
+      renderIssueDetail()
+      await screen.findByRole('button', { name: 'Add sub-issue' })
+
+      await openSubTask(button)
+      await waitFor(() =>
+        expect(formData()).toEqual({
+          parent_issue_id: 'issue-1',
+          parent_issue_identifier: 'TES-1',
+          team_id: 'team-1',
+        }),
+      )
+    },
+  )
+
+  it('sends no Team when the parent has none', async () => {
+    mockApiObj.getIssue.mockResolvedValue(mockIssue)
+    renderIssueDetail()
+
+    expect(await openSubTask()).toEqual({
+      parent_issue_id: 'issue-1',
+      parent_issue_identifier: 'TES-1',
+    })
+    expect(mockApiObj.getTeam).not.toHaveBeenCalled()
+  })
+
+  it('locks a normal Team member to assigning themselves', async () => {
+    mockApiObj.getTeam.mockResolvedValue({ id: 'team-1', can_manage: false })
+    const { queryClient } = renderIssueDetail()
+    // The form is also locked while the Team loads, so wait for the Team.
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(teamKeys.detail('ws-1', 'team-1')),
+      ).toMatchObject({ can_manage: false }),
+    )
+
+    expect(await openSubTask()).toMatchObject({
+      team_id: 'team-1',
+      lock_assignee_user_id: 'user-1',
+    })
+  })
+
+  it('unlocks the open form once the Team shows the user can manage it', async () => {
+    let resolveTeam: (team: unknown) => void = () => {}
+    mockApiObj.getTeam.mockReturnValue(
+      new Promise((resolve) => {
+        resolveTeam = resolve
+      }),
+    )
+    renderIssueDetail()
+
+    expect(await openSubTask()).toHaveProperty('lock_assignee_user_id')
+    resolveTeam({ id: 'team-1', can_manage: true })
+
+    await waitFor(() =>
+      expect(formData()).not.toHaveProperty('lock_assignee_user_id'),
+    )
+    expect(formData().team_id).toBe('team-1')
+  })
+
+  it('loads the Team again when it failed before the form opened', async () => {
+    mockApiObj.getTeam.mockRejectedValueOnce(new Error('offline'))
+    const { queryClient } = renderIssueDetail()
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(teamKeys.detail('ws-1', 'team-1'))?.status,
+      ).toBe('error'),
+    )
+
+    await openSubTask()
+
+    await waitFor(() =>
+      expect(formData()).not.toHaveProperty('lock_assignee_user_id'),
+    )
   })
 })
 
