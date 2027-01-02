@@ -95,8 +95,8 @@ describe('Inbox Team issue visibility', () => {
         {
           ...recipient,
           id: randomUUID(),
-          itemKey: `connector_needed:${issueId}`,
-          type: 'connector_needed',
+          itemKey: `review_requested:${issueId}`,
+          type: 'review_requested',
           title: 'Secret card',
           issueId,
           activityAt: new Date(2),
@@ -118,8 +118,8 @@ describe('Inbox Team issue visibility', () => {
       }
       expect(await unread()).toEqual({ count: 2 })
       expect(
-        (await getDashboardActivitySnapshot(context, workspaceId)).inbox,
-      ).toHaveLength(2)
+        await getDashboardActivitySnapshot(context, workspaceId),
+      ).toMatchObject({ needsYouCount: 1, inbox: [{}, {}] })
 
       if (change === 'membership revoked') {
         await testDb.db
@@ -140,7 +140,7 @@ describe('Inbox Team issue visibility', () => {
       expect(await unread()).toEqual({ count: 1 })
       const activity = await getDashboardActivitySnapshot(context, workspaceId)
       expect(activity).toMatchObject({
-        unreadCount: 1,
+        needsYouCount: 0,
         inbox: [{ id: 'standalone' }],
       })
       expect(JSON.stringify(activity)).not.toContain(issueId)
