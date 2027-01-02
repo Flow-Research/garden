@@ -1,6 +1,6 @@
 import { Result } from 'better-result'
 import { tool } from 'ai'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import * as schema from '@garden/db/schema'
 import { upsertWorkProductReviewInbox } from '@garden/db/inbox'
@@ -53,6 +53,7 @@ export function createReviseWorkProductTool(context: IssueRunToolContext) {
             )
             .limit(1)
           if (!existing) return null
+          if (existing.status === 'applying') return 'applying' as const
 
           /**
            * The replaced version is serialized here and bound as one ::jsonb
@@ -88,7 +89,12 @@ export function createReviseWorkProductTool(context: IssueRunToolContext) {
               ` as never,
               updatedAt: now,
             })
-            .where(eq(schema.issueWorkProduct.id, input.id))
+            .where(
+              and(
+                eq(schema.issueWorkProduct.id, input.id),
+                ne(schema.issueWorkProduct.status, 'applying'),
+              ),
+            )
             .returning()
           if (updated) {
             await db
@@ -108,13 +114,38 @@ export function createReviseWorkProductTool(context: IssueRunToolContext) {
               workspaceId: run.workspaceId,
               workProductId: updated.id,
             })
+            return updated
           }
-          return updated ?? null
+          // The update matches nothing when the row was deleted or claimed
+          // between the two statements. Tell them apart so a deleted work
+          // product is not reported as applying.
+          const [current] = await db
+            .select({ id: schema.issueWorkProduct.id })
+            .from(schema.issueWorkProduct)
+            .where(
+              and(
+                eq(schema.issueWorkProduct.id, input.id),
+                eq(schema.issueWorkProduct.workspaceId, run.workspaceId),
+                eq(schema.issueWorkProduct.issueId, run.issueId),
+              ),
+            )
+            .limit(1)
+          return current ? ('applying' as const) : null
         },
         catch: (cause) => dbError('revise issue work product', cause),
       })
       if (writeResult.isErr()) return toolErrorResult(writeResult.error)
-      if (!writeResult.value) {
+      const revised = writeResult.value
+      if (revised === 'applying') {
+        return toolErrorResult(
+          new IssueRunToolError({
+            code: 'invalid_state',
+            message:
+              'Work product is being applied. Retry after the apply finishes.',
+          }),
+        )
+      }
+      if (!revised) {
         return toolErrorResult(
           new IssueRunToolError({
             code: 'not_found',
@@ -132,10 +163,8 @@ export function createReviseWorkProductTool(context: IssueRunToolContext) {
         payload: {
           revised: true,
           work_product_id: input.id,
-          title: writeResult.value.title ?? input.title ?? 'Work product',
-          previous_versions_count: previousVersionsCount(
-            writeResult.value.payload,
-          ),
+          title: revised.title ?? input.title ?? 'Work product',
+          previous_versions_count: previousVersionsCount(revised.payload),
           change_summary: input.change_summary ?? null,
         },
       })
@@ -174,21 +203,17 @@ export function createReviseWorkProductTool(context: IssueRunToolContext) {
 
       context.captureAnalytics(GARDEN_ANALYTICS_EVENTS.workProductSubmitted, {
         work_product_id: input.id,
-        title: input.title ?? writeResult.value.title,
+        title: input.title ?? revised.title,
         body: input.body,
         change_summary: input.change_summary,
-        previous_versions_count: previousVersionsCount(
-          writeResult.value.payload,
-        ),
+        previous_versions_count: previousVersionsCount(revised.payload),
         revised: true,
         review_state: 'pending',
       })
       context.recordResolution('revise_work_product')
       return toolOkResult({
         work_product_id: input.id,
-        previous_versions_count: previousVersionsCount(
-          writeResult.value.payload,
-        ),
+        previous_versions_count: previousVersionsCount(revised.payload),
         run_status: 'succeeded',
       })
     },
