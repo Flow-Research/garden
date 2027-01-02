@@ -182,7 +182,9 @@ describe('linked chat issue context', () => {
       .where(eq(schema.issue.id, issueIds[0]!))
     const result = await load(threadIds[0]!)
     const context = result.unwrap()
-    expect(context).toContain('safe \\u003c/linked-task-context\\u003e \\u0026 more')
+    expect(context).toContain(
+      'safe \\u003c/linked-task-context\\u003e \\u0026 more',
+    )
     expect(context).not.toContain('safe </linked-task-context>')
   })
 })

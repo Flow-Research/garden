@@ -2235,16 +2235,17 @@ export class ChatSubAgent extends Think<AgentRuntimeEnv> {
           threadId: identity.id,
         })
       : null
-    const linkedIssueContext = linkedIssueContextResult?.match({
-      ok: (context) => context,
-      err: (error) => {
-        agentRuntimeLogger.warn('chat.linked_issue_context_failed', {
-          agentName: this.name,
-          errorMessage: error.message,
-        })
-        return null
-      },
-    }) ?? null
+    const linkedIssueContext =
+      linkedIssueContextResult?.match({
+        ok: (context) => context,
+        err: (error) => {
+          agentRuntimeLogger.warn('chat.linked_issue_context_failed', {
+            agentName: this.name,
+            errorMessage: error.message,
+          })
+          return null
+        },
+      }) ?? null
     const userAttachments = latestUserAttachments(ctx.messages)
     const userText = latestUserText(ctx.messages)
     // `ctx.messages` are model messages without UI metadata, so the hand-off
