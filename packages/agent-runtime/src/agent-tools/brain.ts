@@ -18,6 +18,7 @@ import type { BrainShape } from '@garden/brain/services/brain'
 import { makeWorkerBrainLive } from '@garden/brain/services/worker'
 import type { WorkersAiBinding } from '@garden/brain/services/embeddings'
 import type { R2BucketLike } from '@garden/brain/services/raw-file-store'
+import { linkedDecisions } from './linked-decisions'
 
 export type BrainToolContext = {
   readonly workspaceId: string
@@ -476,12 +477,21 @@ const makeBrainToolsService = (
     const ctx = yield* resolveContext('brain_search')
     const service = yield* requireBrain()
     yield* service.ensureIndexes()
-    return yield* service.search({
-      tenantId: WorkspaceId.make(ctx.workspaceId),
+    const tenantId = WorkspaceId.make(ctx.workspaceId)
+    const viewer = brainToolViewer(ctx)
+    const hits = yield* service.search({
+      tenantId,
       query: input.query,
       k: input.k,
-      viewer: brainToolViewer(ctx),
+      viewer,
     })
+    const linked = yield* linkedDecisions({
+      brain: service,
+      tenantId,
+      viewer,
+      hits,
+    })
+    return { hits, linked }
   })
 
   /**
@@ -661,9 +671,10 @@ const makeBrainToolsService = (
 
   return BrainToolsService.of({
     search: (input) =>
-      toolOutcome('brain_search_failed', search(input), (hits) => ({
+      toolOutcome('brain_search_failed', search(input), ({ hits, linked }) => ({
         ok: true,
         hits: hits.map(toHit),
+        ...(linked.length === 0 ? {} : { linkedDecisions: linked }),
       })),
     readFile: (input) =>
       toolOutcome('brain_read_file_failed', readFile(input), (item) => ({
@@ -755,7 +766,7 @@ export function createBrainTools(deps: BrainToolDependencies): ToolSet {
   return {
     brain_search: tool({
       description:
-        'Search the workspace’s Org Brain: indexed files, notes, decisions, and agent-written knowledge. Returns scored, cited hits scoped to this workspace. Use it to recall what the workspace already knows before re-deriving or re-searching the web.',
+        'Search the workspace’s Org Brain: indexed files, notes, decisions, and agent-written knowledge. Returns scored, cited hits scoped to this workspace. When a hit is a Meeting or its notes, `linkedDecisions` lists the Decisions made in that Meeting, each with the Meeting’s title and date. Use it to recall what the workspace already knows before re-deriving or re-searching the web.',
       inputSchema: brainSearchInputSchema,
       execute: (input) =>
         runService((service) =>

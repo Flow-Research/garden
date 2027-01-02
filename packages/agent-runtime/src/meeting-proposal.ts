@@ -1,4 +1,5 @@
 import { ItemId, WorkspaceId } from '@garden/brain/domain'
+import { HelixError } from '@garden/brain/errors'
 import { orgScope, type ScopeViewer } from '@garden/brain/domain/scope'
 import type { BrainShape } from '@garden/brain/services/brain'
 import {
@@ -7,14 +8,14 @@ import {
 } from '@garden/brain/services/write-back'
 import { loadBrainViewerTeamIds } from '@garden/db/brain-viewer'
 import { lockNotesFile, type Db } from '@garden/db/runtime'
-import { brainWriteProposal, member } from '@garden/db/schema'
+import { brainWriteProposal, member, meetingNotes } from '@garden/db/schema'
 import {
   meetingProposalSchema,
   type MeetingProposal,
 } from '@garden/db/validation'
 import { Result, TaggedError } from 'better-result'
 import { and, eq } from 'drizzle-orm'
-import { Effect } from 'effect'
+import { Cause, Effect } from 'effect'
 import { z } from 'zod'
 import { brainToolViewer, type BrainToolContext } from './agent-tools/brain'
 
@@ -60,11 +61,14 @@ type Submission = {
 
 class SubmissionError extends TaggedError('SubmissionError')<{
   message: string
+  reason: 'unavailable' | 'refused' | 'stale' | 'invalid'
   cause?: unknown
 }>() {}
 
-const refused = (message: string) =>
-  Result.err(new SubmissionError({ message }))
+const refused = (
+  message: string,
+  reason: SubmissionError['reason'] = 'refused',
+) => Result.err(new SubmissionError({ message, reason }))
 
 /** Server-only submission. Run grants and automatic reviewer assignment never come from tool arguments. */
 export async function submitMeetingProposal(input: Submission) {
@@ -76,17 +80,20 @@ export async function submitMeetingProposal(input: Submission) {
     confidence < 0 ||
     confidence > 1
   )
-    return refused('Invalid meeting proposal.')
+    return refused('Invalid meeting proposal.', 'invalid')
   const proposal = parsed.data
   const producer =
     input.producer.type === 'run'
       ? input.producer
       : extractionProducer.safeParse(input.producer).data
   if (!producer)
-    return refused('Invalid meeting extraction identity or reviewer.')
+    return refused(
+      'Invalid meeting extraction identity or reviewer.',
+      'invalid',
+    )
   const snapshot = proposal.sourceDocumentKey.endsWith('#approved')
   if (producer.type === 'extraction' && snapshot)
-    return refused('Meeting extraction requires live notes.')
+    return refused('Meeting extraction requires live notes.', 'invalid')
   const runId =
     producer.type === 'run'
       ? producer.runId
@@ -105,6 +112,10 @@ export async function submitMeetingProposal(input: Submission) {
           ]),
         )
   const reviewerId = producer.reviewerId
+  const operationKey =
+    producer.type === 'extraction'
+      ? `${runId}:${producer.proposalKey}:${claimHash}`
+      : `${runId}:${claimHash}`
   const store = () =>
     db.transaction(async (tx) => {
       await lockNotesFile(
@@ -112,6 +123,27 @@ export async function submitMeetingProposal(input: Submission) {
         workspaceId,
         decisionNotesFileId(proposal.sourceDocumentKey),
       )
+      if (producer.type === 'extraction') {
+        const attachments = await tx
+          .select({ meetingKey: meetingNotes.meetingKey })
+          .from(meetingNotes)
+          .where(
+            and(
+              eq(meetingNotes.workspaceId, workspaceId),
+              eq(
+                meetingNotes.fileId,
+                decisionNotesFileId(proposal.sourceDocumentKey),
+              ),
+              eq(meetingNotes.detaching, false),
+            ),
+          )
+          .limit(2)
+        if (attachments.length > 1)
+          return refused(
+            'Meeting notes are attached to more than one meeting.',
+            'stale',
+          )
+      }
       let viewer: ScopeViewer | null = null
       if (producer.type === 'run') {
         const reader = await producer.getContext('brain_search')
@@ -174,6 +206,12 @@ export async function submitMeetingProposal(input: Submission) {
       if (checked._tag === 'Failure')
         return refused(
           'Decision source notes are not readable or have changed.',
+          checked.cause.reasons.some(
+            (reason) =>
+              Cause.isFailReason(reason) && reason.error instanceof HelixError,
+          )
+            ? 'unavailable'
+            : 'stale',
         )
       if (checked.value === 'invalid_link')
         return refused(
@@ -190,7 +228,7 @@ export async function submitMeetingProposal(input: Submission) {
           ...proposal,
           workspaceId,
           runId,
-          operationKey: `${runId}:${claimHash}`,
+          operationKey,
           claimHash,
           confidence,
           assignedReviewerId: reviewerId,
@@ -211,6 +249,7 @@ export async function submitMeetingProposal(input: Submission) {
       catch: (cause) =>
         new SubmissionError({
           message: 'Could not store meeting proposal.',
+          reason: 'unavailable',
           cause,
         }),
     }),

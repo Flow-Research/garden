@@ -20,6 +20,7 @@
     "agents": "catalog:",
     "better-result": "^2.9.2",
     "ws": "8.23.1",
+    "yaml": "2.9.0",
     "zod": "4.6.6"
   },
   "devDependencies": {

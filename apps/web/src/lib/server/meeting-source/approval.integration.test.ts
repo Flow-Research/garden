@@ -23,6 +23,7 @@ import {
   brainWriteProposal,
   calendarMeeting,
   meetingApproval,
+  meetingNotes,
   member,
 } from '@garden/db/schema'
 import * as runtime from '@garden/db/runtime'
@@ -45,6 +46,7 @@ import { saveMeetingNotes } from './notes'
 import {
   documentCount,
   editedModifiedTime,
+  firstModifiedTime,
   helixUrl,
   setup,
 } from '@/test/meeting-notes'
@@ -102,6 +104,10 @@ async function ready(db: TestDb['db']) {
   return { ...fixture, requests, snapshot, claim, publish, submitter }
 }
 
+// These tests drive publication themselves; the route's drain has no env here.
+const ignoreDrain = (promise: Promise<unknown>) =>
+  void promise.catch(() => undefined)
+
 describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
   'Meeting publication',
   () => {
@@ -117,6 +123,110 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
     })
     afterAll(async () => {
       await database?.cleanup()
+    })
+
+    describe('only recent meetings ask for sharing', () => {
+      const hoursAgo = (hours: number) =>
+        new Date(Date.now() - hours * 3_600_000).toISOString()
+      const pending = async (f: Awaited<ReturnType<typeof setup>>) =>
+        (
+          await database.db
+            .select()
+            .from(meetingApproval)
+            .where(eq(meetingApproval.workspaceId, f.workspaceId))
+        ).filter((row) => row.status === 'pending')
+
+      it('asks for notes from a meeting that started just inside 72 hours', async () => {
+        const f = await setup(database.db)
+        await f.write(
+          f.ada.id,
+          f.event(f.ada.id, { start: { dateTime: hoursAgo(71.5) } }),
+        )
+        await f.save()
+        expect(await pending(f)).toHaveLength(1)
+      })
+
+      it('keeps notes from an older meeting private without a request', async () => {
+        const f = await setup(database.db)
+        await f.write(
+          f.ada.id,
+          f.event(f.ada.id, { start: { dateTime: hoursAgo(72.5) } }),
+        )
+        await f.save()
+        expect(await pending(f)).toEqual([])
+        expect((await f.row()).modifiedTime).toBe(firstModifiedTime)
+      })
+
+      it('still asks again when shared notes from an older meeting change', async () => {
+        const f = await ready(database.db)
+        const row = await f.claim()
+        await f.publish(row.id)
+        await database.db
+          .update(meetingNotes)
+          .set({ occurredAt: new Date(hoursAgo(24 * 30)) })
+          .where(eq(meetingNotes.workspaceId, f.workspaceId))
+        await f.save({
+          text: 'Summary\nEdited after sharing\n',
+          modifiedTime: editedModifiedTime,
+        })
+        expect(await pending(f)).toMatchObject([
+          { modifiedTime: new Date(editedModifiedTime).toISOString() },
+        ])
+      })
+      const age = (f: Awaited<ReturnType<typeof setup>>) =>
+        database.db
+          .update(meetingNotes)
+          .set({ occurredAt: new Date(hoursAgo(24 * 30)) })
+          .where(eq(meetingNotes.workspaceId, f.workspaceId))
+
+      it('replaces a waiting request on an edit, even once the meeting is old', async () => {
+        const f = await setup(database.db)
+        await f.write(f.ada.id)
+        await f.save()
+        expect(await pending(f)).toHaveLength(1)
+        await age(f)
+        await f.save({
+          text: 'Summary\nEdited while waiting\n',
+          modifiedTime: editedModifiedTime,
+        })
+        expect(await pending(f)).toMatchObject([
+          { modifiedTime: new Date(editedModifiedTime).toISOString() },
+        ])
+      })
+
+      it('keeps a waiting request for the meeting left after a detach, even once both are old', async () => {
+        const f = await setup(database.db)
+        await f.write(f.ada.id)
+        await f.save()
+        const uid = randomUUID()
+        await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: uid }))
+        expect((await pending(f)).map((row) => row.meetingKeys.length)).toEqual(
+          [2],
+        )
+        await age(f)
+        await f.write(f.ada.id, f.event(f.ada.id, { attachments: [] }))
+        expect((await pending(f)).map((row) => row.meetingKeys)).toEqual([
+          [`gcal:${uid}`],
+        ])
+      })
+
+      it('asks when a recent meeting attaches notes first saved for an older one', async () => {
+        const f = await setup(database.db)
+        await f.write(
+          f.ada.id,
+          f.event(f.ada.id, { start: { dateTime: hoursAgo(24 * 30) } }),
+        )
+        await f.save()
+        expect(await pending(f)).toEqual([])
+        const uid = randomUUID()
+        await f.write(f.ada.id, f.event(f.ada.id, { iCalUID: uid }))
+        expect(await pending(f)).toMatchObject([
+          {
+            modifiedTime: new Date(firstModifiedTime).toISOString(),
+            meetingKeys: expect.arrayContaining([f.key, `gcal:${uid}`]),
+          },
+        ])
+      })
     })
 
     describe('decision publication recovery', () => {
@@ -193,6 +303,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             request,
             db: async () => f.db,
             auth: { getSession: async () => ({ user }) },
+            waitUntil: ignoreDrain,
           } as AppRequestContext
           return resolveBrainProposal({
             request,
@@ -551,6 +662,77 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
       )
     })
 
+    it('types changed notes and Helix outages, and refuses a second attachment under the file lock', async () => {
+      const f = await ready(database.db)
+      const doc = await f.document()
+      const meeting = await f.meeting()
+      if (!doc?.revision || !doc.canonical || !meeting)
+        throw new Error('Missing source')
+      const proposal = {
+        proposalType: 'decision' as const,
+        kind: 'decision' as const,
+        claim: 'Keep the notes private',
+        sourceMeetingItemId: meeting.id,
+        sourceDocumentKey: doc.canonical.value,
+        sourceDocumentRevision: doc.revision,
+        supportingPassage: 'Decisions',
+        links: { decidedByItemId: null, aboutProjectItemId: null },
+      }
+      const producer = {
+        type: 'extraction' as const,
+        extractionId: randomUUID(),
+        proposalKey: 'private-notes',
+        reviewerId: f.ada.id,
+      }
+      const stale = await submitMeetingProposal({
+        db: f.db,
+        brain: f.brain,
+        workspaceId: f.workspaceId,
+        confidence: 1,
+        proposal: { ...proposal, sourceDocumentRevision: 'changed-revision' },
+        producer,
+      })
+      expect(stale.isErr()).toBe(true)
+      if (stale.isErr()) expect(stale.error.reason).toBe('stale')
+
+      const readDocument = vi
+        .spyOn(f.brain, 'readNoteByCanonicalKey')
+        .mockReturnValue(Effect.fail(new HelixError({ message: 'offline' })))
+      const unavailable = await submitMeetingProposal({
+        db: f.db,
+        brain: f.brain,
+        workspaceId: f.workspaceId,
+        confidence: 1,
+        proposal,
+        producer: { ...producer, extractionId: randomUUID() },
+      })
+      expect(unavailable.isErr()).toBe(true)
+      if (unavailable.isErr())
+        expect(unavailable.error.reason).toBe('unavailable')
+      readDocument.mockRestore()
+
+      const [attachment] = await f.db
+        .select()
+        .from(meetingNotes)
+        .where(eq(meetingNotes.fileId, f.fileId))
+        .limit(1)
+      if (!attachment) throw new Error('Missing attachment')
+      await f.db.insert(meetingNotes).values({
+        ...attachment,
+        meetingKey: `${attachment.meetingKey}-second`,
+      })
+      const multiple = await submitMeetingProposal({
+        db: f.db,
+        brain: f.brain,
+        workspaceId: f.workspaceId,
+        confidence: 1,
+        proposal,
+        producer: { ...producer, extractionId: randomUUID() },
+      })
+      expect(multiple.isErr()).toBe(true)
+      if (multiple.isErr()) expect(multiple.error.reason).toBe('stale')
+    })
+
     it('submits live meeting proposals without a run owner and never assigns a replay', async () => {
       const f = await ready(database.db)
       const meeting = await f.meeting()
@@ -653,6 +835,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
           request,
           db: async () => f.db,
           auth: { getSession: async () => ({ user }) },
+          waitUntil: ignoreDrain,
         } as AppRequestContext
         return resolveBrainProposal({ request, context, params: { id } })
       }
@@ -877,6 +1060,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         request,
         db: async () => f.db,
         auth: { getSession: async () => ({ user: f.third }) },
+        waitUntil: ignoreDrain,
       } as AppRequestContext
       expect(
         (
@@ -959,6 +1143,7 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
             request,
             db: async () => f.db,
             auth: { getSession: async () => ({ user }) },
+            waitUntil: ignoreDrain,
           } as AppRequestContext,
           params: { id },
           request,
