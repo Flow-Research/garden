@@ -156,6 +156,22 @@ reactions and attachment upload. The header provides **New Sub-task**, the
 existing actions menu, and a properties toggle. The properties rail retains
 assignee, project, parent task, creation details, and debug usage information.
 
+**New Sub-task** on a Team issue opens the create form on the parent's Team. The
+sub-task holds work taken from the parent, and an issue without a Team is
+visible to the whole workspace. A normal Team member can only assign it to
+themselves, as on a [Team page](teams.md#team-members-work-the-whole-team-board).
+The form locks the assignee until the Team has loaded, and unlocks by itself if
+the person may assign others. The issue page and the board cards follow the same
+rule: a normal member is offered only themselves, and anyone who may assign
+others is offered the Team's people and active agents.
+
+A sub-task of a Team issue must be on that Team, and the person must be able to
+view the parent. `POST /api/issues` puts the sub-task on the parent's Team when
+the request names none. It rejects another Team, and so does
+`PUT /api/issues/:id` when it sets a new parent. An issue without a Team accepts
+any sub-task. **Set parent issue** and **Add sub-issue** leave out issues that cannot
+be linked. Moving a sub-task to another Team later keeps its parent.
+
 **Activity** shows work-product cards, then system activity such as status
 changes and run failures. Each agent reply also appears there as one
 "<agent> replied" row; selecting it opens **Comments** and highlights the reply.

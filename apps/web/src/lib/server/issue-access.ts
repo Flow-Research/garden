@@ -12,6 +12,7 @@ import {
   unauthorized,
 } from './control-plane'
 import { isWorkspaceManager, teamError } from './team-access'
+import { isWorkspaceIssue } from './workspace-refs'
 
 type RequestBoundary = Request | AppRequestContext
 
@@ -112,6 +113,36 @@ export async function requireIssueAccess(
     isWorkspaceManager: manager,
     isTeamOwner: team.ownerUserId === session.user.id,
   }
+}
+
+/**
+ * Loads the parent a caller wants to give an issue in `workspaceId`. The
+ * caller must be able to view it.
+ */
+export async function requireParentIssue(
+  appContext: AppRequestContext,
+  workspaceId: string,
+  parentId: string,
+): Promise<IssueAccess['issue'] | Response> {
+  if (!(await isWorkspaceIssue(await appContext.db(), workspaceId, parentId))) {
+    return badRequest('Parent issue is not in this workspace')
+  }
+  const access = await requireIssueAccess(appContext, parentId)
+  return access instanceof Response ? access : access.issue
+}
+
+/**
+ * A sub-task of a Team issue must be on the same Team, because an issue
+ * elsewhere is visible to people outside it. A parent without a Team accepts
+ * any sub-task: a Team only narrows who sees it.
+ */
+export function parentTeamMismatch(
+  parentTeamId: string | null,
+  teamId: string | null,
+): Response | null {
+  return parentTeamId && teamId !== parentTeamId
+    ? badRequest("A sub-task must be on its parent issue's Team")
+    : null
 }
 
 const runIdSchema = z.uuid()
