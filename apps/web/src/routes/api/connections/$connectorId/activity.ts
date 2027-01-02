@@ -1,12 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import { getConnectorById } from '@garden/connectors'
-import {
-  notFound,
-  requireSession,
-  resolveWorkspaceId,
-  unauthorized,
-} from '@/lib/server/control-plane'
+import { notFound, requireWorkspaceContext } from '@/lib/server/control-plane'
 import { getConnectorActivityFeed } from '@/lib/server/connections/activity-service'
 
 /**
@@ -18,16 +13,9 @@ export const Route = createFileRoute('/api/connections/$connectorId/activity')({
     handlers: {
       GET: async ({ context, params }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) {
-          return notFound('Workspace not found')
-        }
+        const workspaceContext = await requireWorkspaceContext(appContext)
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { workspaceId } = workspaceContext
 
         const connector = getConnectorById(params.connectorId)
         if (!connector) return notFound('Connector not found')

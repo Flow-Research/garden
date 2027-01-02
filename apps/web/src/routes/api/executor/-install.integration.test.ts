@@ -1,4 +1,5 @@
 import type { AppRequestContext } from '@/lib/server/context'
+import { Effect } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route } from './install'
 
@@ -126,4 +127,48 @@ describe('Executor install authorization', () => {
     })
     expect(mocks.runExecutorRouteEffect).not.toHaveBeenCalled()
   })
+})
+
+describe('Executor app-install redirects', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.requireAppRequestContext.mockReturnValue({} as AppRequestContext)
+    mocks.requireWorkspaceContext.mockResolvedValue({
+      workspaceId: 'workspace-a',
+      session: { user: { id: 'user-id' } },
+    })
+    mocks.requireWorkspacePermission.mockResolvedValue(null)
+    mocks.runExecutorRouteEffect.mockImplementation(
+      async ({ effect }: { effect: Effect.Effect<unknown, unknown> }) => ({
+        ok: true,
+        value: await Effect.runPromise(effect),
+      }),
+    )
+  })
+
+  it.each([
+    ['discord.com', 'native', '/api/discord/install?workspace_id=workspace-a'],
+    ['github.com', 'native', '/api/github/install?workspace_id=workspace-a'],
+  ])(
+    'pins the install workspace into the %s redirect',
+    async (providerId, source, connectUrl) => {
+      const response = await getHandler()({
+        context: {} as AppRequestContext,
+        request: new Request('https://garden.test/api/executor/install', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ providerId, source, owner: 'user' }),
+        }),
+        params: {},
+        pathname: '/api/executor/install',
+        next: () => ({ isNext: true, context: undefined }),
+      })
+
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({
+        kind: 'authorization_redirect',
+        connectUrl,
+      })
+    },
+  )
 })

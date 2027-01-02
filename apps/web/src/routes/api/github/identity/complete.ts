@@ -65,11 +65,12 @@ export const Route = createFileRoute('/api/github/identity/complete')({
               identity,
             }),
           )
-          return Result.ok(undefined)
+          return Result.ok(state.workspaceId)
         })
 
         return result.match({
-          ok: async () => redirectWithIdentityOutcome(request, 'linked'),
+          ok: async (workspaceId) =>
+            redirectWithIdentityOutcome(request, 'linked', workspaceId),
           err: async (error) => {
             await captureApiFailure({
               request,

@@ -4,9 +4,7 @@ import { matchError } from 'better-result'
 import {
   badRequest,
   json,
-  requireSession,
-  resolveWorkspaceId,
-  unauthorized,
+  requireWorkspaceContext,
 } from '@/lib/server/control-plane'
 import {
   requireWorkspacePermission,
@@ -22,11 +20,16 @@ function readConnectorFlowId(request: Request) {
   return value || null
 }
 
-function redirectToGitHubPanel(request: Request, flowId?: string | null) {
+function redirectToGitHubPanel(
+  request: Request,
+  workspaceId: string,
+  flowId?: string | null,
+) {
   const url = new URL('/connectors', request.url)
   url.search = connectorCallbackSearchParams({
     connectorId: 'github',
     flowId,
+    workspaceId,
   }).toString()
   return new Response(null, {
     status: 302,
@@ -40,14 +43,11 @@ export const Route = createFileRoute('/api/github/install')({
     handlers: {
       GET: async ({ context, request }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) return badRequest('Workspace not found')
+        const workspaceContext = await requireWorkspaceContext(appContext, {
+          missingWorkspaceResponse: () => badRequest('Workspace not found'),
+        })
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const permission = await requireWorkspacePermission({
           appContext,
@@ -81,7 +81,11 @@ export const Route = createFileRoute('/api/github/install')({
         return result.match({
           ok: (decision) => {
             if (decision.kind === 'already_connected') {
-              return redirectToGitHubPanel(request, decision.flowId)
+              return redirectToGitHubPanel(
+                request,
+                workspaceId,
+                decision.flowId,
+              )
             }
             return new Response(null, {
               status: 302,

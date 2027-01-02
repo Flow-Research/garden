@@ -36,6 +36,15 @@ class ExecutorInstallRouteError extends Schema.Error<ExecutorInstallRouteError>(
   cause: Schema.optional(Schema.Unknown),
 }) {}
 
+/**
+ * App installs (GitHub, Discord) leave the page, so the request that starts
+ * them cannot send `X-Workspace-ID`. Pinning the install's workspace in the
+ * URL keeps it from falling back to the session's active workspace, which
+ * another tab can switch in the meantime.
+ */
+const appInstallUrl = (path: string, workspaceId: string) =>
+  `${path}?${new URLSearchParams({ workspace_id: workspaceId })}`
+
 /** Decode provider identity, resolve server-owned catalog policy, and execute
  * installation as one Effect program. */
 const installResponse = Effect.fn('ExecutorInstall.response')(function* (
@@ -64,7 +73,7 @@ const installResponse = Effect.fn('ExecutorInstall.response')(function* (
     return ExecutorInstallAuthorizationRedirect.make({
       kind: 'authorization_redirect',
       slug: ExecutorIntegrationSlug.make('discord'),
-      connectUrl: '/api/discord/install',
+      connectUrl: appInstallUrl('/api/discord/install', identity.tenant),
     })
   }
   if (
@@ -76,7 +85,7 @@ const installResponse = Effect.fn('ExecutorInstall.response')(function* (
       slug: ExecutorIntegrationSlug.make(
         input.source === 'mcp' ? 'github--mcp' : 'github',
       ),
-      connectUrl: '/api/github/install',
+      connectUrl: appInstallUrl('/api/github/install', identity.tenant),
     })
   }
 

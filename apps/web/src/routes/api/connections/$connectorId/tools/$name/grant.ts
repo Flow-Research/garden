@@ -4,13 +4,7 @@ import {
   connectionGrantBodySchema,
   parseJsonBody,
 } from '@/lib/server/validation/connections'
-import {
-  badRequest,
-  notFound,
-  requireSession,
-  resolveWorkspaceId,
-  unauthorized,
-} from '@/lib/server/control-plane'
+import { badRequest, requireWorkspaceContext } from '@/lib/server/control-plane'
 import { GARDEN_ANALYTICS_EVENTS } from '@garden/observability/analytics/events'
 import { capturePostHogEvent } from '@/lib/posthog-server'
 import {
@@ -34,16 +28,9 @@ export const Route = createFileRoute(
     handlers: {
       PATCH: async ({ context, request, params }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) {
-          return notFound('Workspace not found')
-        }
+        const workspaceContext = await requireWorkspaceContext(appContext)
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const permission = await requireWorkspacePermission({
           appContext,
@@ -91,16 +78,9 @@ export const Route = createFileRoute(
       },
       DELETE: async ({ context, request, params }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) {
-          return notFound('Workspace not found')
-        }
+        const workspaceContext = await requireWorkspaceContext(appContext)
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const permission = await requireWorkspacePermission({
           appContext,

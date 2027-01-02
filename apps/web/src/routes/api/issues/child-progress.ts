@@ -1,10 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { requireAppRequestContext } from '@/lib/server/context'
 import {
-  requireSession,
   requireWorkspaceAccess,
-  resolveWorkspaceId,
-  unauthorized,
+  requireWorkspaceContext,
 } from '@/lib/server/control-plane'
 import { isWorkspaceManager } from '@/lib/server/team-access'
 import { listChildIssueProgress } from '@/lib/server/queries/issues'
@@ -14,14 +12,11 @@ export const Route = createFileRoute('/api/issues/child-progress')({
     handlers: {
       GET: async ({ context }) => {
         const appContext = requireAppRequestContext(context)
-        const session = await requireSession(appContext)
-        if (!session) return unauthorized()
-
-        const workspaceId = await resolveWorkspaceId(
-          appContext,
-          session.user.id,
-        )
-        if (!workspaceId) return Response.json({ progress: [] })
+        const workspaceContext = await requireWorkspaceContext(appContext, {
+          missingWorkspaceResponse: () => Response.json({ progress: [] }),
+        })
+        if (workspaceContext instanceof Response) return workspaceContext
+        const { session, workspaceId } = workspaceContext
 
         const workspaceAccess = await requireWorkspaceAccess(
           appContext,

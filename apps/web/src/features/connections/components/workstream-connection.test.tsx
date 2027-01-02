@@ -61,6 +61,7 @@ const renderConnection = (owner: 'user' | 'org', value = integration) => {
       pending={false}
       onConnect={vi.fn()}
       onOAuth={onOAuth}
+      workspaceId="ws-1"
       onConnected={async () => {}}
       onManageSource={vi.fn()}
       onInstall={vi.fn()}
@@ -101,7 +102,7 @@ describe('Workstream connection ownership', () => {
       screen.getByRole('button', { name: 'Reconnect Workstream' }),
     )
     expect(onOAuth).toHaveBeenCalledWith(
-      '/api/executor/oauth/start?integration=workstream&owner=user',
+      '/api/executor/oauth/start?integration=workstream&owner=user&workspace_id=ws-1',
     )
   })
 
@@ -152,7 +153,7 @@ describe('Workstream connection ownership', () => {
       screen.getByRole('button', { name: 'Authorize Workstream' }),
     )
     expect(onOAuth).toHaveBeenCalledWith(
-      '/api/executor/oauth/start?integration=workstream&owner=user',
+      '/api/executor/oauth/start?integration=workstream&owner=user&workspace_id=ws-1',
     )
   })
 })
