@@ -460,6 +460,204 @@ describe('team issue access (integration)', () => {
     expect(unassigned.assignee_id).toBeNull()
   })
 
+  describe('sub-task Team', () => {
+    async function createSubTask(args: {
+      workspaceId: string
+      userId: string
+      role: 'owner' | 'member'
+      body: Record<string, unknown>
+    }) {
+      return callAs({
+        route: IssuesRoute,
+        method: 'POST',
+        url: '/api/issues',
+        workspaceId: args.workspaceId,
+        userId: args.userId,
+        role: args.role,
+        body: { title: 'Sub-task', ...args.body },
+      })
+    }
+
+    async function childrenOf(parentId: string) {
+      return testDb.db
+        .select({ teamId: schema.issue.teamId })
+        .from(schema.issue)
+        .where(eq(schema.issue.parentId, parentId))
+    }
+
+    it.each(['owner', 'member'] as const)(
+      "joins the parent's Team when a %s sends none",
+      async (role) => {
+        const { fixture, teamId, otherTeamIssueId } = await seedScenario()
+
+        const response = await createSubTask({
+          workspaceId: fixture.workspaceId,
+          userId: role === 'owner' ? fixture.ownerId : fixture.memberId,
+          role,
+          body: { parent_issue_id: otherTeamIssueId },
+        })
+
+        expect(response.status).toBe(201)
+        expect(await childrenOf(otherTeamIssueId)).toEqual([{ teamId }])
+      },
+    )
+
+    it('refuses a parent the caller cannot view', async () => {
+      const { fixture, otherTeamIssueId } = await seedScenario()
+      const ownTeamId = await seedTeamRow(testDb, {
+        workspaceId: fixture.workspaceId,
+        name: 'Finance',
+        ownerUserId: fixture.otherId,
+      })
+
+      const response = await createSubTask({
+        workspaceId: fixture.workspaceId,
+        userId: fixture.otherId,
+        role: 'member',
+        body: { team_id: ownTeamId, parent_issue_id: otherTeamIssueId },
+      })
+
+      expect(response.status).toBe(403)
+      expect(await childrenOf(otherTeamIssueId)).toEqual([])
+    })
+
+    it("refuses a Team other than the parent's", async () => {
+      const { fixture, otherTeamIssueId } = await seedScenario()
+      const otherTeamId = await seedTeamRow(testDb, {
+        workspaceId: fixture.workspaceId,
+        name: 'Finance',
+        ownerUserId: fixture.ownerId,
+      })
+
+      const response = await createSubTask({
+        workspaceId: fixture.workspaceId,
+        userId: fixture.ownerId,
+        role: 'owner',
+        body: { team_id: otherTeamId, parent_issue_id: otherTeamIssueId },
+      })
+
+      expect(response.status).toBe(400)
+      expect(await childrenOf(otherTeamIssueId)).toEqual([])
+    })
+
+    it('allows any Team, or none, under a parent without one', async () => {
+      const { fixture, teamId, workspaceIssueId } = await seedScenario()
+      const asOwner = (body: Record<string, unknown>) =>
+        createSubTask({
+          workspaceId: fixture.workspaceId,
+          userId: fixture.ownerId,
+          role: 'owner',
+          body: { parent_issue_id: workspaceIssueId, ...body },
+        })
+
+      expect((await asOwner({})).status).toBe(201)
+      expect((await asOwner({ team_id: teamId })).status).toBe(201)
+      const teams = (await childrenOf(workspaceIssueId)).map(
+        (child) => child.teamId,
+      )
+      expect(teams).toHaveLength(2)
+      expect(teams).toEqual(expect.arrayContaining([null, teamId]))
+    })
+  })
+
+  describe('setting a parent', () => {
+    async function setup() {
+      const scenario = await seedScenario()
+      const { fixture } = scenario
+      const financeId = await seedTeamRow(testDb, {
+        workspaceId: fixture.workspaceId,
+        name: 'Finance',
+        ownerUserId: fixture.otherId,
+      })
+      const financeIssueId = await seedTeamIssue(testDb, {
+        workspaceId: fixture.workspaceId,
+        teamId: financeId,
+        number: 4,
+        createdBy: fixture.otherId,
+      })
+      /** Sends the update, and returns its status and the stored parent. */
+      const update = async (
+        role: 'owner' | 'other',
+        issueId: string,
+        body: Record<string, unknown>,
+      ) => {
+        const response = await callAs({
+          route: IssueRoute,
+          method: 'PUT',
+          url: `/api/issues/${issueId}`,
+          workspaceId: fixture.workspaceId,
+          userId: role === 'owner' ? fixture.ownerId : fixture.otherId,
+          role: role === 'owner' ? 'owner' : 'member',
+          params: { id: issueId },
+          body,
+        })
+        const [row] = await testDb.db
+          .select({ parentId: schema.issue.parentId })
+          .from(schema.issue)
+          .where(eq(schema.issue.id, issueId))
+        return { status: response.status, parentId: row?.parentId }
+      }
+      return { ...scenario, financeId, financeIssueId, update }
+    }
+
+    it('refuses a parent the caller cannot view', async () => {
+      const { financeIssueId, otherTeamIssueId, update } = await setup()
+
+      expect(
+        await update('other', financeIssueId, {
+          parent_issue_id: otherTeamIssueId,
+        }),
+      ).toEqual({ status: 403, parentId: null })
+    })
+
+    it('refuses a parent on another Team, or an issue without a Team', async () => {
+      const { financeIssueId, workspaceIssueId, otherTeamIssueId, update } =
+        await setup()
+      const body = { parent_issue_id: otherTeamIssueId }
+      const refused = { status: 400, parentId: null }
+
+      expect(await update('owner', financeIssueId, body)).toEqual(refused)
+      expect(await update('owner', workspaceIssueId, body)).toEqual(refused)
+    })
+
+    it('allows a parent on the same Team or without one', async () => {
+      const { assignedIssueId, otherTeamIssueId, workspaceIssueId, update } =
+        await setup()
+
+      for (const parentId of [otherTeamIssueId, workspaceIssueId]) {
+        expect(
+          await update('owner', assignedIssueId, { parent_issue_id: parentId }),
+        ).toEqual({ status: 200, parentId })
+      }
+    })
+
+    it('checks the Team the same request moves the issue to', async () => {
+      const { teamId, financeIssueId, otherTeamIssueId, update } = await setup()
+
+      expect(
+        await update('owner', financeIssueId, {
+          team_id: teamId,
+          parent_issue_id: otherTeamIssueId,
+        }),
+      ).toEqual({ status: 200, parentId: otherTeamIssueId })
+    })
+
+    it('still accepts the current parent after a move to another Team', async () => {
+      const { financeId, assignedIssueId, otherTeamIssueId, update } =
+        await setup()
+      const parent = { parent_issue_id: otherTeamIssueId }
+      await update('owner', assignedIssueId, parent)
+      await update('owner', assignedIssueId, {
+        team_id: financeId,
+        assignee_id: null,
+      })
+
+      expect(
+        await update('owner', assignedIssueId, { ...parent, title: 'Edited' }),
+      ).toEqual({ status: 200, parentId: otherTeamIssueId })
+    })
+  })
+
   it('accepts an uppercase self-assignee and still refuses other members', async () => {
     const { fixture, teamId } = await seedScenario()
     const createAssignedTo = (assigneeId: string) =>

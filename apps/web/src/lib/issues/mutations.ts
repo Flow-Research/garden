@@ -10,6 +10,7 @@ import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { refreshInboxAndCount } from '@/lib/inbox/queries'
 import { brainFileKeys, brainFolderKeys } from '@/features/brain/queries'
+import { teamKeys } from '@/features/teams/queries'
 import { issueKeys, CLOSED_PAGE_SIZE } from './queries'
 import { useWorkspaceId } from '@garden/app-state/hooks'
 import type { Issue, IssueReaction } from '@garden/core/types'
@@ -163,13 +164,15 @@ export function useCreateIssue() {
             }
           : old,
       )
-      qc.setQueriesData<Issue[]>(
-        { queryKey: teamIssueCachePrefix(wsId) },
-        (old) =>
+      // `all` is the cross-Team list, which holds only issues with a Team.
+      const boards = newIssue.team_id ? [newIssue.team_id, 'all'] : []
+      for (const board of boards) {
+        qc.setQueryData<Issue[]>(teamKeys.issues(wsId, board), (old) =>
           old && !old.some((i) => i.id === newIssue.id)
             ? [...old, newIssue]
             : old,
-      )
+        )
+      }
       qc.invalidateQueries({ queryKey: teamIssueCachePrefix(wsId) })
       qc.invalidateQueries({
         queryKey: listKey,
