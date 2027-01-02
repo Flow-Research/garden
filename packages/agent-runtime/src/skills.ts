@@ -1,4 +1,4 @@
-import { and, eq, or } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { Context, Effect, Layer, Schema } from 'effect'
 import { SkillResourceNotFoundError, r2, type SkillSource } from 'agents/skills'
 import {
@@ -206,12 +206,7 @@ export const runtimeSkillSourcesLayer = Layer.effect(
               schema.agent,
               eq(schema.agent.id, schema.chatThread.agentId),
             )
-            .where(
-              or(
-                eq(schema.chatThread.id, subject.id),
-                eq(schema.chatThread.runtimeKey, subject.id),
-              ),
-            )
+            .where(eq(schema.chatThread.id, subject.id))
             .limit(1),
         )
         const row = rows[0]

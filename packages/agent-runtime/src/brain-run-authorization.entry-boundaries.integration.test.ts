@@ -393,6 +393,67 @@ describe.skipIf(process.env.GARDEN_ITEST_HELIX !== '1')(
         .toBe('errored')
     }, 90_000)
 
+    it('closes an issue run whose Workflow cannot reach its agent', async () => {
+      const input = await seedIssue('Crashed issue run')
+      await database!.db
+        .update(schema.issueRun)
+        .set({ status: 'running' })
+        .where(eq(schema.issueRun.id, input.runId))
+
+      const started = await harness!.fetch('/issue-crash', {
+        method: 'POST',
+        body: JSON.stringify({ ...input, agentBinding: 'MissingAgent' }),
+      })
+      expect(started.status).toBe(200)
+      await expect
+        .poll(
+          async () =>
+            (
+              await database!.db
+                .select({
+                  status: schema.issueRun.status,
+                  error: schema.issueRun.error,
+                  activeRunId: schema.issue.activeRunId,
+                })
+                .from(schema.issueRun)
+                .innerJoin(
+                  schema.issue,
+                  eq(schema.issue.id, schema.issueRun.issueId),
+                )
+                .where(eq(schema.issueRun.id, input.runId))
+            )[0],
+          { timeout: 60_000 },
+        )
+        .toMatchObject({
+          status: 'failed',
+          error: 'unknown',
+          activeRunId: null,
+        })
+      // The event is written after the run row commits.
+      await expect
+        .poll(
+          async () =>
+            await database!.db
+              .select({ eventType: schema.issueRunEvent.eventType })
+              .from(schema.issueRunEvent)
+              .where(eq(schema.issueRunEvent.runId, input.runId)),
+          { timeout: 30_000 },
+        )
+        .toEqual([{ eventType: 'issue_run:failed' }])
+      await expect
+        .poll(
+          async () => {
+            const response = await harness!.fetch(
+              `/workflow-status?runId=${input.runId}`,
+            )
+            const status = (await response.json()) as { status: string }
+            return status.status
+          },
+          { timeout: 30_000 },
+        )
+        .toBe('errored')
+    }, 90_000)
+
     for (const kind of ['issue', 'automation'] as const)
       for (const state of kind === 'automation'
         ? ([

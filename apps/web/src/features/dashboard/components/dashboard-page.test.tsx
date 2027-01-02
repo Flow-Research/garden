@@ -57,7 +57,7 @@ function renderDashboard({ agentCount = 0 } = {}) {
     ],
   })
   queryClient.setQueryData(dashboardKeys.activity(WS), {
-    unreadCount: 1,
+    needsYouCount: 1,
     recentIssues: [],
     inbox: [
       {
@@ -119,6 +119,11 @@ describe('DashboardPage', () => {
     expect(useIssueViewStore.getState().statusFilters).toEqual(['blocked'])
     expect(useIssueViewStore.getState().priorityFilters).toEqual([])
     expect(useIssuesScopeStore.getState().scope).toBe('all')
+  })
+
+  it('shows how many items need you', async () => {
+    renderDashboard()
+    expect(await screen.findByText('1 need you')).toBeTruthy()
   })
 
   it('opens an inbox item with no issue in the inbox', async () => {

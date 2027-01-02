@@ -13,6 +13,9 @@ tests:
   - description: Answer a question from an uploaded project brief
     vars:
       taskId: answers.uploaded-brief-facts
+    # The model words its answer differently each time. Every trial must pass.
+    options:
+      repeat: 3
 
   - description: Complete an issue run
     vars:
