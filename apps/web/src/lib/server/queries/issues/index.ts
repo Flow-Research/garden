@@ -4,6 +4,7 @@ export {
   type ListWorkspaceIssuesResult,
 } from './list-workspace-issues'
 export { getWorkspaceIssuePrefix } from './issue-prefix'
+export { loadIssueMappingOptions } from './issue-mapping'
 export { isTeamAssigneeMember } from './team-assignee'
 export { agentExistsInWorkspace } from './agents'
 export { getIssueSourceBindingWorkspaceId } from './source-bindings'

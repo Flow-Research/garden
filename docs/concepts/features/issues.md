@@ -18,6 +18,8 @@ An issue is a unit of work that a person or an agent owns. The UI calls issues T
 - `issue_work_product` stores the outputs a run produces for review.
 - `issue_source_binding` links an issue to the external item it came from, such as a GitHub pull request or a Slack thread.
 
+The API describes an issue's source in `source_summary`: the connector, a display text and a link. All three come from one `issue_source_binding` row, the one updated last. The board card and the work product card use it to show the connector's icon and name. An issue without a binding returns `null`. Every caller of `toIssue` loads the binding, so list, search, detail, create, update and realtime events return the same value.
+
 The value lists live in `packages/db/src/schema/issue-values.ts`.
 
 Keeping the issue apart from its runs lets one issue carry several attempts. A failed run does not erase the issue, and a person can retry or reassign without losing history.

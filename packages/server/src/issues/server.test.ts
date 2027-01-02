@@ -35,8 +35,27 @@ function issueRecord(
 
 describe('toIssue', () => {
   it('formats identifiers with the workspace issue prefix', () => {
-    expect(toIssue(issueRecord(), { issuePrefix: 'RDO' }).identifier).toBe(
-      'RDO-42',
-    )
+    expect(
+      toIssue(issueRecord(), { issuePrefix: 'RDO', source: null }).identifier,
+    ).toBe('RDO-42')
+  })
+
+  it('names a source that has no stored display text or link', () => {
+    expect(
+      toIssue(issueRecord(), {
+        issuePrefix: 'RDO',
+        source: {
+          connectorId: 'slack',
+          sourceKind: 'thread',
+          externalId: 'C1/1700000000',
+          externalUrl: null,
+          displayRef: null,
+        },
+      }).source_summary,
+    ).toEqual({
+      connector_id: 'slack',
+      display_ref: 'thread:C1/1700000000',
+      external_url: null,
+    })
   })
 })

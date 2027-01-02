@@ -8,7 +8,10 @@ const mocks = vi.hoisted(() => ({
   cancelIssueRun: vi.fn(),
   startIssueRun: vi.fn(),
   publishWorkspaceEvent: vi.fn(async () => undefined),
-  getWorkspaceIssuePrefix: vi.fn(async () => 'GDN'),
+  loadIssueMappingOptions: vi.fn(async () => () => ({
+    issuePrefix: 'GDN',
+    source: null,
+  })),
   toIssue: vi.fn((row: { id: string }) => ({ id: row.id, title: 't' })),
 }))
 
@@ -31,8 +34,11 @@ vi.mock('@/lib/server/realtime', () => ({
 }))
 
 vi.mock('@/lib/server/control-plane', () => ({
-  getWorkspaceIssuePrefix: mocks.getWorkspaceIssuePrefix,
   toIssue: mocks.toIssue,
+}))
+
+vi.mock('@/lib/server/queries/issues/issue-mapping', () => ({
+  loadIssueMappingOptions: mocks.loadIssueMappingOptions,
 }))
 
 describe('applyIssueMutationSideEffects', () => {

@@ -48,7 +48,10 @@ import {
 import { z } from 'zod'
 import {
   attachSourceBindingInTransaction,
+  loadCurrentIssueSource,
+  toIssueSourceSummary,
   type AttachSourceBindingInput,
+  type IssueSource,
 } from './source-binding'
 import { startIssueRun, type IssueRunEnv } from './run-service'
 
@@ -270,18 +273,15 @@ function dateToIso(value: Date | null | undefined) {
   return value ? value.toISOString() : null
 }
 
+/**
+ * Maps an issue row to the API issue. `source` is the issue's current source
+ * binding. It is required so that a caller that did not load it fails to
+ * compile instead of reporting an issue without a source.
+ */
 export function toIssue(
   record: typeof schema.issue.$inferSelect,
-  options: { issuePrefix: string },
+  options: { issuePrefix: string; source: IssueSource | null },
 ): Issue {
-  const sourceSummary = record.sourceSummary
-    ? {
-        connector_id: 'manual',
-        display_ref: record.sourceSummary,
-        external_url: null,
-      }
-    : null
-
   return {
     id: record.id,
     workspace_id: record.workspaceId,
@@ -303,7 +303,9 @@ export function toIssue(
     position: record.position,
     due_date: dateToIso(record.dueDate),
     active_run_id: record.activeRunId ?? null,
-    source_summary: sourceSummary,
+    source_summary: options.source
+      ? toIssueSourceSummary(options.source)
+      : null,
     reactions: [],
     created_at: record.createdAt.toISOString(),
     updated_at: record.updatedAt.toISOString(),
@@ -1118,7 +1120,9 @@ export type CreateIssueOutcome<TIssue = Issue> = {
 }
 
 type SaveIssueResult = ResultValue<
-  CreateIssueOutcome<typeof schema.issue.$inferSelect>,
+  CreateIssueOutcome<typeof schema.issue.$inferSelect> & {
+    source: IssueSource | null
+  },
   IssueServiceError
 >
 
@@ -1194,7 +1198,11 @@ export async function createIssue(
           if (existing) {
             return existing.workspaceId === parsed.data.workspaceId &&
               existing.createdBy === parsed.data.createdBy
-              ? Result.ok({ kind: 'existing', issue: existing })
+              ? Result.ok({
+                  kind: 'existing',
+                  issue: existing,
+                  source: await loadCurrentIssueSource(tx, existing.id),
+                })
               : Result.err(issueIdConflictError())
           }
           // The foreign key accepts a row that references itself.
@@ -1296,14 +1304,18 @@ export async function createIssue(
         })
 
         if (!parsed.data.source)
-          return Result.ok({ kind: 'created', issue: inserted })
+          return Result.ok({ kind: 'created', issue: inserted, source: null })
         // Attaching the source also set the issue's source summary and
         // `updatedAt`, so the inserted row is out of date.
         const [withSource] = await tx
           .select()
           .from(schema.issue)
           .where(eq(schema.issue.id, inserted.id))
-        return Result.ok({ kind: 'created', issue: withSource ?? inserted })
+        return Result.ok({
+          kind: 'created',
+          issue: withSource ?? inserted,
+          source: await loadCurrentIssueSource(tx, inserted.id),
+        })
       }),
     catch: (cause) => serviceDbError('create issue', cause),
   })
@@ -1319,7 +1331,10 @@ export async function createIssue(
   }
   return Result.ok({
     kind: saved.value.kind,
-    issue: toIssue(saved.value.issue, { issuePrefix: prefixResult.value }),
+    issue: toIssue(saved.value.issue, {
+      issuePrefix: prefixResult.value,
+      source: saved.value.source,
+    }),
   })
 }
 

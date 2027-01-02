@@ -12,7 +12,7 @@ export type SearchWorkspaceIssuesQuery = {
 
 /**
  * Searches workspace issues by title/description/identifier and by comment
- * body. Returns dedupe-ready issue rows plus the workspace issue prefix.
+ * body. Returns dedupe-ready issue rows.
  */
 export async function searchWorkspaceIssuesQuery(
   db: Db,
@@ -84,5 +84,5 @@ export async function searchWorkspaceIssuesQuery(
           )
           .orderBy(desc(schema.issue.updatedAt), desc(schema.issue.createdAt))
 
-  return { issueRows, commentRows, issuePrefix }
+  return { issueRows, commentRows }
 }

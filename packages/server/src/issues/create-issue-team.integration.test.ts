@@ -280,13 +280,16 @@ describe('createIssue Team rules (integration)', () => {
           connectorId: 'github' as const,
           sourceKind: 'issue' as const,
           externalId: randomUUID(),
+          externalUrl: `https://github.com/o/r/issues/${s.workspaceId}`,
         },
       }
       const first = (await createTask(input)).unwrap()
 
-      expect(first.issue.source_summary?.display_ref).toContain(
-        input.source.externalId,
-      )
+      expect(first.issue.source_summary).toEqual({
+        connector_id: 'github',
+        display_ref: input.source.externalUrl,
+        external_url: input.source.externalUrl,
+      })
       expect((await createTask(input)).unwrap()).toEqual({
         kind: 'existing',
         issue: first.issue,

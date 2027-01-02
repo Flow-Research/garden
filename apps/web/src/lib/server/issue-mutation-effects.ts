@@ -11,8 +11,9 @@ import {
   startIssueRun,
   type IssueRunEnv,
 } from '@garden/server/issues/run-service'
-import { getWorkspaceIssuePrefix, toIssue } from '@/lib/server/control-plane'
+import { toIssue } from '@/lib/server/control-plane'
 import { schema, type Db } from '@/lib/server/db'
+import { loadIssueMappingOptions } from '@/lib/server/queries/issues/issue-mapping'
 import { publishWorkspaceEvent } from '@/lib/server/realtime'
 import type { AppEnv } from '@/lib/server/env'
 
@@ -119,8 +120,14 @@ export async function applyIssueMutationSideEffects(args: {
     }
   }
 
-  const issuePrefix = await getWorkspaceIssuePrefix(args.db, args.workspaceId)
-  const updatedIssue = toIssue(args.nextIssue, { issuePrefix })
+  const mappingOptions = await loadIssueMappingOptions(args.db, {
+    workspaceId: args.workspaceId,
+    issueIds: [args.nextIssue.id],
+  })
+  const updatedIssue = toIssue(
+    args.nextIssue,
+    mappingOptions(args.nextIssue.id),
+  )
   args.waitUntil(
     publishWorkspaceEvent(args.env, args.workspaceId, {
       type: 'issue:updated',

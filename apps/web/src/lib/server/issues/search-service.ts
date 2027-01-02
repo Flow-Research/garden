@@ -3,6 +3,7 @@ import type { Issue } from '@garden/core/types/issue'
 import { IssueServiceError, toIssue } from '@garden/server/issues/server'
 import type { Db } from '@/lib/server/db'
 import {
+  loadIssueMappingOptions,
   searchWorkspaceIssuesQuery,
   type SearchWorkspaceIssuesQuery,
 } from '@/lib/server/queries/issues'
@@ -27,17 +28,25 @@ export async function searchWorkspaceIssues(
 ): Promise<ResultValue<SearchWorkspaceIssuesPage, IssueServiceError>> {
   return await Result.tryPromise({
     try: async () => {
-      const { issueRows, commentRows, issuePrefix } =
-        await searchWorkspaceIssuesQuery(db, input)
+      const { issueRows, commentRows } = await searchWorkspaceIssuesQuery(
+        db,
+        input,
+      )
       const seen = new Set<string>()
-      const results = [...issueRows, ...commentRows]
-        .filter((issue) => {
-          if (seen.has(issue.id)) return false
-          seen.add(issue.id)
-          return true
-        })
-        .map((issue) => {
-          const baseIssue = toIssue(issue, { issuePrefix })
+      const matches = [...issueRows, ...commentRows].filter((issue) => {
+        if (seen.has(issue.id)) return false
+        seen.add(issue.id)
+        return true
+      })
+      const page = matches.slice(input.offset, input.offset + input.limit)
+      const mappingOptions = await loadIssueMappingOptions(db, {
+        workspaceId: input.workspaceId,
+        issueIds: page.map((issue) => issue.id),
+      })
+
+      return {
+        issues: page.map((issue) => {
+          const baseIssue = toIssue(issue, mappingOptions(issue.id))
           const title = issue.title.toLocaleLowerCase()
           const description = issue.description?.toLocaleLowerCase()
           const titleHit = input.searchTerms.every((term) =>
@@ -56,11 +65,8 @@ export async function searchWorkspaceIssues(
                 : ('comment' as const),
             matched_snippet: issue.description?.slice(0, 180) ?? undefined,
           }
-        })
-
-      return {
-        issues: results.slice(input.offset, input.offset + input.limit),
-        total: results.length,
+        }),
+        total: matches.length,
       }
     },
     catch: (cause) =>
