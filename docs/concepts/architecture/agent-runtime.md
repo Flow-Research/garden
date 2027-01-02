@@ -3,7 +3,7 @@ title: The agent runtime gives each chat and run its own Think facet
 description: Why Garden runs one AgentDO per agent with a Think sub-agent per chat, issue, and automation run, and where each piece of state lives.
 status: current
 owner: "@Umoren"
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-25
 ---
 
 Garden runs agents on Cloudflare Agents and `@cloudflare/think` 0.10.0. Durable Objects give each agent an identity. Cloudflare Workflows keep long-running work alive. Postgres stays the queryable control plane that lists chats, issues, and runs.
@@ -17,7 +17,7 @@ The runtime splits into the pieces below. All classes live in `packages/agent-ru
 | Piece | Class | Keyed by |
 | --- | --- | --- |
 | Agent identity and RPC parent | `AgentDO extends Agent` in `agent-do.ts` | `agent.hostName` or the agent id |
-| Chat conversation | `ChatSubAgent extends Think` in `agent-do.ts` | chat thread `runtime_key` |
+| Chat conversation | `ChatSubAgent extends Think` in `agent-do.ts` | chat thread `runtime_key`, always the thread's own ID |
 | Issue work | `IssueRunSubAgent` in `issue-run-sub-agent.ts` | `issueRunFacetName(issueId, generation)`: the issue id, plus a generation suffix after a context reset |
 | Automation work | `AutomationRunSubAgent` in `automation-run-sub-agent.ts` | automation run id |
 | Durable run coordination | `RunWorkflow` in `run-workflow.ts` | run id as the Workflow instance id |
@@ -52,7 +52,8 @@ Think also offers `SessionManager` and `Session.forSession(id)`, so one Think in
 Postgres table `chat_thread` (`packages/db/src/schema/chat.ts`) holds what the product needs to query:
 
 - `id`, `workspace_id`, `owner_user_id`, and `agent_id`
-- `runtime_kind` and `runtime_key`, which route to the facet
+- `runtime_key`, which names the facet and always equals `id`
+- `runtime_kind`, which marks chats opened from an issue
 - `primary_issue_id`
 - title, last message, archive time, and timestamps
 
